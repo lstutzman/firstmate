@@ -20,7 +20,11 @@ seven_day setting is the fallback and the alarm text says so.
 Both readers share FM_CHECK_TIMEOUT (default 30); budget must leave 5 seconds.
 Secondmate inventory reads published home summaries (bounded remote reads fall
 back to the parent cache, each remote read getting an equal share of the budget left among the remote
-reads still to come); no full fleet snapshot runs here. Unreachable homes
+reads still to come); no full fleet snapshot runs here. A remote summary older than stale_minutes whose
+counts show no work and whose parent channel shows no open decision belongs to an idle home that runs no
+watcher cycle, so the alarm asks that home to republish its own summary, detached (fm-home-summary-refresh.sh
+--detach), and keeps the old summary for this poll; persist_polls lets the next poll read the fresh one
+before the finding alarms. A stale summary from a home doing work is never refreshed here. Unreachable homes
 without usable cached inventory are recorded quietly as not_collected.
 Partial child observations retain independently complete in-flight counts;
 other incomplete inventories alert with their reason, but only after the same
@@ -383,6 +387,42 @@ def done_in_grace(summary, counts, cfg):
             if ages[item] is not None and ages[item] + since >= cfg['done_grace_hours'] * 3600]
 
 
+def summary_stale(summary, cfg):
+    # True when the summary carries no usable generated_epoch or it is older than stale_minutes.
+    generated = summary.get('generated_epoch') if isinstance(summary, dict) else None
+    return (type(generated) not in (int, float) or not math.isfinite(generated)
+            or generated < 0 or max(0, time.time() - generated) >= cfg['stale_minutes'] * 60)
+
+
+def work_counts(summary, counts):
+    # [in flight not waiting, active children, open decisions, held work] from the summary's counts.
+    if not isinstance(counts, dict):
+        raise ValueError('invalid work counts')
+    work = [counts.get('in_flight', 0), counts['active_children'], counts['decisions_open'], counts['holds']]
+    if any(type(n) is not int or n < 0 for n in work):
+        raise ValueError('invalid work counts')
+    work[3] = held_work(summary, counts)
+    # A done child with a recorded PR is waiting on merge, not silent work.
+    waiting = counts.get('waiting_on_merge', 0)
+    if type(waiting) is not int or waiting < 0:
+        raise ValueError('invalid work counts')
+    # A held in-flight item with no child that declares an external wait (not past its
+    # hold-until) is waiting, not silent work.
+    external = counts.get('external_wait_in_flight', 0)
+    if type(external) is not int or external < 0:
+        raise ValueError('invalid work counts')
+    work[0] = max(0, work[0] - waiting - external)
+    return work
+
+
+def idle_summary(summary):
+    # The summary's counts show no work; unreadable counts are never idle.
+    try:
+        return not any(work_counts(summary, summary['counts']))
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 def held_work(summary, counts):
     # Held work is a parked, paused or blocked child (a child-state hold row). A queued backlog item
     # that is merely held (time, load, external, parked) is nothing under way, and an in-flight item is
@@ -547,6 +587,14 @@ done < "$2"
                     summary = json.loads(read([BIN / 'fm-on.sh', name, 'fm-remote-file.sh',
                                                'get', 'state/home-summary.json', '262144'],
                                               remote_left + 1))
+                    if summary_stale(summary, cfg) and open_decisions == '0' and idle_summary(summary):
+                        # FLEET-288: an idle home runs no watcher cycle, so nothing republishes its summary.
+                        # The detached refresh returns at once; the next poll reads what it publishes.
+                        try:
+                            read([BIN / 'fm-on.sh', name, 'fm-home-summary-refresh.sh', '--detach'],
+                                 remote_left + 1)
+                        except ValueError:
+                            pass
                 except ReaderUnavailable as error:
                     remote_unavailable = error.returncode in (124, 137, 255)
                     if not remote_unavailable:
@@ -558,27 +606,10 @@ done < "$2"
                     or summary['hold_classifier_schema'] != 'fm-captain-hold-buckets.v1'
                     or summary['home'] != home or type(summary['valid']) is not bool):
                 raise ValueError('invalid cached home summary')
-            generated = summary['generated_epoch']
-            if (type(generated) not in (int, float) or not math.isfinite(generated)
-                    or generated < 0 or max(0, time.time() - generated) >= cfg['stale_minutes'] * 60):
+            if summary_stale(summary, cfg):
                 raise ValueError('cached home summary is stale or invalid')
             counts = summary['counts']
-            if not isinstance(counts, dict):
-                raise ValueError('invalid work counts')
-            work = [counts.get('in_flight', 0), counts['active_children'], counts['decisions_open'], counts['holds']]
-            if any(type(n) is not int or n < 0 for n in work):
-                raise ValueError('invalid work counts')
-            work[3] = held_work(summary, counts)
-            # A done child with a recorded PR is waiting on merge, not silent work.
-            waiting = counts.get('waiting_on_merge', 0)
-            if type(waiting) is not int or waiting < 0:
-                raise ValueError('invalid work counts')
-            # A held in-flight item with no child that declares an external wait (not past its
-            # hold-until) is waiting, not silent work.
-            external = counts.get('external_wait_in_flight', 0)
-            if type(external) is not int or external < 0:
-                raise ValueError('invalid work counts')
-            work[0] = max(0, work[0] - waiting - external)
+            work = work_counts(summary, counts)
             if not summary['valid'] and held_terminal_complete(summary, counts):
                 summary = {**summary, 'valid': True, 'invalidity': None}
             overdue = None if summary['valid'] else done_in_grace(summary, counts, cfg)
