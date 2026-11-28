@@ -88,6 +88,23 @@ endpoint_elapsed=$(( $(date +%s) - endpoint_started ))
 [ "$endpoint_elapsed" -lt 8 ] || fail "endpoint observation consumed the publication deadline"
 pass "stalled local endpoint publishes partial inventory in ${endpoint_elapsed}s within the child deadline"
 
+# --detach returns at once, holding no caller pipe, while the slow producer publishes afterwards.
+mv "$ENDPOINT_HOME/state/home-summary.json" "$TMP_ROOT/endpoint-summary-before-detach.json"
+detach_started=$(date +%s)
+detach_out=$(PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$ENDPOINT_HOME" \
+  FM_TEST_ENDPOINT_STALL=1 FM_SNAPSHOT_CREW_STATE_TIMEOUT=2 \
+  FM_HOME_SUMMARY_TIMEOUT=8 "$WRITER" --detach) || fail "a detached refresh did not exit zero"
+detach_elapsed=$(( $(date +%s) - detach_started ))
+[ -z "$detach_out" ] || fail "a detached refresh printed output: $detach_out"
+[ "$detach_elapsed" -lt 3 ] || fail "a detached refresh waited $detach_elapsed seconds for its producer"
+[ ! -f "$ENDPOINT_HOME/state/home-summary.json" ] || fail "the detached producer finished before the caller returned"
+# shellcheck disable=SC2016 # The single-quoted script expands its own arguments.
+timeout 20 bash -c 'until [ -f "$1" ]; do sleep 0.1; done' _ "$ENDPOINT_HOME/state/home-summary.json" \
+  || fail "a detached refresh never published: $(cat "$ENDPOINT_HOME/state/.home-summary-refresh.log" 2>/dev/null)"
+jq -e '.schema == "fm-secondmate-home-summary.v1"' "$ENDPOINT_HOME/state/home-summary.json" >/dev/null \
+  || fail "a detached refresh published a malformed ledger"
+pass "detached refresh returns at once and publishes afterwards"
+
 mkdir -p "$HOME_DIR/state" "$HOME_DIR/data" "$HOME_DIR/config" \
   "$HOME_DIR/projects/task" "$HOME_DIR/bin"
 HOME_DIR=$(cd "$HOME_DIR" && pwd -P)
