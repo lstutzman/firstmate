@@ -24,3 +24,4 @@ cd yes
 echo yes
 touch yes
 custom-agent yes
+env yes
