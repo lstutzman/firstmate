@@ -88,14 +88,24 @@ endpoint_elapsed=$(( $(date +%s) - endpoint_started ))
 [ "$endpoint_elapsed" -lt 8 ] || fail "endpoint observation consumed the publication deadline"
 pass "stalled local endpoint publishes partial inventory in ${endpoint_elapsed}s within the child deadline"
 
-# --detach returns at once, holding no caller pipe, while the slow producer publishes afterwards.
+# --detach returns at once, holding no caller pipe and leaving the caller's process group, while the
+# slow producer publishes afterwards. Like the remote job worker, the caller runs it in its own group and
+# waits for that group to empty; a producer left in the group would keep it alive for seconds.
 mv "$ENDPOINT_HOME/state/home-summary.json" "$TMP_ROOT/endpoint-summary-before-detach.json"
 detach_started=$(date +%s)
-detach_out=$(PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$ENDPOINT_HOME" \
-  FM_TEST_ENDPOINT_STALL=1 FM_SNAPSHOT_CREW_STATE_TIMEOUT=2 \
-  FM_HOME_SUMMARY_TIMEOUT=8 "$WRITER" --detach) || fail "a detached refresh did not exit zero"
+# shellcheck disable=SC2016 # The single-quoted script expands its own arguments.
+detach_out=$( (
+  set -m
+  PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$ENDPOINT_HOME" \
+    FM_TEST_ENDPOINT_STALL=1 FM_SNAPSHOT_CREW_STATE_TIMEOUT=2 \
+    FM_HOME_SUMMARY_TIMEOUT=8 "$WRITER" --detach &
+  group=$!
+  wait "$group" || exit 1
+  timeout 1 bash -c 'while kill -0 -- "-$1" 2>/dev/null; do sleep 0.05; done' _ "$group" \
+    || printf 'caller process group %s still alive\n' "$group"
+) ) || fail "a detached refresh did not exit zero"
 detach_elapsed=$(( $(date +%s) - detach_started ))
-[ -z "$detach_out" ] || fail "a detached refresh printed output: $detach_out"
+[ -z "$detach_out" ] || fail "a detached refresh printed output or kept its caller's group: $detach_out"
 [ "$detach_elapsed" -lt 3 ] || fail "a detached refresh waited $detach_elapsed seconds for its producer"
 [ ! -f "$ENDPOINT_HOME/state/home-summary.json" ] || fail "the detached producer finished before the caller returned"
 # shellcheck disable=SC2016 # The single-quoted script expands its own arguments.
