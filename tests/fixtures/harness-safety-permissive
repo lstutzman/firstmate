@@ -18,3 +18,9 @@ polytoken yes
 cortex yes
 kiro yes
 hermes yes
+# Raw launch commands the suite spawns as ship tasks (the basename of the first word).
+sh yes
+cd yes
+echo yes
+touch yes
+custom-agent yes
