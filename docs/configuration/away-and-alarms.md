@@ -59,6 +59,7 @@ An open status-sourced decision (a child asking its own second mate) still alarm
 It reads quota through `cpa-usage-axi`, using `config/cpa-usage-host` for remote reads, and reads published home summaries for registered second mates without building a full fleet snapshot.
 Remote summary reads share the alarm deadline, each getting an equal share of the budget left among the remote reads still to come (local mates never consume a share), and fall back to the parent-side route-keyed cache.
 Missing, malformed, or stale home summaries from reachable homes produce an inventory alert; the configured stale-data threshold applies to summaries too.
+A stale summary that shows no work and no open decision comes from an idle home with no watcher, so the alarm asks that home to republish it, detached, and the finding alarms only if the summary is still stale after `persist_polls` polls.
 An unreachable home without usable cached inventory is recorded quietly as not collected, including an offline laptop.
 An incomplete child-liveness observation preserves the independently complete in-flight work count; other inventory contradictions still alert with their reason.
 An in-flight item whose child is done (`terminal_in_flight`) is complete, not a contradiction, when the second mate holds that same task id as a captain-hold row and its open-decision list is not truncated.
