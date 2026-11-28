@@ -675,8 +675,31 @@ def etime_seconds(text):
     return int(days or 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
 
 
+def host_uptime():
+    """Seconds since boot, or None when this host cannot say (FM_ORPHAN_UPTIME replaces it in tests)."""
+    override = os.environ.get('FM_ORPHAN_UPTIME')
+    if override is not None:
+        try:
+            return float(override)
+        except ValueError:
+            return None
+    try:
+        return float(Path('/proc/uptime').read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        out = subprocess.run(['sysctl', '-n', 'kern.boottime'], capture_output=True, text=True, check=False).stdout
+        match = re.search(r'sec\s*=\s*([0-9]+)', out)
+        return time.time() - int(match[1]) if match else None
+    except OSError:
+        return None
+
+
 def orphan_scan(hours):
-    """(count, rss_kib, oldest_seconds) of orphaned build or test processes; None when unreadable."""
+    """(count, rss_kib, oldest_seconds) of orphaned build or test processes; None when unreadable.
+
+    A row older than the host has been up (plus slack) has an unreadable start time, which ps shows
+    as an etime near 441 million days; it is skipped rather than counted as ancient."""
     for fields in ('pid=,ppid=,sid=,etime=,rss=,args=', 'pid=,ppid=,etime=,rss=,args='):
         result = subprocess.run([os.environ.get('FM_ORPHAN_PS', 'ps'), '-A', '-ww', '-o', fields],
                                 capture_output=True, text=True, check=False)
@@ -687,6 +710,8 @@ def orphan_scan(hours):
     has_sid = fields.startswith('pid=,ppid=,sid=')
     rows = []
     skip = 3 if has_sid else 2
+    uptime = host_uptime()
+    bound = None if uptime is None else uptime + 300
     for line in result.stdout.splitlines():
         parts = line.split(None, skip + 2)
         try:
@@ -695,6 +720,8 @@ def orphan_scan(hours):
             age, rss = etime_seconds(parts[skip]), int(parts[skip + 1])
             args = parts[skip + 2] if len(parts) > skip + 2 else ''
         except (ValueError, IndexError):
+            continue
+        if bound is not None and age > bound:
             continue
         rows.append((pid, ppid, sid, age, rss, args))
     alive = {row[0] for row in rows}
