@@ -33,6 +33,13 @@ cat > "$BIN_FIX/fm-on.sh" <<'SH'
 [ ! -f "$FM_HOME/remote-delay" ] || sleep "$(cat "$FM_HOME/remote-delay")"
 [ ! -f "$FM_HOME/remote-refused" ] || exit 1
 [ -f "$FM_HOME/remote-summary" ] || exit 255
+if [ "$2" = fm-home-summary-refresh.sh ]; then
+  # The mate's own refresh: record the call and publish the staged summary, if any.
+  printf '%s\n' "$*" >> "$FM_HOME/refresh-calls"
+  [ ! -f "$FM_HOME/refresh-fails" ] || exit 1
+  [ ! -f "$FM_HOME/refresh-summary" ] || cp "$FM_HOME/refresh-summary" "$FM_HOME/remote-summary"
+  exit 0
+fi
 cat "$FM_HOME/remote-summary"
 SH
 # Exercise the real ledger publisher against the fixture home, without a watcher.
@@ -406,7 +413,39 @@ import sys
 home=Path(sys.argv[1])
 (home/'remote-summary').write_text(next((home/'state/secondmate-summary-cache').glob('*.json')).read_text())
 PY_STALE_REMOTE
+: > "$HOME_FIX/refresh-calls"
 assert_contains "$(run_alarm check)" 'cached home summary is stale' 'stale inventory from a reachable home still alarms'
+[ "$(wc -l < "$HOME_FIX/refresh-calls")" = 1 ] || fail 'a stale remote summary must trigger exactly one refresh of that home'
+grep -q '^mate fm-home-summary-refresh.sh --best-effort$' "$HOME_FIX/refresh-calls" || fail 'the refresh must run best-effort on the stale home'
+# FLEET-288: an idle remote home's old summary is republished at its source, so the counts stay real.
+remote_summary() { # <age minutes> <in_flight> <path>
+  python3 - "$1" "$2" "$3" <<'PY_RS'
+import json,sys,time
+summary=dict(schema='fm-secondmate-home-summary.v1',hold_classifier_schema='fm-captain-hold-buckets.v1',home='/remote/mate',
+             generated_epoch=int(time.time())-int(sys.argv[1])*60,valid=True,
+             counts=dict(in_flight=int(sys.argv[2]),active_children=0,decisions_open=0,holds=0))
+open(sys.argv[3],'w').write(json.dumps(summary))
+PY_RS
+}
+: > "$HOME_FIX/refresh-calls"
+remote_summary 130 0 "$HOME_FIX/remote-summary"
+remote_summary 0 0 "$HOME_FIX/refresh-summary"
+assert_not_contains "$(run_alarm check)" 'cached home summary is stale' 'an idle remote home with an old summary is refreshed, not alarmed'
+[ "$(wc -l < "$HOME_FIX/refresh-calls")" = 1 ] || fail 'the idle home was refreshed once'
+: > "$HOME_FIX/refresh-calls"
+assert_not_contains "$(run_alarm check)" 'cached home summary is stale' 'a fresh summary is read without another refresh'
+[ ! -s "$HOME_FIX/refresh-calls" ] || fail 'a fresh remote summary must not trigger a refresh'
+# A home that is doing work, whose refresh fails or publishes nothing newer, still alarms.
+remote_summary 130 1 "$HOME_FIX/remote-summary"
+: > "$HOME_FIX/refresh-fails"
+assert_contains "$(run_alarm check)" 'cached home summary is stale' 'a failed refresh leaves a stale summary alarming'
+mv "$HOME_FIX/refresh-fails" "$HOME_FIX/refresh-fails-cleared"
+remote_summary 0 1 "$HOME_FIX/remote-summary"
+run_alarm check >/dev/null
+remote_summary 130 1 "$HOME_FIX/remote-summary"
+remote_summary 130 1 "$HOME_FIX/refresh-summary"
+assert_contains "$(run_alarm check)" 'cached home summary is stale' 'a refresh that publishes an old summary still alarms'
+mv "$HOME_FIX/refresh-summary" "$HOME_FIX/refresh-summary-cleared"
 python3 - "$HOME_FIX" <<'PY_REMOTE'
 from pathlib import Path
 import json,sys,time

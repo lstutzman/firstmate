@@ -383,6 +383,13 @@ def done_in_grace(summary, counts, cfg):
             if ages[item] is not None and ages[item] + since >= cfg['done_grace_hours'] * 3600]
 
 
+def summary_stale(summary, cfg):
+    # True when the summary carries no usable generated_epoch or it is older than stale_minutes.
+    generated = summary.get('generated_epoch') if isinstance(summary, dict) else None
+    return (type(generated) not in (int, float) or not math.isfinite(generated)
+            or generated < 0 or max(0, time.time() - generated) >= cfg['stale_minutes'] * 60)
+
+
 def held_work(summary, counts):
     # Held work is a parked, paused or blocked child (a child-state hold row). A queued backlog item
     # that is merely held (time, load, external, parked) is nothing under way, and an in-flight item is
@@ -544,9 +551,23 @@ done < "$2"
                     # Local mates never wait on a reader, so the budget left is shared among the remote
                     # reads still to come, plus one share for the readers that run after the mates.
                     remote_left = sum(1 for later in routes[index:] if later[1])
-                    summary = json.loads(read([BIN / 'fm-on.sh', name, 'fm-remote-file.sh',
-                                               'get', 'state/home-summary.json', '262144'],
-                                              remote_left + 1))
+
+                    def fetch():
+                        return json.loads(read([BIN / 'fm-on.sh', name, 'fm-remote-file.sh',
+                                                'get', 'state/home-summary.json', '262144'],
+                                               remote_left + 1))
+
+                    summary = fetch()
+                    if summary_stale(summary, cfg):
+                        # FLEET-288: an idle home runs no watcher cycle, so nothing republishes its
+                        # summary. Ask the home to publish a fresh one, best effort, then read again.
+                        # A failed or slow refresh keeps the old summary, which alarms below as before.
+                        try:
+                            read([BIN / 'fm-on.sh', name, 'fm-home-summary-refresh.sh', '--best-effort'],
+                                 remote_left + 1)
+                            summary = fetch()
+                        except ValueError:
+                            pass
                 except ReaderUnavailable as error:
                     remote_unavailable = error.returncode in (124, 137, 255)
                     if not remote_unavailable:
@@ -558,9 +579,7 @@ done < "$2"
                     or summary['hold_classifier_schema'] != 'fm-captain-hold-buckets.v1'
                     or summary['home'] != home or type(summary['valid']) is not bool):
                 raise ValueError('invalid cached home summary')
-            generated = summary['generated_epoch']
-            if (type(generated) not in (int, float) or not math.isfinite(generated)
-                    or generated < 0 or max(0, time.time() - generated) >= cfg['stale_minutes'] * 60):
+            if summary_stale(summary, cfg):
                 raise ValueError('cached home summary is stale or invalid')
             counts = summary['counts']
             if not isinstance(counts, dict):
