@@ -106,6 +106,7 @@ A finding that improves sends nothing and keeps its peak, and one that clears ap
 
 Each poll also scans this host's own process table for orphaned build and test processes, and never stops anything.
 A process counts when it is a dotnet build or test process (MSBuild, VBCSCompiler or testhost, with or without the dotnet host in front), node running vitest, jest or playwright, or a browser Playwright launched from its own cache or profile directory, its parent is PID 1 or its session leader is gone, and it is older than `orphan_proc_hours` (default 3, next to the other thresholds in `config/fleet-alarm.json`).
+A process whose age exceeds the host's uptime has an unreadable start time, so the scan skips it rather than counting it as ancient.
 A change in that count is announced once per channel as above: the check prints one line, and the timer appends a `working [key=orphan-procs-<host>]` line with the count, resident memory and oldest age, then a `resolved` line with the same key once the count is back to zero.
 An unreadable process table keeps the last announced state.
 
