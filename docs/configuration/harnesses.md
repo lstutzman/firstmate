@@ -5,7 +5,7 @@ Part of the [configuration reference](../configuration.md).
 ## Harness support
 
 claude, codex, opencode, pi, pi-signed, grok, kimi, cursor, and omp are empirically verified for crewmate and secondmate launches; gemini is verified for crewmate and scout launches only, and [README requirements](../../README.md#requirements) own the set supported for the primary session.
-A ship crewmate also needs wired safety hooks, so by default `fm-spawn.sh` refuses one on most of these harnesses; [Safety-hook capability](#safety-hook-capability) owns that rule.
+A ship crewmate or a secondmate also needs wired safety hooks, so by default `fm-spawn.sh` refuses one on most of these harnesses; [Safety-hook capability](#safety-hook-capability) owns that rule.
 
 ### Harness restrictions and credentials
 
