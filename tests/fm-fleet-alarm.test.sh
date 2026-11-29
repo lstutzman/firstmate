@@ -92,7 +92,9 @@ cat > "$BIN_FIX/ps-fixture" <<'SH'
 SH
 chmod +x "$BIN_FIX/ps-fixture"
 run_alarm() {
-  ROOT="$ROOT" FM_HOME="$HOME_FIX" HOME="$USER_FIX" PATH="$BIN_FIX:$PATH" TMPDIR="$TMP_ROOT" \
+  local uptime=("FM_ORPHAN_UPTIME=${ORPHAN_UPTIME:-1000000}")
+  [ "${ORPHAN_UPTIME:-}" != host ] || uptime=(-u FM_ORPHAN_UPTIME)
+  env "${uptime[@]}" ROOT="$ROOT" FM_HOME="$HOME_FIX" HOME="$USER_FIX" PATH="$BIN_FIX:$PATH" TMPDIR="$TMP_ROOT" \
     FM_ORPHAN_PS="${ORPHAN_PS:-$BIN_FIX/ps-fixture}" python3 "$BIN_FIX/fm-fleet-alarm.py" "$@"
 }
 cat > "$HOME_FIX/models" <<'ROWS'
@@ -2099,6 +2101,34 @@ assert_contains "$(run_alarm check)" ': 3 older than 1h' 'a lower orphan_proc_ho
 printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
 assert_contains "$(run_alarm check)" ': 2 older than 3h' 'the default age setting is three hours'
 pass 'check announces an orphan count change once, applies the age setting, and ignores live or unrelated processes'
+
+# A row whose etime underflowed (an unreadable start time prints about 441 million days) is
+# unknown: it neither counts nor sets the oldest age. The 4-hour orphan still counts.
+ps_rows \
+  '  500     1   500    04:00:10   150000 /home/u/.dotnet/dotnet /home/u/.dotnet/sdk/10/MSBuild.dll /nodemode:1' \
+  '  510     1   510  441077234-00:18:40  90000 node /w/node_modules/vitest/vitest.mjs run'
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+out=$(run_alarm check)
+assert_contains "$out" ': 1 older than 3h' 'an underflowed etime is not counted as an orphan'
+assert_contains "$out" 'oldest 4h 0m' 'an underflowed etime does not set the oldest age'
+case "$out" in *441077234*|*'d 0h'*) fail "the orphan line must not show an ancient age: $out" ;; esac
+pass 'an orphan row with an etime beyond the host uptime is skipped, an ordinary 4 hour orphan still counts'
+# The same row against this host's real uptime (ORPHAN_UPTIME=host) is skipped too, so the count
+# clears; an unreadable uptime override leaves the scan unfiltered and the row counts again.
+ps_rows '  510     1   510  441077234-00:18:40  90000 node /w/node_modules/vitest/vitest.mjs run'
+assert_contains "$(ORPHAN_UPTIME=host run_alarm check)" 'cleared' 'the real host uptime bounds an underflowed etime'
+assert_contains "$(ORPHAN_UPTIME=not-a-number run_alarm check)" 'oldest 441077234d 0h' 'an unreadable uptime leaves the orphan scan unfiltered'
+pass 'the orphan scan reads the real host uptime, and an unreadable one disables the bound'
+ps_rows \
+  '  500     1   500    04:00:10   150000 /home/u/.dotnet/dotnet /home/u/.dotnet/sdk/10/MSBuild.dll /nodemode:1' \
+  '  501   800   999  0-05:00:00    90000 node /w/node_modules/vitest/vitest.mjs run' \
+  '  502     1   502    02:00:00    60000 /home/u/.cache/ms-playwright/chromium-1/chrome --headless' \
+  '  503   800   800  0-09:00:00   100000 node /w/node_modules/vitest/vitest.mjs run' \
+  '  504     1   504  3-00:00:00   100000 /usr/bin/dotnet /srv/app/App.dll' \
+  '  505     1   505  3-00:00:00   100000 /usr/sbin/cron -f' \
+  '  800   700   800  1-00:00:00     5000 bash' \
+  '  700     1   700  1-00:00:00     5000 sshd: lee'
+run_alarm check >/dev/null
 
 # The timer keeps its own receipt: one keyed working line for the count, a resolved line for zero.
 before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
