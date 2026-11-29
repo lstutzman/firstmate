@@ -18,7 +18,7 @@ On Zellij, cmux, Orca, Paseo, and tern a typed-plane Cursor send (a harness-nati
 
 ### Safety-hook capability
 
-`fm-spawn.sh` refuses a ship task on a harness that has no wired safety hooks (the deletion, secret, push, and gate guards), because the fleet rules limit such a harness to a read-only scout; the refusal names a hooked harness, and a scout or secondmate spawn is never refused by this rule.
+`fm-spawn.sh` refuses a ship task or a secondmate (spawn or relaunch) on a harness that has no wired safety hooks (the deletion, secret, push, and gate guards), because the fleet rules limit such a harness to a read-only scout; the refusal names a hooked harness, and a scout is never refused by this rule.
 [`bin/fm-harness-safety-lib.sh`](../../bin/fm-harness-safety-lib.sh) owns the built-in table: claude, codex, and agy are hooked, pi, pi-signed, omp, and kimi are not, and every other harness defaults to not hooked until a harness reference records its guards.
 A home states its own answers in `config/harness-safety-hooks`, one `<harness> yes|no` line each (exact harness names only, no wildcard), where blank lines and `#` comments are ignored and the last matching line wins.
 A raw launch command names no verified adapter, so it counts as not hooked unless a `config/harness-safety-hooks` line for its harness name says `yes`.

@@ -3510,10 +3510,15 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
 fi
 
 # Fleet rules section 9: a harness with no wired safety hooks runs only a read-only scout.
-# bin/fm-harness-safety-lib.sh owns the table; a scout and a secondmate are not refused here.
+# bin/fm-harness-safety-lib.sh owns the table; a scout is never refused here. A secondmate
+# (spawn or relaunch) is refused like a ship: it is a persistent worker that may merge.
 # shellcheck source=bin/fm-harness-safety-lib.sh
 . "$SCRIPT_DIR/fm-harness-safety-lib.sh"
-if [ "$KIND" = ship ] && [ "$(fm_harness_safety_hooks "$HARNESS" "$CONFIG" "${RAW_LAUNCH#0}")" != yes ]; then
+if { [ "$KIND" = ship ] || [ "$KIND" = secondmate ]; } && [ "$(fm_harness_safety_hooks "$HARNESS" "$CONFIG" "${RAW_LAUNCH#0}")" != yes ]; then
+  if [ "$KIND" = secondmate ]; then
+    echo "error: harness '$HARNESS' has no wired safety hooks (deletion, secret, push, gate), and fleet rules section 9 limits such a harness to a read-only scout. Run this secondmate on a hooked harness (claude, codex, or agy). A home that has wired hooks for '$HARNESS' states so in config/harness-safety-hooks." >&2
+    exit 1
+  fi
   echo "error: harness '$HARNESS' has no wired safety hooks (deletion, secret, push, gate), and fleet rules section 9 limits such a harness to a read-only scout. Spawn this ship task on a hooked harness (claude, codex, or agy), or pass --scout if it only reads. A home that has wired hooks for '$HARNESS' states so in config/harness-safety-hooks." >&2
   exit 1
 fi
