@@ -117,9 +117,9 @@ rl_case() {
   fm_test_fake_tmux_relaunch "$d/fakebin"
   fm_fake_exit0 "$d/fakebin" treehouse
   fm_test_spawn_brief "$d/home" "$RL_ID"
-  mkdir -p "$d/fake" "$d/smhome/data" "$d/user-home"
+  mkdir -p "$d/fake" "$d/smhome/bin" "$d/smhome/data" "$d/user-home"
   : > "$d/smhome/AGENTS.md"
-  printf '%s\n' sm > "$d/smhome/.fm-secondmate-home"
+  printf '%s\n' "$RL_ID" > "$d/smhome/.fm-secondmate-home"
   printf '# Charter\n\nSecondmate charter for sm.\n' > "$d/smhome/data/charter.md"
   git -C "$d/smhome" init -q -b main
   : > "$d/fake/literal"
@@ -169,6 +169,8 @@ pass 'a secondmate relaunch onto a hookless harness is refused and leaves the pa
 d=$(rl_case claude claude)
 rl_run "$d"
 case $OUT in *"$MSG"*) fail "a claude secondmate relaunch hit the safety-hook refusal: $OUT" ;; esac
+[ "$RC" -eq 0 ] || fail "a claude secondmate relaunch failed: $OUT"
+[ -s "$d/fake/literal" ] || fail "a claude secondmate relaunch sent no launch command to the pane"
 pass 'a secondmate relaunch onto a hooked harness is not refused by the safety-hook rule'
 
 # A harness switch on relaunch is judged by the new harness, not the recorded one.
