@@ -19,11 +19,14 @@ nothing else of that secret-bearing file is returned, logged or stored. Unreadab
 seven_day setting is the fallback and the alarm text says so.
 Both readers share FM_CHECK_TIMEOUT (default 30); budget must leave 5 seconds.
 Secondmate inventory reads published home summaries (bounded remote reads fall
-back to the parent cache, each remote read getting an equal share of the budget left among the remote
-reads still to come); no full fleet snapshot runs here. A remote summary older than stale_minutes whose
-counts show no work and whose parent channel shows no open decision belongs to an idle home that runs no
-watcher cycle, so the alarm asks that home to republish its own summary, detached (fm-home-summary-refresh.sh
---detach), and keeps the old summary for this poll; persist_polls lets the next poll read the fresh one
+back to the parent cache); the remote reads run concurrently, each capped at REMOTE_READ_SECONDS or half
+the budget left, so the serial cost of one fm-on staging per home (about 3 seconds each) cannot spend the
+budget the later readers need (FLEET-292); no full fleet snapshot runs here. A remote summary older than
+stale_minutes whose counts show no work and whose parent channel shows no open decision belongs to an idle
+home that runs no watcher cycle, so the alarm asks that home to republish its own summary, detached
+(fm-home-summary-refresh.sh --detach), and keeps the old summary for this poll, also when the live read failed
+and the stale parent cache stood in for it; the refresh calls share REFRESH_BUDGET_SECONDS, each capped at
+REFRESH_SECONDS, so they cannot starve later readers; persist_polls lets the next poll read the fresh one
 before the finding alarms. A stale summary from a home doing work is never refreshed here. Unreachable homes
 without usable cached inventory are recorded quietly as not_collected.
 Partial child observations retain independently complete in-flight counts;
@@ -115,6 +118,7 @@ appends `working [key=ci-slots-over-<owner>-<repo>]` when P > S and a `resolved`
 naming P and S; check prints one line per change. A clone with no S, or whose slots or count cannot be read, is skipped quietly.
 """
 import csv
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -160,6 +164,11 @@ SERVING_MINUTES = 15
 QUOTA_PREFIX = 'Claude quota context (not an alarm; proxy view): '
 SERVING_HOURS = str(SERVING_MINUTES / 60)
 RETIRED_MINUTES = 7 * 24 * 60
+
+
+# FLEET-292: one fm-on call costs about 3 s (remote job staging), so remote reads run in parallel under a
+# fixed cap, and the idle-home refresh calls draw on one small shared allowance.
+REMOTE_READ_SECONDS, REFRESH_SECONDS, REFRESH_BUDGET_SECONDS = 8, 3, 6
 
 
 class ReaderUnavailable(ValueError):
@@ -564,6 +573,31 @@ done < "$2"
 ''', 'fleet-alarm', BIN, registry, STATE, str(int(time.time()))])
     seen = set()
     routes = list(csv.reader(io.StringIO(roster), delimiter='\t'))
+    # The remote reads are independent, so they run together: serial, each spends a fm-on staging of
+    # about 3 s and the later readers get nothing (FLEET-292). A failed read is kept for the loop below.
+    remote_names = list(dict.fromkeys(row[0] for row in routes[:40] if row[1]
+                                      and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', row[0])))
+
+    def fetch(name):
+        try:
+            return read([BIN / 'fm-on.sh', name, 'fm-remote-file.sh', 'get', 'state/home-summary.json', '262144'],
+                        2, REMOTE_READ_SECONDS)
+        except ValueError as error:
+            return error
+    with ThreadPoolExecutor(max_workers=max(1, min(len(remote_names), 8))) as pool:
+        prefetched = dict(zip(remote_names, pool.map(fetch, remote_names)))
+    refresh_left = [REFRESH_BUDGET_SECONDS]
+
+    def refresh_idle_home(name):
+        seconds = min(REFRESH_SECONDS, refresh_left[0])
+        if seconds < 1:
+            return
+        started = time.monotonic()
+        try:
+            read([BIN / 'fm-on.sh', name, 'fm-home-summary-refresh.sh', '--detach'], 1, seconds)
+        except ValueError:
+            pass
+        refresh_left[0] -= time.monotonic() - started
     for index, row in enumerate(routes):
         name, host, home, age, open_decisions, last_verb, paused_until, asks, cause, state_age, latest_ask, plain_asks = row
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name) or name in seen or not Path(home).is_absolute():
@@ -581,25 +615,20 @@ done < "$2"
         try:
             if host:
                 try:
-                    # Local mates never wait on a reader, so the budget left is shared among the remote
-                    # reads still to come, plus one share for the readers that run after the mates.
-                    remote_left = sum(1 for later in routes[index:] if later[1])
-                    summary = json.loads(read([BIN / 'fm-on.sh', name, 'fm-remote-file.sh',
-                                               'get', 'state/home-summary.json', '262144'],
-                                              remote_left + 1))
-                    if summary_stale(summary, cfg) and open_decisions == '0' and idle_summary(summary):
-                        # FLEET-288: an idle home runs no watcher cycle, so nothing republishes its summary.
-                        # The detached refresh returns at once; the next poll reads what it publishes.
-                        try:
-                            read([BIN / 'fm-on.sh', name, 'fm-home-summary-refresh.sh', '--detach'],
-                                 remote_left + 1)
-                        except ValueError:
-                            pass
+                    fetched = prefetched[name]
+                    if isinstance(fetched, Exception):
+                        raise fetched
+                    summary = json.loads(fetched)
                 except ReaderUnavailable as error:
                     remote_unavailable = error.returncode in (124, 137, 255)
                     if not remote_unavailable:
                         raise ValueError(f'remote summary reader failed with exit {error.returncode}') from error
                     summary = read_json(path)
+                # FLEET-288: an idle home runs no watcher cycle, so nothing republishes its summary.
+                # FLEET-292: the stale parent cache that stands in for a failed live read asks too.
+                # The detached refresh returns at once; the next poll reads what it publishes.
+                if summary_stale(summary, cfg) and open_decisions == '0' and idle_summary(summary):
+                    refresh_idle_home(name)
             else:
                 summary = read_json(path)
             if (summary['schema'] != 'fm-secondmate-home-summary.v1'
@@ -758,11 +787,11 @@ def collect(cfg):
     quota_info = ''
     deadline = time.monotonic() + cfg['budget_seconds']
 
-    def read(argv, share=1):
+    def read(argv, share=1, cap=None):
         remaining = deadline - time.monotonic()
         if remaining < 1:
             raise ValueError('reader budget exhausted')
-        return run(argv, max(1, int(remaining / share)))
+        return run(argv, max(1, int(min(remaining / share, cap or remaining))))
 
     host = read(['bash', '-c', '. "$1/fm-env-lib.sh"; fm_config_line "$2" cpa-usage-host',
                  'fleet-alarm', BIN, CONFIG]).rstrip('\n') or 'local'

@@ -30,6 +30,8 @@ SH
 cat > "$BIN_FIX/fm-on.sh" <<'SH'
 #!/usr/bin/env bash
 [ ! -f "$FM_HOME/remote-slow" ] || sleep 10
+# FLEET-292: only this mate's summary read hangs; its detached refresh still answers.
+[ "$2" != fm-remote-file.sh ] || [ ! -f "$FM_HOME/get-slow.$1" ] || sleep 10
 [ ! -f "$FM_HOME/remote-delay" ] || sleep "$(cat "$FM_HOME/remote-delay")"
 [ ! -f "$FM_HOME/remote-refused" ] || exit 1
 [ -f "$FM_HOME/remote-summary" ] || exit 255
@@ -587,6 +589,62 @@ mv "$HOME_FIX/refresh-summary.quiet" "$HOME_FIX/refresh-summary.quiet-cleared"
 rm -f "$HOME_FIX/remote-summary"
 printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
 pass 'a slow idle-home refresh runs detached and is read on the next poll'
+
+# FLEET-292: a remote read that times out leaves the stale parent cache standing in for it. An idle home
+# with no open decision is still asked to republish; a busy one is not.
+python3 - "$HOME_FIX" <<'PY_FALLBACK'
+from pathlib import Path
+import hashlib,json,sys,time
+home=Path(sys.argv[1])
+rows=[f'- {n} - test domain (host: {n}.invalid; root: /remote/code; home: /remote/{n}; scope: test; projects: alpha; added 2026-10-26)'
+      for n in ('coldidle','coldbusy')]
+(home/'data/secondmates.md').write_text('\n'.join(rows)+'\n')
+cache=home/'state/secondmate-summary-cache'
+cache.mkdir(parents=True,exist_ok=True)
+base=dict(schema='fm-secondmate-home-summary.v1',hold_classifier_schema='fm-captain-hold-buckets.v1',valid=True)
+for name,in_flight in (('coldidle',0),('coldbusy',1)):
+    digest=hashlib.sha256(f'{name}\n{name}.invalid\n/remote/{name}\n'.encode()).hexdigest()
+    (cache/(digest+'.json')).write_text(json.dumps(dict(base,home=f'/remote/{name}',generated_epoch=int(time.time())-130*60,
+        counts=dict(in_flight=in_flight,active_children=in_flight,decisions_open=0,holds=0))))
+    (home/f'get-slow.{name}').write_text('')
+(home/'remote-summary').write_text('{}')
+PY_FALLBACK
+: > "$HOME_FIX/refresh-calls"
+printf '%s\n' '{"budget_seconds":12,"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+run_alarm check >/dev/null
+grep -qx 'coldidle fm-home-summary-refresh.sh --detach' "$HOME_FIX/refresh-calls" \
+  || fail 'a timed-out read with a stale idle cache must still ask the home to republish'
+if grep -q coldbusy "$HOME_FIX/refresh-calls"; then fail 'a stale cache from a busy home must not trigger a refresh'; fi
+[ "$(wc -l < "$HOME_FIX/refresh-calls")" -eq 1 ] || fail 'only the idle home was asked to republish'
+rm -f "$HOME_FIX/get-slow.coldidle" "$HOME_FIX/get-slow.coldbusy" "$HOME_FIX/remote-summary"
+rm -rf "$HOME_FIX/state/secondmate-summary-cache"
+pass 'a remote read that times out still refreshes an idle home with a stale cache, never a busy one'
+
+# FLEET-292: remote reads run together, so five homes at 3 seconds each fit a 12-second budget that
+# serial reads (15 seconds) could not, and every home is collected.
+python3 - "$HOME_FIX" <<'PY_PARALLEL'
+from pathlib import Path
+import json,sys,time
+home=Path(sys.argv[1])
+names=[f'par{n}' for n in range(5)]
+rows=[f'- {n} - test domain (host: {n}.invalid; root: /remote/code; home: /remote/{n}; scope: test; projects: alpha; added 2026-10-26)' for n in names]
+(home/'data/secondmates.md').write_text('\n'.join(rows)+'\n')
+base=dict(schema='fm-secondmate-home-summary.v1',hold_classifier_schema='fm-captain-hold-buckets.v1',valid=True)
+for n in names:
+    (home/f'remote-summary.{n}').write_text(json.dumps(dict(base,home=f'/remote/{n}',generated_epoch=int(time.time()),
+        counts=dict(in_flight=0,active_children=0,decisions_open=0,holds=0))))
+(home/'remote-summary').write_text('{}')
+PY_PARALLEL
+printf '3\n' > "$HOME_FIX/remote-delay"
+SECONDS=0
+out=$(run_alarm check)
+[ "$SECONDS" -lt 9 ] || fail "five 3-second remote reads took $SECONDS seconds: they ran one after another"
+assert_not_contains "$out" 'inventory unavailable' 'every home is read inside the budget'
+jq -e '(.not_collected // {}) == {}' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null \
+  || fail 'a remote home was left uncollected inside the budget'
+rm -f "$HOME_FIX/remote-delay" "$HOME_FIX/remote-summary" "$HOME_FIX"/remote-summary.par*
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+pass 'remote summary reads run in parallel and leave budget for the readers after them'
 
 cat > "$HOME_FIX/accounts" <<'ROWS'
 accounts[2]{account,provider,used_5h,reset_5h,used_7d,reset_7d,observed,age_min,tokens_this_5h}:
