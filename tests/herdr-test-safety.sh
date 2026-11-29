@@ -14,6 +14,12 @@ set -u
 export FM_GATE_REFUSE_BYPASS=1
 
 HERDR_TEST_SAFETY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# These suites spawn ship tasks on raw stand-in launch commands (`sh -c ...`),
+# which bin/fm-harness-safety-lib.sh refuses by default; apply the same
+# permissive test table tests/lib.sh arms.
+export FM_TEST_SEAM=1
+export FM_HARNESS_SAFETY_TABLE="$HERDR_TEST_SAFETY_DIR/tests/fixtures/harness-safety-permissive"
 # shellcheck source=/dev/null
 . "$HERDR_TEST_SAFETY_DIR/bin/fm-herdr-lab.sh"
 
