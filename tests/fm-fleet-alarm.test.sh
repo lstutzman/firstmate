@@ -35,7 +35,7 @@ cat > "$BIN_FIX/fm-on.sh" <<'SH'
 [ ! -f "$FM_HOME/remote-delay" ] || sleep "$(cat "$FM_HOME/remote-delay")"
 if [ -f "$FM_HOME/unreachable.$1" ]; then
   # An unreachable host: the read fails at once, and a refresh spends its whole cap before failing.
-  [ "$2" != fm-home-summary-refresh.sh ] || { printf '%s\n' "$*" >> "$FM_HOME/refresh-calls"; sleep 3; }
+  [ "$2" != fm-home-summary-refresh.sh ] || { printf '%s\n' "$*" >> "$FM_HOME/refresh-calls"; sleep 5; }
   exit 255
 fi
 [ ! -f "$FM_HOME/remote-refused" ] || exit 1
@@ -45,6 +45,8 @@ if [ "$2" = fm-home-summary-refresh.sh ]; then
   # staged summary, if any. --detach returns at once and leaves the producer running; any other form waits.
   printf '%s\n' "$*" >> "$FM_HOME/refresh-calls"
   [ ! -f "$FM_HOME/refresh-fails" ] || exit 1
+  # refresh-cost: seconds the fm-on call itself spends (ssh and remote staging) before the job starts.
+  [ ! -f "$FM_HOME/refresh-cost" ] || sleep "$(cat "$FM_HOME/refresh-cost")"
   [ -f "$FM_HOME/refresh-summary.$1" ] || exit 0
   delay=$(cat "$FM_HOME/refresh-delay" 2>/dev/null || echo 0)
   publish='sleep "$1"; cp "$2" "$3.tmp" && mv "$3.tmp" "$3"'
@@ -466,6 +468,17 @@ assert_not_contains "$(run_alarm check)" 'cached home summary is stale' 'the nex
 jq -e '.suspect.check["mate-read:mate"] == null' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null \
   || fail 'a fresh summary on the next poll must clear the stale finding'
 [ ! -s "$HOME_FIX/refresh-calls" ] || fail 'a fresh remote summary must not trigger a refresh'
+# FLEET-292: the refresh fm-on call itself measured about 3 s (ssh and remote staging); a cap of 3 s
+# killed it before the detached job started, so the summary was never republished.
+remote_summary 130 0 "$HOME_FIX/remote-summary.mate"
+remote_summary 0 0 "$HOME_FIX/refresh-summary.mate"
+printf '3\n' > "$HOME_FIX/refresh-cost"
+run_alarm check >/dev/null
+grep -qx 'mate fm-home-summary-refresh.sh --detach' "$HOME_FIX/refresh-calls" || fail 'the idle home was not asked for a refresh'
+wait_published mate
+mv "$HOME_FIX/refresh-cost" "$HOME_FIX/refresh-cost-cleared"
+: > "$HOME_FIX/refresh-calls"
+assert_not_contains "$(run_alarm check)" 'cached home summary is stale' 'a refresh call that takes 3 s completes and is read on the next poll'
 # A home that is doing work, or has open decisions, still alarms on a stale summary and is never refreshed.
 for busy in in_flight decisions_open; do
   if [ "$busy" = in_flight ]; then flight=1 decided=0; else flight=0 decided=1; fi

@@ -167,8 +167,9 @@ RETIRED_MINUTES = 7 * 24 * 60
 
 
 # FLEET-292: one fm-on call costs about 3 s (remote job staging), so remote reads run in parallel under a
-# fixed cap, and the idle-home refresh calls draw on one small shared allowance.
-REMOTE_READ_SECONDS, REFRESH_SECONDS, REFRESH_BUDGET_SECONDS = 8, 3, 6
+# fixed cap, and the idle-home refresh calls draw on one small shared allowance. A refresh cap of 3 s would
+# kill a 3 s call before its detached job starts, so each refresh gets 5 s and the allowance covers two.
+REMOTE_READ_SECONDS, REFRESH_SECONDS, REFRESH_BUDGET_SECONDS = 8, 5, 10
 
 
 class ReaderUnavailable(ValueError):
