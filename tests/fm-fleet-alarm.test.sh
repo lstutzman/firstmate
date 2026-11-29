@@ -33,6 +33,11 @@ cat > "$BIN_FIX/fm-on.sh" <<'SH'
 # FLEET-292: only this mate's summary read hangs; its detached refresh still answers.
 [ "$2" != fm-remote-file.sh ] || [ ! -f "$FM_HOME/get-slow.$1" ] || sleep 10
 [ ! -f "$FM_HOME/remote-delay" ] || sleep "$(cat "$FM_HOME/remote-delay")"
+if [ -f "$FM_HOME/unreachable.$1" ]; then
+  # An unreachable host: the read fails at once, and a refresh spends its whole cap before failing.
+  [ "$2" != fm-home-summary-refresh.sh ] || { printf '%s\n' "$*" >> "$FM_HOME/refresh-calls"; sleep 3; }
+  exit 255
+fi
 [ ! -f "$FM_HOME/remote-refused" ] || exit 1
 [ -f "$FM_HOME/remote-summary" ] || exit 255
 if [ "$2" = fm-home-summary-refresh.sh ]; then
@@ -619,6 +624,41 @@ if grep -q coldbusy "$HOME_FIX/refresh-calls"; then fail 'a stale cache from a b
 rm -f "$HOME_FIX/get-slow.coldidle" "$HOME_FIX/get-slow.coldbusy" "$HOME_FIX/remote-summary"
 rm -rf "$HOME_FIX/state/secondmate-summary-cache"
 pass 'a remote read that times out still refreshes an idle home with a stale cache, never a busy one'
+
+# FLEET-292: an unreachable home (exit 255) is not asked to republish, so two of them listed first cannot
+# spend the shared refresh allowance that a reachable stale idle home after them needs.
+python3 - "$HOME_FIX" <<'PY_UNREACHABLE'
+from pathlib import Path
+import hashlib,json,sys,time
+home=Path(sys.argv[1])
+names=('down1','down2','upidle')
+rows=[f'- {n} - test domain (host: {n}.invalid; root: /remote/code; home: /remote/{n}; scope: test; projects: alpha; added 2026-10-26)'
+      for n in names]
+(home/'data/secondmates.md').write_text('\n'.join(rows)+'\n')
+cache=home/'state/secondmate-summary-cache'
+cache.mkdir(parents=True,exist_ok=True)
+base=dict(schema='fm-secondmate-home-summary.v1',hold_classifier_schema='fm-captain-hold-buckets.v1',valid=True,
+          counts=dict(in_flight=0,active_children=0,decisions_open=0,holds=0))
+for name in names:
+    stale=json.dumps(dict(base,home=f'/remote/{name}',generated_epoch=int(time.time())-130*60))
+    if name.startswith('down'):
+        digest=hashlib.sha256(f'{name}\n{name}.invalid\n/remote/{name}\n'.encode()).hexdigest()
+        (cache/(digest+'.json')).write_text(stale)
+        (home/f'unreachable.{name}').write_text('')
+    else:
+        (home/f'remote-summary.{name}').write_text(stale)
+(home/'remote-summary').write_text('{}')
+PY_UNREACHABLE
+: > "$HOME_FIX/refresh-calls"
+printf '%s\n' '{"budget_seconds":12,"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+run_alarm check >/dev/null
+grep -qx 'upidle fm-home-summary-refresh.sh --detach' "$HOME_FIX/refresh-calls" \
+  || fail 'unreachable homes ahead of a reachable stale idle home must not starve its refresh'
+if grep -q '^down' "$HOME_FIX/refresh-calls"; then fail 'an unreachable home must not be asked to republish'; fi
+rm -f "$HOME_FIX"/unreachable.down* "$HOME_FIX/remote-summary.upidle" "$HOME_FIX/remote-summary"
+rm -rf "$HOME_FIX/state/secondmate-summary-cache"
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+pass 'unreachable homes are not refreshed and leave the refresh allowance for a reachable idle home'
 
 # FLEET-292: remote reads run together, so five homes at 3 seconds each fit a 12-second budget that
 # serial reads (15 seconds) could not, and every home is collected.

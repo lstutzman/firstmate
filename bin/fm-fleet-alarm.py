@@ -24,9 +24,9 @@ the budget left, so the serial cost of one fm-on staging per home (about 3 secon
 budget the later readers need (FLEET-292); no full fleet snapshot runs here. A remote summary older than
 stale_minutes whose counts show no work and whose parent channel shows no open decision belongs to an idle
 home that runs no watcher cycle, so the alarm asks that home to republish its own summary, detached
-(fm-home-summary-refresh.sh --detach), and keeps the old summary for this poll, also when the live read failed
-and the stale parent cache stood in for it; the refresh calls share REFRESH_BUDGET_SECONDS, each capped at
-REFRESH_SECONDS, so they cannot starve later readers; persist_polls lets the next poll read the fresh one
+(fm-home-summary-refresh.sh --detach), and keeps the old summary for this poll, also when the live read timed
+out and the stale parent cache stood in for it, but not when the home was unreachable (exit 255); the refresh
+calls share REFRESH_BUDGET_SECONDS, each capped at REFRESH_SECONDS, so they cannot starve later readers; persist_polls lets the next poll read the fresh one
 before the finding alarms. A stale summary from a home doing work is never refreshed here. Unreachable homes
 without usable cached inventory are recorded quietly as not_collected.
 Partial child observations retain independently complete in-flight counts;
@@ -614,6 +614,7 @@ done < "$2"
         remote_unavailable = False
         try:
             if host:
+                unreachable = False
                 try:
                     fetched = prefetched[name]
                     if isinstance(fetched, Exception):
@@ -623,11 +624,12 @@ done < "$2"
                     remote_unavailable = error.returncode in (124, 137, 255)
                     if not remote_unavailable:
                         raise ValueError(f'remote summary reader failed with exit {error.returncode}') from error
+                    unreachable = error.returncode == 255
                     summary = read_json(path)
                 # FLEET-288: an idle home runs no watcher cycle, so nothing republishes its summary.
                 # FLEET-292: the stale parent cache that stands in for a failed live read asks too.
                 # The detached refresh returns at once; the next poll reads what it publishes.
-                if summary_stale(summary, cfg) and open_decisions == '0' and idle_summary(summary):
+                if not unreachable and summary_stale(summary, cfg) and open_decisions == '0' and idle_summary(summary):
                     refresh_idle_home(name)
             else:
                 summary = read_json(path)
