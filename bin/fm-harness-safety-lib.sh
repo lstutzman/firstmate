@@ -4,7 +4,7 @@
 #
 # Why: the fleet rules (section 9, "Harnesses without safety hooks") let a worker run
 # on a harness that enforces none of the deletion, secret, push, or gate hooks only as a
-# read-only scout. fm-spawn refuses a SHIP task there; a scout is never refused.
+# read-only scout. fm-spawn refuses a SHIP task or a SECONDMATE there; a scout is never refused.
 #
 # The built-in table records only what the fleet rules' guards inventory states:
 #   yes - claude, codex, agy: the fleet's before-Bash and file-write guards run there.

@@ -75,3 +75,33 @@ rc=0
 assert_grep "$MSG" "$TMP_ROOT/ship-raw.out" 'raw launch: expected the safety-hook refusal'
 [ "$(fm_harness_safety_hooks claude '' raw)" = no ] || fail 'a raw launch must not take the built-in yes'
 pass 'a raw launch command counts as unhooked for a ship task'
+
+# A secondmate is a persistent worker that may merge, so the same refusal covers it. A relaunch
+# takes the same check (kind comes from the record), but a tmux relaunch refuses earlier on an
+# unprovable endpoint, so this suite pins the spawn path only.
+sm_home="$TMP_ROOT/sm-home"
+mkdir -p "$sm_home/bin" "$sm_home/data" "$sm_home/state" "$sm_home/config" "$sm_home/projects"
+: > "$sm_home/AGENTS.md"
+printf '%s\n' sm > "$sm_home/.fm-secondmate-home"
+printf '# Charter\n\nSecondmate charter for sm.\n' > "$sm_home/data/charter.md"
+printf 'projects/\nstate/\ndata/\nconfig/\n.no-mistakes/\n' > "$sm_home/.gitignore"
+git -C "$sm_home" init -q -b main
+
+# sm_spawn <id> <harness>: a --secondmate spawn; output in $TMP_ROOT/<id>.out, exit code in $rc.
+sm_spawn() {
+  rc=0
+  (cd "$home" && fm_test_run_spawn "$home" "$sm_home" "$fakebin" "$1" "$sm_home" --harness "$2" --secondmate) > "$TMP_ROOT/$1.out" || rc=$?
+}
+
+for harness in pi pi-signed omp; do
+  sm_spawn "sm-$harness" "$harness"
+  [ "$rc" -ne 0 ] || fail "$harness secondmate spawn succeeded: $(cat "$TMP_ROOT/sm-$harness.out")"
+  assert_grep "$MSG" "$TMP_ROOT/sm-$harness.out" "$harness secondmate: expected the safety-hook refusal"
+  assert_grep 'secondmate on a hooked harness' "$TMP_ROOT/sm-$harness.out" "$harness secondmate: the refusal must offer a hooked harness"
+  [ ! -e "$home/state/sm-$harness.meta" ] || fail "$harness secondmate: meta was written"
+done
+pass 'a secondmate on a hookless harness is refused, naming a hooked harness'
+
+sm_spawn sm-claude claude
+! grep -q "$MSG" "$TMP_ROOT/sm-claude.out" || fail "a claude secondmate hit the safety-hook refusal: $(cat "$TMP_ROOT/sm-claude.out")"
+pass 'a secondmate on a hooked harness is not refused by the safety-hook rule'
