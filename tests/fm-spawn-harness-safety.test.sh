@@ -77,8 +77,7 @@ assert_grep "$MSG" "$TMP_ROOT/ship-raw.out" 'raw launch: expected the safety-hoo
 pass 'a raw launch command counts as unhooked for a ship task'
 
 # A secondmate is a persistent worker that may merge, so the same refusal covers it. A relaunch
-# takes the same check (kind comes from the record), but a tmux relaunch refuses earlier on an
-# unprovable endpoint, so this suite pins the spawn path only.
+# takes the same check (kind comes from the record); the relaunch cases are at the end of this file.
 sm_home="$TMP_ROOT/sm-home"
 mkdir -p "$sm_home/bin" "$sm_home/data" "$sm_home/state" "$sm_home/config" "$sm_home/projects"
 : > "$sm_home/AGENTS.md"
@@ -105,3 +104,78 @@ pass 'a secondmate on a hookless harness is refused, naming a hooked harness'
 sm_spawn sm-claude claude
 ! grep -q "$MSG" "$TMP_ROOT/sm-claude.out" || fail "a claude secondmate hit the safety-hook refusal: $(cat "$TMP_ROOT/sm-claude.out")"
 pass 'a secondmate on a hooked harness is not refused by the safety-hook rule'
+
+# A secondmate relaunch takes the same refusal: kind and harness come from the task's record.
+# Driven through the real spawn against the relaunch tmux fake; a refusal leaves the fake pane
+# with no launch command and the task record byte-identical.
+RL_ID=sm-relaunch
+
+# rl_case <name> <harness>: a secondmate task whose agent exited. Echoes the case dir.
+rl_case() {
+  local d="$TMP_ROOT/rl-$1"
+  fm_test_spawn_home "$d/home" claude
+  fm_test_fake_tmux_relaunch "$d/fakebin"
+  fm_fake_exit0 "$d/fakebin" treehouse
+  fm_test_spawn_brief "$d/home" "$RL_ID"
+  mkdir -p "$d/fake" "$d/smhome/bin" "$d/smhome/data" "$d/user-home"
+  : > "$d/smhome/AGENTS.md"
+  printf '%s\n' "$RL_ID" > "$d/smhome/.fm-secondmate-home"
+  printf '# Charter\n\nSecondmate charter for sm.\n' > "$d/smhome/data/charter.md"
+  git -C "$d/smhome" init -q -b main
+  : > "$d/fake/literal"
+  : > "$d/fake/keys"
+  printf 'zsh' > "$d/fake/command"
+  printf '%s\n' "fm-$RL_ID" > "$d/fake/windows"
+  printf '%s' "$d/smhome" > "$d/fake/cwd"
+  {
+    echo "window=fmses:fm-$RL_ID"
+    echo "endpoint_task_id=$RL_ID"
+    echo "worktree=$d/smhome"
+    echo "project=$d/smhome"
+    echo "harness=$2"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+  } > "$d/home/state/$RL_ID.meta"
+  printf '%s\n' "$d"
+}
+
+# rl_run <case-dir> [extra fm-spawn args]: relaunches the case's task; sets OUT and RC.
+rl_run() {
+  local d=$1 home=$1/home
+  shift
+  RC=0
+  OUT=$(env PATH="$d/fakebin:$PATH" FM_HOME="$home" FM_FAKE_DIR="$d/fake" \
+    HOME="$d/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 TMUX=fake,1,0 \
+    FM_ROOT_OVERRIDE='' FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_PROJECTS_OVERRIDE="$home/projects" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-spawn.sh" "$RL_ID" --relaunch "$@" 2>&1) || RC=$?
+}
+
+for harness in pi pi-signed omp kimi; do
+  d=$(rl_case "$harness" "$harness")
+  before=$(cat "$d/home/state/$RL_ID.meta")
+  rl_run "$d"
+  [ "$RC" -ne 0 ] || fail "$harness secondmate relaunch succeeded: $OUT"
+  case $OUT in *"$MSG"*) ;; *) fail "$harness secondmate relaunch: expected the safety-hook refusal: $OUT" ;; esac
+  case $OUT in *'secondmate on a hooked harness'*) ;; *) fail "$harness secondmate relaunch: the refusal must offer a hooked harness: $OUT" ;; esac
+  [ ! -s "$d/fake/literal" ] || fail "$harness secondmate relaunch: the pane was sent a launch command"
+  [ "$(cat "$d/home/state/$RL_ID.meta")" = "$before" ] || fail "$harness secondmate relaunch: the task record changed"
+done
+pass 'a secondmate relaunch onto a hookless harness is refused and leaves the pane and record untouched'
+
+d=$(rl_case claude claude)
+rl_run "$d"
+case $OUT in *"$MSG"*) fail "a claude secondmate relaunch hit the safety-hook refusal: $OUT" ;; esac
+[ "$RC" -eq 0 ] || fail "a claude secondmate relaunch failed: $OUT"
+[ -s "$d/fake/literal" ] || fail "a claude secondmate relaunch sent no launch command to the pane"
+pass 'a secondmate relaunch onto a hooked harness is not refused by the safety-hook rule'
+
+# A harness switch on relaunch is judged by the new harness, not the recorded one.
+d=$(rl_case switch claude)
+rl_run "$d" --harness pi
+[ "$RC" -ne 0 ] || fail "a relaunch switching a secondmate to pi succeeded: $OUT"
+case $OUT in *"$MSG"*) ;; *) fail "switch to pi: expected the safety-hook refusal: $OUT" ;; esac
+pass 'a secondmate relaunch switched to a hookless harness is refused'
