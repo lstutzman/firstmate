@@ -324,7 +324,7 @@ family_for_basename() {
     fm-supervision-events.test.sh|fm-turnend-guard.test.sh|fm-wake-daemon-lifecycle-e2e.test.sh|\
     fm-wake-drain-unread-status.test.sh|\
     fm-wake-drain-many-tasks.test.sh|\
-    fm-fleet-alarm.test.sh|fm-tool-update-check.test.sh|fm-watch-backstop.test.sh|\
+    fm-fleet-alarm.test.sh|fm-herdr-workspaces.test.sh|fm-tool-update-check.test.sh|fm-watch-backstop.test.sh|\
     fm-mail.test.sh|fm-mail-check.test.sh|\
     fm-turnend-foreign-owner-arm-fix.test.sh|\
     fm-wake-queue.test.sh|fm-watch-arm.test.sh|fm-watch-checkpoint.test.sh|fm-watch-recovery-loop.test.sh|\
@@ -1561,6 +1561,10 @@ families_for_changed_path() {
       printf '%s\n' "__script__:fm-procevent-quota.test.sh"
       ;;
     bin/fm-fleet-alarm.py)
+      printf '%s\n' __script__:fm-fleet-alarm.test.sh
+      ;;
+    bin/fm-herdr-workspaces.sh)
+      printf '%s\n' __script__:fm-herdr-workspaces.test.sh
       printf '%s\n' __script__:fm-fleet-alarm.test.sh
       ;;
     bin/fm-pr-drain.py)
