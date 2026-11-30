@@ -24,7 +24,7 @@ Usage: lavish-axi poll <html-file> [--owner <label>] [--takeover] [--agent-reply
 
 `reply --help` states that the command exits 0 only after the server answers that the reply was sent, which is when the board stops showing Working, and exits non-zero if that answer does not arrive within 10 seconds.
 `poll --help` states that the command long-polls indefinitely; when `--agent-reply` is supplied, it posts the reply and then keeps waiting, so its return is not an acceptance receipt.
-The adapter uses `lavish-axi reply` under the source lock after arm eligibility and before listener registration on 0.1.80 and newer, and preserves poll-with-reply for older compatible versions.
+The adapter uses `lavish-axi reply` under the source lock after arm eligibility and before listener registration on versions at or above the `LAVISH_AXI_MIN` floor (0.1.80 when this was verified, 0.1.100 since 2026-11-30), and preserves poll-with-reply for older compatible versions.
 Its separate routing lookup reads the board's saved Lavish session; the adapter header owns that contract.
 
 ## Why an ended Lavish review is terminal
