@@ -2408,16 +2408,16 @@ printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
 pass 'a missing workspace alarms only when it persists for persist_polls polls'
 
 # The timer files the finding on the status line with the cause: external when a machine is unreachable.
-: > "$status"
+: > "$HOME_FIX/state/fleet-alarm.status"
 herdr_reset; herdr_fleet; : > "$HOME_FIX/unreachable.gilligan"
 run_alarm timer >/dev/null
-assert_contains "$(cat "$status")" '[cause=external] [key=fleet-alarm]' 'an unreachable machine is an external cause'
-assert_contains "$(cat "$status")" 'Cannot reach macbook over ssh' 'the status line names the unreachable machine'
+assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" '[cause=external] [key=fleet-alarm]' 'an unreachable machine is an external cause'
+assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" 'Cannot reach macbook over ssh' 'the status line names the unreachable machine'
 rm -f "$HOME_FIX/unreachable.gilligan"
 run_alarm timer >/dev/null
-assert_contains "$(tail -n 1 "$status")" 'resolved' 'the status line resolves once the machine answers again'
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'resolved' 'the status line resolves once the machine answers again'
 herdr_ws deepthought -
 run_alarm timer >/dev/null
-assert_contains "$(tail -n 1 "$status")" '[cause=tool] [key=fleet-alarm]' 'a missing workspace is a tool cause'
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" '[cause=tool] [key=fleet-alarm]' 'a missing workspace is a tool cause'
 herdr_reset
 pass 'the timer raises the Herdr findings with their cause and resolves them'
