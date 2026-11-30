@@ -113,11 +113,11 @@ wake; timer appends a `working [key=pr-drain-<owner>-<repo>]` line on drain-on a
 line with the same key on drain-off to state/fleet-alarm.status, each asking main to relay the
 change to every home.
 Herdr mate workspaces (FLEET-325): each poll checks that every fleet machine has a visible Herdr workspace running its
-mate: the firstmate instance on this machine, and on every other host in data/secondmates.md the
+mate, in one tab: the firstmate instance on this machine, and on every other host in data/secondmates.md the
 secondmate that is not an office (data/offices.md). Machines and homes come from the registry, none is listed here. The mate's
 workspace is the one holding an agent whose working directory is the mate's home, whatever the workspace label.
 bin/fm-herdr-workspaces.sh reads the lists, locally and, with one fm-on ssh per host in parallel with the other readers, on each
-remote. A mate with no workspace raises herdr-mate:<host>:<mate>; a host that does not answer
+remote. A mate with no workspace, or a workspace with more than one tab, raises herdr-mate:<host>:<mate>; a host that does not answer
 (exit 255) raises herdr-mate-unreachable:<host> (cause external), and one that answers unreadably raises herdr-mate-unread:<host>.
 They persist for persist_polls polls like inventory findings, and a home whose backend is not Herdr is skipped. Nothing is created or closed.
 CI slots: a clone whose project declares S in config/ci-slots (bin/fm-project-mode.sh --ci-slots; bin/fm-project-capacity-lib.sh
@@ -858,7 +858,7 @@ def herdr_start(read):
 
 def herdr_findings(started):
     # Every fleet machine needs a visible Herdr workspace running its mate (the firstmate instance here,
-    # a secondmate elsewhere). The mate is the workspace holding an agent whose working
+    # a secondmate elsewhere), in one tab. The mate is the workspace holding an agent whose working
     # directory is the mate's home. An unreachable or unreadable machine is a finding of its own, never
     # silence; a home whose backend is not Herdr is skipped, like bin/fm-herdr-terminal-check.sh does.
     futures, error, pool = started
@@ -886,9 +886,18 @@ def herdr_findings(started):
                 return str(Path(path).resolve()) if local and path else path
             held = {agent.get('workspace_id') for agent in data['agents']
                     if wanted in (at(agent.get('cwd')), at(agent.get('foreground_cwd')))}
+            found = [ws for ws in data['workspaces'] if ws.get('workspace_id') in held]
             slug = re.sub(r'[^A-Za-z0-9._-]+', '-', label.removeprefix('the 2ndmate ').removeprefix('the '))
-            if not any(ws.get('workspace_id') in held for ws in data['workspaces']):
+            if not found:
                 findings[f'herdr-mate:{where}:{slug}'] = f'No visible Herdr workspace runs {label} on {where} (no agent in {mate_home})'
+            for ws in found:
+                tabs = ws.get('tab_count')
+                if not isinstance(tabs, int) or tabs != 1:
+                    # The label is remote text: keep it to plain characters so it cannot add lines or markup to a status line.
+                    name = re.sub(r'[^A-Za-z0-9 ._:\[\]-]', '?', str(ws.get('label') or ws.get('workspace_id')))[:80]
+                    count = tabs if isinstance(tabs, int) else 'an unreadable number of'
+                    findings[f'herdr-mate:{where}:{slug}'] = (
+                        f"Herdr workspace {name} for {label} on {where} has {count} tabs; it should have exactly one")
     pool.shutdown(wait=True)
     return findings
 

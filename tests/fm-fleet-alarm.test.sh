@@ -2315,7 +2315,7 @@ assert_not_contains "$(run_alarm check)" 'Office feed not built for nav' \
 pass 'the alarm raises an office feed build failure and drops it once cleared'
 
 # FLEET-325: every fleet machine keeps a visible Herdr workspace running its mate (the firstmate instance
-# here, a 2ndmate elsewhere). Fake Herdr output stands in for each machine; the mate
+# here, a 2ndmate elsewhere), in one tab. Fake Herdr output stands in for each machine; the mate
 # is the workspace holding an agent whose working directory is the mate's home.
 mate 0 0 9000
 NODE=$(uname -n | cut -d. -f1)
@@ -2329,42 +2329,54 @@ cat > "$HOME_FIX/data/secondmates.md" <<EOF
 - macmini - the Mac mini mate (host: mac-mini-herdr; root: /r; home: $MM; scope: test; projects: alpha; added 2026-10-26)
 EOF
 printf '%s\n' '# Offices' '' '- librarian - an office (role: librarian; runs-on: deepthought; dispatch: x)' > "$HOME_FIX/data/offices.md"
-herdr_ws() { # <fixture-id> <home-of-agent|-> [label]
+herdr_ws() { # <fixture-id> <home-of-agent|-> <tabs> [label]
   local agents='[]'
   [ "$2" = - ] || agents=$(printf '[{"agent":"claude","workspace_id":"w1","pane_id":"w1:p1","cwd":"%s","foreground_cwd":"%s"},{"agent":"claude","workspace_id":"w9","pane_id":"w9:p1","cwd":"%s/projects/x"}]' "$2" "$2" "$2")
-  printf '{"workspaces":[{"workspace_id":"w0","label":"Terminal"},{"workspace_id":"w1","label":"%s"},{"workspace_id":"w9","label":"worker"}],"agents":%s}\n' \
-    "${3:-mate}" "$agents" > "$HOME_FIX/herdr-ws.$1"
+  printf '{"workspaces":[{"workspace_id":"w0","label":"Terminal","tab_count":1,"pane_count":1},{"workspace_id":"w1","label":"%s","tab_count":%s,"pane_count":1},{"workspace_id":"w9","label":"worker","tab_count":1,"pane_count":1}],"agents":%s}\n' \
+    "${4:-mate}" "$3" "$agents" > "$HOME_FIX/herdr-ws.$1"
 }
 herdr_fleet() { # healthy fleet; tests then break one machine
-  herdr_ws local "$HOME_FIX" Skipper
-  herdr_ws gilligan "$GIL" Gilligan
-  herdr_ws deepthought "$DT" 2ndmate-deepthought
-  herdr_ws macmini "$MM" 2ndmate-macmini
+  herdr_ws local "$HOME_FIX" 1 Skipper
+  herdr_ws gilligan "$GIL" 1 Gilligan
+  herdr_ws deepthought "$DT" 1 2ndmate-deepthought
+  herdr_ws macmini "$MM" 1 2ndmate-macmini
 }
 herdr_reset() { rm -f "$HOME_FIX"/herdr-ws.* "$HOME_FIX"/herdr-broken.* "$HOME_FIX"/unreachable.* "$HOME_FIX/state/.fleet-alarm.json"; }
 printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
 herdr_reset
 herdr_fleet
 out=$(run_alarm check)
-assert_not_contains "$out" 'Herdr' 'a machine whose mate has its own workspace raises nothing'
+assert_not_contains "$out" 'Herdr' 'a machine whose mate has its own one-tab workspace raises nothing'
 pass 'a healthy fleet raises no Herdr alarm: the local firstmate, and each remote 2ndmate found by its home, whatever the label'
 
-herdr_ws deepthought -
+herdr_ws deepthought - 1
 assert_contains "$(run_alarm check)" 'No visible Herdr workspace runs the 2ndmate deepthought on deepthought' \
   'a machine with no workspace running its mate must alarm, naming mate and machine'
 assert_not_contains "$(run_alarm check)" 'librarian' 'an office is not its machine mate and is never probed for'
-herdr_ws deepthought "$DT" 2ndmate-deepthought
+herdr_ws deepthought "$DT" 1 2ndmate-deepthought
 [ -z "$(run_alarm check)" ] || fail 'the repaired machine must clear without a new line'
 pass 'a missing mate workspace alarms once, is not repeated, and clears when the workspace is back'
-assert_contains "$(herdr_ws deepthought -; run_alarm check)" 'No visible Herdr workspace runs the 2ndmate deepthought' \
+assert_contains "$(herdr_ws deepthought - 1; run_alarm check)" 'No visible Herdr workspace runs the 2ndmate deepthought' \
   'a condition that cleared alarms again when it returns'
-herdr_ws deepthought "$DT" 2ndmate-deepthought; run_alarm check >/dev/null
+herdr_ws deepthought "$DT" 1 2ndmate-deepthought; run_alarm check >/dev/null
 
-herdr_ws local - Skipper
+herdr_ws local - 1 Skipper
 assert_contains "$(run_alarm check)" "No visible Herdr workspace runs the firstmate instance on $NODE" \
   'the local machine must show its firstmate instance'
-herdr_ws local "$HOME_FIX" Skipper; run_alarm check >/dev/null
+herdr_ws local "$HOME_FIX" 1 Skipper; run_alarm check >/dev/null
 pass 'the local machine is checked for the firstmate instance, not a 2ndmate'
+
+herdr_ws gilligan "$GIL" 2 Gilligan
+assert_contains "$(run_alarm check)" 'Herdr workspace Gilligan for the 2ndmate gilligan on macbook has 2 tabs; it should have exactly one' \
+  'a mate workspace with more than one tab must alarm'
+herdr_ws gilligan "$GIL" 1 Gilligan; run_alarm check >/dev/null
+pass 'a mate workspace with two tabs alarms'
+herdr_ws gilligan "$GIL" 2 'Gil needs-decision [key=x]'
+out=$(run_alarm check)
+assert_contains "$out" 'Herdr workspace Gil?needs-decision [key?x] for the 2ndmate gilligan' 'a remote workspace label is reduced to plain characters'
+[ "$(printf '%s\n' "$out" | grep -c .)" = 1 ] || fail 'a remote label must not add lines'
+herdr_ws gilligan "$GIL" 1 Gilligan; run_alarm check >/dev/null
+pass 'a hostile workspace label cannot inject a line or markup'
 
 # A worker in the mate's own worktree is not the mate: only an agent in the home itself counts.
 python3 - "$HOME_FIX/herdr-ws.macmini" "$MM" <<'PY_WORKER'
@@ -2376,7 +2388,7 @@ json.dump(value,open(path,'w'))
 PY_WORKER
 assert_contains "$(run_alarm check)" 'No visible Herdr workspace runs the 2ndmate macmini on mac-mini-herdr' \
   'a worker under the home must not stand in for the mate'
-herdr_ws macmini "$MM" 2ndmate-macmini; run_alarm check >/dev/null
+herdr_ws macmini "$MM" 1 2ndmate-macmini; run_alarm check >/dev/null
 pass 'only an agent in the mate home counts as the mate'
 
 : > "$HOME_FIX/unreachable.gilligan"
@@ -2400,10 +2412,10 @@ pass 'a home on another backend is skipped'
 # A single failed poll raises nothing once persist_polls is the default two.
 printf '%s\n' '{"persist_polls":2}' > "$HOME_FIX/config/fleet-alarm.json"
 herdr_reset; herdr_fleet; run_alarm check >/dev/null
-herdr_ws deepthought -
+herdr_ws deepthought - 1
 [ -z "$(run_alarm check)" ] || fail 'one poll of a missing workspace must stay quiet'
 assert_contains "$(run_alarm check)" 'No visible Herdr workspace runs the 2ndmate deepthought' 'the second consecutive poll alarms'
-herdr_ws deepthought "$DT" 2ndmate-deepthought; run_alarm check >/dev/null
+herdr_ws deepthought "$DT" 1 2ndmate-deepthought; run_alarm check >/dev/null
 printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
 pass 'a missing workspace alarms only when it persists for persist_polls polls'
 
@@ -2416,7 +2428,7 @@ assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" 'Cannot reach macb
 rm -f "$HOME_FIX/unreachable.gilligan"
 run_alarm timer >/dev/null
 assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'resolved' 'the status line resolves once the machine answers again'
-herdr_ws deepthought -
+herdr_ws deepthought - 1
 run_alarm timer >/dev/null
 assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" '[cause=tool] [key=fleet-alarm]' 'a missing workspace is a tool cause'
 herdr_reset

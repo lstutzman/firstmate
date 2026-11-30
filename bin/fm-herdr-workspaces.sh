@@ -6,7 +6,7 @@
 # bin/fm-fleet-alarm.py runs this locally, and on every other fleet machine
 # through `bin/fm-on.sh <mate-id> fm-herdr-workspaces.sh`, to check that the
 # machine's mate has a visible workspace of its own. Output, one line:
-#   {"workspaces":[{workspace_id,label}...],
+#   {"workspaces":[{workspace_id,label,tab_count,pane_count}...],
 #    "agents":[{agent,workspace_id,pane_id,cwd,foreground_cwd}...]}
 # Exit codes: 0 printed; 3 this home's backend is not herdr; 4 herdr or jq is
 # missing; 5 Herdr answered something unreadable or not at all.
@@ -28,6 +28,6 @@ session=$(fm_backend_herdr_session)
 workspaces=$(fm_backend_herdr_cli "$session" workspace list 2>/dev/null) || exit 5
 agents=$(fm_backend_herdr_cli "$session" agent list 2>/dev/null) || exit 5
 jq -cn --argjson ws "$workspaces" --argjson ag "$agents" '
-  {workspaces: [$ws.result.workspaces[] | {workspace_id, label}],
+  {workspaces: [$ws.result.workspaces[] | {workspace_id, label, tab_count, pane_count}],
    agents: [$ag.result.agents[] | {agent, workspace_id, pane_id, cwd, foreground_cwd}]}
 ' 2>/dev/null || exit 5

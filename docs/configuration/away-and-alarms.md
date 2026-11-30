@@ -112,7 +112,7 @@ An unreadable process table keeps the last announced state.
 
 Each poll also checks, read-only, that every fleet machine has a visible Herdr workspace running its mate: the firstmate instance on this machine, and on every other host in `data/secondmates.md` the second mate that is not an office.
 The mate's workspace is the one holding an agent whose working directory is the mate's home, whatever its label; `bin/fm-herdr-workspaces.sh` reads each machine's lists, over `bin/fm-on.sh` for remote hosts.
-A missing workspace raises `herdr-mate:<host>:<mate>`, a host that does not answer over ssh raises `herdr-mate-unreachable:<host>` (an external cause), and one that answers unreadably raises `herdr-mate-unread:<host>`; these persist for `persist_polls` polls like inventory findings, and a home whose backend is not Herdr is skipped.
+A missing workspace, or a mate workspace with more than one tab, raises `herdr-mate:<host>:<mate>`, a host that does not answer over ssh raises `herdr-mate-unreachable:<host>` (an external cause), and one that answers unreadably raises `herdr-mate-unread:<host>`; these persist for `persist_polls` polls like inventory findings, and a home whose backend is not Herdr is skipped.
 
 `bin/fm-fleet-alarm.py` owns the configuration keys, defaults, command syntax, reader budget, deduplication receipts, and timer-file generation.
 `tests/fm-fleet-alarm.test.sh` exercises the alarm with offline quota and summary fixtures and the real fleet-ledger publisher.

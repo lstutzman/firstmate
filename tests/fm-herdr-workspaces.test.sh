@@ -27,7 +27,7 @@ printf '%s' '{"result":{"workspaces":[{"workspace_id":"w1","label":"Skipper","ta
 printf '%s' '{"result":{"agents":[{"agent":"claude","workspace_id":"w1","pane_id":"w1:p1","cwd":"/home/x","foreground_cwd":"/home/y","tokens":{"secret":"no"}}]}}' > "$TMP/agents.json"
 run
 [ "$RC" -eq 0 ] || fail "healthy herdr exited $RC"
-[ "$(printf '%s' "$OUT" | jq -c '.workspaces[0]')" = '{"workspace_id":"w1","label":"Skipper"}' ] || fail "workspaces not printed: $OUT"
+[ "$(printf '%s' "$OUT" | jq -r '.workspaces[0] | "\(.workspace_id) \(.label) \(.tab_count) \(.pane_count)"')" = 'w1 Skipper 1 2' ] || fail "workspaces not printed: $OUT"
 [ "$(printf '%s' "$OUT" | jq -r '.agents[0] | "\(.workspace_id) \(.cwd) \(.foreground_cwd)"')" = 'w1 /home/x /home/y' ] || fail "agents not printed: $OUT"
 [ "$(printf '%s' "$OUT" | jq -r '.agents[0] | has("tokens")')" = false ] || fail "unrelated agent fields leaked: $OUT"
 echo 'ok - workspaces and agents print as one JSON object with only the fields the alarm reads'
