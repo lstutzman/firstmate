@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stubbed-herdr test for bin/fm-herdr-workspaces.sh: it prints the workspaces and agents
-# the fleet alarm needs, exits 3 off the herdr backend, exits 5 on unreadable Herdr
+# the fleet alarm needs whatever the home's backend, exits 4 without herdr, exits 5 on unreadable Herdr
 # output, and never asks Herdr to create, close, move or rename anything.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,8 +34,12 @@ echo 'ok - workspaces and agents print as one JSON object with only the fields t
 if grep -Eq '^(workspace (create|close|rename)|tab |pane )' "$TMP/calls"; then fail "a changing herdr call was made: $(cat "$TMP/calls")"; fi
 echo 'ok - only list calls reach herdr'
 BACKEND=tmux run
-[ "$RC" -eq 3 ] && [ -z "$OUT" ] || fail "another backend must exit 3 silently: rc=$RC out=$OUT"
-echo 'ok - a home on another backend exits 3'
+[ "$RC" -eq 0 ] && [ "$(printf '%s' "$OUT" | jq -r '.workspaces[0].label')" = Skipper ] || fail "another backend must still read Herdr: rc=$RC out=$OUT"
+echo 'ok - a home on another backend still reads Herdr'
+OUT=$(STUB_DIR=$TMP FM_HOME="$TMP/home" FM_BACKEND=herdr HERDR_SESSION=stub PATH="$TMP/nobin:/usr/bin:/bin" \
+  "$ROOT/bin/fm-herdr-workspaces.sh" 2>/dev/null); RC=$?
+[ "$RC" -eq 4 ] && [ -z "$OUT" ] || fail "a machine without herdr must exit 4: rc=$RC out=$OUT"
+echo 'ok - a machine without herdr exits 4'
 printf '%s' 'not json' > "$TMP/workspaces.json"
 run
 [ "$RC" -eq 5 ] || fail "unreadable workspace list must exit 5: rc=$RC"

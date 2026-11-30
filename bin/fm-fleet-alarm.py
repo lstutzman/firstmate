@@ -113,13 +113,14 @@ wake; timer appends a `working [key=pr-drain-<owner>-<repo>]` line on drain-on a
 line with the same key on drain-off to state/fleet-alarm.status, each asking main to relay the
 change to every home.
 Herdr mate workspaces (FLEET-325): each poll checks that every fleet machine has a visible Herdr workspace running its
-mate, in one tab: the firstmate instance on this machine, and on every other host in data/secondmates.md the
-secondmate that is not an office (data/offices.md). Machines and homes come from the registry, none is listed here. The mate's
-workspace is the one holding an agent whose working directory is the mate's home, whatever the workspace label.
-bin/fm-herdr-workspaces.sh reads the lists, locally and, with one fm-on ssh per host in parallel with the other readers, on each
-remote. A mate with no workspace, or a workspace with more than one tab, raises herdr-mate:<host>:<mate>; a host that does not answer
-(exit 255) raises herdr-mate-unreachable:<host> (cause external), and one that answers unreadably raises herdr-mate-unread:<host>.
-They persist for persist_polls polls like inventory findings, and a home whose backend is not Herdr is skipped. Nothing is created or closed.
+mate, in one tab: the firstmate instance on this machine, and on every other host in data/secondmates.md a
+secondmate that is not an office (data/offices.md); one such mate per host is enough. Machines and homes come from the registry,
+none is listed here. The mate's workspace is the one holding an agent whose working directory is the mate's home, whatever the
+workspace label. bin/fm-herdr-workspaces.sh reads the lists, locally and, with one fm-on ssh per host in parallel with the other
+readers, on each remote, whatever backend the home resolves to. A machine where no expected mate has a one-tab workspace raises
+herdr-mate:<host>; a host that does not answer (exit 255) raises herdr-mate-unreachable:<host> (cause external), and one without
+Herdr, or that answers unreadably, raises herdr-mate-unread:<host>. They persist for persist_polls polls like inventory findings.
+Nothing is created or closed.
 CI slots: a clone whose project declares S in config/ci-slots (bin/fm-project-mode.sh --ci-slots; bin/fm-project-capacity-lib.sh
 owns the file) has its open PR count P read with `bin/fm-pr-drain.py open` and announced the same way, a change only: the timer
 appends `working [key=ci-slots-over-<owner>-<repo>]` when P > S and a `resolved` line with that key when P <= S again, each
@@ -858,46 +859,53 @@ def herdr_start(read):
 
 def herdr_findings(started):
     # Every fleet machine needs a visible Herdr workspace running its mate (the firstmate instance here,
-    # a secondmate elsewhere), in one tab. The mate is the workspace holding an agent whose working
-    # directory is the mate's home. An unreachable or unreadable machine is a finding of its own, never
-    # silence; a home whose backend is not Herdr is skipped, like bin/fm-herdr-terminal-check.sh does.
+    # a secondmate elsewhere), in one tab; on a host with several secondmates one of them is enough. The
+    # mate is the workspace holding an agent whose working directory is the mate's home. A machine that is
+    # unreachable, has no Herdr, or answers unreadably is a finding of its own, never silence.
     futures, error, pool = started
     findings = {}
     if error:
         findings['herdr-mate-unread:registry'] = f'Secondmate registry unreadable, so remote Herdr mate workspaces were not checked: {error}'
     for (where, who, home, local, _), future in futures:
         code, data = future.result()
-        if code == 3:
-            continue
         mates = [(f'the 2ndmate {name}', mate_home) for name, mate_home in who] if not local else [(who, home)]
+        expected = ' or '.join(label for label, _ in mates)
         if data is None:
             if code == 255:
                 findings[f'herdr-mate-unreachable:{where}'] = (
-                    f'Cannot reach {where} over ssh, so its Herdr mate workspace ({mates[0][0]}) was not checked')
+                    f'Cannot reach {where} over ssh, so its Herdr mate workspace ({expected}) was not checked')
+            elif code == 4:
+                findings[f'herdr-mate-unread:{where}'] = (
+                    f'Herdr is not installed on {where} (herdr or jq missing), so no visible workspace runs {expected}')
             else:
                 why = f'exit {code}' if code and code > 0 else 'unreadable output' if code == -2 else 'no time left'
-                findings[f'herdr-mate-unread:{where}'] = f'Herdr workspaces on {where} could not be read to check {mates[0][0]} ({why})'
+                findings[f'herdr-mate-unread:{where}'] = f'Herdr workspaces on {where} could not be read to check {expected} ({why})'
             continue
+
+        def at(path):
+            path = str(path or '').rstrip('/')
+            return str(Path(path).resolve()) if local and path else path
+        found = []
         for label, mate_home in mates:
             wanted = mate_home.rstrip('/')
-
-            def at(path):
-                path = str(path or '').rstrip('/')
-                return str(Path(path).resolve()) if local and path else path
             held = {agent.get('workspace_id') for agent in data['agents']
                     if wanted in (at(agent.get('cwd')), at(agent.get('foreground_cwd')))}
-            found = [ws for ws in data['workspaces'] if ws.get('workspace_id') in held]
-            slug = re.sub(r'[^A-Za-z0-9._-]+', '-', label.removeprefix('the 2ndmate ').removeprefix('the '))
-            if not found:
-                findings[f'herdr-mate:{where}:{slug}'] = f'No visible Herdr workspace runs {label} on {where} (no agent in {mate_home})'
-            for ws in found:
-                tabs = ws.get('tab_count')
-                if not isinstance(tabs, int) or tabs != 1:
-                    # The label is remote text: keep it to plain characters so it cannot add lines or markup to a status line.
-                    name = re.sub(r'[^A-Za-z0-9 ._:\[\]-]', '?', str(ws.get('label') or ws.get('workspace_id')))[:80]
-                    count = tabs if isinstance(tabs, int) else 'an unreadable number of'
-                    findings[f'herdr-mate:{where}:{slug}'] = (
-                        f"Herdr workspace {name} for {label} on {where} has {count} tabs; it should have exactly one")
+            found += [(label, ws) for ws in data['workspaces'] if ws.get('workspace_id') in held]
+        # Main's relay (corr 9851308852070880, 2026-11-30T14:30:41Z): "Also add a fleet check that alarms when a machine
+        # has no visible mate (or firstmate on Slarti) workspace, or a mate workspace with more than one tab."
+        if any(ws.get('tab_count') == 1 and isinstance(ws.get('tab_count'), int) for _, ws in found):
+            continue
+        if not found:
+            homes = ', '.join(mate_home for _, mate_home in mates)
+            findings[f'herdr-mate:{where}'] = f'No visible Herdr workspace runs {expected} on {where} (no agent in {homes})'
+            continue
+        label, ws = found[0]
+        tabs = ws.get('tab_count')
+        # The label is remote text: keep it to plain characters so it cannot add lines or markup to a status line.
+        name = re.sub(r'[^A-Za-z0-9 ._:\[\]-]', '?', str(ws.get('label') or ws.get('workspace_id')))[:80]
+        count = tabs if isinstance(tabs, int) else 'an unreadable number of'
+        findings[f'herdr-mate:{where}'] = (
+            f"Herdr workspace {name} for {label} on {where} has {count} tabs; it should have exactly one")
     pool.shutdown(wait=True)
     return findings
 
