@@ -461,12 +461,13 @@ assert_contains "$(run_alarm check)" 'cached home summary is stale' 'stale inven
 [ ! -s "$HOME_FIX/refresh-calls" ] || fail 'a stale summary from a home with work in flight must not be refreshed'
 # FLEET-288: an idle remote home runs no watcher cycle, so the alarm asks it to republish its own
 # summary, detached, and the next poll reads the fresh one before persist_polls lets the finding alarm.
-remote_summary() { # <age minutes> <in_flight> <path> [decisions_open] [holds]
-  python3 - "$1" "$2" "$3" "${4:-0}" "${5:-0}" <<'PY_RS'
+remote_summary() { # <age minutes> <in_flight> <path> [decisions_open] [holds] [child_holds]
+  python3 - "$1" "$2" "$3" "${4:-0}" "${5:-0}" "${6:-0}" <<'PY_RS'
 import json,sys,time
 summary=dict(schema='fm-secondmate-home-summary.v1',hold_classifier_schema='fm-captain-hold-buckets.v1',home='/remote/mate',
              generated_epoch=int(time.time())-int(sys.argv[1])*60,valid=True,
-             counts=dict(in_flight=int(sys.argv[2]),active_children=0,decisions_open=int(sys.argv[4]),holds=int(sys.argv[5])))
+             counts=dict(in_flight=int(sys.argv[2]),active_children=0,decisions_open=int(sys.argv[4]),holds=int(sys.argv[5]),
+                         child_holds=int(sys.argv[6])))
 open(sys.argv[3],'w').write(json.dumps(summary))
 PY_RS
 }
@@ -512,13 +513,21 @@ remote_summary 0 0 "$HOME_FIX/remote-summary.mate"
 run_alarm check >/dev/null
 # FLEET-331: open decisions and standing captain holds do not make a home busy, so an idle home that
 # only waits on the captain (the Librarian under a no-new-work order) is refreshed like any other.
-remote_summary 130 0 "$HOME_FIX/remote-summary.mate" 1 1
-remote_summary 0 0 "$HOME_FIX/refresh-summary.mate" 1 1
+remote_summary 130 0 "$HOME_FIX/remote-summary.mate" 1 1 0
+remote_summary 0 0 "$HOME_FIX/refresh-summary.mate" 1 1 0
 assert_not_contains "$(run_alarm check)" 'cached home summary is stale' 'the first poll of an idle home holding a captain decision does not alarm'
 [ "$(cat "$HOME_FIX/refresh-calls")" = 'mate fm-home-summary-refresh.sh --detach' ] || fail 'an idle home with an open decision and a hold must be refreshed'
 wait_published mate
 : > "$HOME_FIX/refresh-calls"
 assert_not_contains "$(run_alarm check)" 'cached home summary is stale' 'the refreshed summary of a home holding a captain decision clears the finding'
+remote_summary 0 0 "$HOME_FIX/remote-summary.mate"
+run_alarm check >/dev/null
+# A held child (parked, paused or blocked) is work the home still holds, so its stale summary alarms and is never refreshed.
+remote_summary 130 0 "$HOME_FIX/remote-summary.mate" 0 1 1
+remote_summary 0 0 "$HOME_FIX/refresh-summary.mate" 0 1 1
+run_alarm check >/dev/null
+assert_contains "$(run_alarm check)" 'cached home summary is stale' 'a stale summary from a home with a held child alarms'
+[ ! -s "$HOME_FIX/refresh-calls" ] || fail 'a home with a held child must not be refreshed'
 remote_summary 0 0 "$HOME_FIX/remote-summary.mate"
 run_alarm check >/dev/null
 # FLEET-331: a home with no host is read from its own state directory, so the alarm refreshes it in place.

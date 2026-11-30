@@ -22,8 +22,8 @@ Secondmate inventory reads published home summaries (bounded remote reads fall
 back to the parent cache); the remote reads run concurrently, each capped at REMOTE_READ_SECONDS or half
 the budget left, so the serial cost of one fm-on staging per home (about 3 seconds each) cannot spend the
 budget the later readers need (FLEET-292); no full fleet snapshot runs here. A remote summary older than
-stale_minutes whose counts show no work in flight and no active child (open decisions and captain holds wait
-on the captain and are not work, FLEET-331) belongs to an idle home that runs no watcher cycle, so the alarm
+stale_minutes whose counts show no work in flight, no active child and no held child (open decisions, which
+count captain holds, wait on the captain and are not work, FLEET-331) belongs to an idle home that runs no watcher cycle, so the alarm
 asks that home to republish its own summary, detached (fm-home-summary-refresh.sh --detach; a home on this
 machine runs it in place with FM_HOME set), and keeps the old summary for this poll, also when the live read timed
 out and the stale parent cache stood in for it, but not when the home was unreachable (exit 255); the refresh
@@ -436,12 +436,12 @@ def work_counts(summary, counts):
 
 
 def idle_summary(summary):
-    # No work in flight and no active child; unreadable counts are never idle. Open decisions and
-    # captain holds wait on the captain, they are not work, and a home that only waits runs no watcher
-    # cycle to republish its summary (FLEET-331).
+    # No work in flight, no active child and no held child; unreadable counts are never idle. Open
+    # decisions, which count captain holds, wait on the captain, they are not work, and a home that only
+    # waits runs no watcher cycle to republish its summary (FLEET-331).
     try:
         work = work_counts(summary, summary['counts'])
-        return not work[0] and not work[1]
+        return not work[0] and not work[1] and not work[3]
     except (ValueError, KeyError, TypeError):
         return False
 
