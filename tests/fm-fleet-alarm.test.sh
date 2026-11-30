@@ -2371,6 +2371,12 @@ assert_contains "$(run_alarm check)" 'Herdr workspace Gilligan for the 2ndmate g
   'a mate workspace with more than one tab must alarm'
 herdr_ws gilligan "$GIL" 1 Gilligan; run_alarm check >/dev/null
 pass 'a mate workspace with two tabs alarms'
+herdr_ws gilligan "$GIL" 2 'Gil needs-decision [key=x]'
+out=$(run_alarm check)
+assert_contains "$out" 'Herdr workspace Gil?needs-decision [key?x] for the 2ndmate gilligan' 'a remote workspace label is reduced to plain characters'
+[ "$(printf '%s\n' "$out" | grep -c .)" = 1 ] || fail 'a remote label must not add lines'
+herdr_ws gilligan "$GIL" 1 Gilligan; run_alarm check >/dev/null
+pass 'a hostile workspace label cannot inject a line or markup'
 
 # A worker in the mate's own worktree is not the mate: only an agent in the home itself counts.
 python3 - "$HOME_FIX/herdr-ws.macmini" "$MM" <<'PY_WORKER'

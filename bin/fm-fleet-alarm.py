@@ -893,8 +893,11 @@ def herdr_findings(started):
             for ws in found:
                 tabs = ws.get('tab_count')
                 if not isinstance(tabs, int) or tabs != 1:
+                    # The label is remote text: keep it to plain characters so it cannot add lines or markup to a status line.
+                    name = re.sub(r'[^A-Za-z0-9 ._:\[\]-]', '?', str(ws.get('label') or ws.get('workspace_id')))[:80]
+                    count = tabs if isinstance(tabs, int) else 'an unreadable number of'
                     findings[f'herdr-mate:{where}:{slug}'] = (
-                        f"Herdr workspace {ws.get('label') or ws.get('workspace_id')} for {label} on {where} has {tabs} tabs; it should have exactly one")
+                        f"Herdr workspace {name} for {label} on {where} has {count} tabs; it should have exactly one")
     pool.shutdown(wait=True)
     return findings
 
