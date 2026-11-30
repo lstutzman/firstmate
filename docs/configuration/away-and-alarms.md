@@ -111,7 +111,7 @@ A change in that count is announced once per channel as above: the check prints 
 An unreadable process table keeps the last announced state.
 
 Each poll also checks, read-only, that every fleet machine has a visible Herdr workspace running its mate: the firstmate instance on this machine, and on every other host in `data/secondmates.md` a second mate that is not an office (one is enough when a host has several).
-The mate's workspace is the one holding an agent whose working directory is the mate's home, whatever its label; `bin/fm-herdr-workspaces.sh` reads each machine's lists, over `bin/fm-on.sh` for remote hosts, whatever backend the home resolves to.
+The mate's workspace is the one holding an agent whose working directory is the mate's home, whatever its label; `bin/fm-herdr-workspaces.sh` reads each machine's lists, over `bin/fm-on.sh` for remote hosts, whatever backend the home resolves to, from the Herdr session the mates run in: a remote secondmate home reads the session `bin/fm-remote-herdr-identity-lib.sh` resolves (such as `fm-remote`), not the default one.
 A machine where no expected mate has a one-tab workspace raises `herdr-mate:<host>`, a host that does not answer over ssh raises `herdr-mate-unreachable:<host>` (an external cause), and one without Herdr, or that answers unreadably, raises `herdr-mate-unread:<host>`; these persist for `persist_polls` polls like inventory findings.
 
 `bin/fm-fleet-alarm.py` owns the configuration keys, defaults, command syntax, reader budget, deduplication receipts, and timer-file generation.
