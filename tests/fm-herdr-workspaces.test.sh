@@ -64,13 +64,14 @@ mkdir -p "$TMP/sessions" "$TMP/rhome/state" "$TMP/rhome/config" "$TMP/hdir"
 rm -f "$TMP/calls"
 mk_session() { mkdir -p "$TMP/sessions/$1.d"; : > "$TMP/sessions/$1"; }
 # stub checks "$STUB_DIR/sessions/<name>" as a file marker and reads <name>.d/*.json
+# shellcheck disable=SC2016 # $session is literal stub text, not expanded here.
 sed -i 's#sessions/\$session/workspaces.json#sessions/$session.d/workspaces.json#; s#sessions/\$session/agents.json#sessions/$session.d/agents.json#' "$TMP/bin/herdr"
 mk_session fm-remote
 printf '%s' '{"result":{"workspaces":[{"workspace_id":"r1","label":"deepthought","tab_count":1,"pane_count":1}]}}' > "$TMP/sessions/fm-remote.d/workspaces.json"
 printf '%s' '{"result":{"agents":[{"agent":"claude","workspace_id":"r1","pane_id":"r1:p1","cwd":"/home/lee/fm-homes/deepthought","foreground_cwd":"/home/lee/fm-homes/deepthought"}]}}' > "$TMP/sessions/fm-remote.d/agents.json"
 printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=deepthought\n' > "$TMP/rhome/.fm-secondmate-parent"
 rrun() { # -> OUT, RC; env: FM_HOME is the remote mate home, HOME holds ~/.firstmate
-  OUT=$(env -u HERDR_SESSION STUB_DIR=$TMP HOME="$TMP/hdir" FM_HOME="$TMP/rhome" FM_BACKEND=herdr PATH="$TMP/bin:$PATH" \
+  OUT=$(env -u HERDR_SESSION STUB_DIR="$TMP" HOME="$TMP/hdir" FM_HOME="$TMP/rhome" FM_BACKEND=herdr PATH="$TMP/bin:$PATH" \
     "$ROOT/bin/fm-herdr-workspaces.sh" 2>/dev/null); RC=$?
 }
 rrun
