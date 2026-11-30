@@ -951,8 +951,8 @@ TREEHOUSE_MIN=3.0.1
 # earliest release that happens to satisfy some depended-on behavior. The
 # tasks-axi feature probes are an independent defense-in-depth concern, not part
 # of its floor.
-GH_AXI_MIN=0.1.29
-LAVISH_AXI_MIN=0.1.80
+GH_AXI_MIN=0.1.52
+LAVISH_AXI_MIN=0.1.100
 LAVISH_AXI_BOARD_MIN=0.1.77
 
 # All the Treehouse surfaces Firstmate uses: `get --lease` seeds a secondmate

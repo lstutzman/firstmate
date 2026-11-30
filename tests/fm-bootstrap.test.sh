@@ -67,11 +67,11 @@ make_fake_toolchain() {
   local dir=$1 fakebin
   fakebin=$(fm_fakebin "$dir")
   fm_fake_exit0 "$fakebin" tmux jq node chrome-devtools-axi
-  fm_fake_version_tool "$fakebin" lavish-axi FM_FAKE_LAVISH_AXI_VERSION 0.1.80
+  fm_fake_version_tool "$fakebin" lavish-axi FM_FAKE_LAVISH_AXI_VERSION 0.1.100
   cat > "$fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = --version ]; then
-  printf '%s\n' "${FM_FAKE_GH_AXI_VERSION:-0.1.29}"
+  printf '%s\n' "${FM_FAKE_GH_AXI_VERSION:-0.1.52}"
   exit 0
 fi
 exit 0
@@ -125,7 +125,7 @@ add_quota_axi() {
   cat > "$fakebin/quota-axi" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = --version ]; then
-  printf '%s\n' "${FM_FAKE_QUOTA_AXI_VERSION:-0.1.51}"
+  printf '%s\n' "${FM_FAKE_QUOTA_AXI_VERSION:-0.1.70}"
   exit 0
 fi
 exit 0
@@ -505,7 +505,7 @@ test_bootstrap_reporting() {
       esac
       add_tasks_axi "$fakebin" "$tasks" "$archive_body" "$multi_id"
     fi
-    quota_version=0.1.51
+    quota_version=0.1.70
     if [ "$quota" = "0" ]; then
       rm -f "$fakebin/quota-axi"
       base=$(fm_test_base_path_sans "$base" quota-axi)
@@ -541,8 +541,8 @@ missing tasks-axi is required by default^1^-^1^-^exact^MISSING: tasks-axi (insta
 incompatible tasks-axi reports an upgrade by default^1^0.1.0^1^-^exact^OUTDATED: tasks-axi (installed: 0.1.0; requires 0.2.6; upgrade: npm install -g --ignore-scripts tasks-axi@0.2.6)^
 tasks-axi without archive-body reports an upgrade by default^1^0.2.6:noarchive^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with update --archive-body; upgrade: npm install -g --ignore-scripts tasks-axi@0.2.6)^
 tasks-axi without multi-id mv reports an upgrade by default^1^0.2.6:nomulti^1^-^exact^OUTDATED: tasks-axi (installed: 0.2.6; requires 0.2.6 with mv multi-ID; upgrade: npm install -g --ignore-scripts tasks-axi@0.2.6)^
-missing quota-axi is required by default^1^0.2.6^0^manual^exact^MISSING: quota-axi (install: npm install -g --ignore-scripts quota-axi@0.1.60)^
-outdated quota-axi reports an upgrade by default^1^0.2.6^0.1.50^manual^exact^OUTDATED: quota-axi (installed: 0.1.50; requires 0.1.51; upgrade: quota-axi update)^
+missing quota-axi is required by default^1^0.2.6^0^manual^exact^MISSING: quota-axi (install: npm install -g --ignore-scripts quota-axi@0.1.70)^
+outdated quota-axi reports an upgrade by default^1^0.2.6^0.1.69^manual^exact^OUTDATED: quota-axi (installed: 0.1.69; requires 0.1.70; upgrade: quota-axi update)^
 manual backlog backend still requires missing tasks-axi^1^-^1^manual^exact^MISSING: tasks-axi (install: npm install -g --ignore-scripts tasks-axi@0.2.6)^
 manual backlog backend suppresses tasks-axi availability^1^0.2.6^1^manual^empty^^
 ROWS
@@ -654,7 +654,7 @@ ROWS
 
 test_gh_axi_min_version() {
   local label version mode installed expect case_dir fakebin base out missing n
-  missing='MISSING: gh-axi (install: npm install -g --ignore-scripts gh-axi@0.1.38 && gh-axi setup hooks)'
+  missing='MISSING: gh-axi (install: npm install -g --ignore-scripts gh-axi@0.1.52 && gh-axi setup hooks)'
   n=0
   while IFS='^' read -r label version mode installed; do
     [ -n "$label" ] || continue
@@ -676,12 +676,12 @@ test_gh_axi_min_version() {
       missing)
         [ "$out" = "$missing" ] || fail "$label: expected '$missing', got: $out" ;;
       outdated)
-        expect="OUTDATED: gh-axi (installed: $installed; requires 0.1.29; upgrade: gh-axi update)"
+        expect="OUTDATED: gh-axi (installed: $installed; requires 0.1.52; upgrade: gh-axi update)"
         [ "$out" = "$expect" ] || fail "$label: expected '$expect', got: $out" ;;
     esac
   done <<'ROWS'
-minimum gh-axi version is accepted^0.1.29^empty^
-newer gh-axi patch is accepted^0.1.30^empty^
+minimum gh-axi version is accepted^0.1.52^empty^
+newer gh-axi patch is accepted^0.1.53^empty^
 newer gh-axi minor is accepted^0.2.0^empty^
 newer gh-axi major is accepted^1.0.0^empty^
 absent gh-axi reports a missing tool^absent^missing^
@@ -694,8 +694,8 @@ ROWS
 
 test_lavish_axi_min_version() {
   local label version mode case_dir fakebin base out unavailable upgrade n
-  unavailable='PRESENTATION_UNAVAILABLE: lavish-axi (requires >=0.1.77; install: npm install -g --ignore-scripts lavish-axi@0.1.86 && lavish-axi setup hooks) - nonvisual work may proceed with plain-text decisions and reports; install or upgrade before using Lavish'
-  upgrade='BOOTSTRAP_INFO: lavish-axi >=0.1.80 enables confirmed board replies; this older compatible version retains the legacy reply path, but upgrade to prevent handing back a board before its reply is accepted'
+  unavailable='PRESENTATION_UNAVAILABLE: lavish-axi (requires >=0.1.77; install: npm install -g --ignore-scripts lavish-axi@0.1.100 && lavish-axi setup hooks) - nonvisual work may proceed with plain-text decisions and reports; install or upgrade before using Lavish'
+  upgrade='BOOTSTRAP_INFO: lavish-axi >=0.1.100 enables confirmed board replies; this older compatible version retains the legacy reply path, but upgrade to prevent handing back a board before its reply is accepted'
   n=0
   while IFS='^' read -r label version mode; do
     [ -n "$label" ] || continue
@@ -723,10 +723,10 @@ test_lavish_axi_min_version() {
     esac
   done <<'ROWS'
 absent lavish-axi permits text fallback^absent^unavailable
-lavish-axi reply feature floor is accepted^0.1.80^empty
-older compatible lavish-axi retains boards and recommends upgrade^0.1.79^upgrade
+lavish-axi reply feature floor is accepted^0.1.100^empty
+older compatible lavish-axi retains boards and recommends upgrade^0.1.99^upgrade
 minimum legacy board version is accepted with upgrade advice^0.1.77^upgrade
-newer lavish-axi patch is accepted^0.1.81^empty
+newer lavish-axi patch is accepted^0.1.101^empty
 newer lavish-axi minor is accepted^0.2.0^empty
 newer lavish-axi major is accepted^1.0.0^empty
 the patch just below the board compatibility floor permits text fallback^0.1.76^unavailable
@@ -810,7 +810,7 @@ ROWS
 # or above is silent.
 test_quota_axi_min_version() {
   local label version mode installed expect case_dir fakebin base out missing n
-  missing='MISSING: quota-axi (install: npm install -g --ignore-scripts quota-axi@0.1.60)'
+  missing='MISSING: quota-axi (install: npm install -g --ignore-scripts quota-axi@0.1.70)'
   n=0
   while IFS='^' read -r label version mode installed; do
     [ -n "$label" ] || continue
@@ -832,16 +832,16 @@ test_quota_axi_min_version() {
       missing)
         [ "$out" = "$missing" ] || fail "$label: expected '$missing', got: $out" ;;
       outdated)
-        expect="OUTDATED: quota-axi (installed: $installed; requires 0.1.51; upgrade: quota-axi update)"
+        expect="OUTDATED: quota-axi (installed: $installed; requires 0.1.70; upgrade: quota-axi update)"
         [ "$out" = "$expect" ] || fail "$label: expected '$expect', got: $out" ;;
     esac
   done <<'ROWS'
-minimum quota-axi version is accepted^0.1.51^empty^
-newer quota-axi patch is accepted^0.1.52^empty^
+minimum quota-axi version is accepted^0.1.70^empty^
+newer quota-axi patch is accepted^0.1.71^empty^
 newer quota-axi minor is accepted^0.2.0^empty^
 newer quota-axi major is accepted^1.0.0^empty^
 absent quota-axi reports a missing tool^absent^missing^
-the patch just below the floor reports an upgrade^0.1.50^outdated^0.1.50
+the patch just below the floor reports an upgrade^0.1.69^outdated^0.1.69
 much older quota-axi minor reports an upgrade^0.0.9^outdated^0.0.9
 unparseable quota-axi version reports an upgrade^quota-axi development build^outdated^unparseable
 ROWS
