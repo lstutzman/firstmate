@@ -112,6 +112,14 @@ read failed or found GitHub unreadable is named at the end of the timer's RUN-RE
 wake; timer appends a `working [key=pr-drain-<owner>-<repo>]` line on drain-on and a `resolved`
 line with the same key on drain-off to state/fleet-alarm.status, each asking main to relay the
 change to every home.
+Herdr mate workspaces (FLEET-325): each poll checks that every fleet machine has a visible Herdr workspace running its
+mate, alone in one tab: the firstmate instance on this machine, and on every other host in data/secondmates.md the
+secondmate that is not an office (data/offices.md). Machines and homes come from the registry, none is listed here. The mate's
+workspace is the one holding an agent whose working directory is the mate's home, whatever the workspace label.
+bin/fm-herdr-workspaces.sh reads the lists, locally and, with one fm-on ssh per host in parallel with the other readers, on each
+remote. A mate with no workspace, or a workspace with more than one tab, raises herdr-mate:<host>:<mate>; a host that does not answer
+(exit 255) raises herdr-mate-unreachable:<host> (cause external), and one that answers unreadably raises herdr-mate-unread:<host>.
+They persist for persist_polls polls like inventory findings, and a home whose backend is not Herdr is skipped. Nothing is created or closed.
 CI slots: a clone whose project declares S in config/ci-slots (bin/fm-project-mode.sh --ci-slots; bin/fm-project-capacity-lib.sh
 owns the file) has its open PR count P read with `bin/fm-pr-drain.py open` and announced the same way, a change only: the timer
 appends `working [key=ci-slots-over-<owner>-<repo>]` when P > S and a `resolved` line with that key when P <= S again, each
@@ -145,7 +153,7 @@ CONFIG = Path(os.environ.get('FM_CONFIG_OVERRIDE', HOME / 'config'))
 ID = 'fleet-alarm'
 # First matching prefix of a current alarm names the cause on the timer's needs-decision line.
 CAUSES = (('quota:', 'decision'), ('pool', 'decision'), ('silent:', 'external'), ('stale:', 'tool'),
-          ('quota-read', 'tool'), ('mate-read', 'tool'), ('config', 'tool'))
+          ('quota-read', 'tool'), ('mate-read', 'tool'), ('herdr-mate-unreachable', 'external'), ('config', 'tool'))
 
 
 # A queue finding is worse when its band is higher: each 10 unheld items, or each 7 days of oldest age.
@@ -159,7 +167,7 @@ def cause_of(alarms):
 def is_inventory(key):
     # quota: carrying findings persist too, so the moment an account crosses its threshold
     # (before the proxy has moved traffic) raises nothing.
-    return key == 'mate-read' or key.startswith(('mate-read:', 'quota:'))
+    return key == 'mate-read' or key.startswith(('mate-read:', 'quota:', 'herdr-mate'))
 SERVING_MINUTES = 15
 QUOTA_PREFIX = 'Claude quota context (not an alarm; proxy view): '
 SERVING_HOURS = str(SERVING_MINUTES / 60)
@@ -783,6 +791,114 @@ def orphan_change(announced, scan, hours, host):
         f'oldest {duration(oldest)}; read-only, nothing was stopped')
 
 
+def herdr_mates(read):
+    # (id, host, home) of every registered remote secondmate that is not an office, from the shared
+    # registry grammar; an office is not its machine's mate, and a local record has no host to probe.
+    data = Path(os.environ.get('FM_DATA_OVERRIDE', HOME / 'data'))
+    registry = data / 'secondmates.md'
+    if not registry.exists():
+        return []
+    if registry.is_symlink() or not registry.is_file() or registry.stat().st_size > 65536:
+        raise ValueError('unsafe or oversized secondmate registry')
+    text = read(['bash', '-c', r'''
+. "$1/fm-secondmate-registry-lib.sh"
+offices=
+[ ! -f "$3" ] || offices=$(sed -n 's/^- \([A-Za-z0-9._-]*\) - .*/\1/p' "$3")
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    "- "*)
+      secondmate_registry_parse_line "$line" || continue
+      [ -n "$SECONDMATE_REGISTRY_HOST" ] || continue
+      ! printf '%s\n' "$offices" | grep -qxF -- "$SECONDMATE_REGISTRY_ID" || continue
+      printf '%s\t%s\t%s\n' "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME"
+      ;;
+  esac
+done < "$2"
+''', 'fleet-alarm', BIN, registry, data / 'offices.md'])
+    return [tuple(row) for row in csv.reader(io.StringIO(text), delimiter='\t') if len(row) == 3
+            and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', row[0])]
+
+
+def herdr_probe(read, argv):
+    # (exit code or None, parsed JSON or None): the code says why a probe produced no data.
+    try:
+        text = read(argv, 2, REMOTE_READ_SECONDS)
+    except ReaderUnavailable as error:
+        return error.returncode, None
+    except ValueError:
+        return -1, None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return -2, None
+    if isinstance(data, dict) and isinstance(data.get('workspaces'), list) and isinstance(data.get('agents'), list):
+        return None, data
+    return -2, None
+
+
+def herdr_start(read):
+    # Starts one bounded probe of Herdr per machine, together with the other readers: the local
+    # firstmate instance, and one remote secondmate per host, reached by the one ssh fm-on makes.
+    here = os.uname().nodename.split('.')[0]
+    plan = [(here, 'the firstmate instance', str(HOME), True, [BIN / 'fm-herdr-workspaces.sh'])]
+    error = None
+    try:
+        hosts = {}
+        for name, host, home in herdr_mates(read):
+            if host != here:
+                hosts.setdefault(host, []).append((name, home))
+        for host, mates in hosts.items():
+            plan.append((host, mates, None, False, [BIN / 'fm-on.sh', mates[0][0], 'fm-herdr-workspaces.sh']))
+    except (ValueError, OSError) as failure:
+        error = f'{type(failure).__name__}: {failure}'
+    pool = ThreadPoolExecutor(max_workers=max(1, min(len(plan), 8)))
+    futures = [(item, pool.submit(herdr_probe, read, item[4])) for item in plan]
+    return futures, error, pool
+
+
+def herdr_findings(started):
+    # Every fleet machine needs a visible Herdr workspace running its mate (the firstmate instance here,
+    # a secondmate elsewhere), alone in one tab. The mate is the workspace holding an agent whose working
+    # directory is the mate's home. An unreachable or unreadable machine is a finding of its own, never
+    # silence; a home whose backend is not Herdr is skipped, like bin/fm-herdr-terminal-check.sh does.
+    futures, error, pool = started
+    findings = {}
+    if error:
+        findings['herdr-mate-unread:registry'] = f'Secondmate registry unreadable, so remote Herdr mate workspaces were not checked: {error}'
+    for (where, who, home, local, _), future in futures:
+        code, data = future.result()
+        if code == 3:
+            continue
+        mates = [(f'the 2ndmate {name}', mate_home) for name, mate_home in who] if not local else [(who, home)]
+        if data is None:
+            if code == 255:
+                findings[f'herdr-mate-unreachable:{where}'] = (
+                    f'Cannot reach {where} over ssh, so its Herdr mate workspace ({mates[0][0]}) was not checked')
+            else:
+                why = f'exit {code}' if code and code > 0 else 'unreadable output' if code == -2 else 'no time left'
+                findings[f'herdr-mate-unread:{where}'] = f'Herdr workspaces on {where} could not be read to check {mates[0][0]} ({why})'
+            continue
+        for label, mate_home in mates:
+            wanted = mate_home.rstrip('/')
+
+            def at(path):
+                path = str(path or '').rstrip('/')
+                return str(Path(path).resolve()) if local and path else path
+            held = {agent.get('workspace_id') for agent in data['agents']
+                    if wanted in (at(agent.get('cwd')), at(agent.get('foreground_cwd')))}
+            found = [ws for ws in data['workspaces'] if ws.get('workspace_id') in held]
+            slug = re.sub(r'[^A-Za-z0-9._-]+', '-', label.removeprefix('the 2ndmate ').removeprefix('the '))
+            if not found:
+                findings[f'herdr-mate:{where}:{slug}'] = f'No visible Herdr workspace runs {label} on {where} (no agent in {mate_home})'
+            for ws in found:
+                tabs = ws.get('tab_count')
+                if not isinstance(tabs, int) or tabs != 1:
+                    findings[f'herdr-mate:{where}:{slug}'] = (
+                        f"Herdr workspace {ws.get('label') or ws.get('workspace_id')} for {label} on {where} has {tabs} tabs; it should have exactly one")
+    pool.shutdown(wait=True)
+    return findings
+
+
 def collect(cfg):
     findings = {}
     not_collected = {}
@@ -805,6 +921,7 @@ def collect(cfg):
                'cpa-usage-axi']
     else:
         raise ValueError('invalid cpa-usage-host')
+    herdr = herdr_start(read)
     proxy_cmd = ['python3', '-I', '-c', PROXY_READER, PROXY_CONFIG]
     if cpa[0] == 'ssh':
         proxy_cmd = [*cpa[:-1], *(shlex.quote(a) for a in proxy_cmd)]
@@ -900,6 +1017,7 @@ def collect(cfg):
         findings.update(mate_findings(read, cfg, not_collected))
     except (ValueError, KeyError, TypeError, OSError) as error:
         findings['mate-read'] = f'Secondmate work inventory unavailable: {type(error).__name__}: {error}'
+    findings.update(herdr_findings(herdr))
     # bin/fm-office.sh records a remote office feed it could not build as state/office-feed.<id>.error.
     for record in sorted(STATE.glob('office-feed.*.error')):
         office = record.name[len('office-feed.'):-len('.error')]

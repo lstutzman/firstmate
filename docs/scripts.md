@@ -51,6 +51,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-install-treehouse.sh`| Install CI's exact-version Treehouse pin for real-Herdr E2E that needs spawn worktrees |
 | `fm-install-pinned.sh` | Install the pinned, SHA-256-verified treehouse or no-mistakes release for fleet bootstrap (pins live in `fm-install-pins.sh`) |
 | `fm-herdr-ci-cleanup.sh` | Snapshot and tear down only job-owned `fm-lab-*` sessions in the Herdr CI lane       |
+| `fm-herdr-workspaces.sh` | Print this machine's Herdr workspaces and agents as one JSON object, read-only; the fleet alarm's mate-workspace probe |
 | `fm-hc-ci-cleanup.sh`    | Snapshot and tear down only job-owned `fm-hclab-*` sessions in the herdr-core CI lane |
 | `fm-rex-marks.sh`        | Opt-in: turn each Rex task's latest status into one badge and notification on its pane, plus validation progress and an optional tint (`plan`, `sync`, `clear`); the watcher runs `sync` each poll while the option or a cached record exists, and cleanup runs `clear` |
 | `fm-osc7501.sh`          | Launch-driven [OSC 7501 worker status bridge](configuration/runtime-backend.md#osc-7501-worker-status-reporting); its header owns commands and reporting rules |
@@ -186,7 +187,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-check-lib.sh`        | Validate custom-check registrations and prepare private execution snapshots          |
 | `fm-tool-update-check.sh` | Report watched tooling with an update available, and updates installed but left inert by PATH order |
 | `fm-watch-backstop.sh`   | Per-home timer check that rings a home's own session once per stale episode when supervision stays down with nothing in the session to re-arm it ([configuration](configuration/supervision.md#watcher-backstop-timer)) |
-| `fm-fleet-alarm.py`      | Opt-in custom check and independent timer that alarm on Claude weekly quota pressure, silent second mates holding work and orphaned build or test processes ([configuration](configuration/away-and-alarms.md#fleet-quota-and-secondmate-alarm-configfleet-alarmjson)) |
+| `fm-fleet-alarm.py`      | Opt-in custom check and independent timer that alarm on Claude weekly quota pressure, silent second mates holding work, orphaned build or test processes and fleet machines with no visible Herdr workspace for their mate ([configuration](configuration/away-and-alarms.md#fleet-quota-and-secondmate-alarm-configfleet-alarmjson)) |
 | `fm-startup-growth-check.sh` | Daily metadata-only growth check for startup memory and tracked startup/instruction surfaces |
 | `fm-usage-warner.sh`     | Opt-in macOS threshold warner that notifies once when a configured Claude usage window crosses its percentage |
 | `fm-pr-lib.sh`           | Own canonical task and PR validation, the branch-to-PR lookup shared by teardown and the PR health monitor, plus private atomic PR-poll publication, merge-notification identity, and retirement |
