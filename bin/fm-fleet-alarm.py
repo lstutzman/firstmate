@@ -22,9 +22,10 @@ Secondmate inventory reads published home summaries (bounded remote reads fall
 back to the parent cache); the remote reads run concurrently, each capped at REMOTE_READ_SECONDS or half
 the budget left, so the serial cost of one fm-on staging per home (about 3 seconds each) cannot spend the
 budget the later readers need (FLEET-292); no full fleet snapshot runs here. A remote summary older than
-stale_minutes whose counts show no work and whose parent channel shows no open decision belongs to an idle
-home that runs no watcher cycle, so the alarm asks that home to republish its own summary, detached
-(fm-home-summary-refresh.sh --detach), and keeps the old summary for this poll, also when the live read timed
+stale_minutes whose counts show no work in flight, no active child and no held child (open decisions, which
+count captain holds, wait on the captain and are not work, FLEET-331) belongs to an idle home that runs no watcher cycle, so the alarm
+asks that home to republish its own summary, detached (fm-home-summary-refresh.sh --detach; a home on this
+machine runs it in place with FM_HOME set), and keeps the old summary for this poll, also when the live read timed
 out and the stale parent cache stood in for it, but not when the home was unreachable (exit 255); the refresh
 calls share REFRESH_BUDGET_SECONDS, each capped at REFRESH_SECONDS, so they cannot starve later readers; persist_polls lets the next poll read the fresh one
 before the finding alarms. A stale summary from a home doing work is never refreshed here. Unreachable homes
@@ -435,9 +436,12 @@ def work_counts(summary, counts):
 
 
 def idle_summary(summary):
-    # The summary's counts show no work; unreadable counts are never idle.
+    # No work in flight, no active child and no held child; unreadable counts are never idle. Open
+    # decisions, which count captain holds, wait on the captain, they are not work, and a home that only
+    # waits runs no watcher cycle to republish its summary (FLEET-331).
     try:
-        return not any(work_counts(summary, summary['counts']))
+        work = work_counts(summary, summary['counts'])
+        return not work[0] and not work[1] and not work[3]
     except (ValueError, KeyError, TypeError):
         return False
 
@@ -598,13 +602,13 @@ done < "$2"
         prefetched = dict(zip(remote_names, pool.map(fetch, remote_names)))
     refresh_left = [REFRESH_BUDGET_SECONDS]
 
-    def refresh_idle_home(name):
+    def refresh_idle_home(argv):
         seconds = min(REFRESH_SECONDS, refresh_left[0])
         if seconds < 1:
             return
         started = time.monotonic()
         try:
-            read([BIN / 'fm-on.sh', name, 'fm-home-summary-refresh.sh', '--detach'], 1, seconds)
+            read(argv, 1, seconds)
         except ValueError:
             pass
         refresh_left[0] -= time.monotonic() - started
@@ -639,10 +643,13 @@ done < "$2"
                 # FLEET-288: an idle home runs no watcher cycle, so nothing republishes its summary.
                 # FLEET-292: the stale parent cache that stands in for a failed live read asks too.
                 # The detached refresh returns at once; the next poll reads what it publishes.
-                if not unreachable and summary_stale(summary, cfg) and open_decisions == '0' and idle_summary(summary):
-                    refresh_idle_home(name)
+                if not unreachable and summary_stale(summary, cfg) and idle_summary(summary):
+                    refresh_idle_home([BIN / 'fm-on.sh', name, 'fm-home-summary-refresh.sh', '--detach'])
             else:
                 summary = read_json(path)
+                # FLEET-331: a home on this machine is never reached through fm-on, so it republishes in place.
+                if summary_stale(summary, cfg) and idle_summary(summary):
+                    refresh_idle_home(['env', f'FM_HOME={home}', BIN / 'fm-home-summary-refresh.sh', '--detach'])
             if (summary['schema'] != 'fm-secondmate-home-summary.v1'
                     or summary['hold_classifier_schema'] != 'fm-captain-hold-buckets.v1'
                     or summary['home'] != home or type(summary['valid']) is not bool):
