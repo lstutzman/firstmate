@@ -352,8 +352,8 @@ puts YAML.load_file(ARGV[0]).fetch("jobs").fetch(ARGV[1]).fetch("timeout-minutes
 # Tier membership is the executable inventory of the timeout policy: a new job
 # must join a tier, and a job-level value outside these tiers is exactly the
 # one-off number the policy removed.
-FAST_TIER_JOBS='test-coverage invariants tests-timing-aggregate full-suite'
-NORMAL_TIER_JOBS='lint tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-parallel-3 tests-portable-serial macos-stock-bash'
+FAST_TIER_JOBS='select test-coverage invariants tests-timing-aggregate full-suite'
+NORMAL_TIER_JOBS='lint tests-changed tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-parallel-3 tests-portable-serial macos-stock-bash'
 HEAVY_TIER_JOBS='tests-herdr tests-hc'
 
 # Print the one timeout every listed job shares; fail on any disagreement.
@@ -641,7 +641,8 @@ raise "no #{ARGV[2]} step" unless index
 teardown = steps.index { |s| s["id"] == ARGV[3] }
 raise "no #{ARGV[3]} step" unless teardown
 raise "teardown must follow the family-run step" unless teardown > index
-raise "teardown must run under always()" unless steps[teardown]["if"].to_s.strip == "always()"
+teardown_if = steps[teardown]["if"].to_s.strip
+raise "teardown must run under always()" unless teardown_if.match?(/\A(\S{3} )?always\(\)( && needs\.select\.outputs\.full == '"'"'true'"'"')?( \}\})?\z/)
 puts steps[index].fetch("timeout-minutes", "none")
 ' "$CI_WORKFLOW" "$lane" "$run_step" "$cleanup_step") || fail "could not read the $lane family-run step"
     case "$step" in ''|*[!0-9]*) fail "the $lane family-run step needs its own timeout-minutes, got $step" ;; esac
@@ -1039,7 +1040,54 @@ RUBY
   pass "CI keeps its packing layout, 30-minute caps, tool and lint caches, and warning-only budget check"
 }
 
+# The select job's outputs drive the PR-narrow wiring. The selector's own
+# output (run on a push, where every key is printed) is the oracle for which
+# outputs exist; each step condition must read one of them, the stock macOS
+# Bash steps must read the output named for their work, and the changed lane
+# must keep the tmux and Pi gate-skip guards its sibling lanes carry.
+test_changed_selection_wiring() {
+  local keys
+  keys=$("$ROOT/bin/fm-ci-select.sh" push | cut -d= -f1 | grep -vx reason | sort | tr '\n' ' ') \
+    || fail "could not run bin/fm-ci-select.sh"
+  ruby -ryaml -rshellwords - "$CI_WORKFLOW" "$keys" <<'RUBY' || fail "changed-selection wiring"
+jobs = YAML.load_file(ARGV[0]).fetch("jobs")
+emitted = ARGV[1].split.sort
+select = jobs.fetch("select")
+outputs = select.fetch("outputs")
+raise "select outputs #{outputs.keys.sort} differ from the selector's #{emitted}" unless outputs.keys.sort == emitted
+outputs.each do |k, v|
+  raise "select output #{k} must read steps.select.outputs.#{k}" unless v.to_s.gsub(/\s/, "") == "${{steps.select.outputs.#{k}}}"
+end
+jobs.each do |name, job|
+  ([job] + job.fetch("steps", [])).each do |item|
+    item["if"].to_s.scan(/needs\.select\.outputs\.(\w+)/).flatten.each do |ref|
+      raise "#{name} reads undeclared select output #{ref}" unless outputs.key?(ref)
+    end
+  end
+end
+macos = jobs.fetch("macos-stock-bash").fetch("steps")
+cond = ->(out) { "${{ needs.select.outputs.#{out} == 'true' }}" }
+parse = macos.select { |s| s["run"].to_s.include?("fm-lint.sh --list-files") }
+raise "macos-stock-bash needs exactly one parse sweep step" unless parse.length == 1
+raise "the parse sweep must run on stock_parse" unless parse[0]["if"] == cond.("stock_parse")
+suites = macos.select { |s| s["run"].to_s.include?("fm-test-tap-verify.sh") }
+raise "macos-stock-bash has no stock-bash suite step" if suites.empty?
+suites.each { |s| raise "stock-bash suites must run on stock_suites" unless s["if"] == cond.("stock_suites") }
+changed = jobs.fetch("tests-changed").fetch("steps")
+run = changed.find { |s| s["run"].to_s.include?("bin/fm-test-run.sh") } or raise "tests-changed has no runner step"
+words = Shellwords.split(run["run"].gsub("\\\n", " "))
+args = words.drop(words.index("bin/fm-test-run.sh") + 1)
+raise "tests-changed must run --changed" unless args.include?("--changed")
+i = args.index("--fail-on-gate-skip")
+raise "tests-changed must carry the Pi gate-skip guard" unless i && args[i + 1] == "Pi extension typecheck prerequisite not found"
+tmux = changed.find { |s| s["run"].to_s.include?("command -v tmux") } or raise "tests-changed must require tmux"
+raise "the tmux check must run whenever the changed tests run" unless tmux["if"] == run["if"]
+RUBY
+  pass "select outputs, stock macOS Bash step conditions and changed-lane guards stay wired"
+}
+
 test_required_checks_list_matches_workflow_contexts
+test_changed_selection_wiring
 test_ci_matrices_match_executable_partitions
 test_ci_keeps_the_timecap_safeguards
 test_invariants_secret_scan_reads_the_event_range

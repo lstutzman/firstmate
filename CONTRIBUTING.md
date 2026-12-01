@@ -35,9 +35,9 @@ GitHub Actions and Dependabot are exempt so their automation keeps working, but 
 CI on a pull request from an author without write access runs only the quick checks at first: `Test coverage guard`, `Repo invariants`, and the no-mistakes body check.
 Lint and the behavior suites wait for a maintainer, or the maintainer's fleet, to add the `full-ci` label when the pull request is picked up for review.
 Until then the `Full suite` check fails with a message naming the label; that is expected and needs no action from you.
-Adding the label runs the full suite, and every later push to that pull request runs it again.
+Adding the label runs the pull request's tests, the full suite or only the changed tests as described under [Maintaining required checks](#maintaining-required-checks), and every later push to that pull request runs them again.
 This keeps the repository's public CI within GitHub's limit on jobs running at once, while no-mistakes already reviews, tests, and lints your change locally.
-Pull requests from this repository's own branches or from authors with write access run the full suite without the label.
+Pull requests from this repository's own branches or from authors with write access run those tests without the label.
 
 See the [no-mistakes quick start](https://kunchenguid.github.io/no-mistakes/start-here/quick-start/) for the full first-run walkthrough.
 
@@ -66,6 +66,7 @@ The listed contexts are the actual job contexts: `Full suite`, the `Lint`, `Beha
 The last listed name is the compliance job context, not its workflow title; its existing automation exceptions remain unchanged.
 The timing aggregate is not a substitute for individual jobs because it can succeed while collecting evidence from a failed run.
 The individual lanes skip on an outside pull request until it has the `full-ci` label, and a skipped job satisfies a required check, so `Full suite` must be listed too: it fails until the label is on and whenever a lane failed or was cancelled.
+On a pull request, `Select tests` (`bin/fm-ci-select.sh`) picks the narrow run: only `bin/fm-test-run.sh --changed` runs, in `Behavior tests (changed)`, and every lane job still reports its own name with its steps skipped, because a lane that never starts would leave its required context pending. Main pushes and the nightly schedule run the full suite, and so does any pull request that changes CI or test plumbing, has an unmapped path, or reaches the real-Herdr or hc families. On a narrow pull request, `Stock macOS Bash snapshot compatibility` runs its Bash 3.2 parse sweep when a shell file changed and its stock-bash suites when `bin/fm-test-tap-verify.sh` or one of those suites changed.
 
 Apply the ruleset only after the corresponding workflow is green and landed, confirming exact names and the Actions integration id from real checks first.
 Snapshot the current ruleset, amend or create the rule with the authenticated GitHub API or settings UI, and read back both the ruleset and effective branch rules.
