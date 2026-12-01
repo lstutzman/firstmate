@@ -807,7 +807,7 @@ test_draft_pull_request_is_not_armed() {
 # A landing task holds a grant per PR; registering one PR removes only the grant
 # that names it (bin/fm-gate-grant.sh revoke --registered).
 test_pr_registration_keeps_other_prs_gate_grants() {
-  local dir g
+  local dir
   dir=$(make_case gate-grant-multi)
   write_task_meta "$dir"
   printf 'firstmate grants the edit of gate.sh for the PRs under test\n' > "$dir/decision"
@@ -825,7 +825,7 @@ test_pr_registration_keeps_other_prs_gate_grants() {
 
 # A task holding only one PR's grant keeps it when a different PR registers.
 test_pr_registration_keeps_a_sole_grant_for_another_pr() {
-  local dir g out
+  local dir out
   dir=$(make_case gate-grant-sole)
   write_task_meta "$dir"
   printf 'firstmate grants the edit of gate.sh for PR 10\n' > "$dir/decision"
