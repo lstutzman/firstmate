@@ -1277,7 +1277,7 @@ families_for_unmapped_bin() {
 # Conservative path → family map. Over-selects rather than under-selects.
 # Never expands to the complete suite.
 families_for_changed_path() {
-  local path=$1 fixture_ref capture_ref
+  local path=$1 fixture_ref capture_ref officer_test officer_found
   case "$path" in
     bin/fm-remote*|bin/fm-secondmate*)
       printf '%s\n' "__script__:fm-remote-inherit-generation.test.sh"
@@ -1717,18 +1717,20 @@ families_for_changed_path() {
         || printf '%s\n' "__unmapped__:$path"
       ;;
     bin/fm-officer-*.py)
-      # An officer program's own suite proves it. Letting it fall to the
-      # unmapped-bin scan pulled in every bin/*.sh family that names it
-      # (159 scripts for two such files), which no single runner finishes.
+      # An officer program selects its own suite and every suite that runs it
+      # directly. The unmapped-bin scan's transitive expansion through each
+      # bin/*.sh that names it pulled in 159 scripts for two such files, which
+      # no single runner finishes.
       if [ -e "$path" ]; then
         officer_test="fm-officer-${path#bin/fm-officer-}"
         officer_test="${officer_test%.py}.test.sh"
+        officer_found=0
         if [ -e "tests/$officer_test" ]; then
           printf '%s\n' "__script__:$officer_test"
-        else
-          families_for_unmapped_bin "$path" \
-            || printf '%s\n' "__unmapped__:$path"
+          officer_found=1
         fi
+        scripts_for_test_reference "$(basename "$path")" && officer_found=1
+        [ "$officer_found" -eq 1 ] || printf '%s\n' "__unmapped__:$path"
       fi
       ;;
     bin/*)
