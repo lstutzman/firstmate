@@ -804,6 +804,25 @@ test_draft_pull_request_is_not_armed() {
   pass "arming refuses a draft pull request, naming it, and arms a ready or unreadable one"
 }
 
+# A landing task holds a grant per PR; registering one PR removes only the grant
+# that names it (bin/fm-gate-grant.sh revoke --registered).
+test_pr_registration_keeps_other_prs_gate_grants() {
+  local dir g
+  dir=$(make_case gate-grant-multi)
+  write_task_meta "$dir"
+  printf 'firstmate grants the edit of gate.sh for the PRs under test\n' > "$dir/decision"
+  g() { env -u FM_TASK_INBOX FM_HOME="$dir/home" "$ROOT/bin/fm-gate-grant.sh" "$@"; }
+  g grant task-a --files gate.sh --pr https://github.com/o/r/pull/9 --kind tighten --decision-file "$dir/decision" > /dev/null \
+    || fail "could not seed the first gate grant"
+  g grant task-a --files other.sh --pr https://github.com/o/r/pull/10 --kind tighten --decision-file "$dir/decision" > /dev/null \
+    || fail "could not seed the second gate grant"
+  FM_TEST_GH_DRAFT=false run_check_entry "$dir" task-a https://github.com/o/r/pull/9 \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "registration failed: $(cat "$dir/stderr")"
+  g show task-a | grep -q 'pr=https://github.com/o/r/pull/10' || fail "registering PR 9 removed the grant for PR 10"
+  g show task-a | grep -q 'pr=https://github.com/o/r/pull/9' && fail "registering PR 9 left its own grant live"
+  pass "registering a PR removes only its own gate grant"
+}
+
 # Registering the task's PR ends its gate-edit grant (bin/fm-gate-grant.sh); the
 # decision stays in the task's log, and a refused registration keeps the grant.
 test_pr_registration_revokes_the_gate_grant() {
@@ -6289,6 +6308,7 @@ test_gitlab_merged_poll_retires
 test_invalid_entrypoints_have_zero_side_effects
 test_draft_pull_request_is_not_armed
 test_pr_registration_revokes_the_gate_grant
+test_pr_registration_keeps_other_prs_gate_grants
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_ready_evidence_gates_registration_on_the_forge_head

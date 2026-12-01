@@ -295,6 +295,76 @@ test_a_worker_cannot_grant_itself() {
   pass "a task worker cannot grant itself the gate edit, each refusal is logged, and a secondmate home's firstmate can grant"
 }
 
+# One task may hold a grant per PR: the launch carries the union, an overlap
+# refuses, a per-PR revoke leaves the others, and `--pr none` stays single.
+test_several_grants_for_one_task() {
+  local home dir out p1=https://github.com/o/r/pull/1 p2=https://github.com/o/r/pull/2 p3=https://github.com/o/r/pull/3
+  home=$(make_home multi gg-multi)
+  dir="$TMP_ROOT/multi"
+  write_decision "$dir" 'firstmate grants the edits'
+  grant_cmd "$home" grant gg-multi --files a.sh,b.sh --pr "$p1" --kind tighten --decision-file "$dir/decision" --head abc1234 >/dev/null \
+    || fail "the first grant was refused"
+  grant_cmd "$home" grant gg-multi --files c.sh --pr "$p2" --kind signoff --decision-file "$dir/decision" >/dev/null \
+    || fail "a second non-overlapping grant was refused"
+  out=$(grant_cmd "$home" env gg-multi) || fail "env failed with two grants"
+  assert_contains "$out" "export ALLOW_GATE_EDIT_FILES='a.sh,b.sh,c.sh'" "the carry must be the union of both grants"
+  out=$(grant_cmd "$home" grant gg-multi --files b.sh,d.sh --pr "$p3" --kind tighten --decision-file "$dir/decision" 2>&1) \
+    && fail "an overlapping grant was accepted"
+  assert_contains "$out" 'b.sh' "the refusal must name the overlapping file"
+  assert_contains "$out" "$p1" "the refusal must name the other PR"
+  out=$(grant_cmd "$home" grant gg-multi --files e.sh --pr "$p2" --kind tighten --decision-file "$dir/decision" 2>&1) \
+    && fail "a second grant for the same PR was accepted"
+  out=$(grant_cmd "$home" grant gg-multi --files e.sh --pr none --kind tighten --decision-file "$dir/decision" 2>&1) \
+    && fail "a --pr none grant was accepted beside others"
+  out=$(grant_cmd "$home" show gg-multi)
+  assert_contains "$out" "pr=$p1 head=abc1234" "show must list the first grant with its head"
+  assert_contains "$out" "pr=$p2" "show must list the second grant"
+  grep -c ' carry kind=' "$home/data/gg-multi/gate-grant.log" | grep -qx 2 || fail "each grant's carry must be logged"
+  grant_cmd "$home" revoke gg-multi --pr "$p1" >/dev/null || fail "per-PR revoke failed"
+  assert_contains "$(grant_cmd "$home" env gg-multi)" "export ALLOW_GATE_EDIT_FILES='c.sh'" "a per-PR revoke must leave the other grant"
+  assert_contains "$(grant_cmd "$home" revoke gg-multi --pr "$p1")" 'no gate grant' "revoking a PR twice must be a no-op"
+  grant_cmd "$home" grant gg-multi --files a.sh --pr "$p3" --kind tighten --decision-file "$dir/decision" >/dev/null \
+    || fail "a grant on the freed files was refused"
+  grant_cmd "$home" revoke gg-multi >/dev/null || fail "revoke all failed"
+  [ ! -e "$home/state/gg-multi.gate-grant.d" ] && [ ! -e "$home/state/gg-multi.gate-grant" ] || fail "revoke all left records"
+  grep -c ' revoke ' "$home/data/gg-multi/gate-grant.log" | grep -qx 3 || fail "every revoke must be logged"
+  pass "several grants: union carried, overlap and repeat refused, per-PR revoke, revoke all"
+}
+
+test_pr_none_grant_refuses_a_second_and_registration_form() {
+  local home dir p1=https://github.com/o/r/pull/1 p2=https://github.com/o/r/pull/2 p9=https://github.com/o/r/pull/9
+  home=$(make_home none gg-none)
+  dir="$TMP_ROOT/none"
+  write_decision "$dir" 'firstmate grants the edits'
+  grant_cmd "$home" grant gg-none --files a.sh --pr none --kind tighten --decision-file "$dir/decision" >/dev/null || fail "grant refused"
+  grant_cmd "$home" grant gg-none --files b.sh --pr "$p1" --kind tighten --decision-file "$dir/decision" >/dev/null 2>&1 \
+    && fail "a grant was accepted beside a --pr none grant"
+  grant_cmd "$home" revoke gg-none --registered "$p9" >/dev/null || fail "registration revoke failed"
+  assert_equals '' "$(grant_cmd "$home" show gg-none | grep -c '^gate grant for' | grep -vx 0)" "registration must remove the --pr none grant"
+  grant_cmd "$home" grant gg-none --files a.sh --pr "$p1" --kind tighten --decision-file "$dir/decision" >/dev/null || fail "grant refused"
+  grant_cmd "$home" grant gg-none --files b.sh --pr "$p2" --kind tighten --decision-file "$dir/decision" >/dev/null || fail "grant refused"
+  grant_cmd "$home" revoke gg-none --registered "$p9" >/dev/null || fail "registration revoke failed"
+  assert_contains "$(grant_cmd "$home" env gg-none)" "ALLOW_GATE_EDIT_FILES='a.sh,b.sh'" "registering another PR must keep both grants"
+  grant_cmd "$home" revoke gg-none --registered "$p2" >/dev/null || fail "registration revoke failed"
+  assert_contains "$(grant_cmd "$home" env gg-none)" "ALLOW_GATE_EDIT_FILES='a.sh'" "registering a PR must remove only its grant"
+  pass "--pr none stays single-grant, and the registration revoke removes only its own PR's grant"
+}
+
+test_a_damaged_second_record_carries_nothing() {
+  local home dir out status
+  home=$(make_home damaged2 gg-damaged2)
+  dir="$TMP_ROOT/damaged2"
+  write_decision "$dir" 'firstmate grants the edits'
+  grant_cmd "$home" grant gg-damaged2 --files a.sh --pr https://github.com/o/r/pull/1 --kind tighten --decision-file "$dir/decision" >/dev/null || fail "grant refused"
+  grant_cmd "$home" grant gg-damaged2 --files b.sh --pr https://github.com/o/r/pull/2 --kind tighten --decision-file "$dir/decision" >/dev/null || fail "grant refused"
+  printf 'rewritten\n' > "$(ls "$home"/state/gg-damaged2.gate-grant.d/*.decision)"
+  out=$(grant_cmd "$home" env gg-damaged2 2>/dev/null)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a damaged second record was carried"
+  assert_equals 'unset ALLOW_GATE_EDIT ALLOW_GATE_EDIT_FILES; ' "$out" "a damaged record must give the unset prefix only"
+  pass "one damaged record among several gives the unset prefix and exit 1"
+}
+
 test_task_without_a_grant_gets_no_variable
 test_a_worker_cannot_grant_itself
 test_env_prefix_follows_the_grant_lifecycle
@@ -304,3 +374,6 @@ test_relaunch_keeps_a_live_grant_and_drops_a_revoked_one
 test_a_grant_without_a_decision_is_refused
 test_grant_validation
 test_a_damaged_record_carries_nothing
+test_several_grants_for_one_task
+test_pr_none_grant_refuses_a_second_and_registration_form
+test_a_damaged_second_record_carries_nothing
