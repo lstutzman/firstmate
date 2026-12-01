@@ -5,7 +5,7 @@ Run only through `bin/fm-officer.sh run <id>`, which owns the officer
 contract; docs/configuration/officers.md "Officers" owns the registry schema.
 
 Usage:
-  fm-officer-friction.py scan --archive <dir> --date <YYYY-MM-DD>
+  fm-officer-friction.py scan --archive <dir> --date <YYYY-MM-DD> [--days <n>] [--salt <hash>] [--known <json>]
   fm-officer-friction.py run --archive <dir|host:dir> --date <YYYY-MM-DD>
                              --out <lane-dir> [--home <dir|host:/dir>]... [--hosts a,b]
                              [--captains-log <https-url>] [--channel <mate-id>]...
@@ -212,6 +212,7 @@ service or tool, and writes into --out:
                                  a re-run with unchanged inputs rewrites
                                  identical bytes; source friction-officer);
   <date>.md                      the digest;
+  ask-cursor.json                the ask cursor (see Cursor below), written last;
   <date>.velocity-findings.json  the fleet-app velocity findings file
                                  (FINDINGS_SCHEMA schema_version 1, source
                                  friction-officer) holding up to MAX_CARDS

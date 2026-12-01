@@ -14,7 +14,7 @@ configured.
 A failed fetch or malformed payload reports coverage-incomplete and contributes
 no candidates; backlog and Linear discovery still proceed without cached asks.
 Reads backlog rows and task status without changing them. Only this officer's
-lane receives dated JSON, Markdown, and the latest progress-state.json.
+lane receives dated JSON, Markdown, the latest progress-state.json, and linear-cursor.json (see Cursor below).
 The registry and state schema are documented in docs/configuration.md.
 --team takes one Linear team key or a comma-separated list (PC,FLEET): every listing,
 label read and Linear id match covers each team, and the first team is the one whose
@@ -688,7 +688,7 @@ def linear_rows(teams, home, requested, discovery, problems, saved=None, scan=No
         try:
             listed, clear, cursor = delta_listing(teams, saved, discovery)
             scan.update(mode="incremental", cursor=cursor, saved=saved)
-        except RuntimeError as exc:
+        except (RuntimeError, KeyError, TypeError, ValueError) as exc:
             print("Linear delta read failed, so the run swept in full: %s" % exc, file=sys.stderr)
             listed = None
     if listed is None:
@@ -710,8 +710,8 @@ def linear_rows(teams, home, requested, discovery, problems, saved=None, scan=No
     discovery.scan_info["scan"] = scan["mode"]
     discovery.stats["team_items"] = len(listed)
     discovery.stats["unblocked_items"] = len(clear)
-    scan["entries"], scan["complete"] = listed, complete and not discovery.stopped_reason
     rows = {entry["identifier"]: linear_row(entry, home, clear) for entry in listed}
+    scan["entries"], scan["complete"] = listed, complete and not discovery.stopped_reason
     pending = sorted(requested) if team_complete else []
     for position, identifier in enumerate(pending):
         if identifier in discovery.viewed:

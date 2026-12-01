@@ -129,7 +129,7 @@ That filler request uses the same standing authority and firstmate intake as the
 
 A home declines a start request by replying to its note with `fm-inbox.sh reply <id> 'declined: <why>'`; only a reply whose body starts with `declined:` counts, and an acceptance or any other reply does not. While the request's evidence is unchanged the officer does not re-send it to that home: it moves out of `start_requests` into `excluded` with the decline, the remaining starts are re-ranked, a declined filler becomes `null`, and the digest's Declined line and `declined` count record it. A decline lapses after 14 days, and the request is then sent again. A remote `start-home` (`host:/path`) is read over ssh with the officer's own `declines` action, as its backlog is; a remote home that cannot be read reports no declines, so its requests are still sent.
 
-Each run writes `<date>.md`, `<date>.json`, `<date>.start-requests.sh`, and the stable `progress-state.json` in its findings lane. A run that exhausts the Linear quota also writes `linear-resume-after.json` there.
+Each run writes `<date>.md`, `<date>.json`, `<date>.start-requests.sh`, and the stable `progress-state.json` in its findings lane, and `linear-cursor.json` once a run has read its listing in full. A run that exhausts the Linear quota also writes `linear-resume-after.json` there.
 The dated JSON file contains the complete discovery report under [progress-run.schema.json](../schemas/progress-run.schema.json), schema version 1, source `progress-officer`.
 
 | JSON field | Meaning |

@@ -1123,7 +1123,7 @@ EOF
   assert_contains "$out" 'ask window read in part: 1 of 7 days re-read, 6 reused' "only the changed day is read again"
   cp "$json" "$w/incremental.json"
   cp "$cursor" "$w/cursor-before-sweep.json"
-  /usr/bin/trash "$cursor"
+  mv "$cursor" "$cursor.prev"
   out=$(run_ask) || fail "full run must succeed: $out"
   assert_contains "$out" 'ask window read in full' "a missing cursor means a full sweep"
   assert_equals "$(cat "$w/incremental.json")" "$(cat "$json")" "an incremental run and a full run over the same data find the same things"
@@ -1131,7 +1131,7 @@ EOF
   assert_equals 'true' "$(jq '[.findings[] | select(.cause == "repeat-ask")] | length > 0' "$json")" "the fixture does find a repeated ask"
   # A failed run leaves the cursor where the last good run put it.
   cp "$cursor" "$w/cursor-good.json"
-  /usr/bin/trash "$archive/by-date/$DATE/manifest.json"
+  mv "$archive/by-date/$DATE/manifest.json" "$archive/by-date/$DATE/manifest.json.prev"
   if run_officer "$home" >/dev/null 2>&1; then fail "a run over an unharvested day must fail"; fi
   assert_equals "$(cat "$w/cursor-good.json")" "$(cat "$cursor")" "a failed run does not advance the cursor"
   officer_archive "$archive" "$DATE" "$w/day2.json"

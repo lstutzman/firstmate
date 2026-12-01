@@ -211,7 +211,7 @@ run_progress() {
   # A test that rewrites the Linear fixtures between runs expects each run to read them whole, so a run starts
   # without the saved cursor unless the test sets KEEP_CURSOR (test_linear_cursor_reads_only_changes does).
   local cursor="$WORLD_HOME/data/officers/progress/linear-cursor.json"
-  [ -n "${KEEP_CURSOR:-}" ] || [ ! -e "$cursor" ] || /usr/bin/trash "$cursor"
+  [ -n "${KEEP_CURSOR:-}" ] || [ ! -e "$cursor" ] || mv "$cursor" "$cursor.prev"
   FM_LOCAL_JEV="$WORLD/local-jev.py" PROGRESS_WORLD="$WORLD" PATH="$FAKEBIN:$PATH" FM_HOME="$WORLD_HOME" FM_OFFICER_NOW="$NOW" \
     bash "$OFFICER" run progress --date "$DATE"
 }
@@ -730,7 +730,7 @@ test_linear_cursor_reads_only_changes() {
     'the cursor is the newest update seen, five minutes back'
   cp "$file" "$WORLD/incremental.json"; cp "$lane/$DATE.md" "$WORLD/incremental.md"
   # The same data read in full gives the same findings.
-  /usr/bin/trash "$lane/linear-cursor.json"; : > "$WORLD/calls"
+  mv "$lane/linear-cursor.json" "$lane/linear-cursor.json.prev"; : > "$WORLD/calls"
   run_progress > "$WORLD/output" || fail 'the full run must succeed'
   assert_contains "$(cat "$WORLD/calls")" 'issue list' 'a missing cursor sweeps in full'
   assert_equals "$(jq -S 'del(.linear_coverage)' "$WORLD/incremental.json")" "$(jq -S 'del(.linear_coverage)' "$file")" \
@@ -750,7 +750,7 @@ test_linear_cursor_reads_only_changes() {
   run_progress > "$WORLD/output" 2> /dev/null || fail 'the sweep fallback must succeed'
   assert_contains "$(cat "$WORLD/output")" 'Linear coverage: scan full' 'the fallback is a full sweep'
   assert_equals '0' "$(jq '.runs_since_full' "$lane/linear-cursor.json")" 'a good sweep resets the count'
-  /usr/bin/trash "$WORLD/delta-status"
+  mv "$WORLD/delta-status" "$WORLD/delta-status.prev"
   # The scheduled sweep: every 7th run, and after a week.
   jq '.runs_since_full = 6' "$lane/linear-cursor.json" > "$WORLD/c.json" && cp "$WORLD/c.json" "$lane/linear-cursor.json"
   run_progress > "$WORLD/output" || fail 'the scheduled run must succeed'
@@ -761,6 +761,19 @@ test_linear_cursor_reads_only_changes() {
   assert_equals "$NOW" "$(jq '.last_full' "$lane/linear-cursor.json")" 'a sweep records when it ran'
   run_progress > "$WORLD/output" || fail 'the next run must succeed'
   assert_contains "$(cat "$WORLD/output")" 'Linear coverage: scan incremental' 'the run after a sweep reads only changes'
+  # A sweep that read an entry the run cannot use is not a good run, so it saves no cursor.
+  mv "$lane/linear-cursor.json" "$lane/linear-cursor.json.prev"
+  python3 -I - "$WORLD/linear/list.json" <<'PY2'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+del doc['data']['issues'][0]['title']
+json.dump(doc, open(sys.argv[1], 'w'))
+PY2
+  run_progress > "$WORLD/output" || fail 'a run with a malformed entry must still publish'
+  assert_contains "$(jq -r '.coverage[]' "$file")" 'malformed issue data' 'the malformed entry is a named gap'
+  assert_absent "$lane/linear-cursor.json" 'a sweep whose rows could not be built saves no cursor'
+  shaped_items 'PC-81=Bug: first' 'PC-82=Bug: second, renamed' 'PC-84=Bug: fourth'
+  run_progress > "$WORLD/output" || fail 'the repaired run must succeed'
   # A different team list is a different listing, so it sweeps.
   sed -i.bak 's/team: PC;/team: PC,FLEET;/' "$WORLD_HOME/data/officers.md"
   run_progress > "$WORLD/output" || fail 'the two-team run must succeed'
@@ -804,7 +817,7 @@ test_linear_labels_classify_starts() {
   : > "$usage"; : > "$WORLD/linear-jobs"
   LINEAR_JOB=fleet:caller FM_LINEAR_USAGE_DIR="$WORLD/usage" FM_LINEAR_USAGE_NO_POST=1 run_progress >/dev/null 2>&1 \
     || fail 'a failed label read must still publish state'
-  assert_equals 'fleet:caller 429 0 60' "$(jq -r 'select(.status == 429) | [.job, .status, .requests_remaining, .retry_after] | map(tostring) | join(" ")' "$usage")" \
+  assert_equals 'fleet:caller 429 0 60' "$(jq -r '[.job, .status, .requests_remaining, .retry_after] | map(tostring) | join(" ")' "$usage")" \
     'a rate-limited read writes one usage line with its status and Retry-After, under the job the caller set'
   assert_equals 'fleet:caller' "$(sort -u "$WORLD/linear-jobs")" 'a LINEAR_JOB the caller set is kept for linear-axi'
   assert_equals '0' "$(jq '.start_requests | length' "$file")" 'without labels the unlabelled items do not start'
