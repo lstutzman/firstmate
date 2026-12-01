@@ -100,3 +100,27 @@ expect_stock "a stock-bash suite change runs the stock Bash suites" false true t
 
 expect_stock "a TAP verifier change runs the stock Bash suites" false true true \
   "$(change_and_select bin/fm-test-tap-verify.sh)"
+
+# The stock-bash suites the macOS job actually runs (read from ci.yml as YAML)
+# are the oracle: changing any one of them must turn the suites step on.
+stock_suites=$(ruby -ryaml -rshellwords - "$ROOT/.github/workflows/ci.yml" <<'RUBY'
+steps = YAML.load_file(ARGV[0]).fetch("jobs").fetch("macos-stock-bash").fetch("steps")
+steps.each do |s|
+  s["run"].to_s.gsub("\\\n", " ").lines.each do |line|
+    next if line.strip.start_with?("#")
+    words = Shellwords.split(line)
+    words.each_with_index do |w, i|
+      puts words[i + 1] if w == "bin/fm-test-tap-verify.sh" && words[i + 1]
+    end
+  end
+end
+RUBY
+) || fail "could not read the stock-bash suites from ci.yml"
+[ -n "$stock_suites" ] || fail "ci.yml names no stock-bash suites"
+while IFS= read -r suite; do
+  out=$(change_and_select "$suite")
+  case "$out" in
+    *"stock_suites=true"*) pass "a change to stock-bash suite $suite runs the stock Bash suites" ;;
+    *) fail "stock suite $suite: $out" ;;
+  esac
+done <<<"$stock_suites"
