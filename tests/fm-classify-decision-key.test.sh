@@ -351,10 +351,10 @@ test_incremental_agrees_with_full_fold_across_appends() {
   pass "the incremental fold matches the full fold across appends in both key positions"
 }
 
-# status_open_decisions applies _fm_decision_fold_action to an in-memory set,
-# while the cursor-backed fold applies it to the text set through
-# _fm_decision_fold_line. Both must agree on membership AND order (a reopened
-# key moves last) across many open keys, closes, and a ship terminal reset.
+# status_open_decisions folds the whole file with one awk pass, while the
+# reference fold applies _fm_decision_fold_line to the text set line by line.
+# Both must agree on membership AND order (a reopened key moves last) across
+# many open keys, closes, and a ship terminal reset.
 test_in_memory_fold_matches_the_text_set_fold() {
   local dir f kind line acc want got i
   dir=$(case_dir in-memory-fold)
