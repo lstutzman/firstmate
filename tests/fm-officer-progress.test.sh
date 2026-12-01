@@ -151,8 +151,24 @@ case "\$2" in
   *fm-officer-progress.py) exec "$real_python" -I -c '
 import io, json, os, pathlib, runpy, sys, time, urllib.error, urllib.request, urllib.response
 root = pathlib.Path(os.environ["PROGRESS_WORLD"])
+def changes(request, query, body):
+    # The incremental read: changed issues since the cursor, and the identifiers with no blocking relation.
+    with (root / "delta-calls").open("a") as log: log.write(json.dumps(dict(body, kind="clear" if "hasBlockedByRelations" in query else "delta")) + "\n")
+    if (root / "delta-status").exists():
+        raise urllib.error.HTTPError(request.full_url, int((root / "delta-status").read_text()), "fixture", {}, None)
+    if "hasBlockedByRelations" in query:
+        listing = root / "linear" / ("unblocked.json" if (root / "linear" / "unblocked.json").exists() else "list.json")
+        ids = [i["identifier"] for i in json.loads(listing.read_text())["data"]["issues"]] if body["state"] == "unstarted" else []
+        nodes = [{"identifier": i} for i in ids]
+    else:
+        nodes = json.loads((root / "delta.json").read_text()) if (root / "delta.json").exists() else []
+    page = {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}
+    return urllib.response.addinfourl(io.BytesIO(json.dumps({"data": {"issues": page}}).encode()), {}, request.full_url, 200)
 def graphql(request):
-    body = json.loads(request.data)["variables"]
+    payload = json.loads(request.data)
+    if "updatedAt:{gte" in payload["query"] or "hasBlockedByRelations" in payload["query"]:
+        return changes(request, payload["query"], payload["variables"])
+    body = payload["variables"]
     with (root / "graphql-calls").open("a") as log: log.write(json.dumps(body) + " auth=" + str(request.get_header("Authorization")) + "\n")
     headers = json.loads((root / "labels-headers").read_text()) if (root / "labels-headers").exists() else {}
     if (root / "labels-status").exists():
@@ -192,6 +208,10 @@ stub_sleep() {
 }
 
 run_progress() {
+  # A test that rewrites the Linear fixtures between runs expects each run to read them whole, so a run starts
+  # without the saved cursor unless the test sets KEEP_CURSOR (test_linear_cursor_reads_only_changes does).
+  local cursor="$WORLD_HOME/data/officers/progress/linear-cursor.json"
+  [ -n "${KEEP_CURSOR:-}" ] || [ ! -e "$cursor" ] || mv "$cursor" "$cursor.prev"
   FM_LOCAL_JEV="$WORLD/local-jev.py" PROGRESS_WORLD="$WORLD" PATH="$FAKEBIN:$PATH" FM_HOME="$WORLD_HOME" FM_OFFICER_NOW="$NOW" \
     bash "$OFFICER" run progress --date "$DATE"
 }
@@ -655,6 +675,110 @@ for spec in specs:
     json.dump({'ok': True, 'data': {'issue': dict(issue, parent=None, description='')}}, open(root + '/linear/' + ident + '.json', 'w'))
 json.dump({'ok': True, 'data': {'issues': listed}}, open(root + '/linear/list.json', 'w'))
 PY
+}
+
+shaped_items() {  # <id>=<title>[=<stateType>] ...: the whole open set, each entry as `linear-axi issue list` gives it
+  python3 -I - "$WORLD" "$@" <<'PY'
+import json, sys
+root, specs = sys.argv[1], sys.argv[2:]
+listed = []
+for spec in specs:
+    ident, title, *kind = spec.split('=')
+    kind = kind[0] if kind else 'unstarted'
+    issue = {'identifier': ident, 'title': title, 'state': 'Todo', 'team': 'PC', 'stateType': kind, 'priority': 3,
+             'url': 'https://linear.app/x/issue/' + ident, 'project': None, 'description': 'Body of ' + ident, 'assignee': None}
+    listed.append(issue)
+    json.dump({'ok': True, 'data': {'issue': dict(issue, parent=None)}}, open(root + '/linear/' + ident + '.json', 'w'))
+json.dump({'ok': True, 'data': {'issues': listed}}, open(root + '/linear/list.json', 'w'))
+PY
+}
+
+changed_node() {  # <id> <title> <stateType> [extra jq object]: one issue as Linear's change query returns it
+  jq -n --arg id "$1" --arg title "$2" --arg type "$3" --argjson extra "${4:-{\}}" \
+    '{identifier: $id, title: $title, description: ("Body of " + $id), priority: 3, url: ("https://linear.app/x/issue/" + $id),
+      updatedAt: "2026-10-25T05:00:00.000Z", archivedAt: null, trashed: null, previousIdentifiers: [],
+      state: {name: "Todo", type: $type}, team: {key: "PC"}, project: null, assignee: null} + $extra'
+}
+
+test_linear_cursor_reads_only_changes() {
+  make_world cursor
+  local lane="$WORLD_HOME/data/officers/progress" file KEEP_CURSOR=1
+  file="$lane/$DATE.json"
+  shaped_items 'PC-81=Bug: first' 'PC-82=Bug: second' 'PC-83=Bug: third' 'PC-85=Bug: moved away' 'PC-86=Bug: archived'
+  run_progress > "$WORLD/output" || fail 'the first run must succeed'
+  assert_contains "$(cat "$WORLD/output")" 'Linear coverage: scan full' 'a run with no cursor sweeps in full'
+  assert_contains "$(cat "$WORLD/calls")" 'issue list' 'the sweep lists the team with linear-axi'
+  assert_equals '0' "$(jq '.runs_since_full' "$lane/linear-cursor.json")" 'a sweep leaves the count at zero'
+  assert_equals '5' "$(jq '.entries | length' "$lane/linear-cursor.json")" 'the cursor keeps every open item read'
+  # Changes: PC-82 renamed, PC-83 closed, PC-84 new, PC-85 moved to another team, PC-86 archived.
+  { changed_node PC-82 'Bug: second, renamed' unstarted
+    changed_node PC-83 'Bug: third' completed
+    changed_node PC-84 'Bug: fourth' unstarted
+    changed_node FLEET-9 'Bug: moved away' unstarted '{"team": {"key": "FLEET"}, "previousIdentifiers": ["PC-85"]}'
+    changed_node PC-86 'Bug: archived' unstarted '{"archivedAt": "2026-10-25T04:00:00.000Z"}'; } | jq -s . > "$WORLD/delta.json"
+  shaped_items 'PC-81=Bug: first' 'PC-82=Bug: second, renamed' 'PC-84=Bug: fourth'
+  jq '.cursor = "2026-10-20T00:00:00.000Z"' "$lane/linear-cursor.json" > "$WORLD/c.json" && cp "$WORLD/c.json" "$lane/linear-cursor.json"
+  : > "$WORLD/calls"; : > "$WORLD/graphql-calls"; : > "$WORLD/delta-calls"
+  run_progress > "$WORLD/output" || fail 'the incremental run must succeed'
+  assert_contains "$(cat "$WORLD/output")" 'Linear coverage: scan incremental, 5 changed items' 'a run with a cursor reads only the changes'
+  assert_not_contains "$(cat "$WORLD/calls")" 'issue list' 'an incremental run lists nothing with linear-axi'
+  assert_equals 'PC-81 PC-82 PC-84' "$(jq -r '[.start_requests[].id] | join(" ")' "$file")" \
+    'changed, closed, moved, archived and new items all land as a full read would put them'
+  assert_equals '2026-10-20T00:00:00.000Z' "$(head -n 1 "$WORLD/delta-calls" | jq -r '.since')" 'the change read starts at the saved cursor'
+  assert_equals '1' "$(jq '.runs_since_full' "$lane/linear-cursor.json")" 'an incremental run counts toward the next sweep'
+  assert_equals '2026-10-25T04:55:00.000Z' "$(jq -r '.cursor' "$lane/linear-cursor.json")" \
+    'the cursor is the newest update seen, five minutes back'
+  cp "$file" "$WORLD/incremental.json"; cp "$lane/$DATE.md" "$WORLD/incremental.md"
+  # The same data read in full gives the same findings.
+  mv "$lane/linear-cursor.json" "$lane/linear-cursor.json.prev"; : > "$WORLD/calls"
+  run_progress > "$WORLD/output" || fail 'the full run must succeed'
+  assert_contains "$(cat "$WORLD/calls")" 'issue list' 'a missing cursor sweeps in full'
+  assert_equals "$(jq -S 'del(.linear_coverage)' "$WORLD/incremental.json")" "$(jq -S 'del(.linear_coverage)' "$file")" \
+    'an incremental run and a full run over the same data publish the same digest data'
+  assert_equals "$(grep -v '^- Linear:' "$WORLD/incremental.md")" "$(grep -v '^- Linear:' "$lane/$DATE.md")" \
+    'and the same digest text, apart from the counts of what was read'
+  # A failed run leaves the cursor where the last good run put it.
+  cp "$lane/linear-cursor.json" "$WORLD/cursor-good.json"
+  printf '404\n' > "$WORLD/delta-status"
+  printf 'not json\n' > "$WORLD/linear/list.json"
+  run_progress > "$WORLD/output" 2> "$WORLD/err" || fail 'a run with unreadable Linear must still publish'
+  assert_contains "$(cat "$lane/.run.err")" 'Linear delta read failed, so the run swept in full' 'a failed change read falls back to a sweep'
+  assert_contains "$(jq -r '.coverage[]' "$file")" 'Linear discovery' 'an unreadable listing is a named gap'
+  assert_equals "$(cat "$WORLD/cursor-good.json")" "$(cat "$lane/linear-cursor.json")" 'a run whose listing failed does not advance the cursor'
+  # A change read that fails alone is a sweep that still succeeds, and it resets the schedule.
+  shaped_items 'PC-81=Bug: first' 'PC-82=Bug: second, renamed' 'PC-84=Bug: fourth'
+  run_progress > "$WORLD/output" 2> /dev/null || fail 'the sweep fallback must succeed'
+  assert_contains "$(cat "$WORLD/output")" 'Linear coverage: scan full' 'the fallback is a full sweep'
+  assert_equals '0' "$(jq '.runs_since_full' "$lane/linear-cursor.json")" 'a good sweep resets the count'
+  mv "$WORLD/delta-status" "$WORLD/delta-status.prev"
+  # The scheduled sweep: every 7th run, and after a week.
+  jq '.runs_since_full = 6' "$lane/linear-cursor.json" > "$WORLD/c.json" && cp "$WORLD/c.json" "$lane/linear-cursor.json"
+  run_progress > "$WORLD/output" || fail 'the scheduled run must succeed'
+  assert_contains "$(cat "$WORLD/output")" 'Linear coverage: scan full' 'the 7th run sweeps in full'
+  jq --argjson t "$((NOW - 8 * 86400))" '.last_full = $t' "$lane/linear-cursor.json" > "$WORLD/c.json" && cp "$WORLD/c.json" "$lane/linear-cursor.json"
+  run_progress > "$WORLD/output" || fail 'the aged run must succeed'
+  assert_contains "$(cat "$WORLD/output")" 'Linear coverage: scan full' 'a cursor older than a week sweeps in full'
+  assert_equals "$NOW" "$(jq '.last_full' "$lane/linear-cursor.json")" 'a sweep records when it ran'
+  run_progress > "$WORLD/output" || fail 'the next run must succeed'
+  assert_contains "$(cat "$WORLD/output")" 'Linear coverage: scan incremental' 'the run after a sweep reads only changes'
+  # A sweep that read an entry the run cannot use is not a good run, so it saves no cursor.
+  mv "$lane/linear-cursor.json" "$lane/linear-cursor.json.prev"
+  python3 -I - "$WORLD/linear/list.json" <<'PY2'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+del doc['data']['issues'][0]['title']
+json.dump(doc, open(sys.argv[1], 'w'))
+PY2
+  run_progress > "$WORLD/output" || fail 'a run with a malformed entry must still publish'
+  assert_contains "$(jq -r '.coverage[]' "$file")" 'malformed issue data' 'the malformed entry is a named gap'
+  assert_absent "$lane/linear-cursor.json" 'a sweep whose rows could not be built saves no cursor'
+  shaped_items 'PC-81=Bug: first' 'PC-82=Bug: second, renamed' 'PC-84=Bug: fourth'
+  run_progress > "$WORLD/output" || fail 'the repaired run must succeed'
+  # A different team list is a different listing, so it sweeps.
+  sed -i.bak 's/team: PC;/team: PC,FLEET;/' "$WORLD_HOME/data/officers.md"
+  run_progress > "$WORLD/output" || fail 'the two-team run must succeed'
+  assert_contains "$(cat "$WORLD/output")" 'Linear coverage: scan full' 'a changed team list sweeps in full'
+  pass 'progress: the Linear cursor reads only changes, advances only on success, and sweeps on schedule'
 }
 
 test_linear_labels_classify_starts() {
@@ -2266,6 +2390,7 @@ JSON
   pass 'progress: only Top of Mind asks start work'
 }
 
+test_linear_cursor_reads_only_changes
 test_linear_labels_classify_starts
 test_linear_reads_survive_one_bad_root
 test_open_pr_discovery_is_per_repo

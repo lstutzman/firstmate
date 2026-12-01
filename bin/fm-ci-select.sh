@@ -15,7 +15,10 @@
 # failure of the selection (an unmapped path, a missing base ref), a change to
 # CI plumbing or a shared test library, or a selection that reaches the
 # real-Herdr or hc families (which have their own dedicated lanes) prints
-# full=true.
+# full=true. So does a selection whose estimated serial duration exceeds
+# CHANGED_MAX_EST_MS: the narrow run is one job on one runner under the 30
+# minute normal tier, and a narrow PR must never be slower than the sharded
+# full run.
 set -eu
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,6 +26,16 @@ cd "$ROOT" || exit 1
 
 event=${1:-}
 base=${2:-}
+
+# Cap on the summed duration hints of a narrow selection. It equals the
+# portable serial shard packing target (PORTABLE_SERIAL_MAX_WEIGHT_MS in
+# bin/fm-test-run.sh, 23 minutes of script time), which keeps a shard's worth
+# of work inside the runner's 30-minute job with room for setup. The estimate
+# is a serial sum, so concurrent admission only makes the real run faster.
+# Keep it equal to that constant (docs/fm-test-portable-shards.md).
+CHANGED_MAX_EST_MS=1400000
+# Weight of a script with no hint, as in bin/fm-test-run.sh.
+UNHINTED_MS=45000
 
 emit() {
   if [ "$1" = true ]; then
@@ -77,4 +90,13 @@ for family in real-herdr-gated hc; do
   done <<<"$selected"
 done
 
-emit false "changed selection: $(printf '%s\n' "$selected" | grep -c . || true) scripts"
+count=$(printf '%s\n' "$selected" | grep -c . || true)
+est_ms=$(printf '%s\n' "$selected" | awk -F'\t' -v dflt="$UNHINTED_MS" '
+  NR == FNR { if ($1 !~ /^#/ && $2 ~ /^[0-9]+$/) d[$1] = $2; next }
+  NF { n = $0; sub(/^.*\//, "", n); n = "tests/" n; total += (n in d) ? d[n] : dflt }
+  END { print total + 0 }' tests/fm-test-ci-timings.tsv -) \
+  || emit true "could not estimate the selection duration"
+[ "$est_ms" -le "$CHANGED_MAX_EST_MS" ] \
+  || emit true "changed selection of $count scripts is estimated at ${est_ms}ms, over the ${CHANGED_MAX_EST_MS}ms cap for one runner"
+
+emit false "changed selection: $count scripts, estimated ${est_ms}ms of the ${CHANGED_MAX_EST_MS}ms cap"
