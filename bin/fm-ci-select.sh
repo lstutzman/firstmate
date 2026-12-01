@@ -4,7 +4,12 @@
 #
 # Usage: fm-ci-select.sh <event-name> <base-ref>
 #
-# Prints "full=true|false" and "reason=<text>" lines (GITHUB_OUTPUT format).
+# Prints "full=true|false", "stock_parse=true|false", "stock_suites=true|false"
+# and "reason=<text>" lines (GITHUB_OUTPUT format). stock_parse and
+# stock_suites drive the stock macOS Bash job: the Bash 3.2 parse sweep runs
+# when a shell file changed, the stock-bash suites run when
+# bin/fm-test-tap-verify.sh or one of those suites changed, and both run
+# whenever full=true.
 # Only a pull_request event can select the narrow run; main pushes and the
 # nightly schedule always print full=true. The default is conservative: any
 # failure of the selection (an unmapped path, a missing base ref), a change to
@@ -20,7 +25,12 @@ event=${1:-}
 base=${2:-}
 
 emit() {
-  printf 'full=%s\nreason=%s\n' "$1" "$2"
+  if [ "$1" = true ]; then
+    stock_parse=true
+    stock_suites=true
+  fi
+  printf 'full=%s\nstock_parse=%s\nstock_suites=%s\nreason=%s\n' \
+    "$1" "$stock_parse" "$stock_suites" "$2"
   exit 0
 }
 
@@ -31,7 +41,20 @@ git rev-parse --verify "$base" >/dev/null 2>&1 || emit true "base ref $base not 
 changed=$(git diff --name-only "$base...HEAD") || emit true "could not list changed files"
 [ -n "$changed" ] || emit true "empty diff"
 
+stock_parse=false
+stock_suites=false
 while IFS= read -r path; do
+  case "$path" in
+    bin/*|*.sh) stock_parse=true ;;
+  esac
+  case "$path" in
+    bin/fm-test-tap-verify.sh|tests/fm-fleet-snapshot-view.test.sh|\
+    tests/fm-bearings-snapshot.test.sh|tests/fm-public-followup.test.sh|\
+    tests/fm-watch-triage.test.sh|tests/fm-fork-free-helpers.test.sh|\
+    tests/fm-backend.test.sh)
+      stock_suites=true
+      ;;
+  esac
   case "$path" in
     .github/*|bin/fm-test-run.sh|bin/fm-test-isolation-proof.sh|bin/fm-ci-select.sh|\
     tests/lib.sh|tests/fixtures.sh|tests/*-helpers.sh|tests/*-fixture.sh|\

@@ -19,7 +19,7 @@ permissions:
 # Supersession: a new push to the same PR replaces that PR's in-flight CI
 # instead of letting superseded heads keep the full hosted-runner fan-out, and
 # main pushes share one group so only the newest merge's run finishes; it
-# covers the merges before it, each of which passed the full suite as a PR.
+# runs the full suite on a tree that contains every merge before it.
 # A label other than full-ci gets a unique, non-cancelling group, so adding
 # one never cancels a running suite. Evidence and rationale: the September 12
 # Actions starvation report, section 3 "Workflow mechanics to ship first", and
@@ -91,6 +91,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       full: ${{ steps.select.outputs.full }}
+      stock_parse: ${{ steps.select.outputs.stock_parse }}
+      stock_suites: ${{ steps.select.outputs.stock_suites }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -136,6 +138,15 @@ jobs:
           set -eu
           bin/fm-install-gitleaks.sh "$RUNNER_TEMP/bin"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Require tmux for e2e tests
+        if: ${{ needs.select.outputs.full != 'true' }}
+        run: |
+          set -eu
+          command -v tmux >/dev/null || {
+            echo "::error::tmux is required for the e2e tests"
+            exit 1
+          }
+          tmux -V
       - uses: actions/setup-node@v6
         if: ${{ needs.select.outputs.full != 'true' }}
         with:
@@ -152,7 +163,8 @@ jobs:
           BASE_REF: origin/${{ github.base_ref }}
         run: |
           set -eu
-          bin/fm-test-run.sh --changed --base "$BASE_REF"
+          bin/fm-test-run.sh --changed --base "$BASE_REF" \
+            --fail-on-gate-skip 'Pi extension typecheck prerequisite not found'
 
   lint:
     name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || '' }}Lint ${{ matrix.partition }}
@@ -826,10 +838,12 @@ jobs:
     # Normal tier (see the timeout policy above).
     timeout-minutes: 30
     steps:
+      # bin/fm-ci-select.sh decides each step by path on a narrow pull request
+      # (stock_parse, stock_suites); both are true whenever full=true.
       - uses: actions/checkout@v6
-        if: ${{ needs.select.outputs.full == 'true' }}
-      - name: Run snapshot consumers with stock Bash
-        if: ${{ needs.select.outputs.full == 'true' }}
+        if: ${{ needs.select.outputs.stock_parse == 'true' || needs.select.outputs.stock_suites == 'true' }}
+      - name: Stock macOS Bash 3.2 parse sweep
+        if: ${{ needs.select.outputs.stock_parse == 'true' }}
         shell: /bin/bash {0}
         env:
           PATH: /bin:/usr/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin
@@ -840,7 +854,6 @@ jobs:
             *) echo "::error::expected stock macOS Bash 3.2.57, got $BASH_VERSION"; exit 1 ;;
           esac
           /bin/bash --version | head -1
-          command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
 
           shell_inventory="$RUNNER_TEMP/fm-shell-inventory"
           bin/fm-lint.sh --list-files > "$shell_inventory"
@@ -849,6 +862,18 @@ jobs:
             /bin/bash -n "$f" || { echo "::error::stock macOS Bash 3.2 failed to parse $f"; parse_fail=1; }
           done < "$shell_inventory"
           [ "$parse_fail" -eq 0 ] || { echo "::error::stock macOS Bash 3.2 parse sweep failed"; exit 1; }
+      - name: Run snapshot consumers with stock Bash
+        if: ${{ needs.select.outputs.stock_suites == 'true' }}
+        shell: /bin/bash {0}
+        env:
+          PATH: /bin:/usr/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin
+        run: |
+          set -eu
+          case "$BASH_VERSION" in
+            3.2.57*) ;;
+            *) echo "::error::expected stock macOS Bash 3.2.57, got $BASH_VERSION"; exit 1 ;;
+          esac
+          command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
 
           command -v npm >/dev/null || { echo "::error::npm is required to install tasks-axi"; exit 1; }
           npm install -g tasks-axi@0.2.6 >/dev/null
