@@ -260,6 +260,8 @@ Only text Lee typed counts: a user-role record the harness injected, such as a p
 It sees only what the archive holds: a message Lee gave somewhere that is not archived as a Claude Code transcript is not counted.
 Each instruction is dated by its own message time in the archive's timezone, not by the day whose manifest lists the session, and a session listed on several days is read once, so one long chat holding asks on different days counts each ask on the day Lee gave it.
 An instruction given on two or more days, one of them the run's day, becomes a `repeat-ask` finding with Lee's scrubbed sentence for each day, so a repeat becomes automatic work instead of Lee repeating himself.
+The comparison re-reads only the archive days whose contents changed since the last good run, from per-day fingerprints in the lane's `ask-cursor.json`, and reads every day on every 7th successful run, after 7 days, or with no cursor, so its findings equal a full read's.
+The friction script's header owns the mechanics.
 Instruction words such as make sure, need, should, always, never and please are not content words, and neither are the "up" of "up to date" or common dictated-speech words such as want, know, think, really, hey, okay, actually, thing and stuff.
 Two instructions are the same when they share at least three content words and at least 70% of the shorter one's words.
 They are also the same when both ask for upkeep and share at least two other content words: keep, update, current, date, fresh, maintain, look, check, review, watch, track, monitor and stale, and their -ed and -ing forms, all count as one upkeep word.
