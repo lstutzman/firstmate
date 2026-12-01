@@ -183,6 +183,7 @@ test_index_yields_to_earlier_changed_meta() {
   fm_write_meta "$state/alpha.meta" window=sess:w1:p1
   # A coarse filesystem clock (Linux CI) gives a meta written right after the
   # build the stamp's own mtime; pin that worst case instead of racing for it.
+  # shellcheck disable=SC2153 # set by fm_backend_meta_index_build (bin/fm-backend.sh)
   touch -r "$FM_BACKEND_META_INDEX_STAMP" "$state/alpha.meta"
   want=$(scan_meta sess:w1:p1 "$state")
   [ "$(fm_backend_meta_for_window sess:w1:p1 "$state")" = "$want" ] \
