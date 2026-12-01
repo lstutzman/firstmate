@@ -52,7 +52,7 @@ are one Linear read of each release-path-miss candidate (its sub-issues,
 which the report write reuses as its re-check), one GitHub read of its open
 PRs (only when it has no open sub-issue and its state has not moved), one GitHub read per linked PR for its closing keyword (only when nothing is open), and the
 re-check of an item just before reopening it. All of these share one budget of five reads per allowed
-correction; a miss already reported is not read, and nothing is vetted from
+correction; a miss already reported gets only its closing-keyword reads, and nothing is vetted from
 stale facts.
 
 Only production-code landing is decidable from the facts; the other kinds of
@@ -376,13 +376,25 @@ def load_ledger(out):
         return {}
 
 
+def linked_pr_closes(record, item, reads, budget):
+    """(whether a linked PR closes the item, reads made so far); reads stop at budget."""
+    for p in record["prs"]:
+        if reads >= budget:
+            raise RuntimeError("re-check budget used")
+        reads += 1
+        if closes_item(str(p.get("repo")), p.get("pr"), item):
+            return True, reads
+    return False, reads
+
+
 def vet_b1(view, out, budget, skip=None):
     """Read each release-path-miss candidate's sub-issues, then (when it has no
     open sub-issue and Linear still shows the state the facts recorded, so a
     report could follow) its open PRs.
 
     Returns ({item: check}, reads made). A miss already reported with the same
-    PRs is not read again (it was checked when it was reported). Reads stop at
+    PRs is not read again in Linear (it was checked when it was reported); only
+    its linked PRs are read for a closing keyword. Reads stop at
     budget; a candidate left unread, skipped (skip names why), or whose read
     fails, is named unchecked.
     """
@@ -393,11 +405,15 @@ def vet_b1(view, out, budget, skip=None):
         if record["correction"] != "report":
             continue
         item = record["item"]
-        if reported.get(item) == miss_signature(record):
-            checks[item] = {"current": {}}
-            continue
         if skip:
             checks[item] = {"error": skip}
+            continue
+        if reported.get(item) == miss_signature(record):
+            try:
+                closing, reads = linked_pr_closes(record, item, reads, budget)
+                checks[item] = {"current": {}, "closing": closing}
+            except RuntimeError as exc:
+                checks[item] = {"error": str(exc)}
             continue
         repos = sorted({str(p.get("repo")) for p in record["prs"]})
         try:
@@ -415,15 +431,7 @@ def vet_b1(view, out, budget, skip=None):
                     found += open_prs(repo, item)
             check = {"current": current, "open_prs": found}
             if not moved and not open_children(current) and not found:
-                closing = False
-                for p in record["prs"]:
-                    if reads >= budget:
-                        raise RuntimeError("re-check budget used")
-                    reads += 1
-                    if closes_item(str(p.get("repo")), p.get("pr"), item):
-                        closing = True
-                        break
-                check["closing"] = closing
+                check["closing"], reads = linked_pr_closes(record, item, reads, budget)
             checks[item] = check
         except RuntimeError as exc:
             checks[item] = {"error": str(exc)}

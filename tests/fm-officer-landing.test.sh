@@ -464,6 +464,24 @@ test_b1_triage_rows() {
   pass "fm-officer landing: B1 skips items with open sub-issues or an open PR (the 2026-11-26 triage rows)"
 }
 
+test_b1_ledgered_rows_still_need_a_closing_pr() {
+  local home json ledger
+  make_triage_world ledgered; home=$WORLD_HOME
+  ledger="$home/data/officers/landing/reported-misses.json"
+  mkdir -p "$(dirname "$ledger")"
+  printf '{"PC-3287": ["lstutzman/PropertyCompass2#4771"], "PC-4835": ["lstutzman/PropertyCompass2#5443", "lstutzman/PropertyCompass2#5452", "lstutzman/PropertyCompass2#5854", "lstutzman/PropertyCompass2#5877"], "PC-3553": ["lstutzman/PropertyCompass2#4305"]}\n' > "$ledger"
+  run_landing "$home" >/dev/null || fail "landing run must succeed"
+  json="$home/data/officers/landing/$DATE.json"
+  assert_equals "" "$(finding "$json" PC-3287)" "a miss reported before the closing rule, with no closing PR, raises no B1"
+  assert_equals "" "$(finding "$json" PC-4835)" "the same for an item with several mention-only PRs"
+  assert_equals "no linked PR closes it" "$(jq -r '.items[] | select(.item == "PC-4835") | .b1_held[0]' "$json")" "the ledgered item is held, with the reason"
+  assert_no_grep "issue view PC-3287 " "$LINEAR_LOG" "a ledgered item is still not re-read in Linear"
+  assert_grep "pr view 4771 -R lstutzman/PropertyCompass2 --json title,body" "$GH_LOG" "its linked PR is read for a closing keyword"
+  assert_equals B1 "$(finding "$json" PC-3553)" "a ledgered item with a closing PR is still raised"
+  assert_no_grep "PC-4688" "$LINEAR_LOG" "and not reported again"
+  pass "fm-officer landing: a miss already in reported-misses.json still needs a closing PR to raise B1"
+}
+
 test_b1_unchecked_when_sub_issues_unreadable() {
   local home json
   make_triage_world unreadable; home=$WORLD_HOME
@@ -522,6 +540,7 @@ test_b1_vetting_budget_logs_a_starved_reopen() {
 
 test_classes_from_facts
 test_b1_triage_rows
+test_b1_ledgered_rows_still_need_a_closing_pr
 test_b1_unchecked_when_sub_issues_unreadable
 test_b1_vetting_budget_logs_a_starved_reopen
 test_registry_refuses_in_staging_as_reopen_state
