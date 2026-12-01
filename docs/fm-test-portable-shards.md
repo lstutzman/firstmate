@@ -94,6 +94,7 @@ Assignment is longest-processing-time bin packing over the committed duration hi
 A script with no hint gets the conservative `PORTABLE_SERIAL_DEFAULT_WEIGHT_MS` default.
 Hints only affect balance: the coverage guard keeps the partition complete and disjoint whatever they say, so a stale hint costs a slower shard rather than lost coverage.
 The packing target is 1400000 ms (`serial_budget_ms=1400000`).
+`bin/fm-ci-select.sh` copies it as `CHANGED_MAX_EST_MS`, the cap above which a pull request's narrow selection falls back to the full suite, so change both together.
 `--check-coverage` refuses a modeled multi-script shard above that target; an indivisible suite may occupy a shard alone when its own hint is already above it.
 `bin/fm-test-run.sh --check-coverage` reports the unmeasured share as `serial_unhinted=` and refuses past `PORTABLE_SERIAL_MAX_UNHINTED_PERCENT`.
 
