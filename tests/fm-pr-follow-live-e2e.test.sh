@@ -11,6 +11,18 @@ cleanup() { tmux -L "$SOCKET" kill-server 2>/dev/null || true; fm_test_cleanup; 
 trap cleanup EXIT
 
 mkdir -p "$TMP_ROOT/tools"
+# The fixture publishes the live session entries for the shell to read. A reader
+# can land between a truncate and a write, so publish by atomic rename.
+cat > "$TMP_ROOT/snapshot.mjs" <<'JS'
+import { renameSync, writeFileSync } from "node:fs";
+export function startEntriesSnapshot(path, getEntries, intervalMs) {
+  return setInterval(() => {
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(getEntries()));
+    renameSync(tmp, path);
+  }, intervalMs).unref();
+}
+JS
 cat > "$TMP_ROOT/tools/gh" <<'SH'
 #!/usr/bin/env bash
 cat "$FM_FOLLOW_FIXTURE"
@@ -20,6 +32,7 @@ cat > "$TMP_ROOT/fixture.ts" <<'TS'
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
+import { startEntriesSnapshot } from "./snapshot.mjs";
 export default function(pi) {
   pi.on("session_start", (_event, ctx) => {
     const state = `${process.env.FM_HOME}/state`;
@@ -28,8 +41,7 @@ export default function(pi) {
     writeFileSync(`${process.env.FM_HOME}/project-skills.json`, JSON.stringify(
       loadSkillsFromDir({dir: `${process.env.FM_ROOT_OVERRIDE}/.agents/skills`, source: "project"}).skills));
     // Pi keeps a never-prompted session in memory, so inspect its live entries.
-    setInterval(() => writeFileSync(`${process.env.FM_HOME}/entries.json`,
-      JSON.stringify(ctx.sessionManager.getEntries())), 100).unref();
+    startEntriesSnapshot(`${process.env.FM_HOME}/entries.json`, () => ctx.sessionManager.getEntries(), 100);
   });
   pi.on("before_agent_start", () => {
     appendFileSync(`${process.env.FM_HOME}/turns`, "turn\n");
@@ -37,6 +49,27 @@ export default function(pi) {
   });
 }
 TS
+
+# Regression: a reader polling the published entries must never see a torn
+# file. Rewrite fast enough that a truncate-then-write publisher tears reads.
+cat > "$TMP_ROOT/snapshot-race.mjs" <<'JS'
+import { startEntriesSnapshot } from "./snapshot.mjs";
+const entries = Array.from({ length: 12 }, (_, seq) => ({ type: "custom", customType: "fm-branch-visible-outcome", data: { seq, pad: "x".repeat(4000) } }));
+startEntriesSnapshot(process.argv[2], () => entries, 1);
+setTimeout(() => process.exit(0), 20000).unref();
+setInterval(() => {}, 1000);
+JS
+node "$TMP_ROOT/snapshot-race.mjs" "$TMP_ROOT/race-entries.json" &
+racer=$!
+for _ in $(seq 1 100); do [ -s "$TMP_ROOT/race-entries.json" ] && break; sleep 0.05; done
+torn=0
+for _ in $(seq 1 400); do
+  jq -e 'length == 12' "$TMP_ROOT/race-entries.json" >/dev/null 2>&1 || torn=$((torn + 1))
+done
+kill "$racer" 2>/dev/null || true
+wait "$racer" 2>/dev/null || true
+[ "$torn" -eq 0 ] || fail "published session entries were torn on $torn of 400 reads"
+pass 'published session entries are never torn under rapid rewrites'
 
 screen() { tmux -L "$SOCKET" capture-pane -p -S -500 -t subject 2>/dev/null || true; }
 wait_marker() {
