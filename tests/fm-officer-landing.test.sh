@@ -89,13 +89,21 @@ SH
   chmod +x "$1/linear-axi"
 }
 
-# fake_gh <fakebin> <log> <open-prs>: a gh that logs every call and answers
+# fake_gh <fakebin> <log> <open-prs> [views-dir]: a gh that logs every call and answers
 # `pr list --search "<item> in:title,body"` with the open PRs listed for that
-# item in <open-prs> ("PC-1=7,8 PC-2=fail"; "fail" exits 1), else none.
+# item in <open-prs> ("PC-1=7,8 PC-2=fail"; "fail" exits 1), else none. It
+# answers `pr view <n>` from <views>/<n>.json (a title and body), else with a
+# title and body that only mention an item.
 fake_gh() {
   cat > "$1/gh" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$2"
+if [ "\$2" = view ]; then
+  # pr view <n> -R <repo> --json title,body: answers from <views>/<n>.json ("fail" exits 1), else a plain mention.
+  [ "\$(cat "${4:-/nonexistent}/\$3.json" 2>/dev/null)" != fail ] || exit 1
+  if [ -f "${4:-/nonexistent}/\$3.json" ]; then cat "${4:-/nonexistent}/\$3.json"; else echo '{"title":"A change (PC-0)","body":"Linear: PC-0"}'; fi
+  exit 0
+fi
 item=\${8%% *}
 for entry in $3; do
   [ "\${entry%%=*}" = "\$item" ] || continue
@@ -125,7 +133,9 @@ make_world() {
   FAKEBIN=$(fm_fakebin "$TMP_ROOT/$name")
   LINEAR_LOG="$TMP_ROOT/$name/linear.calls"
   fake_linear "$FAKEBIN" "$LINEAR_LOG"
-  fake_gh "$FAKEBIN" "$TMP_ROOT/$name/gh.calls" ""
+  mkdir -p "$TMP_ROOT/$name/prviews"
+  printf '{"title":"Land PC-1","body":"Closes PC-1"}\n' > "$TMP_ROOT/$name/prviews/101.json"
+  fake_gh "$FAKEBIN" "$TMP_ROOT/$name/gh.calls" "" "$TMP_ROOT/$name/prviews"
   WORLD_HOME=$home
 }
 
@@ -356,6 +366,7 @@ test_pass_refuses_released_as_reopen_state() {
 
 # The 2026-11-26 digest's 15 B1 findings (Navigator triage, FLEET-241). Row:
 # item|Linear state|PR numbers (all merged and in production)|open sub-issues (id:state,...)
+# PC-4563 and PC-5079 use synthetic PR numbers: their real linked PRs were not in hand.
 # PC-4280's open PR 6733 is not in the landing facts, as on the real digest;
 # only GitHub's open-PR search names it.
 TRIAGE_ROWS='PC-1902|In Progress|4327,4476,4479,4481|PC-5876:In Staging,PC-5834:In Staging
@@ -366,11 +377,13 @@ PC-3479|Backlog|3927|
 PC-3553|Backlog|4305|
 PC-4280|In Progress|4955,4957|
 PC-4310|Backlog|4724|
+PC-4563|In Staging|6401|
 PC-4652|In Staging|6515|
 PC-4678|In Staging|6540,6629|PC-5792:In Staging
 PC-4719|Backlog|5326|
 PC-4725|Backlog|5267,5292|
 PC-4835|Backlog|5443,5452,5854,5877|
+PC-5079|Backlog|6711|
 PC-4952|In Progress|5665,5720,5679,6080|PC-4955:Backlog,PC-4956:Backlog
 PC-5329|In Progress|6154|PC-5333:Backlog,PC-5332:Released'
 
@@ -406,7 +419,19 @@ esac
 SH
   chmod +x "$FAKEBIN/linear-axi"
   GH_LOG="$dir/gh.calls"
-  fake_gh "$FAKEBIN" "$GH_LOG" "${2-PC-4280=6733}"
+  mkdir -p "$dir/prviews"
+  # The 2026-11-30 digest's PRs only mention their item (a title group, a Linear: line), as one slice of it.
+  while IFS='|' read -r item state prs kids; do
+    for pr in ${prs//,/ }; do
+      jq -n --arg i "$item" '{title: "A slice of the work (\($i))", body: "Linear: \($i)"}' > "$dir/prviews/$pr.json"
+    done
+  done <<< "$TRIAGE_ROWS"
+  # A Dependabot bump that names a PR number and the item; a PR that closes a neighbouring item.
+  printf '{"title":"Bump lodash from 4.17.20 to 4.17.21","body":"Bumps lodash. Fixes #4771\\nLinear: PC-3287"}\n' > "$dir/prviews/4771.json"
+  printf '{"title":"Add a filter (PC-3479)","body":"Closes PC-34790 and PC-3478. Linear: PC-3479"}\n' > "$dir/prviews/3927.json"
+  # PC-3553 is the positive case: its PR closes it.
+  printf '{"title":"Add the thing (PC-3553)","body":"fixes: PC-3553\\nLinear: PC-3553"}\n' > "$dir/prviews/4305.json"
+  fake_gh "$FAKEBIN" "$GH_LOG" "${2-PC-4280=6733}" "$dir/prviews"
   WORLD_HOME=$home
 }
 
@@ -423,18 +448,17 @@ test_b1_triage_rows() {
   assert_equals https://github.com/lstutzman/PropertyCompass2/pull/6733 "$(jq -r '.items[] | select(.item == "PC-4280") | .b1_held[0]' "$json")" "PC-4280 is held with its open PR named"
   assert_grep "pr list -R lstutzman/PropertyCompass2 --state open --search PC-4280 in:title,body" "$GH_LOG" "the open PR is read from GitHub"
   assert_no_grep "search PC-1902 " "$GH_LOG" "an item already held by a sub-issue is not searched on GitHub"
-  # Known residual cases outside the B1 rule: every linked PR is in production
-  # and nothing is open, so the rule raises them. A later fix that removes one
-  # updates its row here on purpose.
-  #   PC-3287, PC-4310, PC-4725: mislinked PRs (the PR names the item but does
-  #     not deliver it); the landing-truth job's to fix.
-  #   PC-3479, PC-3553, PC-4652, PC-4719, PC-4835: unmet acceptance items with
-  #     no open sub-issue or open PR.
-  for item in PC-3287 PC-4310 PC-4725 PC-3479 PC-3553 PC-4652 PC-4719 PC-4835; do
-    assert_equals B1 "$(finding "$json" "$item")" "$item is a known residual case: still raised"
+  # The 2026-11-30 digest's 9 medium B1 rows: their PRs only mention the item
+  # (a title group, a Linear: line, a Dependabot bump, one slice), so none closes it.
+  for item in PC-3287 PC-3479 PC-4310 PC-4563 PC-4652 PC-4719 PC-4725 PC-4835 PC-5079; do
+    assert_equals "" "$(finding "$json" "$item")" "$item has no closing PR: no B1"
   done
-  assert_equals 8 "$(jq '[.findings[] | select(.class == "B1" and .severity == "medium")] | length' "$json")" "7 of the 15 false alarms are held, 8 known residual cases remain"
-  assert_equals 8 "$(grep -c '^issue comment PC-4688 --body-file.*--verify' "$LINEAR_LOG")" "only the 8 raised items are reported"
+  assert_equals "no linked PR closes it" "$(jq -r '.items[] | select(.item == "PC-3287") | .b1_held[0]' "$json")" "a mention-only item is held, with the reason"
+  # PC-3553's PR carries a closing keyword: still raised.
+  assert_equals B1 "$(finding "$json" PC-3553)" "PC-3553 has a closing PR: still raised"
+  assert_equals 1 "$(jq '[.findings[] | select(.class == "B1" and .severity == "medium")] | length' "$json")" "only the closing-PR item is raised"
+  assert_equals 1 "$(grep -c '^issue comment PC-4688 --body-file.*--verify' "$LINEAR_LOG")" "only the raised item is reported"
+  assert_grep "pr view 4771 -R lstutzman/PropertyCompass2 --json title,body" "$GH_LOG" "a linked PR's title and body are read from GitHub"
   assert_no_grep "PC-1902 --body" "$LINEAR_LOG" "a held epic is never reported"
   assert_equals 1 "$(grep -c '^issue view PC-3287 ' "$LINEAR_LOG")" "the vetting read is the only read: the report reuses it"
   pass "fm-officer landing: B1 skips items with open sub-issues or an open PR (the 2026-11-26 triage rows)"
@@ -449,7 +473,7 @@ test_b1_unchecked_when_sub_issues_unreadable() {
   assert_equals low "$(jq -r '.findings[] | select(.item == "PC-3287") | .severity' "$json")" "an unreadable item is named, not raised as a miss"
   assert_contains "$(jq -r '.findings[] | select(.item == "PC-3287") | .summary' "$json")" "sub-issues and open PRs were not checked" "the digest says it is unchecked"
   assert_no_grep "comment PC-4688 --body-file $TMP_ROOT/unreadable/home/data/officers/landing/.miss-$DATE-PC-3287" "$LINEAR_LOG" "no report for it"
-  assert_equals 7 "$(jq '[.findings[] | select(.class == "B1" and .severity == "medium")] | length' "$json")" "the other raised items are unaffected"
+  assert_equals 1 "$(jq '[.findings[] | select(.class == "B1" and .severity == "medium")] | length' "$json")" "the other raised item is unaffected"
   make_triage_world budget; home=$WORLD_HOME
   sed -i.bak 's/; model: none/; max-corrections: 0; model: none/' "$home/data/officers.md"
   run_landing "$home" >/dev/null || fail "landing run must succeed"
@@ -462,6 +486,12 @@ test_b1_unchecked_when_sub_issues_unreadable() {
   assert_equals low "$(jq -r '.findings[] | select(.item == "PC-4280") | .severity' "$json")" "an item whose open PRs cannot be read is named, not raised as a miss"
   assert_contains "$(jq -r '.findings[] | select(.item == "PC-4280") | .summary' "$json")" "gh pr list lstutzman/PropertyCompass2 failed" "the digest names the failed read"
   assert_no_grep ".miss-$DATE-PC-4280" "$LINEAR_LOG" "no report for it"
+  make_triage_world prfail; home=$WORLD_HOME
+  printf 'fail' > "$TMP_ROOT/prfail/prviews/4305.json"
+  run_landing "$home" >/dev/null || fail "a failed PR read must not fail the run"
+  json="$home/data/officers/landing/$DATE.json"
+  assert_equals low "$(jq -r '.findings[] | select(.item == "PC-3553") | .severity' "$json")" "an item whose linked PR cannot be read is named, not raised as a miss"
+  assert_contains "$(jq -r '.findings[] | select(.item == "PC-3553") | .summary' "$json")" "gh pr view lstutzman/PropertyCompass2#4305 failed" "the digest names the failed read"
   make_triage_world stale; home=$WORLD_HOME
   run_landing "$home" $((NOW + 36 * 3600)) >/dev/null || fail "a stale-facts run must still finish"
   assert_no_grep "issue view" "$LINEAR_LOG" "stale facts vet nothing in Linear"

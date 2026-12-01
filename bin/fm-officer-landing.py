@@ -26,15 +26,22 @@ those facts plus Linear:
                      names the item at all;
   B1 false not-done  every PR linked to the item is merged and in production,
                      the item has no open sub-issue (a sub-issue not Done,
-                     Released, Canceled or Duplicate) and no open PR names it,
-                     but the item is not Done or Released (reported as a
+                     Released, Canceled or Duplicate), no open PR names it, and
+                     a linked PR closes it, but the item is not Done or Released (reported as a
                      release-path miss, never written). An item with an open
                      sub-issue, or with an open PR on GitHub whose title or
                      body names it (gh pr list --state open --search, in the
                      repositories of its linked PRs), is held, not raised: a
                      PR that reached production is one slice of it. An item
                      whose sub-issues or open PRs cannot be read is named as
-                     unchecked (low), never raised as a miss. The other B1: a
+                     unchecked (low), never raised as a miss. A linked PR
+                     closes the item only when its title or body (gh pr view)
+                     has a GitHub closing keyword (close, closes, closed, fix,
+                     fixes, fixed, resolve, resolves, resolved; any case,
+                     optional colon) then the item id; a title group such as
+                     "(PC-1)" or a "Linear: PC-1" line only mentions it. An
+                     item no linked PR closes is held, not raised: its PRs
+                     are slices. The other B1: a
                      linked PR is on staging
                      while the item is still before In Staging (proposed state
                      In Staging, never written here, unchanged).
@@ -43,7 +50,7 @@ Linear's request budget is shared by the whole fleet, so Done items are read
 as one paged list of at most --done-window items, and the only per-item calls
 are one Linear read of each release-path-miss candidate (its sub-issues,
 which the report write reuses as its re-check), one GitHub read of its open
-PRs (only when it has no open sub-issue and its state has not moved), and the
+PRs (only when it has no open sub-issue and its state has not moved), one GitHub read per linked PR for its closing keyword (only when nothing is open), and the
 re-check of an item just before reopening it. All of these share one budget of five reads per allowed
 correction; a miss already reported is not read, and nothing is vetted from
 stale facts.
@@ -58,7 +65,7 @@ officer never writes Done or Released. With
 
   report  an item not Done or Released whose every linked PR is merged and in
           production, and that has no open sub-issue and no open PR naming it,
-          is a miss by the release path (see B1 above): this officer
+          is a miss by the release path (see B1 above; a linked PR closes it): this officer
           no longer writes Done for it. It comments once on the release-path issue
           (--release-issue, PC-4688 by default) naming the item, its PR URLs and
           the production version seen, and lists the miss in its digest. The
@@ -189,6 +196,26 @@ def open_prs(repo, item):
     return [p.get("url") or "%s#%s" % (repo, p.get("number")) for p in prs]
 
 
+CLOSING = r"(?<![\w-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+%s(?![\w-])"
+
+
+def closes_item(repo, pr, item):
+    """True when the PR's title or body names the item after a GitHub closing keyword."""
+    try:
+        proc = subprocess.run(["gh", "pr", "view", str(pr), "-R", repo, "--json", "title,body"],
+                              capture_output=True, check=False, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError("gh pr view %s#%s failed: %s" % (repo, pr, type(exc).__name__))
+    try:
+        doc = json.loads(proc.stdout.decode("utf-8")) if proc.returncode == 0 else None
+    except ValueError:
+        doc = None
+    if not isinstance(doc, dict):
+        raise RuntimeError("gh pr view %s#%s failed (exit %d)" % (repo, pr, proc.returncode))
+    text = "%s\n%s" % (doc.get("title") or "", doc.get("body") or "")
+    return re.search(CLOSING % re.escape(item), text, re.IGNORECASE) is not None
+
+
 def done_items(team, window):
     data = linear(["issue", "list", "--team", team, "--state", "Done", "--all",
                    "--max-items", str(window)])
@@ -205,7 +232,7 @@ def judge(doc, done_listed, reopen_state="In Progress", b1_checks=None):
     """Per-item landing view and findings; a pure function of its inputs.
 
     b1_checks maps a release-path-miss candidate to {"current": <Linear view>,
-    "open_prs": [<url>]} or {"error": <why it could not be read>}. None means "not vetted yet" and
+    "open_prs": [<url>], "closing": <a linked PR closes the item>} or {"error": <why it could not be read>}. None means "not vetted yet" and
     raises every candidate, which is how the candidates are found.
     """
     items = {}
@@ -266,6 +293,9 @@ def judge(doc, done_listed, reopen_state="In Progress", b1_checks=None):
                                          state, pr_list(in_prod), check["error"])})
                 elif kids:
                     record["b1_held"] = kids
+                    record["class"] = None
+                elif check and check.get("closing") is False:
+                    record["b1_held"] = ["no linked PR closes it"]
                     record["class"] = None
                 else:
                     record["correction"] = "report"
@@ -383,7 +413,18 @@ def vet_b1(view, out, budget, skip=None):
                         raise RuntimeError("re-check budget used")
                     reads += 1
                     found += open_prs(repo, item)
-            checks[item] = {"current": current, "open_prs": found}
+            check = {"current": current, "open_prs": found}
+            if not moved and not open_children(current) and not found:
+                closing = False
+                for p in record["prs"]:
+                    if reads >= budget:
+                        raise RuntimeError("re-check budget used")
+                    reads += 1
+                    if closes_item(str(p.get("repo")), p.get("pr"), item):
+                        closing = True
+                        break
+                check["closing"] = closing
+            checks[item] = check
         except RuntimeError as exc:
             checks[item] = {"error": str(exc)}
     return checks, reads
