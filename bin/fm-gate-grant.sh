@@ -88,8 +88,9 @@
 # logs only when it removes something. `--cleanup` (the teardown path) also lists the edits from
 # the carried marker when no record is left, and keeps the marker, which
 # teardown removes only once nothing can refuse, so a refused teardown's retry
-# lists them again. The grant record is removed at PR registration, and every
-# later launch, a relaunch included, carries nothing. A revoke cannot reach into
+# lists them again. A grant's record is removed when its PR is registered, and
+# every later launch, a relaunch included, no longer carries that grant's files
+# (grants for other PRs stay). A revoke cannot reach into
 # an agent that is already running: it keeps the environment it was launched
 # with (the same PR, the same named files) until its next relaunch or its
 # cleanup, and revoke says so on stderr, except at cleanup. So the cleanup
