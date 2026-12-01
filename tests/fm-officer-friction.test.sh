@@ -928,6 +928,16 @@ SH
   assert_equals "environment ssh-to-self" \
     "$(jq -r '[.events[] | select(.kind == "lee-command" and (.signature | startswith("ssh")))][0] | "\(.cause) \(.sub)"' \
       "$home/data/officers/friction/$DATE.json")" "the remote scan carries the triage helpers it imports"
+  assert_contains "$(cat "$home/data/officers/friction/.run.err")" 'ask window read in full: 7 of 7 days re-read, 0 reused' \
+    "a remote run with no cursor reads every day of the window"
+  cp "$home/data/officers/friction/$DATE.json" "$TMP_ROOT/remote/full.json"
+  : > "$fakebin/ssh.calls"
+  PATH="$fakebin:$PATH" run_officer "$home" >/dev/null || fail "second remote run must succeed"
+  assert_grep "--known" "$fakebin/ssh.calls" "the second remote run sends the saved days to the archive host"
+  assert_contains "$(cat "$home/data/officers/friction/.run.err")" 'ask window read in part: 0 of 7 days re-read, 7 reused' \
+    "a remote run with unchanged days re-reads none"
+  assert_equals "$(cat "$TMP_ROOT/remote/full.json")" "$(cat "$home/data/officers/friction/$DATE.json")" \
+    "the incremental remote run's findings are the full remote run's, byte for byte"
   pass "fm-officer friction: a host:dir archive is scanned over ssh"
 }
 
