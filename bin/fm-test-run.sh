@@ -1716,6 +1716,21 @@ families_for_changed_path() {
       families_for_test_reference "$(basename "$path")" \
         || printf '%s\n' "__unmapped__:$path"
       ;;
+    bin/fm-officer-*.py)
+      # An officer program's own suite proves it. Letting it fall to the
+      # unmapped-bin scan pulled in every bin/*.sh family that names it
+      # (159 scripts for two such files), which no single runner finishes.
+      if [ -e "$path" ]; then
+        officer_test="fm-officer-${path#bin/fm-officer-}"
+        officer_test="${officer_test%.py}.test.sh"
+        if [ -e "tests/$officer_test" ]; then
+          printf '%s\n' "__script__:$officer_test"
+        else
+          families_for_unmapped_bin "$path" \
+            || printf '%s\n' "__unmapped__:$path"
+        fi
+      fi
+      ;;
     bin/*)
       # A deleted script has no consuming suite left to select, the same rule
       # the fixture case above applies. Refusing on its absent mapping would

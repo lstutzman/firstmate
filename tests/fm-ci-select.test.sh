@@ -17,6 +17,7 @@ git -C "$clone" config commit.gpgsign false
 git -C "$clone" add -A >/dev/null 2>&1
 # Carry the working copy of the code under test into the clone.
 cp "$ROOT/bin/fm-ci-select.sh" "$clone/bin/fm-ci-select.sh"
+cp "$ROOT/bin/fm-test-run.sh" "$clone/bin/fm-test-run.sh"
 git -C "$clone" add -A && git -C "$clone" commit -q -m base --allow-empty
 git -C "$clone" branch -f basepoint HEAD
 
@@ -73,6 +74,25 @@ out=$(change_and_select tests/fm-backend-hc.test.sh)
 case "$out" in
   full=true*"hc family"*) pass "an hc test change runs the full suite" ;;
   *) fail "hc: $out" ;;
+esac
+
+# An officer program selects its own suite, so a narrow PR stays narrow and
+# states its estimate against the cap.
+out=$(change_and_select bin/fm-officer-progress.py)
+case "$out" in
+  full=false*"changed selection: 1 scripts, estimated "*"ms of the 1400000ms cap"*)
+    pass "an officer program change selects only its own suite and names the cap" ;;
+  *) fail "officer program: $out" ;;
+esac
+
+# A selection that reaches many scripts is estimated over the cap, so it runs
+# the sharded full suite instead of one runner (FLEET-377: 159 scripts took
+# over 30 minutes). bin/fm-wake-lib.sh is named by dozens of suites.
+out=$(change_and_select bin/fm-wake-lib.sh)
+case "$out" in
+  full=true*"estimated at "*"ms, over the 1400000ms cap for one runner"*)
+    pass "a selection over the duration cap runs the full suite and names the cap" ;;
+  *) fail "over cap: $out" ;;
 esac
 
 # The stock macOS Bash job: parse sweep on any shell change, stock-bash suites
