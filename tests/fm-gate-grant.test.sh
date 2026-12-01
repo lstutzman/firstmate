@@ -221,7 +221,17 @@ test_grant_validation() {
   grant_cmd "$home" grant gg-nosuch --files gate.sh --pr none --kind tighten --decision-file "$dir/decision" >/dev/null 2>&1 \
     && fail "a grant for a task with no record was accepted"
   grant_cmd "$home" grant gg-valid --files gate.sh --pr https://github.com/o/r/pull/9 --kind tighten \
-    --decision-file "$dir/decision" >/dev/null || fail "a valid grant was refused"
+    --decision-file "$dir/decision" >/dev/null 2>&1 && fail "a URL grant with no --head was accepted"
+  [ ! -e "$home/state/gg-valid.gate-grant" ] && [ ! -e "$home/state/gg-valid.gate-grant.d" ] \
+    || fail "a refused headless grant left a record"
+  for bad in abc1234 0123456789abcdef0123456789abcdef012345670 0123456789ABCDEF0123456789abcdef01234567 0123456789abcdefg123456789abcdef01234567; do
+    grant_cmd "$home" grant gg-valid --files gate.sh --pr https://github.com/o/r/pull/9 --kind tighten \
+      --decision-file "$dir/decision" --head "$bad" >/dev/null 2>&1 && fail "the head '$bad' was accepted"
+  done
+  [ ! -e "$home/state/gg-valid.gate-grant" ] && [ ! -e "$home/state/gg-valid.gate-grant.d" ] \
+    || fail "a refused bad-head grant left a record"
+  grant_cmd "$home" grant gg-valid --files gate.sh --pr https://github.com/o/r/pull/9 --kind tighten \
+    --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null || fail "a valid grant was refused"
   grant_cmd "$home" grant gg-valid --files other.sh --pr none --kind tighten --decision-file "$dir/decision" >/dev/null 2>&1 \
     && fail "a second grant silently replaced the first"
   grant_cmd "$home" show gg-valid | grep -q 'files=gate.sh pr=https://github.com/o/r/pull/9' || fail "show did not report the grant"
@@ -302,28 +312,28 @@ test_several_grants_for_one_task() {
   home=$(make_home multi gg-multi)
   dir="$TMP_ROOT/multi"
   write_decision "$dir" 'firstmate grants the edits'
-  grant_cmd "$home" grant gg-multi --files a.sh,b.sh --pr "$p1" --kind tighten --decision-file "$dir/decision" --head abc1234 >/dev/null \
+  grant_cmd "$home" grant gg-multi --files a.sh,b.sh --pr "$p1" --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null \
     || fail "the first grant was refused"
-  grant_cmd "$home" grant gg-multi --files c.sh --pr "$p2" --kind signoff --decision-file "$dir/decision" >/dev/null \
+  grant_cmd "$home" grant gg-multi --files c.sh --pr "$p2" --kind signoff --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null \
     || fail "a second non-overlapping grant was refused"
   out=$(grant_cmd "$home" env gg-multi) || fail "env failed with two grants"
   assert_contains "$out" "export ALLOW_GATE_EDIT_FILES='a.sh,b.sh,c.sh'" "the carry must be the union of both grants"
-  out=$(grant_cmd "$home" grant gg-multi --files b.sh,d.sh --pr "$p3" --kind tighten --decision-file "$dir/decision" 2>&1) \
+  out=$(grant_cmd "$home" grant gg-multi --files b.sh,d.sh --pr "$p3" --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 2>&1) \
     && fail "an overlapping grant was accepted"
   assert_contains "$out" 'b.sh' "the refusal must name the overlapping file"
   assert_contains "$out" "$p1" "the refusal must name the other PR"
-  out=$(grant_cmd "$home" grant gg-multi --files e.sh --pr "$p2" --kind tighten --decision-file "$dir/decision" 2>&1) \
+  out=$(grant_cmd "$home" grant gg-multi --files e.sh --pr "$p2" --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 2>&1) \
     && fail "a second grant for the same PR was accepted"
   out=$(grant_cmd "$home" grant gg-multi --files e.sh --pr none --kind tighten --decision-file "$dir/decision" 2>&1) \
     && fail "a --pr none grant was accepted beside others"
   out=$(grant_cmd "$home" show gg-multi)
-  assert_contains "$out" "pr=$p1 head=abc1234" "show must list the first grant with its head"
+  assert_contains "$out" "pr=$p1 head=0123456789abcdef0123456789abcdef01234567" "show must list the first grant with its head"
   assert_contains "$out" "pr=$p2" "show must list the second grant"
   grep -c ' carry kind=' "$home/data/gg-multi/gate-grant.log" | grep -qx 2 || fail "each grant's carry must be logged"
   grant_cmd "$home" revoke gg-multi --pr "$p1" >/dev/null || fail "per-PR revoke failed"
   assert_contains "$(grant_cmd "$home" env gg-multi)" "export ALLOW_GATE_EDIT_FILES='c.sh'" "a per-PR revoke must leave the other grant"
   assert_contains "$(grant_cmd "$home" revoke gg-multi --pr "$p1")" 'no gate grant' "revoking a PR twice must be a no-op"
-  grant_cmd "$home" grant gg-multi --files a.sh --pr "$p3" --kind tighten --decision-file "$dir/decision" >/dev/null \
+  grant_cmd "$home" grant gg-multi --files a.sh --pr "$p3" --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null \
     || fail "a grant on the freed files was refused"
   grant_cmd "$home" revoke gg-multi >/dev/null || fail "revoke all failed"
   [ ! -e "$home/state/gg-multi.gate-grant.d" ] && [ ! -e "$home/state/gg-multi.gate-grant" ] || fail "revoke all left records"
@@ -337,12 +347,12 @@ test_pr_none_grant_refuses_a_second_and_registration_form() {
   dir="$TMP_ROOT/none"
   write_decision "$dir" 'firstmate grants the edits'
   grant_cmd "$home" grant gg-none --files a.sh --pr none --kind tighten --decision-file "$dir/decision" >/dev/null || fail "grant refused"
-  grant_cmd "$home" grant gg-none --files b.sh --pr "$p1" --kind tighten --decision-file "$dir/decision" >/dev/null 2>&1 \
+  grant_cmd "$home" grant gg-none --files b.sh --pr "$p1" --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null 2>&1 \
     && fail "a grant was accepted beside a --pr none grant"
   grant_cmd "$home" revoke gg-none --registered "$p9" >/dev/null || fail "registration revoke failed"
   assert_equals '' "$(grant_cmd "$home" show gg-none | grep -c '^gate grant for' | grep -vx 0)" "registration must remove the --pr none grant"
-  grant_cmd "$home" grant gg-none --files a.sh --pr "$p1" --kind tighten --decision-file "$dir/decision" >/dev/null || fail "grant refused"
-  grant_cmd "$home" grant gg-none --files b.sh --pr "$p2" --kind tighten --decision-file "$dir/decision" >/dev/null || fail "grant refused"
+  grant_cmd "$home" grant gg-none --files a.sh --pr "$p1" --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null || fail "grant refused"
+  grant_cmd "$home" grant gg-none --files b.sh --pr "$p2" --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null || fail "grant refused"
   grant_cmd "$home" revoke gg-none --registered "$p9" >/dev/null || fail "registration revoke failed"
   assert_contains "$(grant_cmd "$home" env gg-none)" "ALLOW_GATE_EDIT_FILES='a.sh,b.sh'" "registering another PR must keep both grants"
   grant_cmd "$home" revoke gg-none --registered "$p2" >/dev/null || fail "registration revoke failed"
@@ -355,8 +365,8 @@ test_a_damaged_second_record_carries_nothing() {
   home=$(make_home damaged2 gg-damaged2)
   dir="$TMP_ROOT/damaged2"
   write_decision "$dir" 'firstmate grants the edits'
-  grant_cmd "$home" grant gg-damaged2 --files a.sh --pr https://github.com/o/r/pull/1 --kind tighten --decision-file "$dir/decision" >/dev/null || fail "grant refused"
-  grant_cmd "$home" grant gg-damaged2 --files b.sh --pr https://github.com/o/r/pull/2 --kind tighten --decision-file "$dir/decision" >/dev/null || fail "grant refused"
+  grant_cmd "$home" grant gg-damaged2 --files a.sh --pr https://github.com/o/r/pull/1 --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null || fail "grant refused"
+  grant_cmd "$home" grant gg-damaged2 --files b.sh --pr https://github.com/o/r/pull/2 --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null || fail "grant refused"
   printf 'rewritten\n' > "$(ls "$home"/state/gg-damaged2.gate-grant.d/*.decision)"
   out=$(grant_cmd "$home" env gg-damaged2 2>/dev/null)
   status=$?

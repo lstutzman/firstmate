@@ -12,6 +12,7 @@
 # Usage:
 #   fm-gate-grant.sh grant <task> --files <f1,f2,...> --pr <url|none> \
 #       --kind tighten|signoff --decision-file <path|-> [--head <sha>]
+#       (--head is required with a URL --pr)
 #   fm-gate-grant.sh revoke <task> [--pr <url> | --registered <url>] [--reason <why>]
 #   fm-gate-grant.sh show <task>
 #   fm-gate-grant.sh env <task>      (the launch path's one call; see below)
@@ -27,8 +28,8 @@
 # deletes a check, and its decision file is his quoted words with where and when
 # (the fleet rules, sections 3 and 9, own who may grant; this script enforces
 # only that a decision was recorded). An empty or missing decision refuses the
-# grant. --head optionally records the PR's head commit (7 to 64 lowercase hex
-# digits).
+# grant. --head records the PR's head commit as a full 40-digit lowercase hex
+# SHA; it is required when --pr is a URL and optional with `--pr none`.
 #
 # A task may hold several grants at once, one per PR, so one landing task can
 # carry the gate-file PRs of a whole pile. Each grant has its own record, files,
@@ -194,10 +195,11 @@ record_valid() { # sets G_KIND G_FILES G_PR G_HEAD on success
   G_PR=$(record_get pr)
   G_HEAD=$(record_get head)
   case "$G_HEAD" in *[!0-9a-f]*) return 1 ;; esac
-  [ -z "$G_HEAD" ] || { [ "${#G_HEAD}" -ge 7 ] && [ "${#G_HEAD}" -le 64 ]; } || return 1
+  [ -z "$G_HEAD" ] || [ "${#G_HEAD}" -eq 40 ] || return 1
   case "$G_KIND" in tighten | signoff) ;; *) return 1 ;; esac
   fm_gate_files_valid "$G_FILES" || return 1
   case "$G_PR" in none | https://*[!\ ]*) ;; *) return 1 ;; esac
+  [ "$G_PR" = none ] || [ -n "$G_HEAD" ] || return 1
   [ -n "$(tr -d '[:space:]' < "$DECISION")" ] || return 1
   [ "$(record_get decision_sha256)" = "$(sha256_of "$DECISION")" ] || return 1
 }
@@ -255,8 +257,9 @@ cmd_grant() {
   fm_gate_files_valid "$files" || die "--files must be comma-separated plain repo-relative paths (letters, digits and ._/@+- only; no .., glob or space)"
   case "$pr" in none | https://*[!\ ]*) ;; *) die "--pr must be a full https:// pull request URL, or none" ;; esac
   [ -n "$dfile" ] || die "--decision-file is required: the grant records the decision it rests on"
-  case "$head" in *[!0-9a-f]*) die "--head must be 7 to 64 lowercase hex digits" ;; esac
-  [ -z "$head" ] || { [ "${#head}" -ge 7 ] && [ "${#head}" -le 64 ]; } || die "--head must be 7 to 64 lowercase hex digits"
+  case "$head" in *[!0-9a-f]*) die "--head must be a full 40-digit lowercase hex commit SHA" ;; esac
+  [ -z "$head" ] || [ "${#head}" -eq 40 ] || die "--head must be a full 40-digit lowercase hex commit SHA"
+  [ "$pr" = none ] || [ -n "$head" ] || die "--head is required with a pull request URL: each grant names its PR's head commit"
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     n=$((n + 1))

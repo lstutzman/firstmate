@@ -812,9 +812,9 @@ test_pr_registration_keeps_other_prs_gate_grants() {
   write_task_meta "$dir"
   printf 'firstmate grants the edit of gate.sh for the PRs under test\n' > "$dir/decision"
   g() { env -u FM_TASK_INBOX FM_HOME="$dir/home" "$ROOT/bin/fm-gate-grant.sh" "$@"; }
-  g grant task-a --files gate.sh --pr https://github.com/o/r/pull/9 --kind tighten --decision-file "$dir/decision" > /dev/null \
+  g grant task-a --files gate.sh --pr https://github.com/o/r/pull/9 --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 > /dev/null \
     || fail "could not seed the first gate grant"
-  g grant task-a --files other.sh --pr https://github.com/o/r/pull/10 --kind tighten --decision-file "$dir/decision" > /dev/null \
+  g grant task-a --files other.sh --pr https://github.com/o/r/pull/10 --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 > /dev/null \
     || fail "could not seed the second gate grant"
   FM_TEST_GH_DRAFT=false run_check_entry "$dir" task-a https://github.com/o/r/pull/9 \
     > "$dir/stdout" 2> "$dir/stderr" || fail "registration failed: $(cat "$dir/stderr")"
