@@ -20,6 +20,17 @@ The registry and state schema are documented in docs/configuration.md.
 label read and Linear id match covers each team, and the first team is the one whose
 ids place a project-less row in PropertyCompass2. A FLEET id places it with the office
 whose role is quartermaster, after the linked-repository, project-name and first-team rungs.
+Cursor. A run reads only what Linear changed since the last good run (linear-cursor.json in the lane): one GraphQL
+query for every issue updated since the saved cursor, org-wide and including archived ones, merged into the saved
+open items, and one identifiers-only query per team and state for the unblocked set, which is read afresh every run.
+An item that closed, was archived or trashed, or moved to another team (its previous identifier is dropped) leaves
+the saved set. The cursor is the newest updatedAt seen, minus CURSOR_OVERLAP (300) seconds, and never moves back.
+A full sweep with linear-axi, as described below, runs when there is no usable cursor, the team list changed,
+every FULL_SWEEP_RUNS (7) successful runs, or after FULL_SWEEP_SECONDS (7 days), and it is also the fallback when
+the change read fails; linear-axi returns no updatedAt, so a sweep sets the cursor to the sweep's start minus the
+overlap. Both paths give each issue the same fields (axi_entry) and one order (team, state, identifier), so a
+digest equals a full scan's for the same data. The cursor is written last, only when every listing read in full, so
+a failed run re-reads from the old cursor. Delete linear-cursor.json to force a sweep.
 Linear reads use 100-item cursor pages, at most 100 pages per listing. The team
 listing reads only open state types (triage, backlog, unstarted, started); the
 unblocked listing reads only backlog and unstarted, where dependencies matter.
@@ -315,6 +326,8 @@ class LinearDiscovery:
                       "roots_visited": 0, "hierarchy_items": 0, "rate_limit_retries": 0,
                       "team_items": 0, "unblocked_items": 0, "descriptions_truncated": 0,
                       "unverified_starts": 0}
+        # How the listing was read; the run log prints it, the dated JSON does not carry it.
+        self.scan_info = {"scan": "full", "graphql_requests": 0, "delta_items": 0}
         self.viewed = set()
         self.last_request = 0
         self.stopped_reason = None
@@ -446,32 +459,12 @@ def usage_record(status, headers):
 def read_labels(team, deadline):
     """{identifier: [label names]} for open team issues carrying a start-class label; raises RuntimeError when unreadable."""
     names = sorted({"Bug"} | {n for n, _ in LABEL_CLASSES})
-    try:
-        auth = subprocess.run(["linear-token", "header", "--print-to-pipe"], capture_output=True, timeout=30, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        raise RuntimeError("linear-token could not be executed") from None
-    header = auth.stdout.decode("utf-8", "replace").strip()
-    if auth.returncode or not header:
-        raise RuntimeError("linear-token gave no credential (exit %d)" % auth.returncode)
+    header = linear_header()
     labels, cursor, seen = {}, None, set()
     for _ in range(20):
-        body = json.dumps({"query": LABEL_QUERY, "variables": {"team": team, "after": cursor, "names": names}}).encode()
-        request = urllib.request.Request(LABEL_API, data=body, method="POST",
-                                         headers={"Authorization": header, "Content-Type": "application/json"})
+        data = graphql(header, LABEL_QUERY, {"team": team, "after": cursor, "names": names}, deadline)
         try:
-            with urllib.request.urlopen(request, timeout=remaining(deadline)) as response:
-                usage_record(getattr(response, "status", None), getattr(response, "headers", None))
-                doc = json.load(response)
-        except urllib.error.HTTPError as exc:
-            usage_record(exc.code, getattr(exc, "headers", None))
-            raise RuntimeError("Linear GraphQL answered HTTP %d%s" % (exc.code, " (rate limited)" if exc.code == 429 else "")) from None
-        except (OSError, ValueError, http.client.HTTPException):
-            raise RuntimeError("Linear GraphQL read failed") from None
-        try:
-            if doc.get("errors"):
-                text = json.dumps(doc["errors"])
-                raise RuntimeError("Linear GraphQL error" + (" (rate limited)" if re.search(r"ratelimit|rate limit", text, re.I) else ""))
-            page = doc["data"]["issues"]
+            page = data["issues"]
             for node in page["nodes"]:
                 labels[node["identifier"]] = [l["name"] for l in node["labels"]["nodes"]]
             if not page["pageInfo"]["hasNextPage"]:
@@ -513,17 +506,211 @@ def merged_labels(teams, deadline):
     return labels
 
 
-def linear_rows(teams, home, requested, discovery, problems):
-    listed, unblocked, team_complete = [], [], True
-    for entries, is_unblocked, states in ((listed, False, OPEN_STATES), (unblocked, True, BLOCKABLE_STATES)):
-        for team in teams:
-            for state in states:
+def linear_header():
+    """The fleet credential's Authorization header, from linear-token; raises RuntimeError, never prints it."""
+    try:
+        auth = subprocess.run(["linear-token", "header", "--print-to-pipe"], capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise RuntimeError("linear-token could not be executed") from None
+    header = auth.stdout.decode("utf-8", "replace").strip()
+    if auth.returncode or not header:
+        raise RuntimeError("linear-token gave no credential (exit %d)" % auth.returncode)
+    return header
+
+
+def graphql(header, query, variables, deadline):
+    """One Linear GraphQL answer's data object; raises RuntimeError naming the cause, never the credential."""
+    body = json.dumps({"query": query, "variables": variables}).encode()
+    request = urllib.request.Request(LABEL_API, data=body, method="POST",
+                                     headers={"Authorization": header, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=remaining(deadline)) as response:
+            usage_record(getattr(response, "status", None), getattr(response, "headers", None))
+            doc = json.load(response)
+    except urllib.error.HTTPError as exc:
+        usage_record(exc.code, getattr(exc, "headers", None))
+        raise RuntimeError("Linear GraphQL answered HTTP %d%s" % (exc.code, " (rate limited)" if exc.code == 429 else "")) from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise RuntimeError("Linear GraphQL read failed") from None
+    if not isinstance(doc, dict) or doc.get("errors") or not isinstance(doc.get("data"), dict):
+        text = json.dumps(doc.get("errors")) if isinstance(doc, dict) else ""
+        raise RuntimeError("Linear GraphQL error" + (" (rate limited)" if re.search(r"ratelimit|rate limit", text, re.I) else ""))
+    return doc["data"]
+
+
+def axi_truncate(body, limit=200):
+    """linear-axi's listing cut: JavaScript slices UTF-16 units, so a cut can split a surrogate pair."""
+    units = body.encode("utf-16-le", "surrogatepass")
+    if len(units) // 2 <= limit:
+        return body
+    return (units[:limit * 2].decode("utf-16-le", "surrogatepass")
+            + "\n... (truncated, %d chars total - use --full to see complete body)" % (len(units) // 2))
+
+
+def axi_entry(node):
+    """A GraphQL issue node as the entry `linear-axi issue list --fields stateType,priority,url,project,description,assignee`
+    gives, so an incremental row is the row a full listing would have produced."""
+    state, team = node.get("state") or {}, node.get("team") or {}
+    person = node.get("assignee") or {}
+    description = node.get("description")
+    priority = node.get("priority")
+    return {"identifier": str(node["identifier"]), "title": str(node.get("title") or ""),
+            "state": str(state.get("name") or "unknown"), "team": str(team.get("key") or "unknown"),
+            "stateType": str(state.get("type") or "unknown"),
+            "priority": int(priority) if isinstance(priority, (int, float)) else None,
+            "url": node.get("url") if isinstance(node.get("url"), str) else "",
+            "project": (node.get("project") or {}).get("name") or None,
+            "description": axi_truncate(description if isinstance(description, str) else ""),
+            "assignee": person.get("name") or person.get("displayName") or person.get("email") or None}
+
+
+def entry_order(teams):
+    """Sort key giving the listing one order, whichever way it was read: team, then open state, then identifier."""
+    def key(entry):
+        kind = str(entry.get("stateType") or entry.get("state") or "").lower()
+        return (teams.index(entry.get("team")) if entry.get("team") in teams else len(teams),
+                OPEN_STATES.index(kind) if kind in OPEN_STATES else len(OPEN_STATES), entry["identifier"])
+    return key
+
+
+# The cursor lets a run read only what changed since the last good one (docs/configuration/officers-progress.md).
+CURSOR_FILE = "linear-cursor.json"
+CURSOR_VERSION = 1
+CURSOR_OVERLAP = 300          # seconds a cursor stays behind the newest update it saw
+FULL_SWEEP_RUNS = 7           # every Nth successful run lists the whole team with linear-axi, the backstop
+FULL_SWEEP_SECONDS = 7 * 86400
+DELTA_QUERY = ("query($since:DateTimeOrDuration!,$after:String){issues(first:100,after:$after,includeArchived:true,"
+               "filter:{updatedAt:{gte:$since}}){nodes{identifier title description priority url updatedAt archivedAt "
+               "trashed previousIdentifiers state{name type} team{key} project{name} "
+               "assignee{name displayName email}}pageInfo{hasNextPage endCursor}}}")
+CLEAR_QUERY = ("query($team:String!,$state:String!,$after:String){issues(first:250,after:$after,filter:{"
+               "team:{key:{eq:$team}},state:{type:{eq:$state}},hasBlockedByRelations:{eq:false}}){nodes{identifier}"
+               "pageInfo{hasNextPage endCursor}}}")
+
+
+def load_cursor(path, teams, now):
+    """The saved cursor when it is usable for an incremental run now, else None (the run then sweeps in full)."""
+    try:
+        doc = json.loads(read(path))
+        entries, cursor = doc["entries"], doc["cursor"]
+        usable = (doc["version"] == CURSOR_VERSION and doc["teams"] == teams and isinstance(entries, dict)
+                  and isinstance(cursor, str) and all(isinstance(e, dict) and e.get("identifier") == k
+                                                      for k, e in entries.items())
+                  and 0 <= doc["runs_since_full"] < FULL_SWEEP_RUNS - 1
+                  and 0 <= now - doc["last_full"] < FULL_SWEEP_SECONDS)
+        datetime.datetime.strptime(cursor, "%Y-%m-%dT%H:%M:%S.%fZ")
+    except (KeyError, TypeError, ValueError):
+        return None
+    return doc if usable else None
+
+
+def delta_listing(teams, saved, discovery):
+    """(entries, clear, cursor): the saved entries brought up to date from Linear's changes since the saved cursor.
+
+    A node that left the open states, was archived or trashed, or moved to another team drops out; a team move
+    also drops the issue's old identifier. `clear` is read afresh, as identifiers only, every run.
+    Raises RuntimeError on any failed read, so the caller sweeps in full.
+    """
+    header, entries = linear_header(), dict(saved["entries"])
+    newest, after, seen = None, None, set()
+    for _ in range(100):
+        data = graphql(header, DELTA_QUERY, {"since": saved["cursor"], "after": after}, discovery.deadline)
+        try:
+            page = data["issues"]
+            for node in page["nodes"]:
+                for old in node.get("previousIdentifiers") or ():
+                    entries.pop(old, None)
+                updated = node["updatedAt"]
+                newest = updated if newest is None or updated > newest else newest
+                entry = axi_entry(node)
+                if (node.get("archivedAt") or node.get("trashed") or entry["team"] not in teams
+                        or entry["stateType"] not in OPEN_STATES):
+                    entries.pop(entry["identifier"], None)
+                else:
+                    entries[entry["identifier"]] = entry
+            discovery.scan_info["graphql_requests"] += 1
+            discovery.scan_info["delta_items"] += len(page["nodes"])
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            after = page["pageInfo"]["endCursor"]
+        except (KeyError, TypeError, AttributeError, ValueError):
+            raise RuntimeError("Linear GraphQL answered malformed change data") from None
+        if not isinstance(after, str) or not after or after in seen:
+            raise RuntimeError("Linear GraphQL gave a missing or repeated change cursor")
+        seen.add(after)
+    else:
+        raise RuntimeError("change page cap reached (100 pages)")
+    clear = set()
+    for team in teams:
+        for state in BLOCKABLE_STATES:
+            after, seen = None, set()
+            for _ in range(100):
+                data = graphql(header, CLEAR_QUERY, {"team": team, "state": state, "after": after}, discovery.deadline)
+                discovery.scan_info["graphql_requests"] += 1
                 try:
-                    discovery.listing(team, state, entries, unblocked=is_unblocked)
-                except RuntimeError as exc:
-                    problems.append("Linear discovery: " + str(exc))
-                    team_complete = team_complete and is_unblocked
-    clear = {r["identifier"] for r in unblocked}
+                    page = data["issues"]
+                    clear.update(str(n["identifier"]) for n in page["nodes"])
+                    if not page["pageInfo"]["hasNextPage"]:
+                        break
+                    after = page["pageInfo"]["endCursor"]
+                except (KeyError, TypeError):
+                    raise RuntimeError("Linear GraphQL answered malformed unblocked data") from None
+                if not isinstance(after, str) or not after or after in seen:
+                    raise RuntimeError("Linear GraphQL gave a missing or repeated unblocked cursor")
+                seen.add(after)
+            else:
+                raise RuntimeError("unblocked page cap reached (100 pages)")
+    cursor = saved["cursor"]
+    if newest:
+        stamp = datetime.datetime.strptime(newest, "%Y-%m-%dT%H:%M:%S.%fZ") - datetime.timedelta(seconds=CURSOR_OVERLAP)
+        cursor = max(cursor, stamp.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")
+    return [e for e in entries.values()], clear, cursor
+
+
+def save_cursor(path, teams, scan, now):
+    """Record the entries a clean run read; the caller writes it only after the whole run succeeded."""
+    saved = scan["saved"]
+    full = scan["mode"] == "full"
+    write(path, {"version": CURSOR_VERSION, "teams": teams, "cursor": scan["cursor"],
+                 "last_full": now if full else saved["last_full"],
+                 "runs_since_full": 0 if full else saved["runs_since_full"] + 1,
+                 "entries": {e["identifier"]: e for e in scan["entries"]}})
+
+
+def linear_rows(teams, home, requested, discovery, problems, saved=None, scan=None):
+    """Team rows and the unblocked set. With a usable `saved` cursor only the changes are read (delta_listing);
+    otherwise, or when that read fails, every open team issue is listed with linear-axi, the full sweep.
+    `scan` receives how the listing was read and, when it was complete, what to save as the next cursor."""
+    scan = {} if scan is None else scan
+    listed, clear, team_complete, complete = None, None, True, True
+    scan["mode"] = "full"
+    if saved:
+        try:
+            listed, clear, cursor = delta_listing(teams, saved, discovery)
+            scan.update(mode="incremental", cursor=cursor, saved=saved)
+        except RuntimeError as exc:
+            print("Linear delta read failed, so the run swept in full: %s" % exc, file=sys.stderr)
+            listed = None
+    if listed is None:
+        listed, unblocked = [], []
+        sweep_started = discovery.now
+        for entries, is_unblocked, states in ((listed, False, OPEN_STATES), (unblocked, True, BLOCKABLE_STATES)):
+            for team in teams:
+                for state in states:
+                    try:
+                        discovery.listing(team, state, entries, unblocked=is_unblocked)
+                    except RuntimeError as exc:
+                        problems.append("Linear discovery: " + str(exc))
+                        team_complete = team_complete and is_unblocked
+                        complete = False
+        clear = {r["identifier"] for r in unblocked}
+        stamp = datetime.datetime.fromtimestamp(sweep_started - CURSOR_OVERLAP, datetime.timezone.utc)
+        scan.update(cursor=stamp.strftime("%Y-%m-%dT%H:%M:%S.000Z"), saved={"last_full": 0, "runs_since_full": 0})
+    listed = sorted(listed, key=entry_order(teams))
+    discovery.scan_info["scan"] = scan["mode"]
+    discovery.stats["team_items"] = len(listed)
+    discovery.stats["unblocked_items"] = len(clear)
+    scan["entries"], scan["complete"] = listed, complete and not discovery.stopped_reason
     rows = {entry["identifier"]: linear_row(entry, home, clear) for entry in listed}
     pending = sorted(requested) if team_complete else []
     for position, identifier in enumerate(pending):
@@ -1820,9 +2007,11 @@ def main(argv):
         resume_after = 0
     if now < resume_after:
         discovery.stopped_reason = "Linear quota exhausted earlier; discovery skipped until " + iso(resume_after)
-    rows, clear = {}, set()
+    rows, clear, scan = {}, set(), {}
+    cursor_path = os.path.join(args.out, CURSOR_FILE)
+    saved = None if discovery.stopped_reason else load_cursor(cursor_path, teams, now)
     try:
-        rows, clear = linear_rows(teams, args.home[0], requested, discovery, problems)
+        rows, clear = linear_rows(teams, args.home[0], requested, discovery, problems, saved, scan)
     except (KeyError, TypeError, ValueError):
         problems.append("Linear discovery: malformed issue data")
     except RuntimeError as exc:
@@ -1897,6 +2086,10 @@ def main(argv):
     write(page_path, page_state(doc, args.officer, previous, args.repos, args.captains_log, reported))
     with open(os.path.join(args.out, args.date + ".md"), "w", encoding="utf-8") as fh:
         fh.write(render_md(doc))
+    if scan.get("complete"):
+        # Last, so a run that fails anywhere above leaves the cursor where the last good run put it.
+        save_cursor(cursor_path, teams, scan, now)
+    print("Linear coverage: scan %(scan)s, %(delta_items)d changed items, %(graphql_requests)d GraphQL requests." % discovery.scan_info)
     print("Linear coverage: %(pages_fetched)d pages, %(items_seen)d items seen, %(requests)d requests, "
           "%(team_items)d team items, %(unblocked_items)d unblocked items, "
           "%(roots_visited)d requested roots visited, %(hierarchy_items)d hierarchy items, "

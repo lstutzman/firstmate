@@ -903,9 +903,9 @@ test_boundary_reads_only_and_writes_only_its_lane() {
   after=$(cd "$TMP_ROOT/boundary" && find . -path ./fixturehost/data/officers -prune -o -path ./fakebin -prune -o -type f -print | sort | xargs cksum)
   assert_equals "$before" "$after" "no file outside the officer's lane is created or changed"
   assert_absent "$fakebin/calls" "a local archive run calls no network, GitHub, Linear, 1Password, or steering command"
-  assert_equals "$DATE.json $DATE.md $DATE.start-requests.sh $DATE.velocity-findings.json digest runs.log" \
+  assert_equals "$DATE.json $DATE.md $DATE.start-requests.sh $DATE.velocity-findings.json ask-cursor.json digest runs.log" \
     "$(cd "$home/data/officers/friction" && find . -maxdepth 1 -type f ! -name '.*' | sed 's|^\./||' | sort | tr '\n' ' ' | sed 's/ $//')" \
-    "the lane holds only the findings, the start-request handoff, the digest marker, and the run log"
+    "the lane holds only the findings, the start-request handoff, the ask cursor, the digest marker, and the run log"
   pass "fm-officer friction: the pass reads records and writes only its lane"
 }
 
@@ -1082,6 +1082,78 @@ EOF
   sed -i.bak 's/ask-days: 1/ask-days: 0/' "$home/data/officers.md"
   assert_contains "$(run_officer "$home" 2>&1)" "ask-days must be a whole number" "a zero window is refused"
   pass "fm-officer friction: the same Lee instruction on two days is one finding with quotes and dates"
+}
+
+test_ask_cursor_reads_only_changed_days() {
+  local home archive json cursor out w="$TMP_ROOT/cursor"
+  home="$w/fixturehost"
+  run_ask() { run_officer "$home" >/dev/null 2>&1 || { cat "$home/data/officers/friction/.run.err"; return 1; }; cat "$home/data/officers/friction/.run.err"; }
+  archive="$w/archive"
+  officer_home "$home"
+  home=$(cd "$home" && pwd -P)
+  cat > "$w/day1.json" <<'EOF'
+{"sessions": [{"machine": "alpha", "id": "lee-day1", "first_prompt": "hello", "calls": [], "raw": [
+  {"type": "user", "timestamp": "2026-10-22T09:00:00.000Z", "message": {"content": "Please keep the captain's log up to date. Thanks."}}]}]}
+EOF
+  cat > "$w/day1b.json" <<'EOF'
+{"harvested": "2026-10-24T01:00:00Z", "sessions": [{"machine": "alpha", "id": "lee-day1", "first_prompt": "hello", "calls": [], "raw": [
+  {"type": "user", "timestamp": "2026-10-22T09:00:00.000Z", "message": {"content": "Please keep the captain's log up to date. Thanks."}}]},
+ {"machine": "alpha", "id": "lee-day1-late", "first_prompt": "hello", "calls": [], "raw": [
+  {"type": "user", "timestamp": "2026-10-22T10:00:00.000Z", "message": {"content": "Never push straight to the shared database branch."}}]}]}
+EOF
+  cat > "$w/day2.json" <<'EOF'
+{"sessions": [{"machine": "alpha", "id": "lee-day2", "first_prompt": "hello", "calls": [], "raw": [
+  {"type": "user", "timestamp": "2026-10-23T09:00:00.000Z", "message": {"content": "Keep the captain's log up to date, every single page of it."}},
+  {"type": "user", "timestamp": "2026-10-23T09:10:00.000Z", "message": {"content": "Never push straight to the shared database branch."}}]}]}
+EOF
+  officer_archive "$archive" 2026-10-22 "$w/day1.json"
+  officer_archive "$archive" "$DATE" "$w/day2.json"
+  friction_registry "$home" "$archive"
+  json="$home/data/officers/friction/$DATE.json"
+  cursor="$home/data/officers/friction/ask-cursor.json"
+  out=$(run_ask) || fail "first run must succeed: $out"
+  assert_contains "$out" 'ask window read in full: 7 of 7 days re-read, 0 reused' "a run with no cursor reads every day of the window"
+  cp "$json" "$w/full.json"
+  out=$(run_ask) || fail "second run must succeed: $out"
+  assert_contains "$out" 'ask window read in part: 0 of 7 days re-read, 7 reused' "a run with unchanged days re-reads none"
+  assert_equals "$(cat "$w/full.json")" "$(cat "$json")" "the incremental run's findings are the full run's, byte for byte"
+  # One archive day changes: only it is read again, and the findings equal a full run's.
+  officer_archive "$archive" 2026-10-22 "$w/day1b.json"
+  out=$(run_ask) || fail "run after a changed day must succeed: $out"
+  assert_contains "$out" 'ask window read in part: 1 of 7 days re-read, 6 reused' "only the changed day is read again"
+  cp "$json" "$w/incremental.json"
+  cp "$cursor" "$w/cursor-before-sweep.json"
+  /usr/bin/trash "$cursor"
+  out=$(run_ask) || fail "full run must succeed: $out"
+  assert_contains "$out" 'ask window read in full' "a missing cursor means a full sweep"
+  assert_equals "$(cat "$w/incremental.json")" "$(cat "$json")" "an incremental run and a full run over the same data find the same things"
+  assert_equals "$(jq -S .days "$w/cursor-before-sweep.json")" "$(jq -S .days "$cursor")" "the sweep rebuilds the days the incremental runs kept"
+  assert_equals 'true' "$(jq '[.findings[] | select(.cause == "repeat-ask")] | length > 0' "$json")" "the fixture does find a repeated ask"
+  # A failed run leaves the cursor where the last good run put it.
+  cp "$cursor" "$w/cursor-good.json"
+  /usr/bin/trash "$archive/by-date/$DATE/manifest.json"
+  if run_officer "$home" >/dev/null 2>&1; then fail "a run over an unharvested day must fail"; fi
+  assert_equals "$(cat "$w/cursor-good.json")" "$(cat "$cursor")" "a failed run does not advance the cursor"
+  officer_archive "$archive" "$DATE" "$w/day2.json"
+  # The scheduled full sweep: every 7th run, and after a week.
+  assert_equals 2 "$(jq '.runs_since_full' "$w/cursor-before-sweep.json")" "each good incremental run since a sweep counts"
+  assert_equals 0 "$(jq '.runs_since_full' "$cursor")" "the sweep left the count at zero"
+  jq '.runs_since_full = 6' "$w/cursor-good.json" > "$cursor"
+  out=$(run_ask) || fail "scheduled run must succeed: $out"
+  assert_contains "$out" 'ask window read in full' "the 7th run sweeps in full"
+  assert_equals 0 "$(jq '.runs_since_full' "$cursor")" "a sweep resets the count"
+  jq --argjson t "$((NOW - 8 * 86400))" '.last_full = $t' "$w/cursor-good.json" > "$cursor"
+  out=$(run_ask) || fail "aged run must succeed: $out"
+  assert_contains "$out" 'ask window read in full' "a cursor older than a week sweeps in full"
+  assert_equals "$NOW" "$(jq '.last_full' "$cursor")" "a sweep records when it ran"
+  # A changed program re-reads every day, because the fingerprint carries its hash.
+  local fp
+  fp=$(python3 -I "$ROOT/bin/fm-officer-friction.py" scan --archive "$archive" --date "$DATE" --salt one | jq -c '[.ask_days | to_entries[] | {(.key): .value.fp}] | add')
+  assert_equals 0 "$(python3 -I "$ROOT/bin/fm-officer-friction.py" scan --archive "$archive" --date "$DATE" --salt one --known "$fp" | jq '[.ask_days[] | select(has("raw"))] | length')" \
+    "days whose fingerprint is known are not read"
+  assert_equals 7 "$(python3 -I "$ROOT/bin/fm-officer-friction.py" scan --archive "$archive" --date "$DATE" --salt two --known "$fp" | jq '[.ask_days[] | select(has("raw"))] | length')" \
+    "a different program hash reads every day"
+  pass "fm-officer friction: the ask cursor re-reads only changed days, advances only on success, and sweeps on schedule"
 }
 
 test_print_mode_and_eval_sessions_are_not_repeat_asks() {
@@ -2216,6 +2288,7 @@ test_remote_archive_reads_over_ssh
 test_remote_form_homes_are_read
 test_captains_log_cards_read_only
 test_repeated_lee_asks_across_days
+test_ask_cursor_reads_only_changed_days
 test_print_mode_and_eval_sessions_are_not_repeat_asks
 test_injected_user_records_are_not_repeat_asks
 test_noise_is_not_a_finding

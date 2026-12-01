@@ -189,6 +189,16 @@ linear, once its items exist: the Linear call count differs between a first and 
 second run); the one environment input is this host's name, which counts as the home's own
 host for ssh-to-self.
 
+Cursor. The repeated-ask comparison re-reads each archive day of the --days window, which costs most of a run, so
+the lane keeps ask-cursor.json: for each day a fingerprint (the day's manifest, each claude-code session's index,
+transcript size and modification time, and a hash of this program and the triage pass) and that day's instruction
+sentences. A day whose fingerprint is unchanged is not read again, over ssh too (`scan --known` takes the saved
+fingerprints and answers only for the days that differ); the window and duplicate rules apply to the merged days,
+so the findings equal a full read's. Every FULL_SWEEP_RUNS (7th) successful run, or after FULL_SWEEP_SECONDS (7
+days), or with no usable cursor, every day is read. The cursor is written last, after the digest, so a failed run
+leaves it where the last good run put it. Delete ask-cursor.json to force a full read. The run's stderr names how
+many days were re-read.
+
 `scan` reads only the archive and prints the per-session facts as JSON, so
 `run` can send it, with the triage pass it imports, to `python3 -I -` over
 `ssh -o BatchMode=yes <host>`. `run` joins sessions to tasks exactly as the
@@ -1199,35 +1209,85 @@ def typed_by_lee(entry, records):
     return not EVAL_SCRATCH_RE.search(entry.get("cwd") or "")
 
 
-def scan_asks(archive, date, days):
-    """Lee's instruction sentences over the `days` days ending at <date>, from interactive and worker sessions."""
-    out, seen = [], set()
+def ask_window(date, days):
     end = datetime.date.fromisoformat(date)
-    window = {(end - datetime.timedelta(days=back)).isoformat() for back in range(days)}
-    for day in sorted(window, reverse=True):
-        manifest = triage.load_json(os.path.join(archive, "by-date", day, "manifest.json"))
-        try:
-            tz = zoneinfo.ZoneInfo((manifest or {}).get("timezone") or "UTC")
-        except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-            tz = datetime.timezone.utc
-        for entry in (manifest or {}).get("sessions") or []:
-            if entry.get("harness") != "claude-code":
+    return sorted(((end - datetime.timedelta(days=back)).isoformat() for back in range(days)), reverse=True)
+
+
+def day_fingerprint(archive, day, salt=""):
+    """Everything that feeds one archive day's asks, hashed: the program (`salt`), the day's manifest, and for each
+    claude-code session its index and the size and modification time of its transcript. Equal fingerprints mean the
+    day's asks cannot have changed since they were read."""
+    digest = hashlib.sha256(salt.encode("utf-8"))
+    manifest_path = os.path.join(archive, "by-date", day, "manifest.json")
+    try:
+        with open(manifest_path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return digest.update(b"no manifest") or digest.hexdigest()
+    digest.update(raw)
+    manifest = triage.load_json(manifest_path) or {}
+    for entry in manifest.get("sessions") or []:
+        if entry.get("harness") != "claude-code":
+            continue
+        folder = os.path.join(archive, entry.get("folder") or "")
+        for name in ("index.json", "transcript.jsonl.gz"):
+            try:
+                info = os.stat(os.path.join(folder, name))
+                digest.update(("%s %d %d;" % (name, info.st_size, info.st_mtime_ns)).encode("utf-8"))
+                if name == "index.json":
+                    with open(os.path.join(folder, name), "rb") as fh:
+                        digest.update(fh.read())
+            except OSError:
+                digest.update((name + " missing;").encode("utf-8"))
+    return digest.hexdigest()
+
+
+def day_asks(archive, day):
+    """The instruction sentences of the sessions an archive day lists, before the window and duplicate rules:
+    one dict each with the day it was said, its time, session, scrubbed text and a hash of the sentence."""
+    out = []
+    manifest = triage.load_json(os.path.join(archive, "by-date", day, "manifest.json"))
+    try:
+        tz = zoneinfo.ZoneInfo((manifest or {}).get("timezone") or "UTC")
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        tz = datetime.timezone.utc
+    for entry in (manifest or {}).get("sessions") or []:
+        if entry.get("harness") != "claude-code":
+            continue
+        folder = os.path.join(archive, entry.get("folder") or "")
+        index = triage.load_json(os.path.join(folder, "index.json")) or {}
+        kind = triage.classify(index.get("first_prompt") or "")
+        if kind not in ("other", "worker"):
+            continue
+        records = records_of(os.path.join(folder, "transcript.jsonl.gz"))
+        if not typed_by_lee(entry, records or []):
+            continue
+        session = "%s:%s" % (entry.get("machine"), entry.get("session_id") or entry.get("name"))
+        for at, sentence in lee_instructions(records or [], kind == "worker"):
+            said = datetime.datetime.fromtimestamp(at, tz).date().isoformat() if at is not None else day
+            out.append({"said": said, "at": at, "session": session, "text": scrub(sentence, MAX_ASK_LEN),
+                        "sentence": hashlib.sha1(sentence.encode("utf-8", "surrogatepass")).hexdigest()})
+    return out
+
+
+def scan_asks(archive, date, days, ask_days=None):
+    """Lee's instruction sentences over the `days` days ending at <date>, from interactive and worker sessions.
+
+    `ask_days` ({day: {"fp", "raw"}}) supplies each day's read instructions when it has them; a day without
+    is read from the archive.
+    """
+    out, seen = [], set()
+    days_of = ask_window(date, days)
+    window = set(days_of)
+    for day in days_of:
+        raw = (ask_days or {}).get(day, {}).get("raw")
+        for ask in day_asks(archive, day) if raw is None else raw:
+            key = (ask["session"], ask["at"], ask["sentence"])
+            if ask["said"] not in window or key in seen:
                 continue
-            folder = os.path.join(archive, entry.get("folder") or "")
-            index = triage.load_json(os.path.join(folder, "index.json")) or {}
-            kind = triage.classify(index.get("first_prompt") or "")
-            if kind not in ("other", "worker"):
-                continue
-            records = records_of(os.path.join(folder, "transcript.jsonl.gz"))
-            if not typed_by_lee(entry, records or []):
-                continue
-            session = "%s:%s" % (entry.get("machine"), entry.get("session_id") or entry.get("name"))
-            for at, sentence in lee_instructions(records or [], kind == "worker"):
-                said = datetime.datetime.fromtimestamp(at, tz).date().isoformat() if at is not None else day
-                if said not in window or (session, at, sentence) in seen:
-                    continue
-                seen.add((session, at, sentence))
-                out.append({"date": said, "at": at, "session": session, "text": scrub(sentence, MAX_ASK_LEN)})
+            seen.add(key)
+            out.append({"date": ask["said"], "at": ask["at"], "session": ask["session"], "text": ask["text"]})
     return sorted(out, key=lambda a: (a["date"], a["at"] or 0, a["session"], a["text"]))
 
 
@@ -1267,12 +1327,25 @@ def repeat_ask_events(asks, date):
     return sorted(events, key=lambda e: (e["topic"], e["signature"]))
 
 
-def scan(archive, date, days=1):
-    """Per-session friction facts for one archive day; reads only the archive."""
+def scan(archive, date, days=1, salt="", known=None):
+    """Per-session friction facts for one archive day; reads only the archive.
+
+    `ask_days` gives each day of the ask window its fingerprint, and the day's instructions unless `known`
+    ({day: fingerprint} from an earlier run) already holds that fingerprint, so a caller keeping the earlier
+    instructions reads only what changed. `lee_asks` is the whole window, present when every day was read.
+    """
     manifest = triage.load_json(os.path.join(archive, "by-date", date, "manifest.json"))
+    ask_days = {}
+    for day in ask_window(date, days):
+        fingerprint = day_fingerprint(archive, day, salt)
+        ask_days[day] = {"fp": fingerprint}
+        if (known or {}).get(day) != fingerprint:
+            ask_days[day]["raw"] = day_asks(archive, day)
     out = {"date": date, "manifest": manifest is not None, "sessions": [], "not_analysed": {},
            "not_collected": {}, "harvester_last_run": triage.harvester_last_run(archive),
-           "lee_asks": scan_asks(archive, date, days)}
+           "ask_days": ask_days}
+    if all("raw" in d for d in ask_days.values()):
+        out["lee_asks"] = scan_asks(archive, date, days, ask_days)
     if manifest is None:
         return out
     out["not_collected"] = manifest.get("not_collected") or {}
@@ -1371,10 +1444,12 @@ def remote_program():
     return (prelude + friction_src).encode("utf-8")
 
 
-def remote_scan(host, archive, date, days):
+def remote_scan(host, archive, date, days, salt="", known=None):
     proc = subprocess.run(
         ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host,
-         "python3 -I - scan --archive %s --date %s --days %d" % (triage.shell_quote(archive), date, days)],
+         "python3 -I - scan --archive %s --date %s --days %d --salt %s --known %s"
+         % (triage.shell_quote(archive), date, days, triage.shell_quote(salt),
+            triage.shell_quote(json.dumps(known or {}, sort_keys=True)))],
         input=remote_program(), capture_output=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError("archive host %s unreachable or scan failed (ssh exit %d)"
@@ -2970,6 +3045,46 @@ def render_md(doc):
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+# The ask cursor lets a run re-read only the archive days whose fingerprint changed (see the header).
+ASK_CURSOR_FILE = "ask-cursor.json"
+ASK_CURSOR_VERSION = 1
+FULL_SWEEP_RUNS = 7           # every Nth successful run re-reads every day of the window, the backstop
+FULL_SWEEP_SECONDS = 7 * 86400
+
+
+def program_salt():
+    """A hash of the programs that turn archive days into asks, so a changed rule re-reads every day."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    digest = hashlib.sha256()
+    for name in ("fm-officer-triage.py", "fm-officer-friction.py"):
+        with open(os.path.join(here, name), "rb") as fh:
+            digest.update(fh.read())
+    return digest.hexdigest()
+
+
+def load_ask_cursor(path, now):
+    """The saved day fingerprints and instructions when usable for an incremental run now, else None (a full sweep)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        usable = (doc["version"] == ASK_CURSOR_VERSION and 0 <= doc["runs_since_full"] < FULL_SWEEP_RUNS - 1
+                  and 0 <= now - doc["last_full"] < FULL_SWEEP_SECONDS
+                  and all(isinstance(d["fp"], str) and isinstance(d["raw"], list) for d in doc["days"].values()))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return doc if usable else None
+
+
+def save_ask_cursor(path, scanned, saved, now):
+    """Record each day's fingerprint and instructions after a run that wrote its digest."""
+    full = saved is None
+    triage.write_if_changed(path, json.dumps({
+        "version": ASK_CURSOR_VERSION, "last_full": now if full else saved["last_full"],
+        "runs_since_full": 0 if full else saved["runs_since_full"] + 1,
+        "days": {d: {"fp": r["fp"], "raw": r["raw"]} for d, r in scanned["ask_days"].items()}},
+        sort_keys=True, ensure_ascii=False) + "\n")
+
+
 def main(argv):
     if argv == ["bosun-read"]:
         json.dump(bosun_read(), sys.stdout, sort_keys=True)
@@ -2984,6 +3099,8 @@ def main(argv):
     parser.add_argument("--captains-log")
     parser.add_argument("--channel", action="append", default=[])
     parser.add_argument("--days", type=int, default=7)
+    parser.add_argument("--salt", default="")
+    parser.add_argument("--known", default="{}")
     parser.add_argument("--model", default="none")
     parser.add_argument("--bosun-hosts", default="")
     parser.add_argument("--fixes", default=FIXES_FILE)
@@ -2993,7 +3110,11 @@ def main(argv):
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.date):
         parser.error("--date must be YYYY-MM-DD")
     if args.action == "scan":
-        json.dump(scan(args.archive, args.date, args.days), sys.stdout, sort_keys=True)
+        try:
+            known = json.loads(args.known)
+        except ValueError:
+            parser.error("--known must be a JSON object of day fingerprints")
+        json.dump(scan(args.archive, args.date, args.days, args.salt, known), sys.stdout, sort_keys=True)
         sys.stdout.write("\n")
         return 0
     if not args.out:
@@ -3006,10 +3127,23 @@ def main(argv):
     try:
         if args.model != "none":
             raise RuntimeError("model-written fixes are not available in slice 1 (model: %s)" % args.model)
+        salt = program_salt()
+        cursor_path = os.path.join(args.out, ASK_CURSOR_FILE)
+        saved = load_ask_cursor(cursor_path, now)
+        known = {d: r["fp"] for d, r in saved["days"].items()} if saved else None
         if remote:
-            scanned = remote_scan(remote.group(1), remote.group(2), args.date, args.days)
+            scanned = remote_scan(remote.group(1), remote.group(2), args.date, args.days, salt, known)
         else:
-            scanned = scan(args.archive, args.date, args.days)
+            scanned = scan(args.archive, args.date, args.days, salt, known)
+        reused = 0
+        for day, record in scanned["ask_days"].items():
+            if "raw" not in record:
+                record["raw"] = saved["days"][day]["raw"]
+                reused += 1
+        scanned["lee_asks"] = scan_asks(args.archive, args.date, args.days, scanned["ask_days"])
+        print("fm-officer-friction: ask window read in %s: %d of %d days re-read, %d reused"
+              % ("full" if saved is None else "part", len(scanned["ask_days"]) - reused, len(scanned["ask_days"]), reused),
+              file=sys.stderr)
         triage.require_harvested(scanned)
         homes, home_gaps = load_homes(args.home)
         drop_test_noise(scanned)
@@ -3094,6 +3228,8 @@ def main(argv):
         triage.write_if_changed(os.path.join(args.out, "bosun-answers.json"), json.dumps(
             {"schema_version": 1, "source": "friction-officer", "date": args.date, "answers": doc["bosun"]["answers"]},
             sort_keys=True, indent=1, ensure_ascii=False) + "\n")
+    # Last, so a run that fails anywhere above leaves the cursor where the last good run put it.
+    save_ask_cursor(cursor_path, scanned, saved, now)
     print("DIGEST %s %d %s.md" % (args.date, doc["actionable"], args.date))
     return 0
 
