@@ -63,15 +63,21 @@ trap cleanup_remote_job_fixture EXIT
 # Simulate the drop deterministically: this child consumes its first TERM without
 # acting on it and exits on the second, so a single TERM leaves it running.
 DROPPED_TERM_MARK="$TMP_ROOT/dropped-term.mark"
+DROPPED_TERM_READY="$TMP_ROOT/dropped-term.ready"
 cat > "$TMP_ROOT/dropped-term-child.sh" <<'SH'
 #!/usr/bin/env bash
 mark=$1
 trap 'if [ -e "$mark" ]; then exit 0; fi; : > "$mark"' TERM
+: > "$2"
 while :; do /bin/sleep 0.05; done
 SH
-"$BASH" "$TMP_ROOT/dropped-term-child.sh" "$DROPPED_TERM_MARK" &
+"$BASH" "$TMP_ROOT/dropped-term-child.sh" "$DROPPED_TERM_MARK" "$DROPPED_TERM_READY" &
 DROPPED_TERM_PID=$!
-sleep 0.5
+for _ in $(seq 1 200); do
+  [ -e "$DROPPED_TERM_READY" ] && break
+  /bin/sleep 0.05
+done
+assert_present "$DROPPED_TERM_READY" "the dropped-TERM child never installed its TERM trap"
 kill -TERM "$DROPPED_TERM_PID"
 fm_test_wait_resending_term "$DROPPED_TERM_PID" "child that drops its first TERM" 10 || true
 assert_present "$DROPPED_TERM_MARK" "the child never consumed a first TERM"
@@ -205,7 +211,7 @@ SH
   grep -qx 1 "$FM_POLL_SLEEP_LOG" || fail "$label dispatcher never reached its one-second quiet wait"
   [ "$(grep -cx "$dispatch" "$FM_POLL_SLEEP_LOG")" -eq 4 ] || fail "$label dispatcher did not limit its fast burst to four $dispatch-second waits"
   kill -TERM "$pid" || fail "$label dispatcher stopped unexpectedly"
-  fm_test_wait_resending_term "$pid" "$label dispatcher after TERM" 30 "$poll_dir/worker.log" || true
+  fm_test_bounded_wait "$pid" "$label dispatcher after TERM" 30 "$poll_dir/worker.log" || true
   pid=''
   pass "$label: result and command samples use $expected seconds; dispatcher uses four $dispatch-second waits then one second"
 )
@@ -244,7 +250,7 @@ lane_interpreter_case() (
     *) fail "the command lane did not keep the worker's interpreter: $lane_command" ;;
   esac
   kill -TERM "$pid" || fail 'the worker stopped unexpectedly'
-  fm_test_wait_resending_term "$pid" "lane interpreter worker after TERM" 30 "$lane_dir/worker.log" || true
+  fm_test_bounded_wait "$pid" "lane interpreter worker after TERM" 30 "$lane_dir/worker.log" || true
   pid=''
   pass 'a command lane runs under the interpreter that started the worker'
 )
