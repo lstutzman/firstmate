@@ -59,6 +59,30 @@ cleanup_remote_job_fixture() {
 }
 trap cleanup_remote_job_fixture EXIT
 
+# A bash <= 5.2 worker can drop one TERM (tests/lib.sh, fm_test_wait_resending_term).
+# Simulate the drop deterministically: this child consumes its first TERM without
+# acting on it and exits on the second, so a single TERM leaves it running.
+DROPPED_TERM_MARK="$TMP_ROOT/dropped-term.mark"
+DROPPED_TERM_READY="$TMP_ROOT/dropped-term.ready"
+cat > "$TMP_ROOT/dropped-term-child.sh" <<'SH'
+#!/usr/bin/env bash
+mark=$1
+trap 'if [ -e "$mark" ]; then exit 0; fi; : > "$mark"' TERM
+: > "$2"
+while :; do /bin/sleep 0.05; done
+SH
+"$BASH" "$TMP_ROOT/dropped-term-child.sh" "$DROPPED_TERM_MARK" "$DROPPED_TERM_READY" &
+DROPPED_TERM_PID=$!
+for _ in $(seq 1 200); do
+  [ -e "$DROPPED_TERM_READY" ] && break
+  /bin/sleep 0.05
+done
+assert_present "$DROPPED_TERM_READY" "the dropped-TERM child never installed its TERM trap"
+kill -TERM "$DROPPED_TERM_PID"
+fm_test_wait_resending_term "$DROPPED_TERM_PID" "child that drops its first TERM" 10 || true
+assert_present "$DROPPED_TERM_MARK" "the child never consumed a first TERM"
+pass "a TERM that is dropped is re-sent until the child stops"
+
 cp "$ROOT/bin/fm-remote-job-lib.sh" "$ROOT/bin/fm-atomic-lib.sh" "$ROOT/bin/fm-remote-job-worker.sh" \
   "$ROOT/bin/fm-remote-delta-read.sh" "$REMOTE_ROOT/bin/"
 printf 'fixture\n' > "$REMOTE_ROOT/AGENTS.md"
@@ -672,11 +696,7 @@ done
 assert_present "$STARTED" "the shutdown fixture did not begin executing"
 WORKER_PID=$(cat "$STATE_ROOT/worker.pid")
 kill -TERM "$WORKER_PID"
-for _ in $(seq 1 100); do
-  kill -0 "$WORKER_PID" 2>/dev/null || break
-  sleep 0.05
-done
-kill -0 "$WORKER_PID" 2>/dev/null && fail "the worker did not finish its TERM shutdown"
+fm_test_wait_resending_term "$WORKER_PID" "the worker's TERM shutdown" 5 || true
 HOME="$ACCOUNT_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT" \
   FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux FM_REMOTE_JOB_TIMEOUT=1 \
   "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" >> "$TMP_ROOT/worker.out" 2>> "$TMP_ROOT/worker.err" &
@@ -791,7 +811,7 @@ GROUP_PID=$(cat "$JOB_DIR/.claim/group")
 printf 'invalid\n' > "$JOB_DIR/.claim/group"
 WORKER_PID=$(cat "$STATE_ROOT/worker.pid")
 kill -TERM "$WORKER_PID"
-wait "$WORKER_PID" 2>/dev/null || true
+fm_test_wait_resending_term "$WORKER_PID" "the quarantining worker's TERM shutdown" 15 || true
 for _ in $(seq 1 100); do
   [ -f "$STATE_ROOT/worker.lock/quarantine" ] && break
   sleep 0.05
@@ -861,7 +881,7 @@ assert_absent "$RECOVERY_STATE/worker.lock/quarantine" "recovered worker retaine
 kill -0 "$QUARANTINED_PROCESS_PID" 2>/dev/null \
   || fail "worker recovery signalled a process whose supervisor identity did not match"
 kill -TERM "$RECOVERY_WORKER_PID"
-fm_test_bounded_wait "$RECOVERY_WORKER_PID" "recovery worker after TERM" 15 "$TMP_ROOT/recovery-worker.err" || true
+fm_test_wait_resending_term "$RECOVERY_WORKER_PID" "recovery worker after TERM" 15 "$TMP_ROOT/recovery-worker.err" || true
 RECOVERY_WORKER_PID=
 kill "$QUARANTINED_PROCESS_PID" 2>/dev/null || true
 fm_test_bounded_wait "$QUARANTINED_PROCESS_PID" "quarantined sleep after TERM" 10 || true
@@ -931,7 +951,7 @@ done
 assert_present "$REPEAT_STATE/worker.ready" \
   "the worker after a repeatedly signalled shutdown never reported ready"
 kill -TERM "$REPEAT_WORKER_PID"
-fm_test_bounded_wait "$REPEAT_WORKER_PID" "worker after a repeatedly signalled shutdown, after TERM" 15 \
+fm_test_wait_resending_term "$REPEAT_WORKER_PID" "worker after a repeatedly signalled shutdown, after TERM" 15 \
   "$TMP_ROOT/repeat-signal.err" || true
 REPEAT_WORKER_PID=
 pass "a repeatedly signalled shutdown still releases ownership for the next worker"
@@ -965,7 +985,7 @@ HELD_HEARTBEAT_START=$(fm_remote_job_process_start "$HELD_HEARTBEAT_PID") \
   || fail "the heartbeat fixture could not record the heartbeat's identity"
 kill -STOP "$HELD_HEARTBEAT_PID"
 kill -TERM "$HEARTBEAT_WORKER_PID"
-fm_test_bounded_wait "$HEARTBEAT_WORKER_PID" "worker whose heartbeat cannot act on TERM" 20 \
+fm_test_wait_resending_term "$HEARTBEAT_WORKER_PID" "worker whose heartbeat cannot act on TERM" 20 \
   "$TMP_ROOT/heartbeat-worker.err" || true
 HEARTBEAT_WORKER_PID=
 assert_absent "$HEARTBEAT_STATE/worker.lock" \
@@ -1026,14 +1046,7 @@ done
   || fail "a worker without its ownership lock kept readiness fresh"
 assert_absent "$LOST_STATE/worker.lock" "the ownership lock reappeared before TERM"
 kill -TERM "$LOST_TERM_PID"
-for _ in $(seq 1 100); do
-  kill -0 "$LOST_TERM_PID" 2>/dev/null || break
-  sleep 0.05
-done
-if kill -0 "$LOST_TERM_PID" 2>/dev/null; then
-  fail "TERM after ownership loss left the serving worker alive"
-fi
-wait "$LOST_TERM_PID" 2>/dev/null || true
+fm_test_wait_resending_term "$LOST_TERM_PID" "serving worker after TERM and ownership loss" 5 || true
 LOST_TERM_PID=
 LOST_READY_SETTLED=$(file_inode "$LOST_STATE/worker.ready")
 sleep 0.3
@@ -1073,14 +1086,7 @@ done
 rm -rf -- "$LOST_STATE/worker.lock"
 kill -TERM "$LOST_TERM_PID"
 kill -CONT "$LOST_TERM_PID"
-for _ in $(seq 1 100); do
-  kill -0 "$LOST_TERM_PID" 2>/dev/null || break
-  sleep 0.05
-done
-if kill -0 "$LOST_TERM_PID" 2>/dev/null; then
-  fail "TERM after ownership loss did not stop a worker with an active command"
-fi
-wait "$LOST_TERM_PID" 2>/dev/null || true
+fm_test_wait_resending_term "$LOST_TERM_PID" "worker with an active command after TERM and ownership loss" 5 || true
 LOST_TERM_PID=
 sleep 0.5
 assert_absent "$HOLD_SIDE_EFFECT" "the active command kept running after an unowned TERM"
@@ -1157,14 +1163,7 @@ kill -0 "$OWNER_JOB_SUPERVISOR" 2>/dev/null \
 rm -f -- "$OWNER_STATE/worker.lock/quarantine"
 assert_absent "$OWNER_SIDE_EFFECT" "the replacement command finished during the ownership handoff"
 kill -TERM "$REPLACEMENT_OWNER_PID"
-for _ in $(seq 1 100); do
-  kill -0 "$REPLACEMENT_OWNER_PID" 2>/dev/null || break
-  sleep 0.05
-done
-if kill -0 "$REPLACEMENT_OWNER_PID" 2>/dev/null; then
-  fail "the replacement owner did not finish its own TERM shutdown"
-fi
-wait "$REPLACEMENT_OWNER_PID" 2>/dev/null || true
+fm_test_wait_resending_term "$REPLACEMENT_OWNER_PID" "the replacement owner's own TERM shutdown" 5 || true
 REPLACEMENT_OWNER_PID=
 assert_absent "$OWNER_STATE/worker.lock" \
   "the replacement owner's shutdown left its lock behind"
@@ -1222,8 +1221,7 @@ STALL_JOB="$STALL_STATE/jobs/$FM_REMOTE_JOB_ID"
 STALL_JOB_GROUP=$(cat "$STALL_JOB/.claim/group")
 printf 'unconfirmed\nstart\n' > "$STALL_JOB/.claim/group_start"
 kill -TERM "$STALL_WORKER_PID"
-STALL_DEADLINE=$((SECONDS + 30))
-until [ -f "$STALL_HELD" ] || [ "$SECONDS" -ge "$STALL_DEADLINE" ]; do sleep 0.05; done
+fm_test_resend_term_until "$STALL_WORKER_PID" 30 test -f "$STALL_HELD" || true
 assert_present "$STALL_HELD" "shutdown did not reach its stop loop behind its own quarantine"
 assert_present "$STALL_STATE/worker.lock/quarantine" \
   "the worker held in its stop loop did not hold its own quarantine"
@@ -1287,11 +1285,7 @@ kill -TERM "$STALL_REPLACEMENT_PID"
 # processes per pass, so its time follows machine load: wait for the real exit
 # (a zombie or gone) under a generous cap, and show what it was doing if the
 # cap passes.
-STALL_DEADLINE=$((SECONDS + 120))
-until [ "$(ps -o state= -p "$STALL_REPLACEMENT_PID" 2>/dev/null | cut -c1)" = Z ] \
-  || ! kill -0 "$STALL_REPLACEMENT_PID" 2>/dev/null || [ "$SECONDS" -ge "$STALL_DEADLINE" ]; do
-  sleep 0.05
-done
+fm_test_resend_term_until "$STALL_REPLACEMENT_PID" 120 fm_test_child_exited "$STALL_REPLACEMENT_PID" || true
 [ "$(ps -o state= -p "$STALL_REPLACEMENT_PID" 2>/dev/null | cut -c1)" = Z ] \
   || ! kill -0 "$STALL_REPLACEMENT_PID" 2>/dev/null \
   || fail "the replacement did not finish its own TERM shutdown within 120s: $(ps -o pid,ppid,state,wchan:24,etime,args -p "$STALL_REPLACEMENT_PID" --ppid "$STALL_REPLACEMENT_PID" 2>&1 | cut -c1-200)"
@@ -1389,12 +1383,7 @@ quiet_stage_completes() { # <state> <account-home> <touched> <label>
 }
 quiet_stop() { # <pid>
   kill -TERM "$1"
-  for _ in $(seq 1 100); do
-    kill -0 "$1" 2>/dev/null || break
-    sleep 0.05
-  done
-  kill -0 "$1" 2>/dev/null && fail "TERM did not stop the idle worker"
-  wait "$1" 2>/dev/null || true
+  fm_test_wait_resending_term "$1" "idle worker after TERM" 5 || true
 }
 quiet_wait_ready "$QUIET_STATE" idle-rate
 quiet_settle 3

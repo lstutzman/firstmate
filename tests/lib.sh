@@ -575,6 +575,49 @@ fm_test_bounded_wait() { # <pid> <label> <grace-seconds> [log...]
   wait "$pid" 2>/dev/null
 }
 
+# bash <= 5.2 can drop a single TERM. When the signal lands while the signalled
+# shell is parsing a command substitution, the shell runs the trap action with
+# a stale parser state ("trap: line 2: unexpected EOF while looking for
+# matching `)'"), the action fails to parse, and that TERM is consumed with no
+# effect. bash 5.3 fixed it. Reproduction, which hangs in about one run in six
+# on bash 5.2.21 and never on 5.3.9:
+#   trap 'exit 0' TERM; f() { local x; x="$(: <100 KB of words>)"; }
+#   while :; do f; done        # send one TERM at a random moment
+# CI runs ubuntu-24.04 (bash 5.2); the fleet hosts run 5.3, so local runs never
+# show it. Production tolerates it: a replacement stops a worker with TERM and
+# escalates to KILL (fm_remote_job_stop_worker_tree), and the Linux supervisor
+# forwards a second stop signal. A test that asserts a graceful TERM shutdown
+# therefore re-sends TERM, and only TERM, at a fixed interval within its usual
+# bound, and keeps every post-condition assert. The interval is longer than a
+# worker's one-second idle wait, so a re-send never lands while the first TERM
+# is still pending. A burst of TERMs is a different case and stays unchanged.
+FM_TEST_TERM_RESEND_TICKS=40 # 40 polls of 0.05 s, about 2 s
+
+# Poll <command...> every 0.05 s until it succeeds, re-sending TERM to <pid> every
+# FM_TEST_TERM_RESEND_TICKS polls. Return 1 once <grace> seconds pass.
+fm_test_resend_term_until() { # <pid> <grace-seconds> <command...>
+  local pid=$1 grace=$2 deadline ticks=0
+  shift 2
+  deadline=$((SECONDS + grace))
+  until "$@"; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    /bin/sleep 0.05
+    ticks=$((ticks + 1))
+    if [ $((ticks % FM_TEST_TERM_RESEND_TICKS)) -eq 0 ]; then
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+  done
+}
+
+# fm_test_bounded_wait for a child the caller has already sent its first TERM:
+# re-sends TERM as above, then reaps it or fails with the same diagnostics.
+fm_test_wait_resending_term() { # <pid> <label> <grace-seconds> [log...]
+  local pid=$1 label=$2 grace=$3
+  shift 3
+  fm_test_resend_term_until "$pid" "$grace" fm_test_child_exited "$pid" || true
+  fm_test_bounded_wait "$pid" "$label" 0 "$@"
+}
+
 # Teardown for child <pid>: TERM it (again, in case a TERM was dropped), KILL
 # it after about two seconds, and reap it. Never fails and never blocks longer.
 fm_test_stop_child() { # <pid>
