@@ -352,8 +352,8 @@ puts YAML.load_file(ARGV[0]).fetch("jobs").fetch(ARGV[1]).fetch("timeout-minutes
 # Tier membership is the executable inventory of the timeout policy: a new job
 # must join a tier, and a job-level value outside these tiers is exactly the
 # one-off number the policy removed.
-FAST_TIER_JOBS='test-coverage invariants tests-timing-aggregate full-suite'
-NORMAL_TIER_JOBS='lint tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-parallel-3 tests-portable-serial macos-stock-bash'
+FAST_TIER_JOBS='select test-coverage invariants tests-timing-aggregate full-suite'
+NORMAL_TIER_JOBS='lint tests-changed tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-parallel-3 tests-portable-serial macos-stock-bash'
 HEAVY_TIER_JOBS='tests-herdr tests-hc'
 
 # Print the one timeout every listed job shares; fail on any disagreement.
@@ -641,7 +641,8 @@ raise "no #{ARGV[2]} step" unless index
 teardown = steps.index { |s| s["id"] == ARGV[3] }
 raise "no #{ARGV[3]} step" unless teardown
 raise "teardown must follow the family-run step" unless teardown > index
-raise "teardown must run under always()" unless steps[teardown]["if"].to_s.strip == "always()"
+teardown_if = steps[teardown]["if"].to_s.strip
+raise "teardown must run under always()" unless teardown_if.match?(/\A(\S{3} )?always\(\)( && needs\.select\.outputs\.full == '"'"'true'"'"')?( \}\})?\z/)
 puts steps[index].fetch("timeout-minutes", "none")
 ' "$CI_WORKFLOW" "$lane" "$run_step" "$cleanup_step") || fail "could not read the $lane family-run step"
     case "$step" in ''|*[!0-9]*) fail "the $lane family-run step needs its own timeout-minutes, got $step" ;; esac
