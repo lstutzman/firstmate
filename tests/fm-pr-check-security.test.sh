@@ -823,6 +823,23 @@ test_pr_registration_keeps_other_prs_gate_grants() {
   pass "registering a PR removes only its own gate grant"
 }
 
+# A task holding only one PR's grant keeps it when a different PR registers.
+test_pr_registration_keeps_a_sole_grant_for_another_pr() {
+  local dir g out
+  dir=$(make_case gate-grant-sole)
+  write_task_meta "$dir"
+  printf 'firstmate grants the edit of gate.sh for PR 10\n' > "$dir/decision"
+  g() { env -u FM_TASK_INBOX FM_HOME="$dir/home" "$ROOT/bin/fm-gate-grant.sh" "$@"; }
+  g grant task-a --files gate.sh --pr https://github.com/o/r/pull/10 --kind tighten --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 > /dev/null \
+    || fail "could not seed the gate grant for PR 10"
+  FM_TEST_GH_DRAFT=false run_check_entry "$dir" task-a https://github.com/o/r/pull/9 \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "registration failed: $(cat "$dir/stderr")"
+  g show task-a | grep -q 'files=gate.sh pr=https://github.com/o/r/pull/10' || fail "registering PR 9 removed the sole grant for PR 10"
+  out=$(g env task-a) || fail "env failed after registering PR 9"
+  printf '%s\n' "$out" | grep -qF "export ALLOW_GATE_EDIT_FILES='gate.sh';" || fail "the grant for PR 10 is no longer carried: $out"
+  pass "registering a PR keeps a sole gate grant for another PR"
+}
+
 # Registering the task's PR ends its gate-edit grant (bin/fm-gate-grant.sh); the
 # decision stays in the task's log, and a refused registration keeps the grant.
 test_pr_registration_revokes_the_gate_grant() {
@@ -6309,6 +6326,7 @@ test_invalid_entrypoints_have_zero_side_effects
 test_draft_pull_request_is_not_armed
 test_pr_registration_revokes_the_gate_grant
 test_pr_registration_keeps_other_prs_gate_grants
+test_pr_registration_keeps_a_sole_grant_for_another_pr
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_ready_evidence_gates_registration_on_the_forge_head
