@@ -717,34 +717,75 @@ test_open_captain_call_bounds_stale_churn() {
 }
 
 
-# The other half of the same bound, and the one that decides whether widening the
-# wait was safe: the identical fixtures with NO hold must keep alarming on every
-# new hash, on both branches.
+# The other half of the same bound: the identical fixture with NO hold keeps
+# alarming on every new hash for a non-terminal worker line. Terminal statuses
+# are bounded per status signature instead (test_terminal_status_surfaces_once_per_signature).
 test_stale_churn_without_a_captain_call_still_alarms() {
-  local spec name line dir state out capture round wakes
+  local dir state out capture round wakes name
   command -v tasks-axi >/dev/null 2>&1 \
     || fail "tasks-axi is required (unheld stale alarm)"
+  name=unheld-worker-line
+  dir=$(make_hold_home "$name" 'working: still tidying the branch' nohold) \
+    || fail "[$name] could not build an unheld backlog fixture"
+  state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  round=1
+  while [ "$round" -le 2 ]; do
+    hold_watch_surface "$dir" "$out" "$capture" "idle, elapsed ${round}s" \
+      || fail "[$name] an unheld stale window stopped alarming on round $round"
+    wakes=$(hold_stale_wakes "$state")
+    [ "$wakes" -eq 1 ] \
+      || fail "[$name] round $round produced $wakes wakes instead of one"
+    ack_stopped_cycle "$state" || fail "[$name] could not acknowledge round $round"
+    round=$((round + 1))
+  done
+  pass "a non-terminal stale window with no open captain call keeps alarming on every new hash"
+}
+
+# A finished worker's pane repaints (clocks, token counters) and every new hash
+# re-entered the terminal first-sight path. One terminal status signature now
+# surfaces once and absorbs repaint-only hashes until FM_PAUSE_RESURFACE_SECS;
+# a new status line (new signature) surfaces again. A steer is delivered by the
+# separate inbox check, and the worker's answer to it appends a status line, so
+# it changes the signature and wakes too (the steered case below).
+test_terminal_status_surfaces_once_per_signature() {
+  local spec name line dir state out capture throttle wakes
+  command -v tasks-axi >/dev/null 2>&1 \
+    || fail "tasks-axi is required (terminal status bound)"
   for spec in \
-    'unheld-delivery|done: PR https://example.invalid/pull/1 checks green' \
-    'unheld-blocker|blocked: cannot reach the release host' \
-    'unheld-worker-line|working: still tidying the branch'
+    'term-delivery|done: PR https://example.invalid/pull/1 checks green' \
+    'term-blocker|blocked: cannot reach the release host'
   do
     name=${spec%%|*}; line=${spec#*|}
     dir=$(make_hold_home "$name" "$line" nohold) \
       || fail "[$name] could not build an unheld backlog fixture"
     state="$dir/state"; out="$dir/watch.out"; capture="$dir/pane.txt"
-    round=1
-    while [ "$round" -le 2 ]; do
-      hold_watch_surface "$dir" "$out" "$capture" "idle, elapsed ${round}s" \
-        || fail "[$name] an unheld stale window stopped alarming on round $round"
-      wakes=$(hold_stale_wakes "$state")
-      [ "$wakes" -eq 1 ] \
-        || fail "[$name] round $round produced $wakes wakes instead of one"
-      ack_stopped_cycle "$state" || fail "[$name] could not acknowledge round $round"
-      round=$((round + 1))
-    done
+    throttle="$state/.paused-resurfaced-$(hold_key)"
+
+    hold_watch_surface "$dir" "$out" "$capture" 'idle, elapsed 1s' \
+      || fail "[$name] first sight of a terminal status did not surface"
+    [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "[$name] first sight did not raise exactly one wake"
+    ack_stopped_cycle "$state" || fail "[$name] could not acknowledge the first surface"
+
+    hold_watch_churn "$dir" "$out" "$capture" 'idle, tick' 2 \
+      || fail "[$name] watcher exited during repaint churn: $(cat "$out")"
+    wakes=$(hold_stale_wakes "$state")
+    [ "$wakes" -eq 0 ] || fail "[$name] repaint churn re-alarmed one terminal signature $wakes time(s)"
+
+    # A steered worker answers with a new status line: new signature, new wake.
+    printf 'done: PR https://example.invalid/pull/1 fixed after steer\n' >> "$state/held-merge.status"
+    printf '%s' "$(seen_sig "$state/held-merge.status")" > "$state/.seen-held-merge_status"
+    hold_watch_surface "$dir" "$out" "$capture" 'idle, elapsed 7s' \
+      || fail "[$name] a new status signature did not surface"
+    [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "[$name] new signature did not raise exactly one wake"
+    ack_stopped_cycle "$state" || fail "[$name] could not acknowledge the new signature"
+
+    # After the window ends the same signature surfaces once more.
+    set_mtime "$(( $(date +%s) - 5000 ))" "$throttle"
+    hold_watch_surface "$dir" "$out" "$capture" 'idle, elapsed 9s' \
+      || fail "[$name] terminal status did not re-surface once its window elapsed"
+    [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "[$name] elapsed window did not raise exactly one wake"
   done
-  pass "a stale window with no open captain call keeps alarming on every new hash"
+  pass "a terminal status surfaces once per signature, absorbs repaint churn, and re-surfaces on a new signature or after the window"
 }
 
 
@@ -1871,6 +1912,7 @@ test_required_captain_hold_tests_fail_without_tasks_axi() {
   for name in \
     test_open_captain_call_bounds_stale_churn \
     test_stale_churn_without_a_captain_call_still_alarms \
+    test_terminal_status_surfaces_once_per_signature \
     test_failed_wake_append_does_not_arm_the_captain_hold_throttle \
     test_reheld_captain_call_starts_its_own_resurface_window
   do
@@ -2085,6 +2127,7 @@ fm_test_run \
   test_live_paused_until_controls_recheck_time \
   test_open_captain_call_bounds_stale_churn \
   test_stale_churn_without_a_captain_call_still_alarms \
+  test_terminal_status_surfaces_once_per_signature \
   test_failed_wake_append_does_not_arm_the_captain_hold_throttle \
   test_reheld_captain_call_starts_its_own_resurface_window \
   test_secondmate_paused_resurfaces_in_normal_mode \
