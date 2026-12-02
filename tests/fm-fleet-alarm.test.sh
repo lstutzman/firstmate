@@ -1108,6 +1108,14 @@ mate 1 0 7200
 assert_contains "$(run_alarm check)" 'holding work silent' 'a blocked line under a different key than the pause still counts as waiting'
 mate 0 0 0
 run_alarm check >/dev/null
+mate 1 0 7200
+{
+  printf 'blocked [at=%s] [cause=external] [key=rosetta-step]: Lee must enable Rosetta\n' "$((now - 20000))"
+  printf 'paused [at=%s] [cause=external] [key=rosetta-step]: waiting on the step\n' "$((now - 7200))"
+} > "$HOME_FIX/state/mate.status"
+assert_contains "$(run_alarm check)" 'holding work silent' 'an undated same-key pause does not cover the blocked line'
+mate 0 0 0
+run_alarm check >/dev/null
 now=$(date +%s)
 # A real open captain decision with no pause still keeps the mate out of the working exemption.
 mate 1 0 7200

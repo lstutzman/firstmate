@@ -582,9 +582,9 @@ while IFS= read -r line || [ -n "$line" ]; do
         && printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k && $2 == "needs-decision" { f = 1 } END { exit !f }'; then
         latest_ask=1
       fi
-      # A paused line with a key covers the open blocked decisions under that same key: a later pause does not resolve them in the fold.
+      # A dated paused line with a key covers the open blocked decisions under that same key: a later pause does not resolve them in the fold.
       covered=0
-      if [ "$verb" = paused ] && key=$(_fm_decision_key "$line" "") && [ -n "$key" ]; then
+      if [ "$verb" = paused ] && [ -n "$until" ] && key=$(_fm_decision_key "$line" "") && [ -n "$key" ]; then
         covered=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k && $2 == "blocked" && $3 !~ /^\[handoff=/' | LC_ALL=C wc -l | tr -d ' ')
       fi
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain" "$covered"
