@@ -61,6 +61,7 @@ on a task with no captain-hold row of the same id, a truncated decision list, an
 invalidity kind, or in-flight work with no open captain decision still alarms. A child ask on a
 task the mate holds for the captain is suppressed for as long as that hold is open, including a
 later, unrelated ask from the same child.
+A blocked line never exempts, except that a mate's own paused line carrying the same key covers the open blocked decisions under that key (a [handoff= ask or a different key still counts), and only while the pause's until time holds.
 A secondmate whose own latest line is a needs-decision with no resolved line for its key is parked
 on an answer and is never silent, whatever the key names, unless a child is asking it something.
 A secondmate whose every in-flight item (not waiting on merge) is a non-secondmate child
@@ -462,14 +463,15 @@ def held_work(summary, counts):
     return max(0, counts['holds'] - backlog)
 
 
-def working_on_task(summary, counts, open_decisions, last_verb, paused_until, age, cfg, cause, plain_asks):
+def working_on_task(summary, counts, open_decisions, last_verb, paused_until, age, cfg, cause, plain_asks, covered_blocked='0'):
     # The mate's own latest line says it is working, or paused for work it still holds, and
     # nobody is waiting on it: a long task that reports sparingly, not a mate gone quiet. A
     # declared pause is quiet again once its clearing time is more than the silence window
     # past; an undated external wait once it is older than external_wait_ceiling_hours; any
     # other line once it is older than working_ceiling_multiple silence windows. A pause may sit
-    # behind the mate's own plain needs-decision asks; a blocked line or a [handoff= ask still counts.
-    waiting = int(open_decisions) - (int(plain_asks) if last_verb == 'paused' else 0)
+    # behind the mate's own plain needs-decision asks and behind blocked lines sharing its own key;
+    # any other blocked line or a [handoff= ask still counts.
+    waiting = int(open_decisions) - ((int(plain_asks) + int(covered_blocked)) if last_verb == 'paused' else 0)
     window = cfg['silent_minutes'] * 60
     pause_ahead = last_verb == 'paused' and bool(paused_until) and time.time() <= int(paused_until) + window
     if last_verb not in ('working', 'paused') or waiting != 0 or child_asking(summary, counts, pause_ahead):
@@ -580,7 +582,12 @@ while IFS= read -r line || [ -n "$line" ]; do
         && printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k && $2 == "needs-decision" { f = 1 } END { exit !f }'; then
         latest_ask=1
       fi
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain"
+      # A paused line with a key covers the open blocked decisions under that same key: a later pause does not resolve them in the fold.
+      covered=0
+      if [ "$verb" = paused ] && key=$(_fm_decision_key "$line" "") && [ -n "$key" ]; then
+        covered=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k && $2 == "blocked" && $3 !~ /^\[handoff=/' | LC_ALL=C wc -l | tr -d ' ')
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain" "$covered"
       ;;
   esac
 done < "$2"
@@ -613,7 +620,7 @@ done < "$2"
             pass
         refresh_left[0] -= time.monotonic() - started
     for index, row in enumerate(routes):
-        name, host, home, age, open_decisions, last_verb, paused_until, asks, cause, state_age, latest_ask, plain_asks = row
+        name, host, home, age, open_decisions, last_verb, paused_until, asks, cause, state_age, latest_ask, plain_asks, covered_blocked = row
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name) or name in seen or not Path(home).is_absolute():
             raise ValueError('invalid or duplicate secondmate route')
         seen.add(name)
@@ -690,7 +697,7 @@ done < "$2"
             # falls back to the ordinary check once past its until.
             if latest_ask == '1' and not child_asking(summary, counts):
                 continue
-            if working_on_task(summary, counts, open_decisions, last_verb, paused_until, state_age, cfg, cause, plain_asks):
+            if working_on_task(summary, counts, open_decisions, last_verb, paused_until, state_age, cfg, cause, plain_asks, covered_blocked):
                 continue
             ages = [] if age == 'null' else [float(age)]
             meta = STATE / (name + '.meta')
