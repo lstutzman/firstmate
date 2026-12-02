@@ -379,12 +379,13 @@ The watcher has an idle Claude ship or scout worker compacted shortly before its
 A worker that waits more than an hour for a review, an approval, or a merge otherwise re-writes its whole conversation at the cache-write price on its next turn.
 The compaction runs while the cache is still warm, so the old context is read at the read price and the next turn writes only the summary.
 
-The feature is on by default.
-Create the home-local `config/idle-worker-compact` file to change it.
+The feature is off by default.
+Create the home-local `config/idle-worker-compact` file with an `enabled=1` line to turn it on.
+It rests on Claude Code behaviors that are not yet all proven for a typed `/compact`; the [verification record](../verification/idle-worker-compaction.md) holds what was checked and what is still open.
 The file is local to each home and is not inherited, and the pass reads it every time, so editing it needs no restart.
 It may hold these lines, each optional:
 
-- `enabled=0` turns the feature off.
+- `enabled=1` turns the feature on; `enabled=0`, or no `enabled` line, leaves it off.
 - `min-context-tokens=<n>` is the context size below which a worker is never due (default 150000).
 - `window-start-seconds=<n>` is the idle time before a worker is due (default 3300, 55 minutes).
 - `window-end-seconds=<n>` is the idle time from which the window counts as missed (default 3480, 58 minutes).

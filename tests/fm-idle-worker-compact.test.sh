@@ -40,6 +40,7 @@ reset() {
   : > "$CALLS"
   : > "$TMP_ROOT/control.err"
   printf '0' > "$TMP_ROOT/control.rc"
+  printf 'enabled=1\n' > "$CONFIG/idle-worker-compact"
 }
 
 # worker <id> <idle-seconds> <context-tokens> [harness] [kind]
@@ -211,25 +212,41 @@ test_an_existing_compaction_is_never_doubled() {
 test_settings_are_overridable() {
   reset
   worker w1 3400 100000
-  printf 'min-context-tokens=50000\n' > "$CONFIG/idle-worker-compact"
+  printf 'enabled=1\nmin-context-tokens=50000\n' > "$CONFIG/idle-worker-compact"
   tick
   assert_equals 1 "$(calls)" 'a lower floor makes the smaller worker due'
   reset
   worker w2 1000 200000
-  printf 'window-start-seconds=900\nwindow-end-seconds=1200\n' > "$CONFIG/idle-worker-compact"
+  printf 'enabled=1\nwindow-start-seconds=900\nwindow-end-seconds=1200\n' > "$CONFIG/idle-worker-compact"
   tick
   assert_equals 'w2 compact' "$(cat "$CALLS")" 'a moved window makes a worker idle 1000 seconds due'
   reset
   worker w3 3400 200000
-  printf 'enabled=0\n' > "$CONFIG/idle-worker-compact"
-  tick
-  assert_equals 0 "$(calls)" 'enabled=0 turns the feature off'
   reset
   worker w4 3400 200000
-  printf 'window-start-seconds=4000\nwindow-end-seconds=3000\nmin-context-tokens=abc\n' > "$CONFIG/idle-worker-compact"
+  printf 'enabled=1\nwindow-start-seconds=4000\nwindow-end-seconds=3000\nmin-context-tokens=abc\n' > "$CONFIG/idle-worker-compact"
   tick
   assert_equals 1 "$(calls)" 'an inverted window and an unusable value fall back to the defaults'
   pass 'the window, the floor and the switch are settings'
+}
+
+test_the_feature_is_off_unless_enabled() {
+  reset
+  worker w1 3400 200000
+  rm -f "$CONFIG/idle-worker-compact"
+  tick
+  assert_equals 0 "$(calls)" 'an absent config file leaves the feature off'
+  printf 'min-context-tokens=50000\n' > "$CONFIG/idle-worker-compact"
+  tick
+  assert_equals 0 "$(calls)" 'a config file with no enabled line leaves the feature off'
+  printf 'enabled=0\n' > "$CONFIG/idle-worker-compact"
+  tick
+  assert_equals 0 "$(calls)" 'enabled=0 leaves the feature off'
+  [ ! -e "$STATE/w1.idle-compact" ] || fail 'an off feature must leave no record'
+  printf 'enabled=1\n' > "$CONFIG/idle-worker-compact"
+  tick
+  assert_equals 'w1 compact' "$(cat "$CALLS")" 'enabled=1 turns the feature on'
+  pass 'the feature is off unless the home sets enabled=1'
 }
 
 test_a_refusal_is_retried_and_a_failed_attempt_is_not() {
@@ -327,6 +344,7 @@ fm_test_run \
   test_pause_that_ends_before_the_cache_lapses_is_not_compacted \
   test_an_existing_compaction_is_never_doubled \
   test_settings_are_overridable \
+  test_the_feature_is_off_unless_enabled \
   test_a_refusal_is_retried_and_a_failed_attempt_is_not \
   test_a_compact_with_no_marker_is_logged_as_failed \
   test_a_new_turn_starts_a_new_spell \

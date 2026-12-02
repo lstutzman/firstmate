@@ -194,9 +194,9 @@ fm_warm_compact_engine() {
 # docs/configuration/supervision.md "Idle worker compaction" owns the switch and
 # the settings.
 #
-# THE GATE (config/idle-worker-compact). On by default; absent means on with the
-# defaults. Its optional lines are
-#   enabled=0|1               0 turns it off
+# THE GATE (config/idle-worker-compact). Off by default; absent means off, and
+# only an enabled=1 line turns it on. Its lines are
+#   enabled=0|1               1 turns it on, 0 (or no line) leaves it off
 #   min-context-tokens=<n>    context size below which no worker is due (150000)
 #   window-start-seconds=<n>  idle seconds before a worker is due (3300, 55 min)
 #   window-end-seconds=<n>    idle seconds after which the window is missed (3480, 58 min)
@@ -241,25 +241,27 @@ FM_IDLE_COMPACT_MIN_DEFAULT=150000
 FM_IDLE_COMPACT_CONFIRM_SECS=300
 
 # fm_idle_compact_config <config-dir>: succeed and set FM_IDLE_COMPACT_MIN,
-# FM_IDLE_COMPACT_START and FM_IDLE_COMPACT_END when the feature is on; fail when
-# the home turned it off.
+# FM_IDLE_COMPACT_START and FM_IDLE_COMPACT_END when the home turned the feature
+# on; fail otherwise.
 fm_idle_compact_config() {
-  local file=$1/idle-worker-compact line key value
+  local file=$1/idle-worker-compact line key value enabled=0
   FM_IDLE_COMPACT_MIN=$FM_IDLE_COMPACT_MIN_DEFAULT
   FM_IDLE_COMPACT_START=$FM_IDLE_COMPACT_START_DEFAULT
   FM_IDLE_COMPACT_END=$FM_IDLE_COMPACT_END_DEFAULT
-  [ -f "$file" ] || return 0
+  [ -f "$file" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     key=${line%%=*}
     value=${line#*=}
     case "$key:$value" in
-      enabled:0) return 1 ;;
+      enabled:0) enabled=0 ;;
+      enabled:1) enabled=1 ;;
       *:'' | *:0* | *:*[!0-9]*) ;;
       min-context-tokens:*) FM_IDLE_COMPACT_MIN=$value ;;
       window-start-seconds:*) FM_IDLE_COMPACT_START=$value ;;
       window-end-seconds:*) FM_IDLE_COMPACT_END=$value ;;
     esac
   done < "$file"
+  [ "$enabled" = 1 ] || return 1
   if [ "$FM_IDLE_COMPACT_START" -ge "$FM_IDLE_COMPACT_END" ]; then
     FM_IDLE_COMPACT_START=$FM_IDLE_COMPACT_START_DEFAULT
     FM_IDLE_COMPACT_END=$FM_IDLE_COMPACT_END_DEFAULT

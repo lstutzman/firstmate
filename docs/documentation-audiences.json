@@ -706,6 +706,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "docs/verification/idle-worker-compaction.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/verification/kiro.md",
       "audience": "maintainer-verification"
     },
