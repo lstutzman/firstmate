@@ -603,7 +603,9 @@
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
 #                  supplies its own trailing space, empty never used)
-#     __CLAUDESETTINGS__ the single claude --settings value: a quoted inline
+#     __CLAUDESETTINGS__ the single claude --settings value (a ship or scout's
+#                  inline JSON also carries the worker context fragment from
+#                  fm-claude-worker-context-lib.sh): a quoted inline
 #                  JSON object for a crewmate or scout, or a quoted path to
 #                  state/<task-id>.claude-settings.json for a secondmate
 #     __PIBIN__    quoted concrete Pi-family executable path resolved from PATH
@@ -1059,6 +1061,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-dod-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
 . "$SCRIPT_DIR/fm-role-lib.sh"
+# shellcheck source=bin/fm-claude-worker-context-lib.sh
+. "$SCRIPT_DIR/fm-claude-worker-context-lib.sh"
 # shellcheck source=bin/fm-trace-context-lib.sh
 . "$SCRIPT_DIR/fm-trace-context-lib.sh"
 # shellcheck source=bin/fm-remote-readiness-lib.sh
@@ -8210,8 +8214,15 @@ case "$LAUNCH" in
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
   else
-    claude_settings="'{\"feedbackDrafts\":\"off\",${CLAUDE_COMPOSER_PLUGINS_OFF}__CLAUDEATTRIBUTION__}'"
-    LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
+    CLAUDE_CONTEXT=$(fm_claude_worker_context "$KIND" "$WT" "$FM_ROOT" "$PROJ_ABS") || {
+      echo "error: could not build Claude worker context settings for $ID" >&2
+      exit 1
+    }
+    CLAUDE_CONTEXT=${CLAUDE_CONTEXT#\{}
+    CLAUDE_CONTEXT=${CLAUDE_CONTEXT%\}}
+    [ -z "$CLAUDE_CONTEXT" ] || CLAUDE_CONTEXT=,$CLAUDE_CONTEXT
+    claude_settings="'{\"feedbackDrafts\":\"off\",${CLAUDE_COMPOSER_PLUGINS_OFF}__CLAUDEATTRIBUTION__${CLAUDE_CONTEXT}}'"
+    LAUNCH=${LAUNCH//__CLAUDESETTINGS__/"$claude_settings"}
   fi
   ;;
 esac

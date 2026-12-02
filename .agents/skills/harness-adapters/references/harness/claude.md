@@ -103,6 +103,12 @@ Two vendor settings are opt-in per home, never part of the shared contract:
 
 Put either in user settings or the untracked `.claude/settings.local.json`, never the tracked project `.claude/settings.json`, which would impose one home's choice on every home and worker copy.
 
+## Worker context
+
+Claude ship and scout launches cap skill discovery at an 8000-character budget and, for a worker whose project is this Firstmate repository, exclude the supervisor `AGENTS.md` and `CLAUDE.md` from its context, all without changing any instruction file.
+Secondmate launches keep their full supervisor context.
+[`../../../../../bin/fm-claude-worker-context-lib.sh`](../../../../../bin/fm-claude-worker-context-lib.sh) owns the settings and the fallback for unusual paths; other adapters and raw launch commands are unchanged.
+
 ## Primary integration
 
 [`../../../../../docs/verification/supervision.md`](../../../../../docs/verification/supervision.md#turn-end-guard) records the current primary and Stop auto-arm live evidence.
