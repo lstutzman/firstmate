@@ -1083,6 +1083,37 @@ mate 1 0 7200
   printf 'paused [at=%s] [cause=external]: waiting on merge until %s\n' "$((now - 7200))" "$(date -u -d "@$((now + 3000))" +%Y-%m-%dT%H:%MZ)"
 } > "$HOME_FIX/state/mate.status"
 assert_contains "$(run_alarm check)" 'holding work silent' 'a [handoff= needs-decision under any other key still blocks the paused exemption'
+# FLEET-415: a later paused line does not resolve a blocked key in the fold, so a pause carrying the
+# same key covers that blocked line, for as long as its until holds.
+mate 0 0 0
+run_alarm check >/dev/null
+mate 1 0 7200
+{
+  printf 'blocked [at=%s] [cause=external] [key=rosetta-step]: Lee must enable Rosetta\n' "$((now - 20000))"
+  printf 'paused [at=%s] [cause=external] [key=rosetta-step]: waiting on the step; until %s\n' "$((now - 7200))" "$(date -u -d "@$((now + 3000))" +%Y-%m-%dT%H:%MZ)"
+} > "$HOME_FIX/state/mate.status"
+[ -z "$(run_alarm check)" ] || fail 'a dated pause ahead is healthy beside an earlier blocked line with the same key'
+{
+  printf 'blocked [at=%s] [cause=external] [key=rosetta-step]: Lee must enable Rosetta\n' "$((now - 30000))"
+  printf 'paused [at=%s] [cause=external] [key=rosetta-step]: waiting on the step; until %s\n' "$((now - 19000))" "$(date -u -d "@$((now - 7200))" +%Y-%m-%dT%H:%MZ)"
+} > "$HOME_FIX/state/mate.status"
+assert_contains "$(run_alarm check)" 'holding work silent' 'the same-key pause past its until plus the silence window alarms again'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 1 0 7200
+{
+  printf 'blocked [at=%s] [cause=external] [key=other-step]: a different blocked step\n' "$((now - 20000))"
+  printf 'paused [at=%s] [cause=external] [key=rosetta-step]: waiting on the step; until %s\n' "$((now - 7200))" "$(date -u -d "@$((now + 3000))" +%Y-%m-%dT%H:%MZ)"
+} > "$HOME_FIX/state/mate.status"
+assert_contains "$(run_alarm check)" 'holding work silent' 'a blocked line under a different key than the pause still counts as waiting'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 1 0 7200
+{
+  printf 'blocked [at=%s] [cause=external] [key=rosetta-step]: Lee must enable Rosetta\n' "$((now - 20000))"
+  printf 'paused [at=%s] [cause=external] [key=rosetta-step]: waiting on the step\n' "$((now - 7200))"
+} > "$HOME_FIX/state/mate.status"
+assert_contains "$(run_alarm check)" 'holding work silent' 'an undated same-key pause does not cover the blocked line'
 mate 0 0 0
 run_alarm check >/dev/null
 now=$(date +%s)
