@@ -108,6 +108,7 @@ Put either in user settings or the untracked `.claude/settings.local.json`, neve
 Claude ship and scout launches cap skill discovery at an 8000-character budget and, for a worker whose project is this Firstmate repository, exclude the supervisor `AGENTS.md` and `CLAUDE.md` from its context, all without changing any instruction file.
 Secondmate launches keep their full supervisor context.
 [`../../../../../bin/fm-claude-worker-context-lib.sh`](../../../../../bin/fm-claude-worker-context-lib.sh) owns the settings and the fallback for unusual paths; other adapters and raw launch commands are unchanged.
+[`../../../../../docs/verification/claude-worker-context.md`](../../../../../docs/verification/claude-worker-context.md) records the live check that Claude Code honors both settings.
 
 ## Primary integration
 
