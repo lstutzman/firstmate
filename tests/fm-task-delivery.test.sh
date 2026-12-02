@@ -548,6 +548,34 @@ test_promotion_persists_the_selected_ship_branch() {
   pass "fm-promote: a selected branch prefix reaches both worker instructions and durable task state"
 }
 
+# --closes on promotion must reach the same places it reaches from a brief: the
+# delivered Definition of done (the contract line and the per-run --closes
+# instruction) and the durable task record, so the pipeline links the issue.
+test_promotion_carries_the_linked_issue() {
+  local home id meta instructions
+  home="$TMP_ROOT/promote-closes/home"
+  id=promote-closes-c1
+  meta="$home/state/$id.meta"
+  mkdir -p "$home/state"
+  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nproject=/tmp/fixture-project\n' "$id" > "$meta"
+  FM_HOME="$home" "$BRIEF" "$id" fixture-project --scout >/dev/null 2>&1 \
+    || fail "closes promotion scout brief should scaffold"
+  fill_brief_subsections "$home/data/$id/brief.md" \
+    "Promote the linked-issue fixture." "Carry over only the fix."
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" \
+    --mode no-mistakes --yolo off --closes 8504 >/dev/null 2>&1 \
+    || fail "no-mistakes promotion with --closes should succeed"
+  instructions="$home/data/$id/ship-instructions.md"
+  grep -qx 'closes=8504' "$meta" \
+    || fail "promotion did not record the linked issue in the task record"
+  grep -qx 'Delivery contract: mode=no-mistakes closes=8504' "$instructions" \
+    || fail "the promoted Definition of done does not carry the linked issue on its contract line"
+  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+  assert_grep 'pass `--closes 8504` on every `no-mistakes axi run` that starts a run' "$instructions" \
+    "the promoted worker was not told to pass --closes on every run start"
+  pass "fm-promote: --closes reaches the delivered Definition of done and the task record"
+}
+
 # The promotion instructions embed the branch in the `git checkout -b` command
 # the worker executes, so a ref-format-valid metacharacter prefix must stay
 # literal there, exactly as it does in a generated ship brief.
@@ -2203,6 +2231,7 @@ test_promote_names_origin_for_a_publishing_mode_in_an_opted_in_home
 test_promote_refuses_a_symlinked_task_record
 test_promotion_delivers_the_real_definition_of_done
 test_promotion_persists_the_selected_ship_branch
+test_promotion_carries_the_linked_issue
 test_promotion_branch_command_is_shell_safe
 test_local_merge_uses_the_recorded_ship_branch
 test_local_merge_office_never_lands_inside_its_record

@@ -348,6 +348,21 @@ status_is_captain_relevant() {
   _fm_classify_matches "$unstamped" "${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT}"
 }
 
+# 0 when a paused line carries the structured "[wait=job]" tag: the worker
+# declared a wait for its own running background job, so nothing may stop its
+# agent (bin/fm-park.sh refuses). The tag counts before the first colon of the
+# unstamped line or as the first thing after it; the note text is never searched.
+status_is_job_wait() {  # <status-line>
+  local __fm_jw_unstamped __fm_jw_note
+  _fm_status_unstamped "$1" __fm_jw_unstamped
+  status_is_paused "$__fm_jw_unstamped" || return 1
+  case "${__fm_jw_unstamped%%:*}" in *\[wait=job\]*) return 0 ;; esac
+  case "$__fm_jw_unstamped" in *:*) ;; *) return 1 ;; esac
+  __fm_jw_note=${__fm_jw_unstamped#*:}
+  __fm_jw_note=${__fm_jw_note#"${__fm_jw_note%%[![:space:]]*}"}
+  case "$__fm_jw_note" in \[wait=job\]*) return 0 ;; *) return 1 ;; esac
+}
+
 # 0 if a status line's leading verb is the pause verb (paused: <reason>). A pure
 # read of the line itself, so the daemon's classify_stale can reuse the last line
 # it already read without a fm-crew-state.sh call. Matches only the verb before the
@@ -1888,7 +1903,9 @@ status_scan_parent_channel_exclude() {  # <state>
     # shellcheck source=bin/fm-parent-channel-lib.sh
     . "$_FM_CLASSIFY_LIB_DIR/fm-parent-channel-lib.sh"
   fi
-  exclude=$(fm_parent_channel_outbound_status "$(dirname "$state")" "$state") || return 0
+  local home
+  if command -v fm_dirname_to >/dev/null 2>&1; then fm_dirname_to home "$state"; else home=$(dirname "$state"); fi
+  exclude=$(fm_parent_channel_outbound_status "$home" "$state") || return 0
   printf '%s\n' "$exclude"
 }
 
@@ -2617,9 +2634,60 @@ _status_observed_path_state() {
   fi
 }
 
+# One Darwin stat for the path state, size, and identity fields that
+# status_observed_signature otherwise reads with a stat per field. It yields the
+# same values and the same per-field error words as those separate reads, and
+# returns 1 only where a reader override or a non-Darwin host keeps them.
+_status_observed_darwin_fields() {  # <file>; sets path_state size ident
+  local out epoch birth
+  [ "$_FM_CLASSIFY_UNAME_S" = Darwin ] || return 1
+  [ -z "${FM_STATUS_SIZE_READER:-}${FM_STATUS_IDENTITY_READER:-}" ] || return 1
+  if ! out=$(LC_ALL=C /usr/bin/stat -f '%HT:%p|%z|%d:%i|%B|%FB' "$1" 2>/dev/null); then
+    path_state=stat-error size=size-error ident=identity-error
+    return 0
+  fi
+  path_state=${out%%|*}; out=${out#*|}
+  size=${out%%|*}; out=${out#*|}
+  ident=${out%%|*}; out=${out#*|}
+  epoch=${out%%|*}; birth=${out#*|}
+  [ "$epoch" != 0 ] || birth=''
+  size=${size//[[:space:]]/}
+  case "$size" in ''|*[!0-9]*) size='size-error' ;; esac
+  case "$ident$birth" in
+    *$'\t'*|*$'\n'*|'') ident=identity-error ;;
+    *) if [ -n "$birth" ]; then ident="strong:$ident:$birth"; else ident="weak:$ident"; fi ;;
+  esac
+}
+
+# Hex of the NUL-joined signature fields, byte-identical to
+# printf '%s\0...' | od -An -v -tx1 | tr -d ' \n' but encoded with builtins
+# whenever every field is plain ASCII from the set below; any other byte keeps
+# the od encoding.
+_status_observed_encode() {  # <field>...
+  local field out='' sep='' i hexbyte
+  for field in "$@"; do
+    case "$field" in
+      *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789' :._/@+,=-']*)
+        printf '%s\0%s\0%s\0%s\0%s\0%s' "$@" | LC_ALL=C od -An -v -tx1 | tr -d ' \n'
+        return
+        ;;
+    esac
+  done
+  for field in "$@"; do
+    out=$out$sep; sep=00; i=0
+    while [ "$i" -lt "${#field}" ]; do
+      printf -v hexbyte '%02x' "'${field:i:1}"
+      out=$out$hexbyte; i=$((i + 1))
+    done
+  done
+  printf '%s' "$out"
+}
+
 status_observed_signature() {
   local f=$1 size=${2-} ident=${3-} path_state link_target=- access kind encoded
-  path_state=$(_status_observed_path_state "$f") || path_state=stat-error
+  if [ -n "$size$ident" ] || ! _status_observed_darwin_fields "$f"; then
+    path_state=$(_status_observed_path_state "$f") || path_state=stat-error
+  fi
   if [ -L "$f" ]; then
     link_target=$(readlink "$f" 2>/dev/null) || link_target=readlink-error
     kind=symlink
@@ -2642,15 +2710,15 @@ status_observed_signature() {
     [ -n "$ident" ] || ident=identity-error
   fi
   if [ -r "$f" ]; then access=readable; else access=unreadable; fi
-  encoded=$(printf '%s\0%s\0%s\0%s\0%s\0%s' \
-    "$size" "$ident" "$path_state" "$link_target" "$access" "$kind" \
-    | LC_ALL=C od -An -v -tx1 | tr -d ' \n') || return 1
+  encoded=$(_status_observed_encode \
+    "$size" "$ident" "$path_state" "$link_target" "$access" "$kind") || return 1
   printf 'r1:%s' "$encoded"
 }
 
 status_presentation_marker_reported_matches() {
   local raw
-  raw=$(cat "$1" 2>/dev/null) || return 1
+  # Read like cat, without forking it on every poll: a directory still fails.
+  [ ! -d "$1" ] && { raw=$(<"$1"); } 2>/dev/null || return 1
   status_presentation_marker_parse "$raw" || return 1
   [ "$STATUS_PRESENTATION_REPORTED" = "$2" ]
 }
@@ -3168,6 +3236,17 @@ status_open_activities() {  # <status-file-or-dash>
 window_to_task() {
   local w=$1 state=${2:-${STATE:-${FM_STATE_OVERRIDE:-}}} meta mw mt t3_thread t line
   if [ -n "$state" ]; then
+    # A caller-built window->meta index (bin/fm-backend.sh) answers without
+    # rescanning every meta. Its hit is re-read against the same window,
+    # terminal, or thread rule the scan below applies, and a miss or a stale
+    # hit falls through to that scan, so the answer is the scan's.
+    if command -v fm_backend_meta_index_lookup >/dev/null 2>&1 \
+      && fm_backend_meta_index_lookup "$w" "$state" any; then
+      t=${FM_BACKEND_META_INDEX_HIT##*/}
+      t=${t%.meta}
+      printf '%s' "$t"
+      return 0
+    fi
     for meta in "$state"/*.meta; do
       [ -e "$meta" ] || continue
       # The last endpoint values, read in one pass without the
@@ -3908,6 +3987,9 @@ signal_crew_provably_working() {  # <file> ...
         ;;
     esac
     case " $seen " in *" $task "*) continue ;; esac
+    if [ -n "$seen" ] && command -v watcher_checkpoint >/dev/null 2>&1; then
+      watcher_checkpoint || return 1
+    fi
     seen="$seen $task"
     crew_is_provably_working "$task" || crew_aborted_run_superseded_by_busy "$task" || return 1
   done

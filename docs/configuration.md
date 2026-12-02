@@ -18,6 +18,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Role agents that report on the fleet | [Officers](configuration/officers.md#officers-dataofficersmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](configuration/prs-and-pipeline.md#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](configuration/prs-and-pipeline.md#park-on-review) |
+| Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](configuration/prs-and-pipeline.md#pool-slot-reclaim-configreclaim-pool-slots) |
 | Per-run overrides and tuning | [Environment variables](configuration/environment-variables.md#environment-variables) |
 
 ## Orchestrator behavior (AGENTS.md)

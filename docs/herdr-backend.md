@@ -708,7 +708,7 @@ Workspace and tab ids support verification, cleanup, and list-live discovery, an
 ### Named server and session routing
 
 The adapter starts and polls a named server before workspace, tab, pane, or agent calls.
-Every Herdr invocation goes through `fm_backend_herdr_cli`, which sets the environment and passes an explicit trailing `--session <name>`.
+Every session-scoped Herdr invocation sets the environment and passes an explicit trailing `--session <name>`; all but the server launch go through `fm_backend_herdr_cli`.
 An environment variable alone is not reliable when another Herdr server is running.
 An empty session name is refused before any Herdr call, by `fm_backend_herdr_cli` and by every adapter function that takes an optional session, rather than reaching the live default session.
 Leaving that optional session out still selects the ambient `HERDR_SESSION`, or `default`.
@@ -859,7 +859,7 @@ No Herdr-specific copy of that protocol exists.
 
 ### Externally managed servers
 
-By default Firstmate starts a session's Herdr server itself, headless, whenever an operation finds it not running.
+By default Firstmate starts a session's Herdr server itself, headless and as the leader of its own session as Herdr's saved SSH machines require, whenever an operation finds it not running.
 That is wrong when a service manager, such as a systemd user unit, owns the server.
 During a unit restart or a `server live-handoff`, `status` can briefly report not running, and a server Firstmate started would race the owner and split panes across two servers.
 

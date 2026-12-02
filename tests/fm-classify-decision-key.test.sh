@@ -351,6 +351,37 @@ test_incremental_agrees_with_full_fold_across_appends() {
   pass "the incremental fold matches the full fold across appends in both key positions"
 }
 
+# status_open_decisions folds the whole file with one awk pass, while the
+# reference fold applies _fm_decision_fold_line to the text set line by line.
+# Both must agree on membership AND order (a reopened key moves last) across
+# many open keys, closes, and a ship terminal reset.
+test_in_memory_fold_matches_the_text_set_fold() {
+  local dir f kind line acc want got i
+  dir=$(case_dir in-memory-fold)
+  f="$dir/t.status"
+  for ((i = 0; i < 60; i++)); do
+    printf 'needs-decision [key=k%s]: question %s\n' "$((i % 23))" "$i"
+    printf 'blocked: [key=b%s] note-head blocker %s\n' "$((i % 7))" "$i"
+    printf 'working: progress %s\n' "$i"
+    [ "$((i % 5))" != 0 ] || printf 'resolved [key=k%s]: answered\n' "$((i % 23))"
+    [ "$((i % 9))" != 0 ] || printf 'captain-held [key=b%s]: held\n' "$((i % 7))"
+    [ "$((i % 11))" != 0 ] || printf 'needs-decision: keyless %s\n' "$i"
+    [ "$i" != 30 ] || printf 'done: terminal reset for ship kinds\n'
+  done > "$f"
+  for kind in ship secondmate; do
+    acc=''
+    while IFS= read -r line || [ -n "$line" ]; do
+      _fm_decision_fold_line "$acc" "$line" resolved captain-held "$kind" '' acc
+    done < "$f"
+    want=$acc
+    got=$(status_open_decisions "$f" "$kind")
+    [ -n "$want" ] || fail "$kind reference fold unexpectedly empty"
+    [ "$got" = "$want" ] || fail "$kind in-memory fold diverged from the text-set fold"
+  done
+  pass "the in-memory whole-file fold matches the text-set fold in membership and order"
+}
+
+test_in_memory_fold_matches_the_text_set_fold
 test_stated_key_is_honored_in_both_positions
 test_key_after_a_note_head_cause_tag_is_honored
 test_key_behind_a_cause_tag_still_closes_by_corr
@@ -1002,6 +1033,7 @@ test_noted_key_drop_runs_only_when_a_note_names_the_key() {
   calls="$dir/calls"
   : > "$calls"
   eval "_fm_noted_key_drop_real() $(declare -f _fm_noted_key_drop | tail -n +2)"
+  # shellcheck disable=SC2329 # the sourced fold calls this shadow
   _fm_noted_key_drop() { printf 'x\n' >> "$calls"; _fm_noted_key_drop_real "$@"; }
 
   opener='needs-decision [corr=b43c750e736da8fc] [at=1794922660]: [cause=decision] [key=named-key] pick'

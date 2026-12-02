@@ -262,7 +262,7 @@ _fm_task_inbox_positive_env() {  # <value> <default>
 # Best-effort: a failure leaves records in place and never fails the write.
 _fm_task_inbox_retain_locked() {  # <inbox-dir>
   local dir=$1 keep max cutoff f n i=0
-  local -a old=()
+  local -a stale_handled=()
   keep=$(_fm_task_inbox_positive_env "${FM_TASK_INBOX_HANDLED_KEEP:-}" "$FM_TASK_INBOX_HANDLED_KEEP_DEFAULT")
   _fm_task_inbox_max_seq_into "$dir" max
   cutoff=$((max - keep))
@@ -272,12 +272,12 @@ _fm_task_inbox_retain_locked() {  # <inbox-dir>
     n=${f##*/}; n=${n%.msg}
     case "$n" in ''|*[!0-9]*) continue ;; esac
     [ "$((10#$n))" -le "$cutoff" ] || continue
-    old+=("$f")
+    stale_handled+=("$f")
   done
-  [ "${#old[@]}" -gt 0 ] || return 0
+  [ "${#stale_handled[@]}" -gt 0 ] || return 0
   mkdir -p "$dir/archive" || return 0
-  while [ "$i" -lt "${#old[@]}" ]; do
-    mv -f -- "${old[@]:i:200}" "$dir/archive/" 2>/dev/null || true
+  while [ "$i" -lt "${#stale_handled[@]}" ]; do
+    mv -f -- "${stale_handled[@]:i:200}" "$dir/archive/" 2>/dev/null || true
     i=$((i + 200))
   done
   return 0
@@ -875,10 +875,13 @@ fm_task_inbox_clear_retry() {  # <state-dir> <task-id> <record-path>
 # An empty inbox also resets the ladder bookkeeping so the next message starts
 # a fresh ladder.
 fm_task_inbox_due_action() {  # <state-dir> <task-id>
-  local dir oldest base now grace max ladder rec_base count last
+  local dir oldest base now grace max ladder rec_base count last mark
   dir=$(fm_task_inbox_dir "$1" "$2")
   if ! oldest=$(fm_task_inbox_oldest_unhandled "$1" "$2"); then
-    rm -f "$dir/.ring-state" "$dir/.escalated" "$dir/.busy-state" 2>/dev/null || true
+    # Normally all absent; test first so an idle poll forks no rm per task.
+    for mark in "$dir/.ring-state" "$dir/.escalated" "$dir/.busy-state"; do
+      if [ -e "$mark" ] || [ -L "$mark" ]; then rm -f "$mark" 2>/dev/null || true; fi
+    done
     # The one retry ring exists only while config/wait-no-turns is present.
     # Absent, a mark is left untouched and the inbox stays quiet, as before.
     if [ -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/wait-no-turns" ]; then
