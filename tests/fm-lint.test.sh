@@ -1786,10 +1786,12 @@ SH
   pass "jobs=1, 2 and 4 preserve deterministic diagnostics, failures, cleanup bounds, and quiet telemetry"
 }
 
-# fm_lint_concurrency_stub <fakebin> <counter-dir>: a ShellCheck stand-in whose
-# main pass holds its slot for a moment and records how many main passes were
-# running at once (seen) and which roots it linted (linted). The ratchet pass
-# returns at once.
+# fm_lint_concurrency_stub <fakebin>: a ShellCheck stand-in whose main pass
+# records how many main passes were running at once (seen) and which roots it
+# linted (linted). It holds its slot until FM_TEST_EXPECT_PEAK passes run at
+# once or every one of FM_TEST_ROOTS roots has started, with a deadline of a
+# few seconds, then a moment longer so an extra pass would still be seen. The
+# ratchet pass returns at once.
 fm_lint_concurrency_stub() {
   cat > "$1/shellcheck" <<'SH'
 #!/usr/bin/env bash
@@ -1798,9 +1800,18 @@ if [ "${1:-}" = "--version" ]; then
   exit 0
 fi
 case " $* " in *" --include="*) exit 0 ;; esac
+running() { find "$FM_TEST_COUNTER" -maxdepth 1 -name 'run.*' | wc -l | tr -d ' '; }
 mkdir "$FM_TEST_COUNTER/run.$$"
-find "$FM_TEST_COUNTER" -maxdepth 1 -name 'run.*' | wc -l | tr -d ' ' >> "$FM_TEST_COUNTER/seen"
-sleep 0.4
+printf '%s\n' "${*: -1}" >> "$FM_TEST_COUNTER/started"
+running >> "$FM_TEST_COUNTER/seen"
+deadline=$((SECONDS + 5))
+while [ "$(running)" -lt "${FM_TEST_EXPECT_PEAK:-1}" ] \
+  && [ "$(wc -l < "$FM_TEST_COUNTER/started" | tr -d ' ')" -lt "${FM_TEST_ROOTS:-0}" ] \
+  && [ "$SECONDS" -lt "$deadline" ]; do
+  sleep 0.05
+done
+running >> "$FM_TEST_COUNTER/seen"
+sleep 0.2
 printf '%s\n' "${*: -1}" >> "$FM_TEST_COUNTER/linted"
 rmdir "$FM_TEST_COUNTER/run.$$"
 SH
@@ -1826,13 +1837,28 @@ test_jobs_limit_concurrency_and_lint_every_root_once() {
     counter="$tmp/counter-$jobs"
     mkdir -p "$counter"
     : > "$counter/seen"
-    out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_LINT_JOBS="$jobs" FM_LINT_HOST_MEMORY_MIB=131072 "$LINT" "${files[@]}" 2>&1) \
+    out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_TEST_EXPECT_PEAK="$jobs" FM_TEST_ROOTS=10 \
+      FM_LINT_JOBS="$jobs" FM_LINT_HOST_MEMORY_MIB=131072 "$LINT" "${files[@]}" 2>&1) \
       || fail "jobs=$jobs stub lint failed: $out"
     peak=$(fm_lint_peak_concurrency "$counter")
     [ "$peak" = "$jobs" ] || fail "jobs=$jobs peaked at $peak concurrent ShellCheck passes, not $jobs"
     [ "$(sort "$counter/linted" | uniq | wc -l | tr -d ' ')" = 10 ] && [ "$(wc -l < "$counter/linted" | tr -d ' ')" = 10 ] \
       || fail "jobs=$jobs did not lint each of ten roots exactly once"
   done
+  # More roots than the 32 shards, so shards hold several roots each.
+  files=()
+  for i in $(seq 1 40); do
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" %s\n' "$i" > "$tmp/m$i.sh"
+    files+=("$tmp/m$i.sh")
+  done
+  counter="$tmp/counter-many"
+  mkdir -p "$counter"; : > "$counter/seen"
+  out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_TEST_EXPECT_PEAK=4 FM_TEST_ROOTS=40 \
+    FM_LINT_JOBS=4 FM_LINT_HOST_MEMORY_MIB=131072 "$LINT" "${files[@]}" 2>&1) \
+    || fail "the forty-root stub lint failed: $out"
+  [ "$(fm_lint_peak_concurrency "$counter")" = 4 ] || fail "forty roots did not run at four workers"
+  [ "$(sort "$counter/linted" | uniq | wc -l | tr -d ' ')" = 40 ] && [ "$(wc -l < "$counter/linted" | tr -d ' ')" = 40 ] \
+    || fail "forty roots over 32 shards were not each linted exactly once"
   pass "the worker pool never exceeds JOBS ShellCheck passes and lints every root exactly once"
 }
 
@@ -1850,7 +1876,7 @@ test_jobs_above_two_are_limited_to_host_memory() {
   # the request falls back to the long-standing two workers.
   counter="$tmp/counter-small"
   mkdir -p "$counter"; : > "$counter/seen"
-  out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_LINT_JOBS=4 FM_LINT_HOST_MEMORY_MIB=32768 "$LINT" "${files[@]}" 2>&1) \
+  out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_TEST_EXPECT_PEAK=2 FM_TEST_ROOTS=8 FM_LINT_JOBS=4 FM_LINT_HOST_MEMORY_MIB=32768 "$LINT" "${files[@]}" 2>&1) \
     || fail "the small-host stub lint failed: $out"
   assert_contains "$out" "4 workers do not fit 32768 MiB of host memory at 22528 MiB per root; using 2." "the memory limit was not reported"
   peak=$(fm_lint_peak_concurrency "$counter")
@@ -1858,7 +1884,7 @@ test_jobs_above_two_are_limited_to_host_memory() {
   # 128 GiB holds four such roots in three quarters of its memory.
   counter="$tmp/counter-large"
   mkdir -p "$counter"; : > "$counter/seen"
-  out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_LINT_JOBS=8 FM_LINT_HOST_MEMORY_MIB=131072 "$LINT" "${files[@]}" 2>&1) \
+  out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_TEST_EXPECT_PEAK=4 FM_TEST_ROOTS=8 FM_LINT_JOBS=8 FM_LINT_HOST_MEMORY_MIB=131072 "$LINT" "${files[@]}" 2>&1) \
     || fail "the large-host stub lint failed: $out"
   assert_contains "$out" "8 workers do not fit 131072 MiB of host memory at 22528 MiB per root; using 4." "the large-host limit was not reported"
   peak=$(fm_lint_peak_concurrency "$counter")
@@ -1866,11 +1892,60 @@ test_jobs_above_two_are_limited_to_host_memory() {
   # Two workers and one worker are never reduced, whatever the host reports.
   counter="$tmp/counter-two"
   mkdir -p "$counter"; : > "$counter/seen"
-  out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_LINT_JOBS=2 FM_LINT_HOST_MEMORY_MIB=1024 "$LINT" "${files[@]}" 2>&1) \
+  out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_TEST_EXPECT_PEAK=2 FM_TEST_ROOTS=8 FM_LINT_JOBS=2 FM_LINT_HOST_MEMORY_MIB=1024 "$LINT" "${files[@]}" 2>&1) \
     || fail "the two-worker stub lint failed: $out"
   assert_not_contains "$out" "do not fit" "two workers were limited"
   [ "$(fm_lint_peak_concurrency "$counter")" = 2 ] || fail "two workers did not run two at once"
   pass "more than two workers are limited to what three quarters of host memory holds, two never"
+}
+
+# Without the override the limit reads the host: /proc/meminfo MemTotal (KiB)
+# where it exists, otherwise sysctl hw.memsize (bytes); when neither answers,
+# more than two workers fall back to two.
+test_jobs_limit_reads_host_memory() {
+  local tmp fakebin counter files i out mib
+  tmp=$(fm_test_tmproot fm-lint-pool-host)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_concurrency_stub "$fakebin"
+  cat > "$fakebin/sysctl" <<'SH'
+#!/usr/bin/env bash
+if [ "$*" = "-n hw.memsize" ]; then
+  [ -n "${FM_TEST_MEMSIZE:-}" ] || exit 1
+  printf '%s\n' "$FM_TEST_MEMSIZE"
+  exit 0
+fi
+exit 1
+SH
+  chmod +x "$fakebin/sysctl"
+  files=()
+  for i in 1 2 3 4 5 6 7 8; do
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" %s\n' "$i" > "$tmp/r$i.sh"
+    files+=("$tmp/r$i.sh")
+  done
+  counter="$tmp/counter"
+  mkdir -p "$counter"; : > "$counter/seen"
+  if [ -r /proc/meminfo ]; then
+    mib=$(( $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024 ))
+    out=$(env -u FM_LINT_HOST_MEMORY_MIB PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_TEST_ROOTS=8 \
+      FM_LINT_JOBS=8 "$LINT" "${files[@]}" 2>&1) || fail "the meminfo stub lint failed: $out"
+    if [ "$((mib * 3 / 4 / 22528))" -lt 8 ]; then
+      assert_contains "$out" "8 workers do not fit $mib MiB of host memory" "the limit did not read MemTotal from /proc/meminfo"
+    fi
+    pass "more than two workers are limited by /proc/meminfo (sysctl and unknown-memory paths need a host without it)"
+    return
+  fi
+  # 128 GiB in bytes, as sysctl reports it, holds four 22 GiB roots.
+  out=$(env -u FM_LINT_HOST_MEMORY_MIB PATH="$fakebin:$PATH" FM_TEST_MEMSIZE=137438953472 FM_TEST_COUNTER="$counter" \
+    FM_TEST_EXPECT_PEAK=4 FM_TEST_ROOTS=8 FM_LINT_JOBS=8 "$LINT" "${files[@]}" 2>&1) || fail "the sysctl stub lint failed: $out"
+  assert_contains "$out" "8 workers do not fit 131072 MiB of host memory at 22528 MiB per root; using 4." "the limit did not read hw.memsize in bytes"
+  [ "$(fm_lint_peak_concurrency "$counter")" = 4 ] || fail "a 128 GiB sysctl host did not run four workers"
+  counter="$tmp/counter-unknown"
+  mkdir -p "$counter"; : > "$counter/seen"
+  out=$(env -u FM_LINT_HOST_MEMORY_MIB PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" \
+    FM_TEST_EXPECT_PEAK=2 FM_TEST_ROOTS=8 FM_LINT_JOBS=4 "$LINT" "${files[@]}" 2>&1) || fail "the unknown-memory stub lint failed: $out"
+  assert_contains "$out" "host memory is unknown; using 2 workers instead of 4." "unknown host memory did not fall back to two workers"
+  [ "$(fm_lint_peak_concurrency "$counter")" = 2 ] || fail "unknown host memory did not run two workers"
+  pass "more than two workers are limited by sysctl hw.memsize, and fall back to two when memory is unknown"
 }
 
 # The cache already narrows a full-set run to the roots whose source closure
@@ -3145,6 +3220,7 @@ test_clean_fixture_passes
 test_jobs_are_deterministic_and_complete
 test_jobs_limit_concurrency_and_lint_every_root_once
 test_jobs_above_two_are_limited_to_host_memory
+test_jobs_limit_reads_host_memory
 test_cache_narrowed_full_run_catches_a_finding_in_a_consumer_of_a_changed_helper
 test_worker_trees_stop_on_signal
 test_root_deadline_names_the_root_and_reaps_the_tree
