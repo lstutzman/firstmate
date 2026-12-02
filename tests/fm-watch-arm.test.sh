@@ -123,9 +123,9 @@ status_signature() {  # <status-path>
   ' _ "$ROOT/bin/fm-classify-lib.sh" "$1"
 }
 
-wait_for_file_text() {  # <file> <fixed-text>
-  local file=$1 expected=$2 i=0
-  while [ "$i" -lt 100 ]; do
+wait_for_file_text() {  # <file> <fixed-text> [polls]
+  local file=$1 expected=$2 polls=${3:-100} i=0
+  while [ "$i" -lt "$polls" ]; do
     grep -F "$expected" "$file" >/dev/null 2>&1 && return 0
     sleep 0.05
     i=$((i + 1))
@@ -1304,6 +1304,7 @@ SH
   cat > "$dir/quiet-reader" <<'SH'
 #!/usr/bin/env bash
 printf '@subscribed\n'
+printf '%s\n' "$$" >> "${FM_FAKE_READER_LOG:-/dev/null}"
 sleep "$2"
 SH
   chmod +x "$dir/fakebin/herdr" "$dir/quiet-reader"
@@ -1318,7 +1319,7 @@ SH
 # which the supervision host passes straight back to main: a loop. The stopped
 # wait's reader scratch must not be left behind either.
 test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
-  local dir state armout owner watcher fresh acknowledged before i leftover
+  local dir state armout owner watcher fresh acknowledged i leftover
   dir=$(make_case take-over-event-wait)
   state="$dir/state"
   armout="$dir/arm.out"
@@ -1334,32 +1335,38 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait() {
       FM_POLL=40 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
       FM_BUSY_TURN_MAX_SECS=999999 FM_STALE_ESCALATE_SECS=999999 \
       FM_BACKEND_HERDR_EVENTS_FORCE=1 FM_BACKEND_HERDR_EVENT_READER="$dir/quiet-reader" \
-      FM_FAKE_HERDR_LOG="$dir/herdr.log" FM_WATCH_PREDECESSOR_ARM_PID="$pred" \
+      FM_FAKE_HERDR_LOG="$dir/herdr.log" FM_FAKE_READER_LOG="$dir/reader.log" \
+      FM_WATCH_PREDECESSOR_ARM_PID="$pred" \
       "$WATCH_ARM" "$@"
   }
-  # The successor a pass-through leaves running for main; main acknowledges.
+  # The successor a pass-through leaves running for main.
   event_arm "$$" > "$dir/owner.out" &
   owner=$!
-  wait_for_file_text "$dir/owner.out" 'watcher: started pid=' \
+  wait_for_file_text "$dir/owner.out" 'watcher: started pid=' "$REARM_REPORT_POLLS" \
     || fail "fixture: the successor did not start: $(cat "$dir/owner.out")"
   watcher=$(cat "$state/.watch.lock/pid")
+  # Wait until the successor is blocked in its event wait before main's wake
+  # lands. Its start-up pass surfaces queued work as check: rearm-resurface and
+  # closes the cycle, so a wake appended while that pass still runs (about a
+  # second, longer on a loaded host) never reached the wait. The fake reader logs
+  # a line once it has subscribed, which is that moment. Waiting for a further
+  # wait instead cost a whole POLL of the product's own sleep under an
+  # elapsed-time ceiling. The take-over then lands with most of the 40s budget
+  # still ahead: it must outlast the arm's stop bound even when a loaded host
+  # stretches that bound, or a held TERM is released in time and the case cannot
+  # catch the bug.
+  i=0
+  while [ "$i" -lt 1000 ] && [ ! -s "$dir/reader.log" ]; do
+    is_live_non_zombie "$watcher" || break
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ -s "$dir/reader.log" ] || fail "fixture: the successor never entered its event wait: $(cat "$dir/owner.out" "$dir/herdr.log" 2>/dev/null)"
+  # Main acknowledges the wake the predecessor delivered.
   append_wake "$state" signal take-over "signal: fixture handled by main"
   ack_wakes "$state" >/dev/null || fail "fixture: main could not acknowledge the handled wake"
   acknowledged=$(cat "$state/.watcher-down")
   case "$acknowledged" in acked:*) ;; *) fail "fixture: the episode was not acknowledged: $acknowledged" ;; esac
-  # Land the take-over a second into a fresh event wait (each begins with the
-  # socket lookup), well inside its 40s budget. The budget must outlast the
-  # arm's stop bound even when a loaded host stretches that bound, or a held
-  # TERM is released in time and the case cannot catch the bug.
-  before=$(grep -c '^session list' "$dir/herdr.log" 2>/dev/null) || before=0
-  i=0
-  while [ "$i" -lt 1000 ]; do
-    [ "$(grep -c '^session list' "$dir/herdr.log" 2>/dev/null)" -gt "$before" ] && break
-    sleep 0.05
-    i=$((i + 1))
-  done
-  [ "$i" -lt 1000 ] || fail "fixture: the successor never entered its event wait: $(cat "$dir/herdr.log" 2>/dev/null)"
-  sleep 1
   event_arm "" --take-over "$owner" > "$armout" &
   ARM_PID=$!
   i=0
@@ -1878,17 +1885,24 @@ beacon_age() {  # <state>
 }
 
 test_hung_remote_poll_keeps_the_beacon_fresh_and_is_reported() {
-  local dir state home fakebin watcher i age max=0 probes triage
+  local dir state home fakebin root watcher i age max=0 probes triage
   dir=$(make_case hung-remote-poll)
   state="$dir/state"
   home="$dir/home"
   fakebin="$dir/fakebin"
-  mkdir -p "$home/data"
+  root="$dir/root"
+  mkdir -p "$home/data" "$root/bin"
+  # fm-on.sh refuses a remote command that its checkout does not track, so the
+  # probe never reaches ssh from a tree with no .git (an export, a tarball). The
+  # watcher runs from this fixture checkout, which tracks the one command probed.
+  cp "$ROOT/bin/fm-remote-secondmate-control.sh" "$root/bin/"
+  git -C "$root" init -q
+  git -C "$root" add bin/fm-remote-secondmate-control.sh
   printf 'window=remote:rsm1\nkind=secondmate\nharness=claude\nremote_host=lab-host\nremote_backend=herdr\nremote_herdr_session=fm-remote\nremote_target=fm-remote:w1:p1\nhome=/remote/rsm1-home\n' > "$state/rsm1.meta"
   printf -- '- rsm1 - Remote mate (host: lab-host; root: /remote/root; home: /remote/rsm1-home; scope: remote work; projects: alpha; added 2026-01-01)\n' > "$home/data/secondmates.md"
   printf '#!/usr/bin/env bash\necho probe >> "%s/ssh.log"\nsleep 60\n' "$dir" > "$fakebin/ssh"
   chmod +x "$fakebin/ssh"
-  PATH="$fakebin:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$state" FM_SSH_BIN="$fakebin/ssh" \
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_STATE_OVERRIDE="$state" FM_SSH_BIN="$fakebin/ssh" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     FM_SECONDMATE_LIVENESS_SECS=1 FM_WATCH_REMOTE_BUDGET=3 "$WATCH" > "$dir/watch.out" 2>&1 &
   watcher=$!
