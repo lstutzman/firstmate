@@ -1537,6 +1537,51 @@ EOF
   pass "fm-control-lib: only a runtime's own recorded session has a relaunch resume form"
 }
 
+# arm_busy_record <case-dir> <id> <busy|idle>: the Claude turn hooks' busy record.
+arm_busy_record() {
+  local gen
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$1/home/state" "$2" --state "$3" --source claude-hook --event test)
+  printf 'busy_gen=%s\n' "$gen" >> "$1/home/state/$2.meta"
+}
+
+test_compact_types_one_brief_keeping_compact_into_an_idle_claude_worker() {
+  local dir out rc
+  dir=$(pending_case compact-idle 0 '')
+  arm_busy_record "$dir" t1 idle
+  out=$(run_control "$dir" t1 compact); rc=$?
+  expect_code 0 "$rc" "an idle Claude worker with an empty composer should be compacted"$'\n'"$out"
+  assert_contains "$out" "compact-submitted t1" "the result should name the task"
+  [ "$(literals "$dir" | wc -l | tr -d ' ')" -eq 1 ] || fail "exactly one line should be typed, got: $(literals "$dir")"
+  assert_contains "$(literals "$dir")" "/compact Keep exactly: the launch brief path $dir/home/data/t1/launch-brief.md" "the line should name the launch brief"
+  assert_contains "$(literals "$dir")" "the steering inbox $dir/home/state/t1.inbox" "the line should name the steering inbox"
+  assert_contains "$(literals "$dir")" "the status file $dir/home/state/t1.status" "the line should name the status file"
+  pass "fm-control compact: an idle Claude worker gets one /compact line that names what to keep"
+}
+
+test_compact_refuses_a_busy_worker_a_busy_composer_and_other_harnesses() {
+  local dir out rc
+  dir=$(pending_case compact-busy 0 '')
+  arm_busy_record "$dir" t1 busy
+  out=$(run_control "$dir" t1 compact); rc=$?
+  expect_code 1 "$rc" "a busy worker should be refused"$'\n'"$out"
+  assert_contains "$out" "not idle" "the refusal should name the busy verdict"
+  [ -z "$(literals "$dir")" ] || fail "nothing may be typed into a running turn"
+  dir=$(pending_case compact-draft 0 'a half written draft')
+  arm_busy_record "$dir" t1 idle
+  out=$(run_control "$dir" t1 compact); rc=$?
+  expect_code 1 "$rc" "a composer holding text should be refused"$'\n'"$out"
+  assert_contains "$out" "not proven empty" "the refusal should name the composer"
+  [ -z "$(literals "$dir")" ] || fail "nothing may be typed over a draft"
+  dir=$(new_case compact-codex)
+  add_task "$dir" t1 codex
+  alive_as "$dir" codex
+  out=$(run_control "$dir" t1 compact); rc=$?
+  expect_code 1 "$rc" "a harness other than Claude should be refused"$'\n'"$out"
+  assert_contains "$out" "Claude over herdr or tmux only" "the refusal should name the scope"
+  [ -z "$(literals "$dir")" ] || fail "a refused harness must receive nothing"
+  pass "fm-control compact: a running turn, a draft, and a non-Claude harness are refused with nothing typed"
+}
+
 test_exit_types_each_harness_verified_command
 test_opencode_exit_matches_recorded_major
 test_opencode2_exit_retries_ctrl_c_once
@@ -1894,3 +1939,5 @@ test_pending_verbs_refuse_a_composer_not_proven_pending
 test_clear_pending_clears_an_operational_launch_doorbell
 test_clear_pending_refuses_a_doorbell_for_a_record_this_home_lacks
 test_pending_verbs_are_claude_only
+test_compact_types_one_brief_keeping_compact_into_an_idle_claude_worker
+test_compact_refuses_a_busy_worker_a_busy_composer_and_other_harnesses

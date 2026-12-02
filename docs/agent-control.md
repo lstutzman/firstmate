@@ -15,7 +15,7 @@ The failure repeated across harnesses and homes, and the workaround (remember to
 
 `bin/fm-control-lib.sh` is the single executable owner of two capability tables and reads a third, all without side effects, so they can be read as a contract:
 
-- The **verb allowlist**: `interrupt`, `exit`, `relaunch`, `submit-pending`, `clear-pending`.
+- The **verb allowlist**: `interrupt`, `exit`, `relaunch`, `submit-pending`, `clear-pending`, `compact`.
   There is no arbitrary-text and no generic raw-key entry point.
   A caller either names an allowlisted verb or is refused.
 - **Per-harness mechanics**: the key that cancels a running turn, how many times it must be delivered, whether the composer needs clearing afterwards, the command that exits the agent, and which task kinds the adapter is verified to run.
@@ -37,6 +37,7 @@ A recorded `harness=` is not always an exact adapter name: a task launched from 
 | `exit` | Stop the agent, preserving the endpoint, the worktree, and every uncommitted change. | The backend's recovery-grade classifier reports the agent gone. Already-stopped is idempotent success. An endpoint reading `missing` (or, on Rex, `unreadable`) goes through the same [absence proof](#reclaiming-a-task-whose-endpoint-is-gone) the reclaim uses before anything is claimed about it, and only Herdr and Rex can supply one (T3 Code refuses `exit` before reading anything): proven gone reports `endpoint-gone` (the agent went with it, and the endpoint this verb normally preserves did not survive), a pane that turns out to be there and idle is the ordinary `already-stopped`, one whose agent is back takes the ordinary interrupt-then-exit path. A tmux `missing` always refuses rather than claim a stop it cannot see. |
 | `submit-pending` | Submit text that sits unsubmitted in a Claude composer, only when it is exactly firstmate's own doorbell for this task. | The composer no longer holds the doorbell. |
 | `clear-pending` | Clear that same firstmate-owned pending doorbell with Ctrl+U instead of submitting it. | The composer reads exactly `empty`. |
+| `compact` | Type one `/compact` line, built by the control plane, into an idle Claude worker, so its conversation is summarised while the prompt cache is warm. Refused unless the busy verdict reads idle and the composer reads provably empty; Claude on herdr and tmux only. | The composer reads empty after the submit. The caller confirms the compaction itself from the transcript. |
 | `relaunch` | Replace the running agent with a new one in the same worktree - and the same endpoint whenever that endpoint still exists - on the exact recorded adapter or an explicitly chosen harness, model, and effort. | The new agent is alive on the endpoint the task's record now names, and that record names the harness that is actually running. |
 
 An exit that delivers lifecycle input but cannot prove the agent stopped fails with `exit=unconfirmed`, reports the observed agent state and any interrupt cancellation claim, and never claims that nothing changed.
@@ -258,6 +259,7 @@ The empirical basis for each adapter's value is the `harness-adapters` skill's v
 
 - `tests/fm-control.test.sh` - the adapter contract for its verified-harness lane (adapters outside the lane pin their control mechanics in their own harness suites), the backend capability matrix, exact-id scoping, the closed verb list, the busy, idle, dead, and idempotent lifecycle cases, and marker non-regression, all against a stubbed session provider.
 - `tests/fm-control.test.sh` also covers `submit-pending` and `clear-pending`: the steering, inline-steer (taken and untaken) and operational doorbells, the band release and a band that keeps the focus, a composer that cannot be read after the Enter, and the refusals for a draft, a foreign doorbell, a foreign or edited inline steer, an unproven composer, and a harness other than Claude.
+- `tests/fm-control.test.sh` also covers `compact`: the one brief-keeping line typed into an idle Claude worker, and the refusals for a running turn, a composer holding a draft, and a harness other than Claude.
 - `tests/fm-claude-band-focus-live-e2e.test.sh` - the opt-in live guard for the plugin band focus against real Claude Code on an isolated Herdr lab session.
 - `tests/fm-spawn-claude-launch-doorbell.test.sh` - the spawn's launch-doorbell check: a submitted doorbell left alone, a pending one submitted once, a focused band released with one Escape first, and a doorbell that stays raising one check wake.
 - `tests/fm-control-relaunch.test.sh` - the relaunch transaction: identity preservation, harness switching, the progress note, checkpoint refusals, rollback after a failed launch, and the endpoint-absence proof both verbs share - the Herdr reclaim of a destroyed endpoint, and tmux refusing one it cannot prove absent.
