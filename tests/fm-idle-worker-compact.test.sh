@@ -301,6 +301,7 @@ test_the_watcher_starts_the_pass_on_its_cadence() {
     FM_IDLE_COMPACT_TICK_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
     FM_CHECK_INTERVAL=9999999 FM_HEARTBEAT=9999999 \
     bash "$ROOT/bin/fm-watch.sh" > "$TMP_ROOT/watch.out" 2> "$TMP_ROOT/watch.err" &
+  # shellcheck disable=SC2031 # $! is this function's own background watcher; lib.sh's subshell jobs are unrelated.
   watch_pid=$!
   while [ "$(calls)" -lt 1 ] && [ "$i" -lt 150 ]; do
     kill -0 "$watch_pid" 2>/dev/null || break

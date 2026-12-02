@@ -1582,6 +1582,44 @@ test_compact_refuses_a_busy_worker_a_busy_composer_and_other_harnesses() {
   pass "fm-control compact: a running turn, a draft, and a non-Claude harness are refused with nothing typed"
 }
 
+test_compact_returns_focus_from_a_plugin_band_before_typing() {
+  local dir out rc
+  dir=$(pending_case compact-band 1 '')
+  arm_busy_record "$dir" t1 idle
+  claude_band_screen 0 '' > "$dir/fake/after-escape"
+  out=$(run_control "$dir" t1 compact); rc=$?
+  expect_code 0 "$rc" "a focused band should be released and /compact submitted"$'\n'"$out"
+  [ "$(grep -c '^Escape$' "$dir/fake/keys")" -eq 1 ] || fail "exactly one Escape should precede the line, keys: $(cat "$dir/fake/keys")"
+  [ "$(literals "$dir" | wc -l | tr -d ' ')" -eq 1 ] || fail "one line should be typed after the release"
+  dir=$(pending_case compact-band-stuck 1 '')
+  arm_busy_record "$dir" t1 idle
+  claude_band_screen 1 '' > "$dir/fake/after-escape"
+  out=$(env FM_BACKEND_BAND_FOCUS_POLLS=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    FM_CONTROL_POLL=0.01 "$CONTROL" t1 compact 2>&1); rc=$?
+  expect_code 1 "$rc" "a band that keeps the focus should refuse"$'\n'"$out"
+  assert_contains "$out" "Nothing was typed" "the refusal should say nothing was typed"
+  [ -z "$(literals "$dir")" ] || fail "nothing may be typed while a band holds the keyboard"
+  pass "fm-control compact: one Escape returns the keyboard from a plugin band, and a band that keeps it refuses before typing"
+}
+
+test_compact_clears_its_own_unsubmitted_line() {
+  local dir out rc line
+  dir=$(pending_case compact-stuck-line 0 '')
+  arm_busy_record "$dir" t1 idle
+  line=$(
+    # shellcheck source=bin/fm-control-lib.sh
+    . "$ROOT/bin/fm-control-lib.sh"
+    fm_control_compact_text "$dir/home/data" "$dir/home/state" t1 "$(sed -n 's/^branch=//p' "$dir/home/state/t1.meta")"
+  )
+  claude_band_screen 0 "$line" > "$dir/fake/after-enter"
+  claude_band_screen 0 '' > "$dir/fake/after-cu"
+  out=$(run_control "$dir" t1 compact); rc=$?
+  expect_code 1 "$rc" "a line that never submitted should be reported"$'\n'"$out"
+  assert_contains "$out" "submit=unconfirmed" "the failure should say the submit was unconfirmed"
+  assert_contains "$(cat "$dir/fake/keys")" "C-u" "the verb's own unsubmitted line should be cleared"
+  pass "fm-control compact: a /compact line left in the composer is cleared, never left to wedge steers"
+}
+
 test_exit_types_each_harness_verified_command
 test_opencode_exit_matches_recorded_major
 test_opencode2_exit_retries_ctrl_c_once
@@ -1941,3 +1979,5 @@ test_clear_pending_refuses_a_doorbell_for_a_record_this_home_lacks
 test_pending_verbs_are_claude_only
 test_compact_types_one_brief_keeping_compact_into_an_idle_claude_worker
 test_compact_refuses_a_busy_worker_a_busy_composer_and_other_harnesses
+test_compact_returns_focus_from_a_plugin_band_before_typing
+test_compact_clears_its_own_unsubmitted_line

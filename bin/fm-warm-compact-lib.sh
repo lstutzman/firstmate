@@ -366,6 +366,18 @@ fm_idle_compact_busy_line() {
   head -n 1 "$(fm_busy_record_path "$1" "$2")" 2>/dev/null
 }
 
+# fm_idle_compact_unread <state-dir> <id>: succeed when the steering inbox holds
+# a record the worker has not taken (every record in the inbox root; a taken one
+# is filed into handled/). Fire-and-forget records count too: the worker has not
+# read them either.
+fm_idle_compact_unread() {
+  local rec
+  for rec in "$(fm_task_inbox_dir "$1" "$2")"/*.msg; do
+    [ -e "$rec" ] && return 0
+  done
+  return 1
+}
+
 # fm_idle_compact_parked <state-dir> <id>: succeed when the worker waits on a
 # decision or a hold: its newest status event is a needs-decision or blocked
 # line (a later resolved line is a newer event, so it clears this), or a captain
@@ -410,7 +422,7 @@ fm_idle_compact_worker() {
   # The cheap timing guards run before the conversation is read.
   verdict=$(fm_idle_compact_verdict "$config" "$idle" 0 "$FM_IDLE_COMPACT_MIN_DEFAULT" 0 "$spell_done" "$ts")
   case "$verdict" in off | spell | young | late) printf '%s\n' "$verdict"; return 0 ;; esac
-  if fm_task_inbox_oldest_unhandled "$state" "$id" >/dev/null 2>&1; then printf 'unread\n'; return 0; fi
+  if fm_idle_compact_unread "$state" "$id"; then printf 'unread\n'; return 0; fi
   if fm_idle_compact_parked "$state" "$id"; then printf 'parked\n'; return 0; fi
   transcript=$(fm_idle_compact_transcript "$meta") || { printf 'small\n'; return 0; }
   obs=$(fm_idle_compact_observe "$transcript" "$now") || { printf 'small\n'; return 0; }

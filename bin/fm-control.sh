@@ -1607,12 +1607,40 @@ do_compact() {
     || composer_state=unknown
   [ "$composer_state" = empty ] \
     || die "task $ID's composer state is '$composer_state', not proven empty; refusing to type /compact because it could concatenate onto existing text"
+  # A focused plugin band would take the submitting Enter as a press of its own
+  # Button and leave the line in the composer, so return the keyboard to the
+  # prompt first, as submit-pending does; a band that keeps it refuses here,
+  # before anything is typed.
+  case "$(fm_backend_release_band_focus "$BACKEND" "$T" "$LABEL")" in
+    stuck) die "task $ID's Claude plugin band kept the keyboard after one Escape; refusing to type /compact because the Enter would press its Button instead of submitting. Nothing was typed" ;;
+    send-failed) die "a key could not be delivered to task $ID on $BACKEND; refusing to type /compact. Nothing was typed" ;;
+  esac
   text=$(fm_control_compact_text "$DATA" "$STATE" "$ID" "$(fm_meta_get "$META" branch)")
   verdict=$(fm_backend_send_text_submit "$BACKEND" "$T" "$text" "$EXIT_RETRIES" "$POLL" 0.4 "$LABEL") \
     || die "/compact could not be sent to task $ID on $BACKEND"
-  [ "$verdict" = empty ] \
-    || die "compact-delivered $ID submit=unconfirmed; the composer read '$verdict' after the submit"
+  if [ "$verdict" != empty ]; then
+    # The line is this verb's own text, so a copy still sitting in the composer
+    # is cleared rather than left to wedge the worker's later steers.
+    compact_clear_own_line "$text"
+    die "compact-delivered $ID submit=unconfirmed; the composer read '$verdict' after the submit"
+  fi
   printf 'compact-submitted'
+}
+
+# compact_clear_own_line <text>: Ctrl+U the composer empty when its whole
+# content is exactly <text>, and touch nothing else. Claude deletes one wrapped
+# row per press, so the bound grows with the line, as clear-pending's does.
+compact_clear_own_line() {
+  local text=$1 presses i=0 state
+  fm_task_inbox_composer_holds "$BACKEND" "$T" "$text" "$LABEL" || return 0
+  fm_control_backend_supports_key "$BACKEND" C-u || return 0
+  presses=$(( ${#text} / 40 + 8 ))
+  while [ "$i" -lt "$presses" ]; do
+    fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" >/dev/null 2>&1 || return 0
+    i=$((i + 1))
+    state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+    [ "$state" != empty ] || return 0
+  done
 }
 
 # --- verbs ------------------------------------------------------------------
