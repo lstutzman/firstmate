@@ -9,6 +9,7 @@
 #                                         (--note <text> | --note-file <path>)
 #        fm-control.sh <task-id> submit-pending
 #        fm-control.sh <task-id> clear-pending
+#        fm-control.sh <task-id> compact
 #
 # Why this exists, and how it differs from fm-send.sh. bin/fm-send.sh is the
 # DATA plane: conversational text for the agent to read, always routing-marked
@@ -147,6 +148,18 @@
 #              composer holding text, go ahead.
 #              Both verbs are Claude-only, on herdr and tmux
 #              (bin/fm-control-lib.sh fm_control_pending_text_supported).
+#
+#   compact    Type one /compact into an idle Claude worker, so its conversation
+#              is summarised while the prompt cache is still warm. The text is
+#              built here (bin/fm-control-lib.sh fm_control_compact_text), never
+#              supplied by the caller: it names the launch brief, steering inbox,
+#              status file and branch the worker must keep. Refused unless the
+#              task's busy verdict reads idle and the composer reads provably
+#              empty, so it never lands in a turn or on a draft. Claude only, on
+#              herdr and tmux (fm_control_compact_supported). Postcondition: the
+#              composer reads empty after the submit. Whether the compaction
+#              itself finished is the caller's to confirm from the transcript;
+#              bin/fm-warm-compact-lib.sh's idle worker pass is the one caller.
 #
 # Teardown and discard are NOT verbs here and never will be. `exit` stops an
 # agent and preserves everything else; removing a worktree, killing an
@@ -1581,6 +1594,55 @@ do_clear_pending() {
   die "clear-delivered $ID doorbell=$PENDING_KIND clear=unconfirmed; the composer reads '$verdict' after $presses Ctrl+U presses"
 }
 
+do_compact() {
+  local busy composer_state verdict text
+  fm_control_compact_supported "$HARNESS" "$BACKEND" \
+    || die "task $ID runs $RECORDED_HARNESS on the $BACKEND backend; compact acts on Claude over herdr or tmux only, so nothing was typed"
+  busy=$(busy_verdict)
+  case "$busy" in
+    idle\ *) ;;
+    *) die "task $ID reads '$busy', not idle; refusing to type /compact into a running turn" ;;
+  esac
+  composer_state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) \
+    || composer_state=unknown
+  [ "$composer_state" = empty ] \
+    || die "task $ID's composer state is '$composer_state', not proven empty; refusing to type /compact because it could concatenate onto existing text"
+  # A focused plugin band would take the submitting Enter as a press of its own
+  # Button and leave the line in the composer, so return the keyboard to the
+  # prompt first, as submit-pending does; a band that keeps it refuses here,
+  # before anything is typed.
+  case "$(fm_backend_release_band_focus "$BACKEND" "$T" "$LABEL")" in
+    stuck) die "task $ID's Claude plugin band kept the keyboard after one Escape; refusing to type /compact because the Enter would press its Button instead of submitting. Nothing was typed" ;;
+    send-failed) die "a key could not be delivered to task $ID on $BACKEND; refusing to type /compact. Nothing was typed" ;;
+  esac
+  text=$(fm_control_compact_text "$DATA" "$STATE" "$ID" "$(fm_meta_get "$META" branch)")
+  verdict=$(fm_backend_send_text_submit "$BACKEND" "$T" "$text" "$EXIT_RETRIES" "$POLL" 0.4 "$LABEL") \
+    || die "/compact could not be sent to task $ID on $BACKEND"
+  if [ "$verdict" != empty ]; then
+    # The line is this verb's own text, so a copy still sitting in the composer
+    # is cleared rather than left to wedge the worker's later steers.
+    compact_clear_own_line "$text"
+    die "compact-delivered $ID submit=unconfirmed; the composer read '$verdict' after the submit"
+  fi
+  printf 'compact-submitted'
+}
+
+# compact_clear_own_line <text>: Ctrl+U the composer empty when its whole
+# content is exactly <text>, and touch nothing else. Claude deletes one wrapped
+# row per press, so the bound grows with the line, as clear-pending's does.
+compact_clear_own_line() {
+  local text=$1 presses i=0 state
+  fm_task_inbox_composer_holds "$BACKEND" "$T" "$text" "$LABEL" || return 0
+  fm_control_backend_supports_key "$BACKEND" C-u || return 0
+  presses=$(( ${#text} / 40 + 8 ))
+  while [ "$i" -lt "$presses" ]; do
+    fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" >/dev/null 2>&1 || return 0
+    i=$((i + 1))
+    state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+    [ "$state" != empty ] || return 0
+  done
+}
+
 # --- verbs ------------------------------------------------------------------
 
 case "$VERB" in
@@ -1613,6 +1675,10 @@ case "$VERB" in
     ;;
   clear-pending)
     result=$(do_clear_pending)
+    echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T"
+    ;;
+  compact)
+    result=$(do_compact)
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T"
     ;;
 esac

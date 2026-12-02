@@ -4,6 +4,7 @@ file	officers.md	Officers
 file	officers-progress.md	Progress officer reference
 h2	backlog-and-decisions.md	Captain-hold deadline defaults
 h2	supervision.md	Wake auto-acknowledge
+h2	supervision.md	Idle worker compaction
 h2	supervision.md	Watcher backstop timer
 h2	away-and-alarms.md	Fleet quota and secondmate alarm
 h2	away-and-alarms.md	Lee-step host

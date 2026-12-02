@@ -55,12 +55,13 @@ exit
 relaunch
 submit-pending
 clear-pending
+compact
 EOF
 }
 
 fm_control_verb_allowed() {  # <verb>
   case "${1-}" in
-    interrupt|exit|relaunch|submit-pending|clear-pending) return 0 ;;
+    interrupt|exit|relaunch|submit-pending|clear-pending|compact) return 0 ;;
   esac
   return 1
 }
@@ -76,6 +77,21 @@ fm_control_pending_text_supported() {  # <harness> <backend>
     herdr|tmux) return 0 ;;
   esac
   return 1
+}
+
+# Where compact can act: the same Claude-on-herdr-or-tmux pairing as the pending
+# doorbell verbs, because the one adapter whose /compact and idle verdict are
+# verified is Claude's. Every other pairing is refused before anything is typed.
+fm_control_compact_supported() {  # <harness> <backend>
+  fm_control_pending_text_supported "$@"
+}
+
+# The /compact line compact types, built here so no caller supplies text. It
+# names what the worker must keep through the summary: its launch brief, steering
+# inbox, status file and branch, the decisions made, and the remaining steps.
+fm_control_compact_text() {  # <data-dir> <state-dir> <task-id> [branch]
+  printf '/compact Keep exactly: the launch brief path %s, the steering inbox %s, the status file %s, the branch %s, every decision made so far, and the remaining steps.' \
+    "$1/$3/launch-brief.md" "$2/$3.inbox" "$2/$3.status" "${4:-recorded in the launch brief}"
 }
 
 # The harnesses whose control mechanics are verified. Mirrors AGENTS.md

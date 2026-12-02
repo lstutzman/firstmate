@@ -373,6 +373,54 @@ A compacted primary still picks up pending wakes and decisions from disk, becaus
 This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocompact setting.
 `bin/fm-warm-compact-lib.sh` owns the guards, with coverage in [`tests/fm-warm-compact.test.sh`](../../tests/fm-warm-compact.test.sh) and the opt-in live guard [`tests/fm-warm-compact-herdr-live-e2e.test.sh`](../../tests/fm-warm-compact-herdr-live-e2e.test.sh).
 
+## Idle worker compaction (config/idle-worker-compact)
+
+The watcher has an idle Claude ship or scout worker compacted shortly before its one-hour prompt cache lapses.
+A worker that waits more than an hour for a review, an approval, or a merge otherwise re-writes its whole conversation at the cache-write price on its next turn.
+The compaction runs while the cache is still warm, so the old context is read at the read price and the next turn writes only the summary.
+
+The feature is off by default.
+Create the home-local `config/idle-worker-compact` file with an `enabled=1` line to turn it on.
+It rests on Claude Code behaviors that are not yet all proven for a typed `/compact`; the [verification record](../verification/idle-worker-compaction.md) holds what was checked and what is still open.
+The file is local to each home and is not inherited, and the pass reads it every time, so editing it needs no restart.
+It may hold these lines, each optional:
+
+- `enabled=1` turns the feature on; `enabled=0`, or no `enabled` line, leaves it off.
+- `min-context-tokens=<n>` is the context size below which a worker is never due (default 150000).
+- `window-start-seconds=<n>` is the idle time before a worker is due (default 3300, 55 minutes).
+- `window-end-seconds=<n>` is the idle time from which the window counts as missed (default 3480, 58 minutes).
+
+Blank lines and lines that start with `#` are ignored, and an unusable value keeps its default.
+A start that is not below the end restores both window defaults.
+`FM_IDLE_COMPACT_TICK_SECS` (default 60) sets how often the watcher starts a pass.
+
+A worker is compacted when all of these hold:
+
+- It is a local `kind=ship` or `kind=scout` task on the Claude harness, on herdr or tmux.
+  Secondmates, the primary, remote tasks, and every other harness are never touched.
+- Its busy record, written by Claude's turn hooks, reads idle, and its turn ended inside the window.
+  A worker mid-turn, including one blocked in a long foreground call such as a no-mistakes drive, reads busy and is left alone.
+- Its last request is also inside the window, so a conversation whose cache is already cold is not compacted.
+- Its context is at least `min-context-tokens`: the last request's `input + cache_read + cache_creation` usage in its transcript.
+- It has no unread steer, meaning an untaken record in its steering inbox.
+- It is not parked: its newest status event is not a `needs-decision` or `blocked` line, and no captain hold is open.
+- It has no declared pause that ends before the cache lapses, because the worker wakes warm then.
+- No compaction marker follows its last request, so Claude Code's own idle compaction is never doubled.
+- It was not already acted on in this idle stretch, which is one busy-record idle event.
+  A new turn starts a new stretch.
+
+The pass types nothing itself.
+It runs the control plane's closed [`compact` verb](../agent-control.md#verbs), which re-checks the busy verdict and the composer, builds the `/compact` line (naming the launch brief, steering inbox, status file, and branch the worker must keep), and submits it.
+A refusal before anything is typed records nothing and is retried while the window lasts.
+An attempt the verb could not confirm is logged as failed and never retried in its stretch.
+A later pass confirms the compaction by a transcript marker newer than the `/compact`, or logs a failure after five minutes without one.
+Each outcome is one line in `state/idle-worker-compact.log` (`at`, `task`, `tokens`, `result`, and a `reason` on failure).
+A compaction is housekeeping: it adds no wake, status line, or captain-facing message.
+
+The worker's transcript is the newest `.jsonl` in its worktree's directory under `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects`.
+A worker whose transcript is not found there is never compacted.
+`bin/fm-warm-compact-lib.sh` owns the guards, with coverage in [`tests/fm-idle-worker-compact.test.sh`](../../tests/fm-idle-worker-compact.test.sh) and the verb's refusals in [`tests/fm-control.test.sh`](../../tests/fm-control.test.sh).
+
 ## Watcher backstop timer
 
 `bin/fm-watch-backstop.sh` rings a home's own session when its supervision stays down with nothing inside the session to re-arm it, such as an idle resumed Claude session ([watcher continuity](../watcher-continuity.md#out-of-session-backstop)).
