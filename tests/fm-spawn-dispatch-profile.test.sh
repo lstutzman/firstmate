@@ -2447,7 +2447,12 @@ test_claude_worker_context_budget_and_instruction_excludes() {
   done
   # A worker whose project shares this Firstmate repository's lineage also
   # excludes the supervisor instruction files, and nothing else.
-  origin=$ROOT
+  # A bare origin with a named default branch: ROOT may be a detached checkout
+  # (CI or a gate worktree), whose HEAD fm-spawn cannot resolve as a default.
+  origin="$TMP_ROOT/fm-lineage-origin.git"
+  git init -q --bare "$origin" || fail "could not create Firstmate lineage origin"
+  git -C "$origin" symbolic-ref HEAD refs/heads/main
+  git -C "$origin" fetch -q "$ROOT" HEAD:refs/heads/main 2>/dev/null || fail "could not seed Firstmate lineage origin"
   for kind in ship scout; do
     id=profile-context-fm-$kind-z28
     rec=$(make_spawn_case "profile-context-fm-$kind" claude "$id")
