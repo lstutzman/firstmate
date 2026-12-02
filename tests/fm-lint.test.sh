@@ -1753,14 +1753,14 @@ SH
     FM_LINT_JOBS=$bad_count "$LINT" "$good" >/dev/null 2>&1 || rc_bad_jobs=$?
     [ "$rc_bad_jobs" -eq 2 ] || fail "the lint owner must reject the worker count $bad_count"
   done
-  # More roots than shards, so four workers really overlap and shards queue.
+  # More roots than workers, so four workers really overlap and shards queue.
   rc_fail_4=0
   out_fail_4=$(FM_LINT_JOBS=4 FM_LINT_HOST_MEMORY_MIB=131072 "$LINT" "$bad_a" "$good" "$bad_b" "$good" "$bad_a" "$bad_b" "$good" "$bad_b" "$good" "$bad_a" 2>&1) || rc_fail_4=$?
   out_fail_1b=$(FM_LINT_JOBS=1 "$LINT" "$bad_a" "$good" "$bad_b" "$good" "$bad_a" "$bad_b" "$good" "$bad_b" "$good" "$bad_a" 2>&1) || rc_fail_1b=$?
   [ "$rc_fail_4" -ne 0 ] && [ "$rc_fail_4" -eq "$rc_fail_1b" ] \
     || fail "failing jobs=1/jobs=4 exit results differ: $rc_fail_1b/$rc_fail_4"
   [ "$out_fail_4" = "$out_fail_1b" ] \
-    || fail "ten roots over eight shards gave different diagnostics at jobs=4 and jobs=1"
+    || fail "ten roots gave different diagnostics at jobs=4 and jobs=1"
 
   telemetry_out=$(FM_LINT_JOBS=2 FM_LINT_TELEMETRY="$telemetry" "$LINT" "$good" 2>&1) \
     || fail "telemetry-enabled clean lint failed"

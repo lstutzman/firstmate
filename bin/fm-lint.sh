@@ -55,13 +55,15 @@
 # invocations in the core bin/ and bin/backends/ scripts so every configured
 # backlog backend follows the same tasks-axi lifecycle path.
 #
-# Lint defaults to two concurrency-limited workers over up to eight stable
-# logical shards (the root count, at least two and at most eight), and each
+# Lint defaults to two concurrency-limited workers over up to 32 stable
+# logical shards (the root count, at least two and at most 32), and each
 # worker runs ONE canonical root per ShellCheck process, so a run holds at most
 # JOBS concurrent ShellCheck processes. Shards are packed largest-first on
-# source-closure weight and start in order whenever a worker is free; the shard
-# count depends only on the roots, so diagnostics replay in stable shard/root
-# order and FM_LINT_JOBS changes concurrency, not diagnostics or exit selection.
+# source-closure weight and start in order whenever a worker is free, so many
+# small shards even out the weight proxy's error (0.65 correlation with measured
+# time). The shard count depends only on the roots, so diagnostics replay in
+# stable shard/root order and FM_LINT_JOBS changes concurrency, not diagnostics
+# or exit selection.
 # FM_LINT_JOBS accepts 1 to 8. Measured on the MacBook (arm64, ShellCheck 0.11.0,
 # no memory cap there), six roots peak between 12 and 22 GiB resident and the
 # other roots far lower, so the worst case is about JOBS x 22 GiB. A request
@@ -1765,7 +1767,7 @@ fm_lint_cache_setup() {
 
 SHARD_COUNT=$ROOT_COUNT
 [ "$SHARD_COUNT" -ge 2 ] || SHARD_COUNT=2
-[ "$SHARD_COUNT" -le 8 ] || SHARD_COUNT=8
+[ "$SHARD_COUNT" -le 32 ] || SHARD_COUNT=32
 worker=0
 while [ "$worker" -lt "$SHARD_COUNT" ]; do
   : > "$TMP_ROOT/manifest.$worker"
