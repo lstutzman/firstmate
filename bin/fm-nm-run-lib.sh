@@ -90,8 +90,13 @@ fm_nm_home_resolver_applies() {  # <no-mistakes args...>
   return 1
 }
 
+# Background CLI update checks are disabled for these frequent probes: they are
+# unrelated to the requested read and add a child process per call. The
+# variable is scoped to this function's calls (`local -x`), so a caller's
+# environment is unchanged and interactive or worker runs still see notices.
 fm_nm_run_bounded() {  # <dir> <timeout_secs> <args...>
   local dir=$1 timeout_secs=$2 home=''
+  local -x NO_MISTAKES_NO_UPDATE_CHECK=1
   shift 2
   if fm_nm_home_resolver_applies "$@"; then
     home=$(fm_nm_home_resolver_home "$dir")
