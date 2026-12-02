@@ -3336,6 +3336,30 @@ captain_call_stale_bound() {  # <window-key> <task>
   stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION"
 }
 
+# Bound a due stale alarm on a terminal status for any task, not only one held
+# for the captain. A finished worker's pane keeps repainting (clocks, token
+# counters), and each new hash re-enters the terminal first-sight path with the
+# same status line, so without this bound one finished status re-alarms firstmate
+# on every repaint. The status-log signature is the identity: the first sight
+# still wakes, further new hashes under the same signature are absorbed until
+# PAUSE_RESURFACE_SECS, and a new status line changes the signature and wakes
+# again. A steer that is waiting, or was sent after the throttle was recorded,
+# also wakes, because the worker may answer it in the pane without a status line.
+# Sets STALE_WAIT_DECLARATION (kept when captain_call_stale_bound already set a
+# captain-call scope) so the caller records the throttle after its wake append.
+terminal_status_stale_bound() {  # <window-key> <task>
+  local key=$1 task=$2 since
+  [ -n "$task" ] || { STALE_WAIT_DECLARATION=; return 1; }
+  [ -n "$STALE_WAIT_DECLARATION" ] || STALE_WAIT_DECLARATION=$(stale_wait_declaration "$task")
+  stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION" || return 1
+  since=$(stat_mtime "$STATE/.paused-resurfaced-$key") || return 1
+  if ! declare -F fm_office_inbox_quiet_since >/dev/null; then
+    # shellcheck source=/dev/null # Analyzed separately as a canonical lint root.
+    . "$SCRIPT_DIR/fm-office-authority-lib.sh"
+  fi
+  fm_office_inbox_quiet_since "$STATE" "$task" "$since"
+}
+
 # On the first sight of a stale hash, give an idle no-mistakes ship that has
 # nothing driving its validation one fixed steer instead of a stale alarm.
 # bin/fm-nm-drive-steer.sh owns which panes qualify, the steer texts, and the
@@ -5244,6 +5268,14 @@ EOF
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
               triage_log "absorbed stale (open captain call already surfaced for this status): $w"
+            elif terminal_status_stale_bound "$key" "$task"; then
+              # Same bound for every other terminal status: this signature was
+              # already surfaced inside PAUSE_RESURFACE_SECS, so a repaint-only
+              # new hash has nothing to add.
+              printf '%s' "$h" > "$sf"
+              wedge_episode_end "$key" 0 1
+              clear_write_tracking "$key"
+              triage_log "absorbed stale (terminal status already surfaced for this status signature): $w"
             else
               stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
