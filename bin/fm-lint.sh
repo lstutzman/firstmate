@@ -55,11 +55,20 @@
 # invocations in the core bin/ and bin/backends/ scripts so every configured
 # backlog backend follows the same tasks-axi lifecycle path.
 #
-# Lint defaults to two concurrency-limited workers over two stable logical
-# shards, and each worker runs ONE canonical root per ShellCheck process, so a
-# run holds at most JOBS concurrent ShellCheck processes. Diagnostics replay
-# in stable shard/root order. FM_LINT_JOBS=1 changes concurrency, not diagnostics
-# or exit selection.
+# Lint defaults to two concurrency-limited workers over up to eight stable
+# logical shards (the root count, at least two and at most eight), and each
+# worker runs ONE canonical root per ShellCheck process, so a run holds at most
+# JOBS concurrent ShellCheck processes. Shards are packed largest-first on
+# source-closure weight and start in order whenever a worker is free; the shard
+# count depends only on the roots, so diagnostics replay in stable shard/root
+# order and FM_LINT_JOBS changes concurrency, not diagnostics or exit selection.
+# FM_LINT_JOBS accepts 1 to 8. Measured on the MacBook (arm64, ShellCheck 0.11.0,
+# no memory cap there), six roots peak between 12 and 22 GiB resident and the
+# other roots far lower, so the worst case is about JOBS x 22 GiB. A request
+# above two is therefore limited to what three quarters of the host's memory
+# holds at that peak (FM_LINT_HOST_MEMORY_MIB overrides the detected memory),
+# using the cgroup cap per root instead where one is active; the run says so in
+# one line, and two workers are never reduced.
 # --partition <k>of<n> splits the selected inventory across n CI runners,
 # each with those same concurrency-limited workers. CI uses seven: measured
 # per-root time sums to about 75 minutes of serial ShellCheck work (main's last
@@ -180,7 +189,7 @@
 #   fm-lint.sh                         lint the context-selected file set (see above)
 #   fm-lint.sh --fast [path]...       local lint with extended analysis disabled
 #   fm-lint.sh <path>...               lint explicit roots with the same config
-#   fm-lint.sh --jobs <1|2> [path]...  override concurrent worker count
+#   fm-lint.sh --jobs <1-8> [path]...  override concurrent worker count
 #   fm-lint.sh --partition <k>of<n>     lint one canonical CI partition (see fallback above)
 #   fm-lint.sh --changed ...            lint changed canonical roots (CI pull requests keep source-aware analysis; sourced helpers and lint-definition files upgrade to the full set)
 #   fm-lint.sh --telemetry <path> ...  write a quiet metrics snapshot
@@ -989,7 +998,7 @@ LIST_FILES=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --jobs)
-      [ "$#" -ge 2 ] || { printf 'fm-lint.sh: --jobs requires 1 or 2.\n' >&2; exit 2; }
+      [ "$#" -ge 2 ] || { printf 'fm-lint.sh: --jobs requires a number from 1 to 8.\n' >&2; exit 2; }
       JOBS=$2
       shift 2
       ;;
@@ -1043,8 +1052,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$JOBS" in
-  1|2) ;;
-  *) printf 'fm-lint.sh: jobs must be 1 or 2, got %s.\n' "$JOBS" >&2; exit 2 ;;
+  [1-8]) ;;
+  *) printf 'fm-lint.sh: jobs must be a number from 1 to 8, got %s.\n' "$JOBS" >&2; exit 2 ;;
 esac
 
 PARTITION_INDEX=
@@ -1611,6 +1620,40 @@ case "$CAP_MIB" in
     ;;
 esac
 
+# Worker count versus host memory (header). The worst root measured on the
+# MacBook needs about 22 GiB when nothing bounds it; an active cgroup cap bounds
+# it to the cap. More than two workers must fit three quarters of the host in
+# that worst case; two workers are the long-standing default and never reduced.
+fm_lint_host_memory_mib() {
+  local kib
+  case "${FM_LINT_HOST_MEMORY_MIB:-}" in
+    ''|0*|*[!0-9]*) ;;
+    *) printf '%s\n' "$FM_LINT_HOST_MEMORY_MIB"; return 0 ;;
+  esac
+  if [ -r /proc/meminfo ]; then
+    kib=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null)
+    case "$kib" in ''|*[!0-9]*) ;; *) printf '%s\n' "$((kib / 1024))"; return 0 ;; esac
+  fi
+  kib=$(sysctl -n hw.memsize 2>/dev/null)
+  case "$kib" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$((kib / 1048576))"
+}
+if [ "$JOBS" -gt 2 ] && [ "$ROOT_COUNT" -gt 0 ]; then
+  if host_mib=$(fm_lint_host_memory_mib); then
+    worst_root_mib=${CAP_ACTIVE_MIB:-22528}
+    max_jobs=$((host_mib * 3 / 4 / worst_root_mib))
+    [ "$max_jobs" -ge 2 ] || max_jobs=2
+    if [ "$JOBS" -gt "$max_jobs" ]; then
+      printf 'fm-lint.sh: %s workers do not fit %s MiB of host memory at %s MiB per root; using %s.\n' \
+        "$JOBS" "$host_mib" "$worst_root_mib" "$max_jobs" >&2
+      JOBS=$max_jobs
+    fi
+  else
+    printf 'fm-lint.sh: host memory is unknown; using 2 workers instead of %s.\n' "$JOBS" >&2
+    JOBS=2
+  fi
+fi
+
 PROGRESS=0
 if [ -n "$PARTITION" ]; then
   PROGRESS=1
@@ -1720,26 +1763,38 @@ fm_lint_cache_setup() {
 }
 [ -z "${FM_LINT_CACHE_DIR:-}" ] || fm_lint_cache_setup
 
-SHARD_COUNT=2
+SHARD_COUNT=$ROOT_COUNT
+[ "$SHARD_COUNT" -ge 2 ] || SHARD_COUNT=2
+[ "$SHARD_COUNT" -le 8 ] || SHARD_COUNT=8
 worker=0
 while [ "$worker" -lt "$SHARD_COUNT" ]; do
   : > "$TMP_ROOT/manifest.$worker"
   worker=$((worker + 1))
 done
 
-WORKER_LOADS=(0 0)
+WORKER_LOADS=()
+worker=0
+while [ "$worker" -lt "$SHARD_COUNT" ]; do
+  WORKER_LOADS+=(0)
+  worker=$((worker + 1))
+done
 if [ "$ROOT_COUNT" -gt 0 ]; then
   fm_lint_root_weights > "$WEIGHTS" || exit $?
 
-  # Largest-first deterministic greedy assignment balances the two worker
-  # queues without affecting replay order. Direct bytes are a stable portable
-  # proxy after the expensive dynamic adapter source fan-out is cut.
+  # Largest-first deterministic greedy assignment (a tie goes to the lowest
+  # shard) balances the shard queues without affecting replay order. Direct
+  # bytes are a stable portable proxy after the expensive dynamic adapter
+  # source fan-out is cut.
   LC_ALL=C sort -t "$TAB" -k1,1nr -k2,2n "$WEIGHTS" > "$WEIGHTS.sorted"
   while IFS="$TAB" read -r weight index path; do
     worker=0
-    if [ "${WORKER_LOADS[1]}" -lt "${WORKER_LOADS[0]}" ]; then
-      worker=1
-    fi
+    lightest=0
+    while [ "$lightest" -lt "$SHARD_COUNT" ]; do
+      if [ "${WORKER_LOADS[lightest]}" -lt "${WORKER_LOADS[worker]}" ]; then
+        worker=$lightest
+      fi
+      lightest=$((lightest + 1))
+    done
     printf '%s\t%s\n' "$index" "$path" >> "$TMP_ROOT/manifest.$worker"
     WORKER_LOADS[worker]=$((WORKER_LOADS[worker] + weight))
   done < "$WEIGHTS.sorted"
@@ -1846,6 +1901,32 @@ fm_lint_wait_workers() {
   done
 }
 
+# Reap the workers that have finished and keep only the live ones, so the
+# cleanup trap never signals a process id that has already been reused.
+fm_lint_reap_finished() {
+  local running pid
+  local -a live
+  running=" $(jobs -pr | tr '\n' ' ')"
+  live=()
+  for pid in "${ACTIVE_PIDS[@]+"${ACTIVE_PIDS[@]}"}"; do
+    case "$running" in
+      *" $pid "*) live+=("$pid") ;;
+      *) wait "$pid" 2>/dev/null || true ;;
+    esac
+  done
+  ACTIVE_PIDS=()
+  [ "${#live[@]}" -eq 0 ] || ACTIVE_PIDS=("${live[@]}")
+}
+
+# Block until fewer than JOBS workers are running.
+fm_lint_wait_for_slot() {
+  while :; do
+    fm_lint_reap_finished
+    [ "${#ACTIVE_PIDS[@]}" -lt "$JOBS" ] && return 0
+    sleep 0.05
+  done
+}
+
 overall_rc=0
 if [ "$ROOT_COUNT" -gt 0 ]; then
   if [ "$JOBS" -eq 1 ]; then
@@ -1858,6 +1939,7 @@ if [ "$ROOT_COUNT" -gt 0 ]; then
   else
     worker=0
     while [ "$worker" -lt "$SHARD_COUNT" ]; do
+      fm_lint_wait_for_slot
       fm_lint_start_worker "$worker"
       worker=$((worker + 1))
     done
@@ -2057,8 +2139,11 @@ EOF
     printf 'source_boundary_directives\t%s\n' "$source_boundaries"
     printf 'source_followed_directives\t%s\n' "$source_followed"
     printf 'source_target_count\t%s\n' "$source_targets"
-    printf 'shard_1_weight_bytes\t%s\n' "${WORKER_LOADS[0]}"
-    printf 'shard_2_weight_bytes\t%s\n' "${WORKER_LOADS[1]:-0}"
+    shard_number=0
+    while [ "$shard_number" -lt "$SHARD_COUNT" ]; do
+      printf 'shard_%s_weight_bytes\t%s\n' "$((shard_number + 1))" "${WORKER_LOADS[shard_number]}"
+      shard_number=$((shard_number + 1))
+    done
     printf 'wall_seconds\t%s\n' "$((TELEMETRY_END_EPOCH - TELEMETRY_START_EPOCH))"
     printf 'worker_wall_sum_seconds\t%s\n' "$timing_worker_wall"
     printf 'max_worker_wall_seconds\t%s\n' "$max_worker_wall"

@@ -1703,6 +1703,8 @@ test_jobs_are_deterministic_and_complete() {
   fi
   local tmp good bad_a bad_b out_clean_1 out_clean_2 out_fail_1 out_fail_2 out_fail_2b
   local telemetry telemetry_out cleanup_tmp cleanup_out rc_clean_1 rc_clean_2 rc_fail_1 rc_fail_2 rc_fail_2b rc_bad_jobs
+  local bad_count out_fail_4 out_fail_1b rc_fail_4 rc_fail_1b
+  rc_fail_1b=0
   tmp=$(fm_test_tmproot fm-lint-jobs)
   mkdir -p "$tmp"
   good="$tmp/good.sh"
@@ -1746,9 +1748,19 @@ SH
     || fail "failing diagnostics are not byte-identical and deterministic across jobs"
   assert_contains "$out_fail_1" "SC1007" "the first failing root diagnostic was lost"
   assert_contains "$out_fail_1" "SC2086" "the later failing root diagnostic was lost"
-  rc_bad_jobs=0
-  FM_LINT_JOBS=3 "$LINT" "$good" >/dev/null 2>&1 || rc_bad_jobs=$?
-  [ "$rc_bad_jobs" -eq 2 ] || fail "the lint owner must reject unbounded worker counts"
+  for bad_count in 0 9 two; do
+    rc_bad_jobs=0
+    FM_LINT_JOBS=$bad_count "$LINT" "$good" >/dev/null 2>&1 || rc_bad_jobs=$?
+    [ "$rc_bad_jobs" -eq 2 ] || fail "the lint owner must reject the worker count $bad_count"
+  done
+  # More roots than shards, so four workers really overlap and shards queue.
+  rc_fail_4=0
+  out_fail_4=$(FM_LINT_JOBS=4 FM_LINT_HOST_MEMORY_MIB=131072 "$LINT" "$bad_a" "$good" "$bad_b" "$good" "$bad_a" "$bad_b" "$good" "$bad_b" "$good" "$bad_a" 2>&1) || rc_fail_4=$?
+  out_fail_1b=$(FM_LINT_JOBS=1 "$LINT" "$bad_a" "$good" "$bad_b" "$good" "$bad_a" "$bad_b" "$good" "$bad_b" "$good" "$bad_a" 2>&1) || rc_fail_1b=$?
+  [ "$rc_fail_4" -ne 0 ] && [ "$rc_fail_4" -eq "$rc_fail_1b" ] \
+    || fail "failing jobs=1/jobs=4 exit results differ: $rc_fail_1b/$rc_fail_4"
+  [ "$out_fail_4" = "$out_fail_1b" ] \
+    || fail "ten roots over eight shards gave different diagnostics at jobs=4 and jobs=1"
 
   telemetry_out=$(FM_LINT_JOBS=2 FM_LINT_TELEMETRY="$telemetry" "$LINT" "$good" 2>&1) \
     || fail "telemetry-enabled clean lint failed"
@@ -1771,7 +1783,133 @@ SH
   [ "$cleanup_out" = "$out_clean_2" ] || fail "cleanup fixture changed routine diagnostics"
   [ -z "$(find "$cleanup_tmp" -mindepth 1 -maxdepth 1 -name 'fm-lint.*' -print -quit)" ] \
     || fail "bounded lint left temporary worker state behind"
-  pass "jobs=1 and jobs=2 preserve deterministic diagnostics, failures, cleanup bounds, and quiet telemetry"
+  pass "jobs=1, 2 and 4 preserve deterministic diagnostics, failures, cleanup bounds, and quiet telemetry"
+}
+
+# fm_lint_concurrency_stub <fakebin> <counter-dir>: a ShellCheck stand-in whose
+# main pass holds its slot for a moment and records how many main passes were
+# running at once (seen) and which roots it linted (linted). The ratchet pass
+# returns at once.
+fm_lint_concurrency_stub() {
+  cat > "$1/shellcheck" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then
+  printf 'ShellCheck - shell script analysis tool\nversion: 0.11.0\n'
+  exit 0
+fi
+case " $* " in *" --include="*) exit 0 ;; esac
+mkdir "$FM_TEST_COUNTER/run.$$"
+find "$FM_TEST_COUNTER" -maxdepth 1 -name 'run.*' | wc -l | tr -d ' ' >> "$FM_TEST_COUNTER/seen"
+sleep 0.4
+printf '%s\n' "${*: -1}" >> "$FM_TEST_COUNTER/linted"
+rmdir "$FM_TEST_COUNTER/run.$$"
+SH
+  chmod +x "$1/shellcheck"
+}
+
+# fm_lint_peak_concurrency <counter-dir>: the most main passes seen at once.
+fm_lint_peak_concurrency() {
+  sort -n "$1/seen" | tail -n 1
+}
+
+test_jobs_limit_concurrency_and_lint_every_root_once() {
+  local tmp fakebin counter files i jobs out peak
+  tmp=$(fm_test_tmproot fm-lint-pool)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_concurrency_stub "$fakebin"
+  files=()
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" %s\n' "$i" > "$tmp/r$i.sh"
+    files+=("$tmp/r$i.sh")
+  done
+  for jobs in 1 3 4; do
+    counter="$tmp/counter-$jobs"
+    mkdir -p "$counter"
+    : > "$counter/seen"
+    out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_LINT_JOBS="$jobs" FM_LINT_HOST_MEMORY_MIB=131072 "$LINT" "${files[@]}" 2>&1) \
+      || fail "jobs=$jobs stub lint failed: $out"
+    peak=$(fm_lint_peak_concurrency "$counter")
+    [ "$peak" = "$jobs" ] || fail "jobs=$jobs peaked at $peak concurrent ShellCheck passes, not $jobs"
+    [ "$(sort "$counter/linted" | uniq | wc -l | tr -d ' ')" = 10 ] && [ "$(wc -l < "$counter/linted" | tr -d ' ')" = 10 ] \
+      || fail "jobs=$jobs did not lint each of ten roots exactly once"
+  done
+  pass "the worker pool never exceeds JOBS ShellCheck passes and lints every root exactly once"
+}
+
+test_jobs_above_two_are_limited_to_host_memory() {
+  local tmp fakebin counter files i out peak
+  tmp=$(fm_test_tmproot fm-lint-pool-memory)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_concurrency_stub "$fakebin"
+  files=()
+  for i in 1 2 3 4 5 6 7 8; do
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" %s\n' "$i" > "$tmp/r$i.sh"
+    files+=("$tmp/r$i.sh")
+  done
+  # 32 GiB holds one 22 GiB worst-case root in three quarters of its memory, so
+  # the request falls back to the long-standing two workers.
+  counter="$tmp/counter-small"
+  mkdir -p "$counter"; : > "$counter/seen"
+  out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_LINT_JOBS=4 FM_LINT_HOST_MEMORY_MIB=32768 "$LINT" "${files[@]}" 2>&1) \
+    || fail "the small-host stub lint failed: $out"
+  assert_contains "$out" "4 workers do not fit 32768 MiB of host memory at 22528 MiB per root; using 2." "the memory limit was not reported"
+  peak=$(fm_lint_peak_concurrency "$counter")
+  [ "$peak" = 2 ] || fail "a 32 GiB host ran $peak workers, not 2"
+  # 128 GiB holds four such roots in three quarters of its memory.
+  counter="$tmp/counter-large"
+  mkdir -p "$counter"; : > "$counter/seen"
+  out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_LINT_JOBS=8 FM_LINT_HOST_MEMORY_MIB=131072 "$LINT" "${files[@]}" 2>&1) \
+    || fail "the large-host stub lint failed: $out"
+  assert_contains "$out" "8 workers do not fit 131072 MiB of host memory at 22528 MiB per root; using 4." "the large-host limit was not reported"
+  peak=$(fm_lint_peak_concurrency "$counter")
+  [ "$peak" = 4 ] || fail "a 128 GiB host ran $peak workers, not 4"
+  # Two workers and one worker are never reduced, whatever the host reports.
+  counter="$tmp/counter-two"
+  mkdir -p "$counter"; : > "$counter/seen"
+  out=$(PATH="$fakebin:$PATH" FM_TEST_COUNTER="$counter" FM_LINT_JOBS=2 FM_LINT_HOST_MEMORY_MIB=1024 "$LINT" "${files[@]}" 2>&1) \
+    || fail "the two-worker stub lint failed: $out"
+  assert_not_contains "$out" "do not fit" "two workers were limited"
+  [ "$(fm_lint_peak_concurrency "$counter")" = 2 ] || fail "two workers did not run two at once"
+  pass "more than two workers are limited to what three quarters of host memory holds, two never"
+}
+
+# The cache already narrows a full-set run to the roots whose source closure
+# changed, which is the whole set a changed helper can affect. This pins that
+# against real ShellCheck: after a warm run, a helper edit that breaks only the
+# script that sources it re-lints the helper and that script (and nothing else),
+# and the planted finding is reported, at four workers as well as one.
+# shellcheck disable=SC2016 # The fixture scripts are written literally, so their $ stay unexpanded.
+test_cache_narrowed_full_run_catches_a_finding_in_a_consumer_of_a_changed_helper() {
+  if ! pinned_ready; then
+    pass "SKIP (ShellCheck $REQUIRED not resolved): changed-helper cache narrowing check"
+    return
+  fi
+  local tmp repo cache out rc jobs total
+  tmp=$(fm_test_tmproot fm-lint-cache-helper)
+  repo="$tmp/repo"
+  cache="$tmp/cache"
+  fm_lint_cache_repo "$repo"
+  printf '%s\n' '#!/usr/bin/env bash' 'helper_var=1' 'export helper_var' > "$repo/bin/helper-lib.sh"
+  printf '%s\n' '#!/usr/bin/env bash' '# shellcheck source=bin/helper-lib.sh' '. "$(dirname "$0")/helper-lib.sh"' \
+    'printf "%s\n" "$helper_var"' > "$repo/bin/consumer.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" unrelated' > "$repo/bin/unrelated.sh"
+  for jobs in 1 4; do
+    cache="$tmp/cache-$jobs"
+    printf '%s\n' '#!/usr/bin/env bash' 'helper_var=1' 'export helper_var' > "$repo/bin/helper-lib.sh"
+    rc=0; out=$(CI=true FM_LINT_JOBS=$jobs FM_LINT_HOST_MEMORY_MIB=131072 FM_LINT_CACHE_DIR="$cache" "$repo/bin/fm-lint.sh" 2>&1) || rc=$?
+    [ "$rc" -eq 0 ] || fail "jobs=$jobs: the fixture inventory must pass: $out"
+    total=$(fm_lint_cache_counts "$out" | awk '{print $2}')
+    [ "$(fm_lint_cache_counts "$out")" = "0 $total 0" ] && [ "$total" -ge 5 ] || fail "jobs=$jobs: the first run was not all misses: $out"
+    # The helper stops exporting the variable its consumer reads.
+    printf '%s\n' '#!/usr/bin/env bash' 'other_var=1' 'export other_var' > "$repo/bin/helper-lib.sh"
+    rc=0; out=$(CI=true FM_LINT_JOBS=$jobs FM_LINT_HOST_MEMORY_MIB=131072 FM_LINT_CACHE_DIR="$cache" "$repo/bin/fm-lint.sh" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "jobs=$jobs: a helper change that breaks its consumer passed the full run: $out"
+    assert_contains "$out" "SC2154" "jobs=$jobs: the finding in the consumer of the changed helper was not reported"
+    assert_contains "$out" "consumer.sh" "jobs=$jobs: the finding was not attributed to the consumer"
+    [ "$(fm_lint_cache_counts "$out")" = "$((total - 2)) 2 0" ] \
+      || fail "jobs=$jobs: the run did not re-lint exactly the helper and its consumer: $(fm_lint_cache_counts "$out")"
+  done
+  pass "a changed helper re-lints exactly itself and its consumers and still reports the consumer's finding, at one and four workers"
 }
 
 test_worker_trees_stop_on_signal() {
@@ -2895,20 +3033,20 @@ test_no_mistakes_lint_command_enables_the_keep_days_cache() {
   printf '#!/bin/sh\nexit 0\n' > "$tree/bin/fm-secret-scan.sh"
   cat > "$tree/bin/fm-lint.sh" <<'SH'
 #!/bin/sh
-printf '%s|%s\n' "${FM_LINT_CACHE_DIR-unset}" "${FM_LINT_CACHE_KEEP_DAYS-unset}" > "$FM_LINT_WIRING_SEEN"
+printf '%s|%s|%s\n' "${FM_LINT_CACHE_DIR-unset}" "${FM_LINT_CACHE_KEEP_DAYS-unset}" "${FM_LINT_JOBS-unset}" > "$FM_LINT_WIRING_SEEN"
 SH
   printf 'exit 0\n' > "$tree/tests/fm-pi-primary-types.test.sh"
   chmod +x "$tree/bin/fm-secret-scan.sh" "$tree/bin/fm-lint.sh"
   rc=0; (cd "$tree" && env -u XDG_CACHE_HOME HOME="$tmp/home" FM_LINT_WIRING_SEEN="$tmp/seen" sh -c "$cmd") || rc=$?
   got=$(cat "$tmp/seen" 2>/dev/null)
-  [ "$rc" -eq 0 ] && [ "$got" = "$tmp/home/.cache/fm-lint|30" ] \
-    || fail "commands.lint without XDG_CACHE_HOME gave rc=$rc and '$got', not '$tmp/home/.cache/fm-lint|30'"
+  [ "$rc" -eq 0 ] && [ "$got" = "$tmp/home/.cache/fm-lint|30|4" ] \
+    || fail "commands.lint without XDG_CACHE_HOME gave rc=$rc and '$got', not '$tmp/home/.cache/fm-lint|30|4'"
   : > "$tmp/seen"
   rc=0; (cd "$tree" && HOME="$tmp/home" XDG_CACHE_HOME="$tmp/xdg" FM_LINT_WIRING_SEEN="$tmp/seen" sh -c "$cmd") || rc=$?
   got=$(cat "$tmp/seen")
-  [ "$rc" -eq 0 ] && [ "$got" = "$tmp/xdg/fm-lint|30" ] \
-    || fail "commands.lint with XDG_CACHE_HOME gave rc=$rc and '$got', not '$tmp/xdg/fm-lint|30'"
-  pass "the no-mistakes lint command runs fm-lint.sh with the cache directory and FM_LINT_CACHE_KEEP_DAYS=30"
+  [ "$rc" -eq 0 ] && [ "$got" = "$tmp/xdg/fm-lint|30|4" ] \
+    || fail "commands.lint with XDG_CACHE_HOME gave rc=$rc and '$got', not '$tmp/xdg/fm-lint|30|4'"
+  pass "the no-mistakes lint command runs fm-lint.sh with the cache directory, FM_LINT_CACHE_KEEP_DAYS=30 and four workers"
 }
 
 test_seeded_module_boundary_parity() {
@@ -3005,6 +3143,9 @@ test_ratchet_helper_retires_one_file_at_a_time
 test_ignores_ambient_shellcheck_opts
 test_clean_fixture_passes
 test_jobs_are_deterministic_and_complete
+test_jobs_limit_concurrency_and_lint_every_root_once
+test_jobs_above_two_are_limited_to_host_memory
+test_cache_narrowed_full_run_catches_a_finding_in_a_consumer_of_a_changed_helper
 test_worker_trees_stop_on_signal
 test_root_deadline_names_the_root_and_reaps_the_tree
 test_root_memory_limit_reports_a_named_death
