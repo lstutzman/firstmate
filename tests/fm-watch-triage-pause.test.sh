@@ -744,11 +744,10 @@ test_stale_churn_without_a_captain_call_still_alarms() {
 # A finished worker's pane repaints (clocks, token counters) and every new hash
 # re-entered the terminal first-sight path. One terminal status signature now
 # surfaces once and absorbs repaint-only hashes until FM_PAUSE_RESURFACE_SECS;
-# a new status line (new signature) surfaces again. A steer is delivered by the
-# separate inbox check, and the worker's answer to it appends a status line, so
-# it changes the signature and wakes too (the steered case below).
+# a new status line (new signature) surfaces again. A steer taken after the
+# surface wakes once even when the worker answers it with no status line.
 test_terminal_status_surfaces_once_per_signature() {
-  local spec name line dir state out capture throttle wakes
+  local spec name line dir state out capture throttle wakes steer_at
   command -v tasks-axi >/dev/null 2>&1 \
     || fail "tasks-axi is required (terminal status bound)"
   for spec in \
@@ -770,6 +769,22 @@ test_terminal_status_surfaces_once_per_signature() {
       || fail "[$name] watcher exited during repaint churn: $(cat "$out")"
     wakes=$(hold_stale_wakes "$state")
     [ "$wakes" -eq 0 ] || fail "[$name] repaint churn re-alarmed one terminal signature $wakes time(s)"
+
+    # A steer taken after the surface, answered with no status line, wakes once.
+    set_mtime "$(( $(date +%s) - 100 ))" "$throttle"
+    mkdir -p "$state/held-merge.inbox/handled"
+    steer_at=$(( $(date +%s) - 50 ))
+    printf 'schema=fm-task-inbox.v1\nat=%s\n--\nwhat is blocking the merge?\n' \
+      "$(date -u -d "@$steer_at" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$steer_at" +%Y-%m-%dT%H:%M:%SZ)" \
+      > "$state/held-merge.inbox/handled/001.msg"
+    hold_watch_surface "$dir" "$out" "$capture" 'idle, answered in the pane' \
+      || fail "[$name] a steer taken without a status line was absorbed"
+    [ "$(hold_stale_wakes "$state")" -eq 1 ] || fail "[$name] taken steer did not raise exactly one wake"
+    ack_stopped_cycle "$state" || fail "[$name] could not acknowledge the steer wake"
+    hold_watch_churn "$dir" "$out" "$capture" 'idle, steer tick' 2 \
+      || fail "[$name] watcher exited during post-steer churn: $(cat "$out")"
+    wakes=$(hold_stale_wakes "$state")
+    [ "$wakes" -eq 0 ] || fail "[$name] post-steer churn re-alarmed $wakes time(s)"
 
     # A steered worker answers with a new status line: new signature, new wake.
     printf 'done: PR https://example.invalid/pull/1 fixed after steer\n' >> "$state/held-merge.status"
