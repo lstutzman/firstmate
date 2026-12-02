@@ -682,6 +682,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "docs/verification/claude-worker-context.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/verification/commandcode.md",
       "audience": "maintainer-verification"
     },
