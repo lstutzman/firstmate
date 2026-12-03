@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Behavior tests for bin/fm-nm-stall-check.sh, over a fake `no-mistakes` whose run
 # state is stubbed per task copy. Covers the pending-with-no-steps condition (and
-# its run-slot exemption), the daemon-shutdown rerun (once, cap, failure), the gate condition and its owner routing, the once-only
+# its run-slot exemption), the detached daemon-shutdown rerun (once, cap, confirmation), the gate condition and its owner routing, the once-only
 # rule, the clear when a run moves, unreadable reads, and the watcher sweep that
 # turns the line into one `check: nm-stall:` wake.
 set -u
@@ -24,6 +24,10 @@ make_world() {  # <name> <max_concurrent_runs|none> -> prints root
 name=$(basename "$PWD")
 if [ "${1:-}" = rerun ]; then
   echo "$name" >> "$FAKE_DIR/rerun.calls"
+  # Session id vs the sweep's: the launch must be its own session.
+  ps -o sid= -p $$ | tr -d ' ' > "$FAKE_DIR/rerun.sid"
+  echo "rerun output"
+  sleep "$(cat "$FAKE_DIR/rerun.sleep" 2>/dev/null || echo 0)"
   exit "$(cat "$FAKE_DIR/rerun.rc" 2>/dev/null || echo 0)"
 fi
 [ "${1:-}" = axi ] || exit 0
@@ -92,6 +96,16 @@ failed_toon() {  # <task> <run> <error>
 
 rerun_calls() {  # <root>
   { wc -l < "$1/fake/rerun.calls"; } 2>/dev/null || echo 0
+}
+
+# The rerun is launched detached, so wait for the fake to have run <n> times.
+wait_reruns() {  # <root> <n>
+  local i
+  for i in $(seq 1 100); do
+    [ "$(rerun_calls "$1")" -ge "$2" ] && return 0
+    sleep 0.1
+  done
+  fail "the detached rerun never ran ($(rerun_calls "$1") of $2)"
 }
 
 sweep() {  # <root> <now>
@@ -418,9 +432,9 @@ test_daemon_shutdown_failure_reruns_once_and_wakes() {
   add_task "$root" t1 "spawn_gen=s1"
   set_status "$root" t1 "$(failed_toon t1 RUN1 'daemon shutting down')"
   out=$(sweep "$root" 1000)
-  assert_contains "$out" "t1 run RUN1 failed with the daemon shutting down; reran it (rerun 1 of 3" "shutdown failure wakes with the rerun"
-  [ "$(rerun_calls "$root")" = 1 ] || fail "expected one rerun, got $(rerun_calls "$root")"
-  out=$(sweep "$root" 1100)
+  assert_contains "$out" "t1 run RUN1 failed with the daemon shutting down; reran it detached (rerun 1 of 3 this spawn, log $root/state/nm-rerun-t1-RUN1.log)" "shutdown failure wakes with the rerun"
+  wait_reruns "$root" 1
+  out=$(sweep "$root" 1030)
   [ -z "$out" ] || fail "second sweep must stay silent: $out"
   [ "$(rerun_calls "$root")" = 1 ] || fail "second sweep reran again"
   pass "a daemon-shutdown failure reruns once and wakes once"
@@ -447,7 +461,8 @@ test_rerun_cap_holds_per_spawn_and_resets_on_a_new_spawn() {
   for i in 1 2 3; do
     set_status "$root" t1 "$(failed_toon t1 "RUN$i" 'daemon shutting down')"
     out=$(sweep "$root" $((1000 + i)))
-    assert_contains "$out" "reran it (rerun $i of 3" "rerun $i happens"
+    assert_contains "$out" "reran it detached (rerun $i of 3" "rerun $i happens"
+    wait_reruns "$root" "$i"
   done
   set_status "$root" t1 "$(failed_toon t1 RUN4 'daemon shutting down')"
   out=$(sweep "$root" 1100)
@@ -458,22 +473,52 @@ test_rerun_cap_holds_per_spawn_and_resets_on_a_new_spawn() {
   add_task "$root" t1 "spawn_gen=s2"
   set_status "$root" t1 "$(failed_toon t1 RUN5 'daemon shutting down')"
   out=$(sweep "$root" 1300)
-  assert_contains "$out" "reran it (rerun 1 of 3" "a new spawn gets a fresh cap"
+  assert_contains "$out" "reran it detached (rerun 1 of 3" "a new spawn gets a fresh cap"
   pass "the rerun cap holds per spawn generation"
 }
 
-test_failed_rerun_wakes_without_retrying() {
-  local root out
-  root=$(make_world rerun-fail 4)
+test_rerun_is_launched_detached_and_never_waited_on() {
+  local root out start elapsed
+  root=$(make_world rerun-detached 4)
   add_task "$root" t1 "spawn_gen=s1"
   set_status "$root" t1 "$(failed_toon t1 RUN1 'daemon shutting down')"
-  echo 3 > "$root/fake/rerun.rc"
+  echo 6 > "$root/fake/rerun.sleep"
+  start=$SECONDS
   out=$(sweep "$root" 1000)
-  assert_contains "$out" "t1 run RUN1 failed with the daemon shutting down; the rerun command failed (exit 3) and was not retried" "failed rerun wakes"
-  out=$(sweep "$root" 1100)
-  [ -z "$out" ] || fail "failed rerun must not wake again: $out"
-  [ "$(rerun_calls "$root")" = 1 ] || fail "failed rerun was retried"
-  pass "a failed rerun wakes and is not retried"
+  elapsed=$((SECONDS - start))
+  assert_contains "$out" "reran it detached" "wake names the detached launch"
+  [ "$elapsed" -lt 4 ] || fail "the sweep waited ${elapsed}s on the rerun"
+  wait_reruns "$root" 1
+  [ "$(cat "$root/fake/rerun.sid")" != "$(ps -o sid= -p $$ | tr -d ' ')" ] || fail "the rerun shares the sweep's session"
+  pass "the rerun is launched in its own session and never waited on"
+}
+
+test_next_sweep_confirms_a_new_run_or_wakes_once_with_the_log() {
+  local root out
+  root=$(make_world rerun-verify 4)
+  add_task "$root" t1 "spawn_gen=s1"
+  set_status "$root" t1 "$(failed_toon t1 RUN1 'daemon shutting down')"
+  sweep "$root" 1000 >/dev/null
+  wait_reruns "$root" 1
+  assert_contains "$(cat "$root/state/nm-rerun-t1-RUN1.log")" "rerun output" "the log holds the rerun's output"
+  out=$(sweep "$root" 1030)
+  [ -z "$out" ] || fail "too early to judge the rerun: $out"
+  out=$(sweep "$root" 1060)
+  assert_contains "$out" "t1 reran failed run RUN1 but no new run appeared; see $root/state/nm-rerun-t1-RUN1.log" "no new run wakes with the log path"
+  out=$(sweep "$root" 1200)
+  [ -z "$out" ] || fail "the no-new-run wake repeats: $out"
+  [ "$(rerun_calls "$root")" = 1 ] || fail "the failed rerun was retried"
+  # A new run on the branch confirms silently.
+  root=$(make_world rerun-verify-ok 4)
+  add_task "$root" t1 "spawn_gen=s1"
+  set_status "$root" t1 "$(failed_toon t1 RUN1 'daemon shutting down')"
+  sweep "$root" 1000 >/dev/null
+  wait_reruns "$root" 1
+  set_status "$root" t1 "$(pending_toon t1 RUN2 running pending)"
+  out=$(sweep "$root" 1500)
+  [ -z "$out" ] || fail "a new run must confirm silently: $out"
+  grep -q "RUN1	rerun-ok" "$root/state/.nm-stall-rerun" || fail "the launch row was not marked confirmed"
+  pass "the next sweep confirms a new run or wakes once with the log"
 }
 
 fm_test_run \
@@ -497,4 +542,5 @@ fm_test_run \
   test_daemon_shutdown_failure_reruns_once_and_wakes \
   test_other_failure_reasons_do_not_rerun \
   test_rerun_cap_holds_per_spawn_and_resets_on_a_new_spawn \
-  test_failed_rerun_wakes_without_retrying
+  test_rerun_is_launched_detached_and_never_waited_on \
+  test_next_sweep_confirms_a_new_run_or_wakes_once_with_the_log
