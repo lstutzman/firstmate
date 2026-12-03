@@ -110,6 +110,11 @@ unset REX_SESSION REX_BLOCK
 # cases' results. tests/fm-contributions.test.sh sets it in the cases that need it.
 unset FM_CONTRIBUTIONS_REPLY_AGE
 
+# Clear the event payload path GitHub Actions sets for every step. On a pull
+# request labelled full-ci, bin/fm-ci-select.sh would otherwise report full for
+# every pull_request case. tests/fm-ci-select.test.sh sets it in the label cases.
+unset GITHUB_EVENT_PATH
+
 # Write the tracked default backlog configuration into a fixture home. Never copy
 # "$ROOT/.tasks.toml": an operator's primary checkout keeps a gitignored override
 # there (for example a beads backend at its live backlog), so a copy points the
