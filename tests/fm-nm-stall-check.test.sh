@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Behavior tests for bin/fm-nm-stall-check.sh, over a fake `no-mistakes` whose run
 # state is stubbed per task copy. Covers the pending-with-no-steps condition (and
-# its run-slot exemption), the gate condition and its owner routing, the once-only
+# its run-slot exemption), the daemon-shutdown rerun (once, cap, failure), the gate condition and its owner routing, the once-only
 # rule, the clear when a run moves, unreadable reads, and the watcher sweep that
 # turns the line into one `check: nm-stall:` wake.
 set -u
@@ -22,6 +22,10 @@ make_world() {  # <name> <max_concurrent_runs|none> -> prints root
   cat > "$root/bin/no-mistakes" <<'SH'
 #!/usr/bin/env bash
 name=$(basename "$PWD")
+if [ "${1:-}" = rerun ]; then
+  echo "$name" >> "$FAKE_DIR/rerun.calls"
+  exit "$(cat "$FAKE_DIR/rerun.rc" 2>/dev/null || echo 0)"
+fi
 [ "${1:-}" = axi ] || exit 0
 if [ "${2:-}" = status ]; then
   [ ! -e "$FAKE_DIR/$name.fail" ] || exit 1
@@ -80,6 +84,14 @@ for spec in sys.argv[2:]:
         db.execute("INSERT INTO runs VALUES (?, ?, ?, 'abc1234', ?, ?)", ("R%d" % n, repo, "fm/r%d" % n, status, n))
 db.commit()
 PY
+}
+
+failed_toon() {  # <task> <run> <error>
+  printf 'run:\n  id: "%s"\n  branch: fm/%s\n  status: failed\n  head: "abc1234"\n  pr: ""\n  findings: none\noutcome: failed\nerror: %s\n' "$2" "$1" "$3"
+}
+
+rerun_calls() {  # <root>
+  { wc -l < "$1/fake/rerun.calls"; } 2>/dev/null || echo 0
 }
 
 sweep() {  # <root> <now>
@@ -400,6 +412,70 @@ test_watcher_sweep_wakes_once_on_a_stalled_run() {
   pass "the watcher's check sweep wakes once on a stalled run"
 }
 
+test_daemon_shutdown_failure_reruns_once_and_wakes() {
+  local root out
+  root=$(make_world rerun-once 4)
+  add_task "$root" t1 "spawn_gen=s1"
+  set_status "$root" t1 "$(failed_toon t1 RUN1 'daemon shutting down')"
+  out=$(sweep "$root" 1000)
+  assert_contains "$out" "t1 run RUN1 failed with the daemon shutting down; reran it (rerun 1 of 3" "shutdown failure wakes with the rerun"
+  [ "$(rerun_calls "$root")" = 1 ] || fail "expected one rerun, got $(rerun_calls "$root")"
+  out=$(sweep "$root" 1100)
+  [ -z "$out" ] || fail "second sweep must stay silent: $out"
+  [ "$(rerun_calls "$root")" = 1 ] || fail "second sweep reran again"
+  pass "a daemon-shutdown failure reruns once and wakes once"
+}
+
+test_other_failure_reasons_do_not_rerun() {
+  local root out
+  root=$(make_world rerun-other 4)
+  add_task "$root" t1 "spawn_gen=s1"
+  set_status "$root" t1 "$(failed_toon t1 RUN1 'agent fix: daemon shutting down')"
+  out=$(sweep "$root" 1000)
+  [ -z "$out" ] || fail "a step-level or other error must not wake: $out"
+  set_status "$root" t1 "$(failed_toon t1 RUN2 'tests failed')"
+  out=$(sweep "$root" 1100)
+  [ -z "$out" ] || fail "another failure reason must not wake: $out"
+  [ "$(rerun_calls "$root")" = 0 ] || fail "another failure reason was rerun"
+  pass "other failure reasons are never rerun"
+}
+
+test_rerun_cap_holds_per_spawn_and_resets_on_a_new_spawn() {
+  local root out i
+  root=$(make_world rerun-cap 4)
+  add_task "$root" t1 "spawn_gen=s1"
+  for i in 1 2 3; do
+    set_status "$root" t1 "$(failed_toon t1 "RUN$i" 'daemon shutting down')"
+    out=$(sweep "$root" $((1000 + i)))
+    assert_contains "$out" "reran it (rerun $i of 3" "rerun $i happens"
+  done
+  set_status "$root" t1 "$(failed_toon t1 RUN4 'daemon shutting down')"
+  out=$(sweep "$root" 1100)
+  assert_contains "$out" "3 automatic reruns already used this spawn, rerun it by hand" "past the cap only wakes"
+  [ "$(rerun_calls "$root")" = 3 ] || fail "cap exceeded: $(rerun_calls "$root") reruns"
+  out=$(sweep "$root" 1200)
+  [ -z "$out" ] || fail "the capped wake repeats: $out"
+  add_task "$root" t1 "spawn_gen=s2"
+  set_status "$root" t1 "$(failed_toon t1 RUN5 'daemon shutting down')"
+  out=$(sweep "$root" 1300)
+  assert_contains "$out" "reran it (rerun 1 of 3" "a new spawn gets a fresh cap"
+  pass "the rerun cap holds per spawn generation"
+}
+
+test_failed_rerun_wakes_without_retrying() {
+  local root out
+  root=$(make_world rerun-fail 4)
+  add_task "$root" t1 "spawn_gen=s1"
+  set_status "$root" t1 "$(failed_toon t1 RUN1 'daemon shutting down')"
+  echo 3 > "$root/fake/rerun.rc"
+  out=$(sweep "$root" 1000)
+  assert_contains "$out" "t1 run RUN1 failed with the daemon shutting down; the rerun command failed (exit 3) and was not retried" "failed rerun wakes"
+  out=$(sweep "$root" 1100)
+  [ -z "$out" ] || fail "failed rerun must not wake again: $out"
+  [ "$(rerun_calls "$root")" = 1 ] || fail "failed rerun was retried"
+  pass "a failed rerun wakes and is not retried"
+}
+
 fm_test_run \
   test_pending_with_no_steps_wakes_once_after_five_minutes \
   test_pending_run_that_started_a_step_clears_and_a_new_stall_wakes_again \
@@ -417,4 +493,8 @@ fm_test_run \
   test_other_tasks_and_other_branches_are_ignored \
   test_two_tasks_wake_in_one_line_and_a_torn_down_task_drops_its_row \
   test_sweep_never_drives_a_run \
-  test_watcher_sweep_wakes_once_on_a_stalled_run
+  test_watcher_sweep_wakes_once_on_a_stalled_run \
+  test_daemon_shutdown_failure_reruns_once_and_wakes \
+  test_other_failure_reasons_do_not_rerun \
+  test_rerun_cap_holds_per_spawn_and_resets_on_a_new_spawn \
+  test_failed_rerun_wakes_without_retrying
