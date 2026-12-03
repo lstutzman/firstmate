@@ -76,6 +76,61 @@ test_signal_on_a_presented_declared_pause_is_no_action() {
   pass "a signal whose status file has no unread line and ends in a declared pause on a paused crew is no-action"
 }
 
+# FLEET-432: a drain's wall time was the sum of one crew-state read per paused row (each costs
+# herdr pane reads), so the classifier runs rows concurrently. The stub below is a barrier: it
+# answers only once three calls are live at the same time, and leaves a marker when it gave up
+# waiting. A one-row-at-a-time classifier never reaches the barrier, so this fails by marker
+# rather than by a timing guess.
+test_rows_are_classified_concurrently_and_printed_in_queue_order() {
+  local d state out rc=0 i rows='' gate stub
+  d=$(make_case sig-concurrent); state="$d/state"
+  gate="$d/gate"; mkdir -p "$gate"
+  stub="$d/barrier-crew-state"
+  cat > "$stub" <<'SH'
+#!/usr/bin/env bash
+gate=${FM_TEST_GATE:?}
+: > "$gate/started.$$"
+tries=0
+until [ "$(find "$gate" -name 'started.*' | wc -l)" -ge 3 ]; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 400 ]; then : > "$gate/gave-up.$$"; break; fi
+  sleep 0.05
+done
+echo "state: paused · source: status-log · waiting on CI for $1"
+SH
+  chmod +x "$stub"
+  for i in 1 2 3 4 5 6 7 8; do
+    printf 'paused [cause=external]: waiting on CI\n' > "$state/w$i.status"
+    rows="$rows$(row "$i" signal "w$i.status" "signal: w$i.status")"$'\n'
+  done
+  out=$(printf '%s' "$rows" | FM_TEST_GATE="$gate" FM_WAKE_SUMMARY_CREW_STATE="$stub" FM_STATE_OVERRIDE="$state" "$SUMMARY") || rc=$?
+  assert_equals 0 "$rc" "all eight rows are no-action, so the classifier exits 0"
+  [ -z "$(find "$gate" -name 'gave-up.*')" ] || fail "no three crew-state calls were ever live together: rows ran one at a time"
+  assert_equals 8 "$(printf '%s\n' "$out" | grep -c ': no-action - ')" "eight no-action lines"
+  for i in 1 2 3 4 5 6 7 8; do
+    assert_equals "#$i signal w$i.status: no-action - declared pause already presented; state: paused · source: status-log · waiting on CI for w$i" \
+      "$(printf '%s\n' "$out" | sed -n "${i}p")" "line $i is line $i of the queue, whichever call finished first"
+  done
+  pass "rows are classified concurrently and printed in queue order"
+}
+
+test_a_job_count_of_one_gives_the_same_lines() {
+  local d state out rc=0 i rows=''
+  d=$(make_case sig-one-job); state="$d/state"
+  for i in 1 2 3; do
+    printf 'paused [cause=external]: waiting on CI\n' > "$state/w$i.status"
+    crew_state "$state" "w$i" "state: paused · source: status-log · waiting on CI for w$i"
+    rows="$rows$(row "$i" signal "w$i.status" "signal: w$i.status")"$'\n'
+  done
+  printf 'needs-decision [key=k]: pick one\n' > "$state/w4.status"
+  rows="$rows$(row 4 signal w4.status 'signal: w4.status')"$'\n'
+  out=$(printf '%s' "$rows" | FM_WAKE_SUMMARY_JOBS=1 FM_STATE_OVERRIDE="$state" "$SUMMARY") || rc=$?
+  assert_equals 1 "$rc" "one ACTION row makes the batch exit 1"
+  assert_equals "$out" "$(printf '%s' "$rows" | FM_WAKE_SUMMARY_JOBS=0 FM_STATE_OVERRIDE="$state" "$SUMMARY")" "an invalid job count falls back to the default and prints the same lines"
+  assert_contains "$out" "#4 signal w4.status: ACTION" "the action row keeps its place"
+  pass "a job count of one, and an invalid one, print the same lines"
+}
+
 test_signal_on_an_unread_pause_needs_action() {
   local d state out rc=0
   d=$(make_case sig-unread-pause); state="$d/state"
@@ -653,6 +708,8 @@ test_every_classified_wake_is_counted_once
 test_signal_pause_batch_is_auto_acked_and_a_new_decision_is_not
 test_signal_without_annotation_reads_the_newest_status_line
 test_signal_on_a_presented_declared_pause_is_no_action
+test_rows_are_classified_concurrently_and_printed_in_queue_order
+test_a_job_count_of_one_gives_the_same_lines
 test_signal_on_an_unread_pause_needs_action
 test_signal_refusals
 test_stale_on_a_declared_pause

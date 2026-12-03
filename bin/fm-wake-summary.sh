@@ -30,7 +30,9 @@
 #     delivered as start requests: bin/fm-office.sh starts-handled <officer> says every start
 #     request in the lane digest is already acknowledged.
 # FM_WAKE_SUMMARY_CREW_STATE and FM_WAKE_SUMMARY_OFFICE override the two helper scripts (a test
-# seam). The verdict is the whole handling of a `no-action` row: the drain's --summary mode may
+# seam). Rows are classified up to
+# FM_WAKE_SUMMARY_JOBS (default 4) at a time and printed in queue order, because each paused row
+# costs a crew-state read of herdr panes. The verdict is the whole handling of a `no-action` row: the drain's --summary mode may
 # acknowledge a batch of only those rows when the home opts in (docs/configuration/supervision.md "Wake
 # auto-acknowledge").
 set -u
@@ -175,10 +177,12 @@ classify_check() { # <key> <payload>
   verdict ACTION "$(short "$payload" 100)"
 }
 
-total=0
-actions=0
-while IFS=$'\t' read -r _epoch seq kind key payload; do
-  [ -n "$seq" ] || continue
+# classify_row <seq> <kind> <key> <payload> <out-prefix>: classify one row and write its verdict
+# word to <out-prefix>.verdict and its summary line to <out-prefix>.line. A row's verdict reads
+# only that row's own status log and one crew-state call (each paused row costs herdr pane
+# reads, about a second under load), so the rows are independent and run concurrently.
+classify_row() {
+  local seq=$1 kind=$2 key=$3 payload=$4 out=$5 subject
   case "$kind" in
     signal) classify_signal "$key" "$payload"; subject=$key ;;
     stale) classify_stale "$key" "$payload"; subject=$key ;;
@@ -186,8 +190,43 @@ while IFS=$'\t' read -r _epoch seq kind key payload; do
     heartbeat) verdict ACTION "fleet review"; subject=fleet ;;
     *) verdict ACTION "unrecognised row kind"; subject=$key ;;
   esac
+  printf '%s\n' "$VERDICT" > "$out.verdict"
+  printf '#%s %s %s: %s - %s\n' "$seq" "$kind" "$subject" "$VERDICT" "$(short "$DETAIL" 160)" > "$out.line"
+}
+
+# FM_WAKE_SUMMARY_JOBS bounds how many rows are classified at once (default 4; an unset,
+# non-numeric or zero value means 4). The lines print in queue order whatever the job count.
+JOBS=${FM_WAKE_SUMMARY_JOBS:-4}
+case "$JOBS" in ''|*[!0-9]*|0) JOBS=4 ;; esac
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-wake-summary.XXXXXX") || exit 2
+trap 'rm -rf -- "$WORK"' EXIT
+
+# Background jobs get /dev/null for stdin, so none can consume the rows still queued here.
+n=0
+running=0
+while IFS=$'\t' read -r _epoch seq kind key payload; do
+  [ -n "$seq" ] || continue
+  n=$((n + 1))
+  classify_row "$seq" "$kind" "$key" "$payload" "$WORK/$n" &
+  running=$((running + 1))
+  if [ "$running" -ge "$JOBS" ]; then wait; running=0; fi
+done
+wait
+
+total=0
+actions=0
+i=1
+while [ "$i" -le "$n" ]; do
+  # A job that died before writing its line leaves no file: report it, never skip the row.
+  if [ -f "$WORK/$i.line" ]; then
+    cat "$WORK/$i.line"
+    [ "$(cat "$WORK/$i.verdict" 2>/dev/null)" = no-action ] || actions=$((actions + 1))
+  else
+    printf '#? row %s: ACTION - classifier job ended without a verdict\n' "$i"
+    actions=$((actions + 1))
+  fi
   total=$((total + 1))
-  [ "$VERDICT" = no-action ] || actions=$((actions + 1))
-  printf '#%s %s %s: %s - %s\n' "$seq" "$kind" "$subject" "$VERDICT" "$(short "$DETAIL" 160)"
+  i=$((i + 1))
 done
 [ "$total" -gt 0 ] && [ "$actions" -eq 0 ]
