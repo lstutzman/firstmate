@@ -71,7 +71,7 @@ It applies to `exit` only, is refused on any other verb, and `relaunch` never pa
 Without the flag nothing changes: `exit` refuses and names the flag.
 Use it only when the work is finished; stopping the tasks is its whole effect.
 `bin/fm-teardown.sh` does not use `exit` (it closes the endpoint itself once its landed-work test passes), so the flag is for a supervisor closing a finished agent through the control plane.
-[`fm_composer_blocking_dialog`](../bin/fm-composer-lib.sh) owns the recognised set, which today is only Claude's background-task exit picker; [its verification record](verification/runtime-backends.md#claude-background-task-exit-picker) lists the dialogs that are not covered.
+[`fm_composer_blocking_dialog`](../bin/fm-composer-lib.sh) owns the recognised set; see the evidence for [Claude's exit picker](verification/runtime-backends.md#claude-background-task-exit-picker) and [Codex's hook review and browser](verification/runtime-backends.md#hook-review-and-browser-composer-classification).
 T3 Code has no composer and its `/mcp` tools offer no session stop, so `exit` refuses there before sending anything ([`t3code-backend.md`](t3code-backend.md#current-lifecycle-and-safety)).
 
 ### Pending launch text

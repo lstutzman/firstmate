@@ -249,6 +249,7 @@ tests/fm-pr-merge.test.sh	621532
 tests/fm-pr-reviewers.test.sh	438
 tests/fm-pr-state-live-e2e.test.sh	410
 tests/fm-pr-state.test.sh	1219
+tests/fm-primary-boot.test.sh	1648
 tests/fm-procevent-extension-errors.test.sh	106978
 tests/fm-procevent-quota.test.sh	19917
 tests/fm-procevent-when.test.sh	30472
