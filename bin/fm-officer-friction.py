@@ -73,8 +73,13 @@ wait for Lee to do. One day's friction events come from three sources:
                captain-hold-pc-5068-video-approval-1) is that status line's ask and is
                not counted again. A card carries no [cause=] tag, so one no rule
                recognises goes to the unlabelled group, never to other/other.
-               An unreachable endpoint is a coverage gap in the digest, and
-               the pass continues on the other two sources.
+               For a --date more than 3 days (FEED_WINDOW_DAYS) before now the feed
+               no longer carries the cards closed since, so GET
+               <captains-log>/archive?since=<start of --date> is read too and merged
+               with the feed by card id (the feed's copy wins). A daily run reads
+               the feed only. An unreachable endpoint is a coverage gap in the
+               digest, and the pass continues on the other two sources; an archive
+               that cannot be read is a coverage note and the run keeps the feed's cards.
 
 Asks the fleet rules reserve to Lee by design are not friction. A status line or card
 that lands in policy/approval is reserved when its key is a reserved merge class
@@ -1825,20 +1830,48 @@ def card_id(task, key):
     return _hashed_card_id(task, key)
 
 
-def load_captains_log(source):
-    """The cards fleet-app serves at GET <fleet-app>/api/captains-log; read-only."""
-    proc = subprocess.run(["curl", "-fsS", "--max-time", "30", source], capture_output=True, check=False)
+FEED_WINDOW_DAYS = 3    # fleet-app's feed carries open cards and cards closed within this many days (FLEET-381)
+
+
+def _read_cards(url, wrapped):
+    """The card list of one fleet-app read: the feed wraps it in {value: {cards}}, the archive route serves {cards}."""
+    proc = subprocess.run(["curl", "-fsS", "--max-time", "30", url], capture_output=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError("unreachable (curl exit %d)" % proc.returncode)
     try:
         state = json.loads(proc.stdout.decode("utf-8"))
     except ValueError:
         raise RuntimeError("unreadable (not JSON)")
-    value = state.get("value") if isinstance(state, dict) else None
-    cards = value.get("cards") if isinstance(value, dict) else None
+    holder = state.get("value") if wrapped and isinstance(state, dict) else state
+    cards = holder.get("cards") if isinstance(holder, dict) else None
     if not isinstance(cards, list):
         raise RuntimeError("unreadable (no card list)")
     return [c for c in cards if isinstance(c, dict)]
+
+
+def load_captains_log(source):
+    """The cards fleet-app serves at GET <fleet-app>/api/captains-log; read-only."""
+    return _read_cards(source, True)
+
+
+def load_captains_log_archive(source, since):
+    """The cards GET <captains-log>/archive?since=<since> serves: those closed on or after <since> and out of the feed.
+
+    The route filters by closing time, and a card closes after it is asked, so reading from the start of the asked day
+    with no upper bound finds every card asked that day however long it stayed open.
+    """
+    return _read_cards("%s/archive?since=%s" % (source.rstrip("/"), iso_utc(since)), False)
+
+
+def merge_cards(feed, archived):
+    """The feed's cards plus the archive's, one per card id; the feed's copy wins, being the live one."""
+    seen = {c.get("id") for c in feed if c.get("id") is not None}
+    out = list(feed)
+    for card in archived:
+        if card.get("id") is None or card["id"] not in seen:
+            out.append(card)
+            seen.add(card.get("id"))
+    return out
 
 
 def _card_name(name):
@@ -2893,7 +2926,10 @@ def coverage(scanned, homes, hosts, log):
     if log["state"] == "unreachable":
         notes.append("The Captain's Log is %s, so Lee steps seen only as cards are not counted; findings come"
                      " from status logs and the archive." % log["reason"])
-    elif log["state"] == "not-set":
+    elif log.get("archive_gap"):
+        notes.append("The Captain's Log archive is %s, so Lee steps seen only as cards closed before the feed's window"
+                     " are not counted." % log["archive_gap"])
+    if log["state"] == "not-set":
         notes.append("No captains-log URL is set, so Lee steps seen only as Captain's Log cards are not counted.")
     notes.append("A worker that resumed in the wrong directory is found only while its task record survives.")
     return {"hosts_expected": hosts, "hosts_present": present, "homes": home_rows, "captains_log": log,
@@ -3164,6 +3200,13 @@ def main(argv):
                 cards, log = load_captains_log(args.captains_log), {"state": "read"}
             except RuntimeError as exc:
                 log = {"state": "unreachable", "reason": str(exc)}
+            day_start = day_bounds(args.date)[0]
+            if log["state"] == "read" and day_start < now - FEED_WINDOW_DAYS * 86400:
+                # The feed no longer carries cards closed before its window, so a day that old is read from the archive too.
+                try:
+                    cards = merge_cards(cards, load_captains_log_archive(args.captains_log, day_start))
+                except RuntimeError as exc:
+                    log["archive_gap"] = str(exc)
             try:
                 replies = load_replies(args.captains_log, now)
             except RuntimeError as exc:

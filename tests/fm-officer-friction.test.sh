@@ -1053,6 +1053,70 @@ SH
   pass "fm-officer friction: Captain's Log cards are read once, read-only, and an unreachable log is a coverage gap"
 }
 
+test_captains_log_archive_merged_for_old_dates() {
+  local home fakebin json md now_old
+  home=$(make_world cardarch)
+  fakebin=$(fm_fakebin "$TMP_ROOT/cardarch")
+  now_old=$((NOW + 5 * 86400))    # DATE is then more than the feed's 3 days back
+  # The feed holds card feed-card and a copy of both-card; the archive holds both-card (older copy) and archive-card.
+  jq -n '{name: "captains-log", value: {cards: [
+      {id: "feed-card", question: "Add the MX record in the Cloudflare dashboard > zone settings", advice: "a",
+       asked: "2026-10-23T10:01:00.000Z", state: "asked"},
+      {id: "both-card", question: "Sign in to the Azure portal > admin", advice: "a",
+       asked: "2026-10-23T11:00:00.000Z", state: "asked"}]}}' > "$TMP_ROOT/cardarch/feed.json"
+  jq -n '{window_days: 3, cards: [
+      {id: "both-card", question: "Sign in to the Azure portal > admin", advice: "a",
+       asked: "2026-10-23T11:00:00.000Z", state: "answered", answer: {text: "ok", at: "2026-10-23T11:10:00.000Z"}},
+      {id: "archive-card", question: "Add the TXT record in the Cloudflare dashboard > zone settings", advice: "a",
+       asked: "2026-10-23T12:00:00.000Z", state: "answered", answer: {text: "done", at: "2026-10-23T12:30:00.000Z"}},
+      {id: "other-day-card", question: "Sign in to the Azure portal > admin", advice: "a",
+       asked: "2026-10-20T12:00:00.000Z", state: "answered", answer: {text: "ok", at: "2026-10-20T12:30:00.000Z"}}]}' \
+    > "$TMP_ROOT/cardarch/archive.json"
+  cat > "$fakebin/curl" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$fakebin/curl.calls"
+case "\$*" in
+  */archive\?since=*) cat "$TMP_ROOT/cardarch/archive.json" ;;
+  *) cat "$TMP_ROOT/cardarch/feed.json" ;;
+esac
+SH
+  chmod +x "$fakebin/curl"
+  printf -- '- friction - Finds friction (role: friction; cadence: daily 06:15; archive: %s; captains-log: https://fleet.test/api/captains-log; model: none; added 2026-10-24)\n' \
+    "$TMP_ROOT/cardarch/archive" > "$home/data/officers.md"
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_OFFICER_NOW="$now_old" "$OFFICER" run friction --date "$DATE" >/dev/null \
+    || fail "a run for an old date with a Captain's Log archive must succeed"
+  json="$home/data/officers/friction/$DATE.json"
+  assert_grep "https://fleet.test/api/captains-log/archive?since=2026-10-23T" "$fakebin/curl.calls" "the archive is read from the asked day"
+  assert_equals "archive-card both-card feed-card" \
+    "$(jq -r '[.events[] | select(.kind == "card-only") | .card] | sort | join(" ")' "$json")" \
+    "feed and archive cards asked that day are merged by id, with no duplicate and no card from another day"
+  assert_equals "1800" "$(jq -r '[.events[] | select(.card == "archive-card")][0].wait_s' "$json")" \
+    "an archive-only card is measured to its answer"
+  assert_equals "null" "$(jq -r '[.events[] | select(.card == "both-card")][0].wait_s' "$json")" \
+    "a card in both is the feed's copy"
+
+  # A daily run reads the feed only.
+  : > "$fakebin/curl.calls"
+  PATH="$fakebin:$PATH" run_officer "$home" >/dev/null || fail "a daily run must succeed"
+  assert_equals 0 "$(grep -c 'archive' "$fakebin/curl.calls")" "a daily run does not read the archive"
+
+  # An unreachable archive is a coverage note, and the feed's cards still count.
+  cat > "$fakebin/curl" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  */archive\?since=*) exit 7 ;;
+  *) cat "$TMP_ROOT/cardarch/feed.json" ;;
+esac
+SH
+  PATH="$fakebin:$PATH" FM_HOME="$home" FM_OFFICER_NOW="$now_old" "$OFFICER" run friction --date "$DATE" >/dev/null \
+    || fail "an unreachable archive must not fail the run"
+  md="$home/data/officers/friction/$DATE.md"
+  assert_grep "The Captain's Log archive is unreachable (curl exit 7)" "$md" "an unreachable archive is a coverage note"
+  assert_equals "both-card feed-card" "$(jq -r '[.events[] | select(.kind == "card-only") | .card] | sort | join(" ")' "$json")" \
+    "the feed's cards are still counted"
+  pass "fm-officer friction: an old date also reads the Captain's Log archive and merges by card id"
+}
+
 test_repeated_lee_asks_across_days() {
   local home archive json md out
   home="$TMP_ROOT/repeat/fixturehost"
@@ -2325,6 +2389,7 @@ test_boundary_reads_only_and_writes_only_its_lane
 test_remote_archive_reads_over_ssh
 test_remote_form_homes_are_read
 test_captains_log_cards_read_only
+test_captains_log_archive_merged_for_old_dates
 test_repeated_lee_asks_across_days
 test_ask_cursor_reads_only_changed_days
 test_print_mode_and_eval_sessions_are_not_repeat_asks
