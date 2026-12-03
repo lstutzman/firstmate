@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # fm-nm-stall-check.sh - raise one wake when a no-mistakes run of a task in this
-# home looks stalled. It only reports; it never cancels, restarts or answers a run.
+# home looks stalled or died with its daemon. It never cancels or answers a run.
+# The one run it restarts is a failed run whose run error is exactly
+# `daemon shutting down` (see "daemon" below); every other failure is left alone.
 #
 # Usage:
 #   fm-nm-stall-check.sh sweep
 #   fm-nm-stall-check.sh --help
 #
 # bin/fm-watch.sh runs `sweep` on every check sweep and turns its one output
-# line into a `check: nm-stall:` wake. Two conditions are watched, for each local
+# line into a `check: nm-stall:` wake. Three conditions are watched, for each local
 # no-mistakes ship in state/*.meta (kind=ship, mode=no-mistakes, no remote_host,
 # a branch and a worktree), read from `no-mistakes axi status` in the task's copy
 # through bin/fm-nm-run-lib.sh, the same reader fm-crew-state.sh uses:
@@ -26,7 +28,24 @@
 #            routes it: a finding whose action column is ask-user is owed by the
 #            captain through firstmate (the same rule as fm-crew-state.sh); any
 #            other gate is the task's own worker's to answer.
-# Age is the later of the time this check first saw the state and, for a gate, the
+#   daemon   the run ended `failed` and its run error (the `error:` line of
+#            `axi status`) is exactly `daemon shutting down`, which no-mistakes
+#            v1.106.1 writes when the daemon is stopped mid-run (the step error
+#            reads `agent fix: daemon shutting down`). The daemon is normally back
+#            within seconds, so the check reruns the run once with
+#            `no-mistakes rerun` from the task's copy, launched fully detached
+#            (own session, no wait, output to state/nm-rerun-<task>-<run>.log),
+#            so the sweep never waits on it or kills it on its budget. The wake
+#            says the run was rerun (task id, old run id, log path), or that the
+#            launch could not start; a failed launch is never retried. A later
+#            sweep that still sees the same failed run after
+#            FM_NM_STALL_RERUN_VERIFY_SECS (default 60) wakes once with the log
+#            path, because no new run appeared.
+#            Each failed run id is attempted at most once, recorded in
+#            state/.nm-stall-rerun before the command starts, and a task gets at
+#            most FM_NM_STALL_RERUN_CAP (default 3) automatic reruns per spawn
+#            (the meta's spawn_gen); past the cap the wake only reports.
+# Age (pending and gate) is the later of the time this check first saw the state and, for a gate, the
 # `awaiting_agent: parked <duration>` the run reports itself. The pending age has
 # no run-side timestamp, so it counts from first sight and a check that started
 # after the run began undercounts it.
@@ -56,7 +75,7 @@ RECORD="$STATE/.nm-stall-check"
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 
 usage() {
-  sed -n '2,40{s/^# \{0,1\}//;p;}' "$0"
+  sed -n '2,60{s/^# \{0,1\}//;p;}' "$0"
 }
 
 num_or() {  # <value> <default>
@@ -67,6 +86,9 @@ PENDING_SECS=$(num_or "${FM_NM_STALL_PENDING_SECS:-}" 300)
 GATE_SECS=$(num_or "${FM_NM_STALL_GATE_SECS:-}" 1800)
 READ_SECS=$(num_or "${FM_NM_STALL_READ_SECS:-}" 5)
 BUDGET_SECS=$(num_or "${FM_NM_STALL_BUDGET_SECS:-}" 20)
+RERUN_CAP=$(num_or "${FM_NM_STALL_RERUN_CAP:-}" 3)
+RERUN_RECORD="$STATE/.nm-stall-rerun"
+VERIFY_SECS=$(num_or "${FM_NM_STALL_RERUN_VERIFY_SECS:-}" 60)
 
 now_epoch() {
   case "${FM_NM_STALL_NOW:-}" in
@@ -161,6 +183,98 @@ gate_owner() {  # <toon-output> <task>
   fi
 }
 
+# Replace <file> with <content> atomically; 1 when it could not be written.
+publish_record() {  # <file> <content>
+  local tmp
+  tmp=$(umask 077; mktemp "$1.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s' "$2" > "$tmp" && mv -f -- "$tmp" "$1"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+# Start `no-mistakes rerun` fully detached (own session, output to <log>), so
+# the sweep never waits on it and its budget never kills it. 0 once the child
+# has left the sweep's session (so the watcher's group kill cannot reach it) or
+# has already exited 0; 1 if it fails or is still in the session after ~1 s.
+rerun_launch() {  # <worktree> <log>
+  local launcher=setsid
+  command -v setsid >/dev/null 2>&1 || launcher=perl
+  (
+    cd "$1" || exit 1
+    export NO_MISTAKES_NO_UPDATE_CHECK=1
+    if [ "$launcher" = setsid ]; then
+      setsid no-mistakes rerun </dev/null >"$2" 2>&1 &
+    else
+      perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' no-mistakes rerun </dev/null >"$2" 2>&1 &
+    fi
+    pid=$! own=$(ps -o sid= -p "$$" | tr -d '[:space:]') i=0
+    while [ "$i" -lt 50 ]; do
+      sid=$(ps -o sid= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+      [ -n "$sid" ] || { wait "$pid"; exit; }
+      [ "$sid" = "$own" ] || exit 0
+      sleep 0.02
+      i=$((i + 1))
+    done
+    exit 1
+  )
+}
+
+# Handle a run that failed with its daemon: print the wake line (or nothing).
+# The record row (task, spawn_gen, run id, kind, epoch) is published before the
+# rerun starts, so a repeat sweep never reruns the same run id. Kinds: rerun
+# (launched, not yet confirmed), rerun-ok, rerun-none (all three count toward
+# the cap) and capped. A record that cannot be published means no rerun.
+rerun_after_daemon_stop() {  # <task> <worktree> <run_id> <spawn_gen> <now>
+  local id=$1 wt=$2 run_id=$3 gen=$4 now=$5 n log
+  local rerun_rows
+  rerun_rows=$(cat "$RERUN_RECORD" 2>/dev/null || true)
+  # Another spawn of this task, or a task that is gone, no longer counts.
+  rerun_rows=$(printf '%s\n' "$rerun_rows" | awk -F '\t' -v id="$id" -v gen="$gen" -v st="$STATE" '
+    NF >= 4 && !($1 == id && $2 != gen) && (system("[ -f \"" st "/" $1 ".meta\" ]") == 0)')
+  if printf '%s\n' "$rerun_rows" | awk -F '\t' -v id="$id" -v gen="$gen" -v r="$run_id" \
+    '$1 == id && $2 == gen && $3 == r { f = 1 } END { exit !f }'; then
+    return 0
+  fi
+  n=$(printf '%s\n' "$rerun_rows" | awk -F '\t' -v id="$id" -v gen="$gen" '$1 == id && $2 == gen && $4 ~ /^rerun/ { c++ } END { print c + 0 }')
+  if [ "$n" -ge "$RERUN_CAP" ]; then
+    rerun_rows="${rerun_rows:+$rerun_rows
+}$id	$gen	$run_id	capped	$now"
+    publish_record "$RERUN_RECORD" "$rerun_rows"$'\n' || return 0
+    printf '%s run %s failed with the daemon shutting down; %s automatic reruns already used this spawn, rerun it by hand\n' "$id" "$run_id" "$n"
+    return 0
+  fi
+  rerun_rows="${rerun_rows:+$rerun_rows
+}$id	$gen	$run_id	rerun	$now"
+  publish_record "$RERUN_RECORD" "$rerun_rows"$'\n' || return 0
+  log="$STATE/nm-rerun-$id-$run_id.log"
+  if rerun_launch "$wt" "$log"; then
+    printf '%s run %s failed with the daemon shutting down; reran it detached (rerun %s of %s this spawn, log %s)\n' "$id" "$run_id" "$((n + 1))" "$RERUN_CAP" "$log"
+  else
+    printf '%s run %s failed with the daemon shutting down; the rerun could not be started and was not retried\n' "$id" "$run_id"
+  fi
+}
+
+# Confirm earlier launches for the task whose latest run is <run_id>: a launch
+# row whose failed run is no longer the branch's latest means a new run exists
+# (rerun-ok). One still on the same run after FM_NM_STALL_RERUN_VERIFY_SECS gets
+# one wake naming the log (rerun-none).
+rerun_verify() {  # <task> <run_id> <spawn_gen> <now>
+  local id=$1 run_id=$2 gen=$3 now=$4 rows new wake
+  rows=$(cat "$RERUN_RECORD" 2>/dev/null || true)
+  [ -n "$rows" ] || return 0
+  wake=$(printf '%s\n' "$rows" | awk -F '\t' -v id="$id" -v gen="$gen" -v cur="$run_id" -v now="$now" -v vs="$VERIFY_SECS" -v st="$STATE" '
+    $1 == id && $2 == gen && $4 == "rerun" && $3 == cur && now - $5 >= vs {
+      print id " reran failed run " $3 " but no new run appeared; see " st "/nm-rerun-" id "-" $3 ".log" }')
+  new=$(printf '%s\n' "$rows" | awk -F '\t' -v OFS='\t' -v id="$id" -v gen="$gen" -v cur="$run_id" -v now="$now" -v vs="$VERIFY_SECS" '
+    $1 == id && $2 == gen && $4 == "rerun" {
+      if ($3 != cur) $4 = "rerun-ok"
+      else if (now - $5 >= vs) $4 = "rerun-none"
+    }
+    NF >= 4 { print }')
+  if [ "$new" != "$rows" ]; then publish_record "$RERUN_RECORD" "$new"$'\n' || return 0; fi
+  [ -z "$wake" ] || printf '%s\n' "$wake"
+}
+
 mins() { printf '%s' $(( ($1 + 59) / 60 )); }
 
 cmd_sweep() {
@@ -192,6 +306,14 @@ cmd_sweep() {
       || [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" branch)")" != "$branch" ]; then
       # Unreadable, or not this branch's run: keep what we knew, say nothing.
       keep="$keep $id "
+      continue
+    fi
+    s=$(rerun_verify "$id" "$run_id" "$(fm_meta_get "$meta" spawn_gen)" "$now")
+    [ -z "$s" ] || lines="${lines:+$lines; }$s"
+    if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" status)")" = failed ] \
+      && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" error)")" = "daemon shutting down" ]; then
+      s=$(rerun_after_daemon_stop "$id" "$wt" "$run_id" "$(fm_meta_get "$meta" spawn_gen)" "$now")
+      [ -z "$s" ] || lines="${lines:+$lines; }$s"
       continue
     fi
     cond=

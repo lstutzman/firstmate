@@ -4802,8 +4802,9 @@ while :; do
       fm_wake_append check tree-park "$tree_park_reason" || exit 1
     fi
     # Report a no-mistakes run that sat pending with no step started, or parked
-    # at a gate with no answer (bin/fm-nm-stall-check.sh owns the rules). It only
-    # reports; it never cancels or restarts a run.
+    # at a gate with no answer (bin/fm-nm-stall-check.sh owns the rules). It
+    # never cancels a run; it reruns only a run that failed with its daemon
+    # shutting down.
     nm_stall_reason=
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" run_check_capture "$SCRIPT_DIR/fm-nm-stall-check.sh" sweep || exit 1
     if [ -n "$FM_CHECK_RESULT" ]; then
