@@ -537,7 +537,11 @@ refuse_blocking_prompt() {  # <dialog-name>
   if [ "$1" = "$BACKGROUND_PICKER_NAME" ] && [ "$VERB" = exit ]; then
     hint=" To close a finished agent anyway, rerun with --stop-background, which confirms 'Exit and stop tasks' and so stops its background tasks."
   fi
-  die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it.$hint"
+  case "$1" in
+    'Codex hook review picker'|'Codex hook browser')
+      die "task $ID is blocked on a prompt: $1. Refusing further input. Resolve the dialog in Codex, then retry '$VERB'." ;;
+    *) die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it.$hint" ;;
+  esac
 }
 
 # The only dialog --stop-background may answer; the name is the one

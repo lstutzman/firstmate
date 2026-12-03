@@ -64,6 +64,13 @@ condition = "AND"
 paths = ['''^tests/fm-backend-t3code\.test\.sh$''']
 regexes = ['''^fm-inherited-secret-7f3a$''']
 
+[[allowlists]]
+description = "canary: tests/fm-agy-primary.test.sh placeholder secret value (upstream 865424be)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/fm-agy-primary\.test\.sh$''']
+regexes = ['''^0123456789abcdef0123456789abcdef$''']
+
 # NOT a false positive. Commit 4d572468 (2026-09-20, an upstream evidence
 # commit on the no-mistakes/evidence branch) holds a Lavish board URL with an
 # artifact_load_token query parameter in this one file. History is not

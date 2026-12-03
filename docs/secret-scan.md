@@ -41,6 +41,7 @@ A rescan of all 3,355 commits with this file reports no leaks, and dropping any 
 | `FIXTURESECRET...` in `tests/fm-officer-progress.test.sh` | 2 | A fake token in a test's error text |
 | `...-never-on-argv` values in `tests/fm-dispatch-resolve.test.sh` | 2 | Canaries a test plants to prove a value never reaches argv |
 | `fm-inherited-secret-7f3a` in `tests/fm-backend-t3code.test.sh` | 1 | A canary for an inherited-environment test |
+| `0123456789abcdef0123456789abcdef` in `tests/fm-agy-primary.test.sh` | 1 | A placeholder secret a test passes to the agy delegate (upstream `865424be`) |
 
 One finding is not a false positive and is allowlisted by commit and path only.
 Commit `4d572468c20199c54eba9236591d09603183306e` (2026-09-20, on the evidence branch) holds a Lavish board URL with an `artifact_load_token` query parameter, a token for a board session.
