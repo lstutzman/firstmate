@@ -38,7 +38,8 @@ On a Herdr or Rex home the watcher's check sweep (`bin/fm-tree-park.sh sweep`) a
 The same sweep, and `bin/fm-ready-branch.sh` when it records one, parks a ship whose pushed branch waits for a CI slot with no PR, under the same safety checks but with the pushed branch as the proof instead of a PR head.
 The watcher's check sweep also runs `bin/fm-nm-stall-check.sh sweep`, which reads `no-mistakes axi status` in each local no-mistakes ship's copy and raises one `check: nm-stall:` wake when a run has sat pending with no step started for 5 minutes while a run slot is free (running runs are counted machine-wide against `max_concurrent_runs`; an unreadable count is reported as unknown, never as free), or parked at a gate for 30 minutes with no answer.
 A gate wake names the gate and who owes the answer: the captain through firstmate when a finding's action is ask-user, otherwise the task's own worker.
-Each task, run and state wakes once, the state clears as soon as the run moves, and the check only reads: it never cancels, restarts or answers a run.
+Each task, run and state wakes once, the state clears as soon as the run moves, and the check never cancels or answers a run.
+The one run it restarts is a run that failed with the run error `daemon shutting down`: it reruns that run once, detached, with `no-mistakes rerun` in the task's copy, and wakes to say so.
 The thresholds, the slot rule and the record are owned by the script's header.
 The same check sweep then closes a stopped finished task's Herdr workspace, a parked one included, and keeps its record ([`herdr-backend.md`](../herdr-backend.md#closing-a-finished-tasks-workspace)).
 A home's own id is its seeded `.fm-secondmate-home` marker, and a home without one is `main`, so a fleet has exactly one primary home.
