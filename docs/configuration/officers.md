@@ -264,6 +264,6 @@ The comparison re-reads only the archive days whose contents changed since the l
 The friction script's header owns the mechanics.
 Instruction words such as make sure, need, should, always, never and please are not content words, and neither are the "up" of "up to date" or common dictated-speech words such as want, know, think, really, hey, okay, actually, thing and stuff.
 Two instructions are the same when they share at least three content words and at least 70% of the shorter one's words.
-They are also the same when both ask for upkeep and share at least two other content words: keep, update, current, date, fresh, maintain, look, check, review, watch, track, monitor and stale, and their -ed and -ing forms, all count as one upkeep word.
+They are also the same when both ask for upkeep and share at least two other content words that are at least 70% of the shorter one's other words: keep, update, current, date, fresh, maintain, look, check, review, watch, track, monitor and stale, and their -ed and -ing forms, all count as one upkeep word.
 So "keep the captain's log up to date" and "make sure the captain's log keeper is looking at all pages" are one instruction, while "make sure the captain's log renders on mobile" asks for no upkeep and is not.
 Session text stays on the machines that already hold it and is never sent to a model or service.

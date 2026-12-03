@@ -113,7 +113,8 @@ themselves and common dictated-speech words are not content words. Two instructi
 days are the same instruction when they share at least three content words
 and at least 70% of the shorter one's words, or when both ask for upkeep (one
 concept for keep, update, current, date, fresh, maintain, look, check, review,
-watch, track, monitor, stale, and their -ed and -ing forms) and share at least two other content words, so
+watch, track, monitor, stale, and their -ed and -ing forms) and share at least two other content words
+that are at least 70% of the shorter one's other words, so
 "keep the captain's log up to date" and "make sure the captain's log keeper is
 looking at all pages" match while "make sure the captain's log renders" does
 not. Each instruction is dated by its own message time in the archive's
