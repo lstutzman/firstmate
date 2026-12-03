@@ -1114,6 +1114,22 @@ mate 1 0 7200
   printf 'paused [at=%s] [cause=external] [key=rosetta-step]: waiting on the step\n' "$((now - 7200))"
 } > "$HOME_FIX/state/mate.status"
 assert_contains "$(run_alarm check)" 'holding work silent' 'an undated same-key pause does not cover the blocked line'
+# FLEET-415b: the same pause on a mate that holds no work must not fall through the early skip.
+no_work_covered() { # blocked key, until offset in seconds
+  mate 0 0 0
+  run_alarm check >/dev/null
+  MATE_LINE="paused" mate 0 0 7200
+  {
+    printf 'blocked [at=%s] [cause=external] [key=%s]: Lee must enable Rosetta\n' "$((now - 30000))" "$1"
+    printf 'paused [at=%s] [cause=external] [key=rosetta-step]: waiting on the step; until %s\n' "$((now - 7200))" "$(date -u -d "@$((now + $2))" +%Y-%m-%dT%H:%MZ)"
+  } > "$HOME_FIX/state/mate.status"
+}
+no_work_covered rosetta-step 3000
+[ -z "$(run_alarm check)" ] || fail 'a no-work mate behind a same-key dated pause ahead is healthy'
+no_work_covered rosetta-step -7200
+assert_contains "$(run_alarm check)" 'holding work silent' 'a no-work mate whose same-key pause is past its until plus the window alarms'
+no_work_covered other-step 3000
+assert_contains "$(run_alarm check)" 'holding work silent' 'a no-work mate with a blocked line under a different key alarms'
 mate 0 0 0
 run_alarm check >/dev/null
 now=$(date +%s)

@@ -685,7 +685,12 @@ done < "$2"
             # The fallback is usable; later local metadata errors must still alert.
             remote_unavailable = False
             findings.update(queue_findings(name, counts, cfg))
-            if not any(work) and open_decisions == '0':
+            # A blocked line covered by the mate's own dated pause is not an open decision while that
+            # pause holds (same window as working_on_task), so a mate with no work can still skip.
+            pause_holds = (last_verb == 'paused' and bool(paused_until)
+                           and time.time() <= int(paused_until) + cfg['silent_minutes'] * 60)
+            effective_open = int(open_decisions) - (int(covered_blocked) if pause_holds else 0)
+            if not any(work) and effective_open == 0:
                 continue
             if waiting_on_captain(summary, counts):
                 continue
