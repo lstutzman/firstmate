@@ -46,6 +46,28 @@ out=$(select_in_clone pull_request)
 case "$out" in full=false*) pass "a docs-only change runs only the changed selection" ;; *) fail "docs: $out" ;; esac
 git -C "$clone" reset -q --hard basepoint
 
+# FLEET-378: a pull request carrying the full-ci label runs the full suite. The
+# labels come from the event payload at $GITHUB_EVENT_PATH.
+printf 'note\n' >"$clone/docs/ci-select-probe.md"
+git -C "$clone" add -A && git -C "$clone" commit -q -m "docs only"
+labeled_event="$TMP_ROOT/event-labeled.json"
+plain_event="$TMP_ROOT/event-plain.json"
+printf '{"pull_request":{"labels":[{"name":"bug"},{"name":"full-ci"}]}}\n' >"$labeled_event"
+printf '{"pull_request":{"labels":[{"name":"bug"}]}}\n' >"$plain_event"
+out=$(cd "$clone" && GITHUB_EVENT_PATH="$labeled_event" bin/fm-ci-select.sh pull_request basepoint)
+case "$out" in
+  "full=true"$'\n'*"reason=full-ci label") pass "a pull request with the full-ci label runs the full suite" ;;
+  *) fail "full-ci label: $out" ;;
+esac
+out=$(cd "$clone" && GITHUB_EVENT_PATH="$plain_event" bin/fm-ci-select.sh pull_request basepoint)
+case "$out" in full=false*) pass "a pull request without the label keeps the changed selection" ;; *) fail "no label: $out" ;; esac
+out=$(cd "$clone" && GITHUB_EVENT_PATH="$TMP_ROOT/missing.json" bin/fm-ci-select.sh pull_request basepoint)
+case "$out" in full=false*) pass "a missing event file keeps the changed selection" ;; *) fail "missing event: $out" ;; esac
+printf 'not json\n' >"$TMP_ROOT/event-bad.json"
+out=$(cd "$clone" && GITHUB_EVENT_PATH="$TMP_ROOT/event-bad.json" bin/fm-ci-select.sh pull_request basepoint)
+case "$out" in full=false*) pass "an unreadable event file keeps the changed selection" ;; *) fail "bad event: $out" ;; esac
+git -C "$clone" reset -q --hard basepoint
+
 # Built at run time: a literal name here would make this test file a reference
 # that --changed maps the probe to.
 unmapped_probe="fm-zz-unmapped-$$-probe.sh"

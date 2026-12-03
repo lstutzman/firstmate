@@ -10,6 +10,8 @@
 # when a shell file changed, the stock-bash suites run when
 # bin/fm-test-tap-verify.sh or one of those suites changed, and both run
 # whenever full=true.
+# A pull request labelled full-ci (read from $GITHUB_EVENT_PATH) also prints
+# full=true.
 # Only a pull_request event can select the narrow run; main pushes and the
 # nightly schedule always print full=true. The default is conservative: any
 # failure of the selection (an unmapped path, a missing base ref), a change to
@@ -48,6 +50,13 @@ emit() {
 }
 
 [ "$event" = pull_request ] || emit true "event $event always runs the full suite"
+# A pull request carrying the full-ci label runs the full suite. Labels come
+# from the event payload; a missing or unreadable file keeps the selection.
+if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -r "$GITHUB_EVENT_PATH" ] \
+  && jq -e '[.pull_request.labels[]?.name] | index("full-ci") != null' \
+    "$GITHUB_EVENT_PATH" >/dev/null 2>&1; then
+  emit true "full-ci label"
+fi
 [ -n "$base" ] || emit true "no base ref given"
 git rev-parse --verify "$base" >/dev/null 2>&1 || emit true "base ref $base not found"
 
