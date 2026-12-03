@@ -1163,7 +1163,13 @@ def same_ask(a, b):
     shared = a & b
     if len(shared) >= ASK_MIN_SHARED and len(shared) >= ASK_MIN_OVERLAP * min(len(a), len(b)):
         return True
-    return UPKEEP in shared and len(shared - {UPKEEP}) >= ASK_MIN_SHARED_UPKEEP
+    if UPKEEP not in shared:
+        return False
+    # The shared words must be most of the shorter ask's own subject, or two answers that share only the verb
+    # and a label ("question") pair, and union-find then chains them into one finding.
+    common = shared - {UPKEEP}
+    smaller = min(len(a - {UPKEEP}), len(b - {UPKEEP}))
+    return len(common) >= ASK_MIN_SHARED_UPKEEP and len(common) >= ASK_MIN_OVERLAP * smaller
 
 
 def lee_clauses(text):

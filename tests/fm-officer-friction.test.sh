@@ -1476,6 +1476,34 @@ EOF
   pass "fm-officer friction: paraphrased upkeep asks on three days are one finding; a non-upkeep ask about the log is not"
 }
 
+test_upkeep_asks_from_one_qa_are_not_repeats() {
+  local home archive json
+  home="$TMP_ROOT/qa-upkeep/fixturehost"
+  archive="$TMP_ROOT/qa-upkeep/archive"
+  officer_home "$home"
+  home=$(cd "$home" && pwd -P)
+  # Answers to numbered questions: each opens with "keep" and ends in a question label, so any two of them
+  # share the upkeep word plus the word "question". That is not the same instruction (FLEET-428).
+  cat > "$TMP_ROOT/qa-upkeep/d1.json" <<'EOF'
+{"sessions": [{"machine": "alpha", "id": "q-d1", "first_prompt": "hello", "calls": [], "raw": [
+  {"type": "user", "timestamp": "2026-10-22T09:00:00.000Z", "message": {"content": "Keep the draft, full vesting only on a change of control (question 4)."}},
+  {"type": "user", "timestamp": "2026-10-22T09:05:00.000Z", "message": {"content": "Keep 25 percent for now (question 17)."}}]}]}
+EOF
+  cat > "$TMP_ROOT/qa-upkeep/d2.json" <<'EOF'
+{"sessions": [{"machine": "alpha", "id": "q-d2", "first_prompt": "hello", "calls": [], "raw": [
+  {"type": "user", "timestamp": "2026-10-23T09:00:00.000Z", "message": {"content": "Make sure we are updated in our draft three as well as our solicitor questions."}},
+  {"type": "user", "timestamp": "2026-10-23T09:05:00.000Z", "message": {"content": "Keep a record of all these findings (question 9)."}}]}]}
+EOF
+  officer_archive "$archive" 2026-10-22 "$TMP_ROOT/qa-upkeep/d1.json"
+  officer_archive "$archive" "$DATE" "$TMP_ROOT/qa-upkeep/d2.json"
+  friction_registry "$home" "$archive"
+  run_officer "$home" >/dev/null || fail "run must succeed"
+  json="$home/data/officers/friction/$DATE.json"
+  assert_equals 0 "$(jq '[.findings[] | select(.cause == "repeat-ask")] | length' "$json")" \
+    "answers to different questions that share only the upkeep verb and a question label are not one instruction"
+  pass "fm-officer friction: upkeep asks that share a verb and a label across days are not repeats"
+}
+
 test_registry_and_unharvested_day() {
   local home out
   home=$(make_world registry)
@@ -2306,6 +2334,7 @@ test_skill_functions_are_not_missing_tools
 test_test_run_output_is_not_fleet_friction
 test_long_session_asks_dated_by_message
 test_paraphrased_upkeep_asks_cluster
+test_upkeep_asks_from_one_qa_are_not_repeats
 test_registry_and_unharvested_day
 test_bosun_unsure_class
 test_standing_work_is_started_by_default_with_an_object_action
