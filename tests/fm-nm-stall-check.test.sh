@@ -493,6 +493,37 @@ test_rerun_is_launched_detached_and_never_waited_on() {
   pass "the rerun is launched in its own session and never waited on"
 }
 
+# A slow `setsid` (it waits before exec'ing the real one) stands in for a loaded
+# host; the sweep runs in its own process group, killed the moment it exits, as
+# fm-watch.sh's run_check_capture does. The rerun must still start.
+test_rerun_survives_the_watchers_group_kill() {
+  local root out real pid
+  real=$(command -v setsid) || { pass "no setsid here; group-kill race not exercised"; return 0; }
+  root=$(make_world rerun-groupkill 4)
+  add_task "$root" t1 "spawn_gen=s1"
+  set_status "$root" t1 "$(failed_toon t1 RUN1 'daemon shutting down')"
+  printf '#!/usr/bin/env bash\nsleep 0.3\nexec %q "$@"\n' "$real" > "$root/bin/setsid"
+  chmod +x "$root/bin/setsid"
+  set -m
+  sweep "$root" 1000 > "$root/out" &
+  pid=$!
+  set +m
+  wait "$pid"
+  kill -KILL -- "-$pid" 2>/dev/null || true
+  assert_contains "$(cat "$root/out")" "reran it detached" "wake names the detached launch"
+  wait_reruns "$root" 1
+  # A launcher that fails is reported, not claimed as a rerun.
+  root=$(make_world rerun-nostart 4)
+  add_task "$root" t1 "spawn_gen=s1"
+  set_status "$root" t1 "$(failed_toon t1 RUN1 'daemon shutting down')"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$root/bin/setsid"
+  chmod +x "$root/bin/setsid"
+  out=$(sweep "$root" 1000)
+  assert_contains "$out" "t1 run RUN1 failed with the daemon shutting down; the rerun could not be started and was not retried" "a failed launch wakes as not started"
+  [ "$(rerun_calls "$root")" = 0 ] || fail "the failed launch still ran the rerun"
+  pass "the rerun survives the watcher's group kill, and a failed launch says so"
+}
+
 test_next_sweep_confirms_a_new_run_or_wakes_once_with_the_log() {
   local root out
   root=$(make_world rerun-verify 4)
@@ -543,4 +574,5 @@ fm_test_run \
   test_other_failure_reasons_do_not_rerun \
   test_rerun_cap_holds_per_spawn_and_resets_on_a_new_spawn \
   test_rerun_is_launched_detached_and_never_waited_on \
+  test_rerun_survives_the_watchers_group_kill \
   test_next_sweep_confirms_a_new_run_or_wakes_once_with_the_log

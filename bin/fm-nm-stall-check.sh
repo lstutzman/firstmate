@@ -193,7 +193,9 @@ publish_record() {  # <file> <content>
 }
 
 # Start `no-mistakes rerun` fully detached (own session, output to <log>), so
-# the sweep never waits on it and its budget never kills it. 0 once started.
+# the sweep never waits on it and its budget never kills it. 0 once the child
+# has left the sweep's session (so the watcher's group kill cannot reach it) or
+# has already exited 0; 1 if it fails or is still in the session after ~1 s.
 rerun_launch() {  # <worktree> <log>
   local launcher=setsid
   command -v setsid >/dev/null 2>&1 || launcher=perl
@@ -205,6 +207,15 @@ rerun_launch() {  # <worktree> <log>
     else
       perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' no-mistakes rerun </dev/null >"$2" 2>&1 &
     fi
+    pid=$! own=$(ps -o sid= -p "$$" | tr -d '[:space:]') i=0
+    while [ "$i" -lt 50 ]; do
+      sid=$(ps -o sid= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+      [ -n "$sid" ] || { wait "$pid"; exit; }
+      [ "$sid" = "$own" ] || exit 0
+      sleep 0.02
+      i=$((i + 1))
+    done
+    exit 1
   )
 }
 
