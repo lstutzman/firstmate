@@ -2106,7 +2106,8 @@ spawn_abort_cleanup() {
     [ "$RELAUNCH" -eq 0 ] && [ "${HARNESS:-}" != polytoken ] && [ -n "${T:-}" ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
     SPAWN_REX_TAB_OPENED=0
-    if fm_backend_kill rex "$T" 2>/dev/null; then
+    if FM_HOME="${REX_LABEL_HOME:-$FM_HOME}" FM_ROOT="${REX_LABEL_ROOT:-$FM_ROOT}" STATE="${REX_LABEL_STATE:-$STATE}" \
+      fm_backend_kill rex "$T" 2>/dev/null; then
       SPAWN_ENDPOINT_CLOSED=1
     else
       echo "warning: could not close rex tab $T after the failed spawn of $ID; close it by hand" >&2

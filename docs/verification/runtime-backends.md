@@ -2895,6 +2895,20 @@ ok - real rex: no state-changing call left the test sessions and every other ses
 
 Use the [Rex regression entry points](../rex-backend.md#regression-entry-points) to refresh this record after a Rex upgrade, and the opt-in live composer guard after any tool upgrade.
 
+### Shell readiness and the block's process root
+
+Verified on 2026-12-04 on the MacBook against Rex 1.0.1 (API revision 31), on a private test server, never the personal app session (FLEET-479).
+Spawn relies on two block-method response shapes, which the fake CLI in [`tests/rex-fake-fixture.sh`](../../tests/rex-fake-fixture.sh) copies:
+
+- `rex block call -s <session> -b <block> input_mode` returns `{"echo":true|false,"canonical":...,"signals":true}`.
+  `echo` is `true` while a login shell still runs its startup files and turns `false` once its line editor reads input.
+  `fm_backend_rex_wait_shell_ready` waits for `echo:false` before it types the worktree command.
+- `rex block call -s <session> -b <block> process` returns `"child":{"pid":...}`: the block's pty child (`login` on macOS), which leads the block's session.
+  `fm_backend_rex_process_root` reads `child.pid`, and spawn records it as `proc_root` for teardown's process-family stop.
+
+If either shape changes, readiness falls back to typing at once with a warning, and no `proc_root` is recorded.
+The real-Rex check in [`tests/fm-backend-rex-smoke.test.sh`](../../tests/fm-backend-rex-smoke.test.sh) fails instead: it asserts a boolean `echo` that reaches `false` at a fresh shell's prompt, a numeric `child.pid` that `fm_backend_rex_process_root` returns, and that this pid leads its own session.
+
 ### Remote second mate durability on Linux
 
 Verified on 2026-10-30 against `rex 0.1.0-preview.12` (commit `e6592f7`, API revision 8) installed through the public `install.sh --tarball` inside a disposable Apple `container` VM: Debian GNU/Linux 12, glibc 2.36, aarch64, 2 CPUs, 4 GB.

@@ -31,18 +31,23 @@ make_case() {
   write_rex_fake_cli "$CASE_DIR/rex/bin/rex" 'D="${FM_REX_FAKE_DIR:?}"'
 }
 
-run_spawn() {  # <id> [extra env VAR=value...]
+run_spawn() {  # <id> [extra env VAR=value...] [-- <pane> <spawn args...>]
   local id=$1
   shift
   (
     unset TERM_PROGRAM REX_SESSION REX_BLOCK REX_SERVER
     export FM_REX_FAKE_DIR="$CASE_DIR/rex/fake" REX_BIN_DIR="$CASE_DIR/rex/bin" \
       FM_BACKEND_REX_BUNDLE_BIN="$CASE_DIR/no-bundle/rex" TMUX=
-    while [ $# -gt 0 ]; do
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do
       export "${1?}"
       shift
     done
-    fm_test_run_spawn "$HOME_DIR" "$PROJECT_DIR" "$FAKEBIN_DIR" "$id" "$PROJECT_DIR" --backend rex --scout
+    if [ $# -gt 0 ]; then
+      shift
+      cd "$HOME_DIR" && fm_test_run_spawn "$HOME_DIR" "$1" "$FAKEBIN_DIR" "$id" "${@:2}"
+    else
+      fm_test_run_spawn "$HOME_DIR" "$PROJECT_DIR" "$FAKEBIN_DIR" "$id" "$PROJECT_DIR" --backend rex --scout
+    fi
   )
 }
 
@@ -136,7 +141,32 @@ test_spawn_records_the_blocks_process_root() {
   pass "fm-spawn rex: the block's session-leading child is recorded as the process-family root, and nothing otherwise"
 }
 
+# A --secondmate spawn opens its tab in the OTHER home's own Rex session, so
+# the abort close must act as that home: the tab closes and the emptied
+# per-home session it created is retired with it.
+test_aborted_secondmate_spawn_retires_the_other_homes_session() {
+  local id=spawn-rex-sm-abort-a6 out status sm
+  make_case sm-abort "$id"
+  sm="$CASE_DIR/sm-home"
+  mkdir -p "$sm/bin" "$sm/data" "$sm/state" "$sm/config" "$sm/projects"
+  : >"$sm/AGENTS.md"
+  printf '%s\n' "$id" >"$sm/.fm-secondmate-home"
+  printf '# Charter\n\nSecondmate charter for sm.\n' >"$sm/data/charter.md"
+  printf 'projects/\nstate/\ndata/\nconfig/\n.no-mistakes/\n' >"$sm/.gitignore"
+  git -C "$sm" init -q -b main
+  : >"$CASE_DIR/rex/fake/send-fail"
+  out=$(run_spawn "$id" -- "$sm" "$sm" --backend rex --harness claude --secondmate)
+  status=$?
+  [ "$status" -ne 0 ] || fail "setup: the failing send must end the secondmate spawn"$'\n'"$out"
+  assert_grep 'block close' "$CASE_DIR/rex/fake/log" "setup: the secondmate spawn must have opened and closed a tab"$'\n'"$out"
+  assert_equals 0 "$(rex_state '[.sessions[].windows[]] | length')" "the aborted secondmate spawn must close its tab"$'\n'"$out"
+  assert_equals 0 "$(rex_state '.sessions | length')" "the aborted secondmate spawn must retire the other home's emptied session"$'\n'"$out"
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "an aborted spawn must leave no task record"
+  pass "fm-spawn rex: an aborted secondmate spawn closes its tab and retires the other home's session"
+}
+
 test_worktree_command_waits_for_the_shell
 test_unready_shell_refuses_and_closes_the_tab
 test_aborted_spawn_closes_its_tab
 test_spawn_records_the_blocks_process_root
+test_aborted_secondmate_spawn_retires_the_other_homes_session
