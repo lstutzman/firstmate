@@ -1230,6 +1230,31 @@ test_housekeeping_paused_resurfaces_and_resets() {
   pass "housekeeping re-surfaces a stale declared pause on the long cadence and resets its window"
 }
 
+# An undated `[wait=job]` pause names the worker's own background job, which can
+# end with no status line, so the away-mode daemon rechecks it on the short
+# FM_JOB_WAIT_RECHECK_SECS cadence instead of the long FM_PAUSE_RESURFACE_SECS one.
+test_housekeeping_undated_job_wait_uses_the_short_cadence() {
+  local dir state fakebin win pane key
+  dir=$(make_supercase job-wait-resurface)
+  state="$dir/state"; fakebin="$dir/fakebin"
+  win="sess:fm-held-w11"; pane="$dir/pane.txt"
+  printf 'paused [wait=job]: nightly build running in background, log ends with DONE\n' > "$state/held-w11.status"
+  printf 'idle prompt $\n' > "$pane"
+  key=$(printf '%s' "held-w11" | tr ':/.' '___')
+  echo $(( $(date +%s) - 120 )) > "$state/.subsuper-paused-$key"
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
+    FM_STATE_OVERRIDE="$state" FM_PAUSE_RESURFACE_SECS=14400 FM_JOB_WAIT_RECHECK_SECS=60 housekeeping "$state"
+  grep -F "on its own job" "$state/.subsuper-escalations" >/dev/null 2>&1 \
+    || fail "an undated [wait=job] pause was not rechecked after FM_JOB_WAIT_RECHECK_SECS in away mode"
+  printf 'paused: waiting on the vendor reply\n' > "$state/held-w11.status"
+  : > "$state/.subsuper-escalations"
+  echo $(( $(date +%s) - 120 )) > "$state/.subsuper-paused-$key"
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
+    FM_STATE_OVERRIDE="$state" FM_PAUSE_RESURFACE_SECS=14400 FM_JOB_WAIT_RECHECK_SECS=60 housekeeping "$state"
+  [ -s "$state/.subsuper-escalations" ] && fail "a plain paused: line was rechecked on the short job-wait cadence"
+  pass "housekeeping rechecks an undated [wait=job] pause on FM_JOB_WAIT_RECHECK_SECS"
+}
+
 # The other half of quieting a captain-held task: it must NOT be silenced outright.
 # fm-classify-lib.sh's cadence comment is explicit that a forgotten hold cannot rot
 # invisibly, so a held task re-surfaces on the same bounded window as a pause, with
@@ -3906,6 +3931,7 @@ test_housekeeping_seeds_pause_marker_from_status
 test_housekeeping_persistent_stale_escalates
 test_housekeeping_resumed_stale_cleared
 test_housekeeping_paused_resurfaces_and_resets
+test_housekeeping_undated_job_wait_uses_the_short_cadence
 test_housekeeping_captain_held_resurfaces_and_resets
 test_housekeeping_captain_held_silenced_only_by_an_away_record
 test_housekeeping_paused_resumed_cleared

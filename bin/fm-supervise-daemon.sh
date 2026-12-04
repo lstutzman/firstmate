@@ -1368,6 +1368,7 @@ housekeeping() {  # <state>
         [ "$age" -ge "$wait_secs" ] || continue
       fi
     else
+      status_is_job_wait "$last" && wait_secs=${FM_JOB_WAIT_RECHECK_SECS:-1800}
       [ "$age" -ge "$wait_secs" ] || continue
     fi
     # Removal probe only: stale_window_is_busy owns when exit code 2 means gone.
@@ -1404,6 +1405,8 @@ housekeeping() {  # <state>
         elif [ -n "$last" ] && status_is_paused "$last"; then
           if [ "$bounded_until" -eq 1 ]; then
             pause_reason="paused ${age}s (awaiting external, the declared time is beyond the recheck cadence; confirm the wait still holds): $win"
+          elif [ -z "$until" ] && status_is_job_wait "$last"; then
+            pause_reason="paused ${age}s (on its own job with no declared time; confirm the job is still running): $win"
           else
             pause_reason="paused ${age}s (awaiting external, recheck whether the wait still holds): $win"
           fi

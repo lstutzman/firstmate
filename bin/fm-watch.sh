@@ -554,6 +554,10 @@ case "$SECONDMATE_LIVENESS_WINDOW_SECS" in ''|*[!0-9]*|0) SECONDMATE_LIVENESS_WI
 # invisibly - except an item held for the captain while the away-posture record
 # exists, which is never rechecked (away_record_present below).
 PAUSE_RESURFACE_SECS=${FM_PAUSE_RESURFACE_SECS:-$FM_PAUSE_RESURFACE_SECS_DEFAULT}
+# An undated `[wait=job]` pause (status_is_job_wait) waits on the worker's own
+# background job, which can end with no status line, so it uses this short
+# cadence in place of PAUSE_RESURFACE_SECS.
+JOB_WAIT_RECHECK_SECS=${FM_JOB_WAIT_RECHECK_SECS:-1800}
 # A declared wait that names WHEN it clears (`paused: ... until <UTC ISO 8601>`,
 # status_paused_until in fm-classify-lib.sh) is condition-aware: it is not
 # rechecked before that time, and it is rechecked once as soon as that time
@@ -1651,13 +1655,14 @@ _wedge_cap_rollback() {
 # window; wake() itself exits the cycle, exactly as it does inline. An optional
 # <min-age> replaces the cadence as the absorb-age gate for one call (0 lets a
 # declared `until` time that has just passed re-surface at once), while the
-# throttle keeps the cadence between repeats.
-resurface_absorbed() {  # <window> <throttle-marker> <age> <reason> [scope] [min-age] [status-file] [blocked-line] [overdue-marker]
-  local win=$1 throttle=$2 age=$3 reason=$4 scope=${5-} min_age=${6:-$PAUSE_RESURFACE_SECS} statusf=${7-} blocked_line=${8-} overdue_marker=${9-} snapshot=${10-} append_rc task
+# throttle keeps the cadence between repeats. An optional <cadence> replaces
+# PAUSE_RESURFACE_SECS as that throttle window.
+resurface_absorbed() {  # <window> <throttle-marker> <age> <reason> [scope] [min-age] [status-file] [blocked-line] [overdue-marker] [snapshot] [cadence]
+  local win=$1 throttle=$2 age=$3 reason=$4 scope=${5-} min_age=${6:-$PAUSE_RESURFACE_SECS} statusf=${7-} blocked_line=${8-} overdue_marker=${9-} snapshot=${10-} cadence=${11:-$PAUSE_RESURFACE_SECS} append_rc task
   if [ -z "$scope" ] || [ ! -e "$throttle" ] \
     || [ "$(cat "$throttle" 2>/dev/null || true)" = "$scope" ]; then
     [ "$age" -ge "$min_age" ] || return 0
-    [ "$(age_of "$throttle")" -ge "$PAUSE_RESURFACE_SECS" ] || return 0   # 999999 when no prior re-surface
+    [ "$(age_of "$throttle")" -ge "$cadence" ] || return 0   # 999999 when no prior re-surface
   fi
   if [ -n "$blocked_line" ]; then
     task=${overdue_marker##*/}; task=${task#.paused-overdue-}
@@ -2782,7 +2787,7 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
 # the bounded cadence off pause tracking alone, with no declaring verb left on the
 # log, keeps the external-wait wording it always had.
 handle_paused_stale() {  # <window> <task> <hash>
-  local win=$1 task=$2 h=$3 key statusf mtime age detail reason declaration last until now min_age rc snapshot pause_age silent=0
+  local win=$1 task=$2 h=$3 key statusf mtime age detail reason declaration last until now min_age rc snapshot pause_age silent=0 cadence=$PAUSE_RESURFACE_SECS
   if paused_wait_superseded "$win" "$task"; then return 0; fi
   key=$(window_key "$win")
   pause_overdue_reconcile "$task" "$STATE/$task.status"; rc=$?
@@ -2842,6 +2847,11 @@ handle_paused_stale() {  # <window> <task> <hash>
       declaration="$declaration:due"
       min_age=0
     fi
+  elif status_is_job_wait "$last"; then
+    detail="paused on its own job"
+    min_age=$JOB_WAIT_RECHECK_SECS
+    cadence=$JOB_WAIT_RECHECK_SECS
+    reason="paused ${age}s on its own job with no declared time, rechecked every ${cadence}s; confirm the job is still running"
   else
     detail="paused, awaiting external"
     silent=1
@@ -2854,7 +2864,7 @@ handle_paused_stale() {  # <window> <task> <hash>
   if [ "$detail" = "paused, wait overdue" ]; then
     resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age" "$statusf" "blocked [key=paused-overdue-$task]: paused ${pause_age}s, wait overdue - decide or release" "$STATE/.paused-overdue-$task" "$snapshot"
   else
-    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age"
+    resurface_absorbed "$win" "$STATE/.paused-resurfaced-$key" "$age" "stale: $win ($reason)" "$declaration" "$min_age" '' '' '' '' "$cadence"
   fi
   triage_log "absorbed stale ($detail, age ${age}s): $win"
 }
@@ -3407,10 +3417,10 @@ captain_call_declaration() {  # <task> <call-identity>
 # 0 when <declaration> has already been alarmed for this window inside the
 # current PAUSE_RESURFACE_SECS. A pure read: recording an alarm is the caller's,
 # so the throttle is never advanced by a sighting it just absorbed.
-stale_wait_throttled() {  # <window-key> <declaration>
+stale_wait_throttled() {  # <window-key> <declaration> [cadence]
   local throttle="$STATE/.paused-resurfaced-$1"
   [ "$(cat "$throttle" 2>/dev/null || true)" = "$2" ] \
-    && [ "$(age_of "$throttle")" -lt "$PAUSE_RESURFACE_SECS" ]
+    && [ "$(age_of "$throttle")" -lt "${3:-$PAUSE_RESURFACE_SECS}" ]
 }
 
 # The same bound, for a stale window whose last line IS captain-relevant. That
@@ -3546,6 +3556,8 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
         STALE_WAIT_DECLARATION="$STALE_WAIT_DECLARATION:due"
         stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION" && throttled=0
       fi
+    elif status_is_job_wait "$last"; then
+      stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION" "$JOB_WAIT_RECHECK_SECS" && throttled=0
     elif stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION" \
       || paused_recheck_silent "$win" "$STATE/$task.status" "$key" "$STALE_WAIT_DECLARATION" \
         "$(( $(date +%s) - $(stat_mtime "$STATE/$task.status") ))"; then
