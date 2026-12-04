@@ -131,6 +131,50 @@ test_a_job_count_of_one_gives_the_same_lines() {
   pass "a job count of one, and an invalid one, print the same lines"
 }
 
+# A classifier job that dies before writing its verdict must still leave one ACTION line in its
+# queue place: the drain counts lines against rows (fm-wake-drain.sh summary_tail) and only a
+# full count of no-action lines may auto-acknowledge. The stub SIGKILLs the job that called it
+# for w2: of the ancestors running the classifier (identical args), the one just below the top.
+test_a_job_that_dies_without_a_verdict_still_counts_as_action() {
+  local d state out rc=0 i rows='' stub
+  d=$(make_case sig-job-dies); state="$d/state"
+  stub="$d/killer-crew-state"
+  cat > "$stub" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = w2 ]; then
+  chain=() pid=$PPID ref=''
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    args=$(ps -o args= -p "$pid")
+    if [ -z "$ref" ]; then
+      case "$args" in *bin/fm-wake-summary.sh) ref=$args ;; esac
+    fi
+    if [ -n "$ref" ]; then
+      [ "$args" = "$ref" ] || break
+      chain+=("$pid")
+    fi
+    pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+  done
+  [ "${#chain[@]}" -ge 2 ] && kill -9 "${chain[${#chain[@]}-2]}"
+  exit 1
+fi
+echo "state: paused · source: status-log · waiting on CI for $1"
+SH
+  chmod +x "$stub"
+  for i in 1 2 3; do
+    printf 'paused [cause=external]: waiting on CI\n' > "$state/w$i.status"
+    rows="$rows$(row "$i" signal "w$i.status" "signal: w$i.status")"$'\n'
+  done
+  out=$(printf '%s' "$rows" | FM_WAKE_SUMMARY_CREW_STATE="$stub" FM_STATE_OVERRIDE="$state" "$SUMMARY" 2>/dev/null) || rc=$?
+  assert_equals 1 "$rc" "a row with no verdict makes the batch exit 1"
+  assert_equals 3 "$(printf '%s\n' "$out" | grep -c .)" "one line per row, the dead job's row included"
+  assert_equals "#1 signal w1.status: no-action - declared pause already presented; state: paused · source: status-log · waiting on CI for w1" \
+    "$(printf '%s\n' "$out" | sed -n 1p)" "row 1 keeps its verdict"
+  assert_equals "#? row 2: ACTION - classifier job ended without a verdict" \
+    "$(printf '%s\n' "$out" | sed -n 2p)" "the dead job's row is ACTION in its queue place"
+  assert_contains "$(printf '%s\n' "$out" | sed -n 3p)" "#3 signal w3.status: no-action" "row 3 keeps its place"
+  pass "a classifier job that dies without a verdict still counts as one ACTION line"
+}
+
 test_signal_on_an_unread_pause_needs_action() {
   local d state out rc=0
   d=$(make_case sig-unread-pause); state="$d/state"
@@ -710,6 +754,7 @@ test_signal_without_annotation_reads_the_newest_status_line
 test_signal_on_a_presented_declared_pause_is_no_action
 test_rows_are_classified_concurrently_and_printed_in_queue_order
 test_a_job_count_of_one_gives_the_same_lines
+test_a_job_that_dies_without_a_verdict_still_counts_as_action
 test_signal_on_an_unread_pause_needs_action
 test_signal_refusals
 test_stale_on_a_declared_pause
