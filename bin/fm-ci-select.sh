@@ -73,7 +73,8 @@ while IFS= read -r path; do
     bin/fm-test-tap-verify.sh|tests/fm-fleet-snapshot-view.test.sh|\
     tests/fm-bearings-snapshot.test.sh|tests/fm-public-followup.test.sh|\
     tests/fm-watch-triage.test.sh|tests/fm-fork-free-helpers.test.sh|\
-    tests/fm-backend.test.sh)
+    tests/fm-backend.test.sh|tests/fm-bash32-empty-array.test.sh|\
+    bin/fm-wake-lib.sh)
       stock_suites=true
       ;;
   esac
