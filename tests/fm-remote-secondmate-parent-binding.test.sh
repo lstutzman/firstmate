@@ -54,6 +54,9 @@ cleanup() {
   if [ -n "$PUBLISH_PID" ]; then
     touch "$PUBLISH_RELEASE" 2>/dev/null || true
     kill "$PUBLISH_PID" 2>/dev/null || true
+    # The provisioner traps TERM, so bash defers it until its foreground child
+    # exits; stop a stalled child (its argv names this root) so the wait ends.
+    fm_test_reap_root_processes "$TMP_ROOT"
     wait "$PUBLISH_PID" 2>/dev/null || true
   fi
   FM_HOME="$PARENT" FM_PROCEVENT_CLAIM_ROOT="$CLAIMS" \
