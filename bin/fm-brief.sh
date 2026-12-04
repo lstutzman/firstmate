@@ -95,7 +95,7 @@
 # (bin/fm-pr-drain.py owns the state), the brief also gets a `# PR drain`
 # section saying so, unless the class is cve, security, sdlc-fix, brittle-test, gate-speed or a landing
 # job. Every PR-opening ship brief (no-mistakes or direct-PR on a forge with
-# pull requests) without --pr-drain carries a PR drain check in its Definition
+# pull requests) without --pr-drain, or with --pr-drain production-outage, carries a PR drain check in its Definition
 # of done: just before opening a new pull request the worker reads the live state
 # with bin/fm-pr-drain.py and, while it is on, pushes its branch only and
 # reports it. Refused on --scout and --secondmate.
@@ -1261,8 +1261,12 @@ PR_DRAIN_RULE=$(fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "$REPO")
 PR_DRAIN_DOD=
 case "$MODE:$FORGE" in
   local-only:* | *:gerrit | *:external) ;;
-  *) [ -n "$PR_DRAIN" ] || PR_DRAIN_DOD="
+  *)
+    case "$PR_DRAIN" in
+      '' | production-outage) PR_DRAIN_DOD="
 $PR_DRAIN_RULE" ;;
+    esac
+    ;;
 esac
 # A project that declares CI slots (config/ci-slots) never holds a ship start: the worker runs the CI slots check
 # (bin/fm-pr-drain.py gate, which never holds today) just before it opens a PR, unless its class is exempt (bin/fm-pr-drain.py slots-class).

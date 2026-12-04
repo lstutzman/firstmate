@@ -128,6 +128,13 @@ test_brief_tells_workers_to_check_drain_before_a_pr() {
   "$DRAIN" slots-class production-outage || fail "production-outage did not pass slots-class"
   brief x-outage no-mistakes --pr-drain production-outage || fail "the production-outage brief did not scaffold"
   grep -qx "# PR drain" "$home/data/x-outage/brief.md" || fail "a production-outage brief in drain has no PR drain section, so the drain would not hold it"
+  [ -n "$(drain_check x-outage)" ] || fail "a production-outage brief in drain has no PR drain check"
+  peak_then 0
+  brief calm-outage no-mistakes --pr-drain production-outage || fail "the production-outage brief outside drain did not scaffold"
+  [ -n "$(drain_check calm-outage)" ] || fail "a production-outage brief written outside drain has no PR drain check, so a later drain would not hold its PR"
+  brief calm-sdlc no-mistakes --pr-drain sdlc-fix || fail "the sdlc-fix brief outside drain did not scaffold"
+  [ -z "$(drain_check calm-sdlc)" ] || fail "an exempt sdlc-fix brief written outside drain was given a PR drain check"
+  peak_then 8
   # wolverine, lee-research, officer and scheduled are no longer drain exemptions (fleet rules v39).
   for value in wolverine lee-research officer scheduled; do
     "$DRAIN" class "$value" && fail "$value was accepted as a drain declaration"
