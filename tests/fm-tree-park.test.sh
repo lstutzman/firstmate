@@ -1030,6 +1030,8 @@ test_idle_stop_stops_a_worker_waiting_on_something_outside_it() {
     [ -z "$(meta_value "$dir" parked)" ] || fail "stop $tag: the task was marked parked"
     ! grep -q '^return' "$dir/treehouse.log" || fail "stop $tag: the copy was returned to the pool"
     [ "$(wc -l < "$dir/home/state/$ID.status" | tr -d ' ')" = 1 ] || fail "stop $tag: stop wrote to the task's status"
+    out=$(lab_env "$dir" "$dir/root/bin/fm-crew-state.sh" "$ID" 2>/dev/null) || true
+    case "$out" in "state: paused"*"source: idle-stop"*) ;; *) fail "stop $tag: crew state does not read the stopped worker's declared wait: $out" ;; esac
   done
   pass "a worker idle on a declared external wait has its agent stopped, keeping its copy, record, and status"
 }
@@ -1108,6 +1110,10 @@ test_idle_stop_covers_only_this_homes_own_merges() {
   printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' > "$dir/home/data/projects.md"
   stop_task "$dir" >/dev/null 2>"$dir/err" || fail "stop-merger: a done ship whose PR this home merges was not stopped: $(cat "$dir/err")"
   grep -qx "$ID exit --stop-background" "$dir/control.log" || fail "stop-merger: the agent was not stopped"
+  case "$(lab_env "$dir" "$dir/root/bin/fm-crew-state.sh" "$ID" 2>/dev/null)" in
+    "state: done"*"source: idle-stop"*) ;;
+    *) fail "stop-merger: crew state does not read the stopped done ship as done" ;;
+  esac
 
   dir=$(make_wait_lab stop-other-merger "done [at=1700000100]: PR $URL checks green")
   stop_task "$dir" >/dev/null 2>"$dir/err" && fail "stop-other-merger: a done ship another home merges was stopped"
@@ -1179,6 +1185,7 @@ test_park_accepts_an_agent_the_idle_stop_stopped() {
   dir=$(make_lab park-missing)
   rm -f "$dir/home/state/$ID.busy-state" "$dir/home/state/$ID.busy-gen"
   park "$dir" >/dev/null 2>"$dir/err" && fail "park-missing: an agent reading unknown missing with no stop record was parked"
+  assert_grep "unknown missing" "$dir/err" "park-missing: the refusal is not the unknown-missing verdict"
   assert_not_parked "$dir" park-missing
 
   dir=$(make_lab park-stopped-fails)
