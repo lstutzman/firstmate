@@ -3494,6 +3494,19 @@ $1
 EOF
 }
 
+# Keep only the origins whose key is still open in <open-set>: any line the
+# fold closes an entry on (a keyed or unkeyed resolution, a captain hold, a
+# corr-matched done or keyed copy) retires that entry's origin.
+_fm_decision_origin_keep_open() {  # <origins> <open-set>
+  local origin
+  while IFS= read -r origin; do
+    [ -n "$origin" ] || continue
+    _fm_open_set_has "$2" "${origin%%$'\t'*}" && printf '%s\n' "$origin"
+  done <<EOF
+$1
+EOF
+}
+
 _fm_status_open_decision_origins() {  # <status-file> [<kind>]
   local f=$1 line open='' after key verb note number=0 origins=''
   local resolve held kind
@@ -3503,8 +3516,13 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
   while IFS= read -r line || [ -n "$line" ]; do
     number=$((number + 1))
     after=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind")
-    [ -n "$after" ] || origins=''
-    key=$(_fm_decision_key "$line") || { open=$after; continue; }
+    if [ -z "$after" ]; then
+      origins=''
+    elif [ -n "$origins" ]; then
+      origins=$(_fm_decision_origin_keep_open "$origins" "$after")
+    fi
+    # The fold's key: an unkeyed line after the cutover opens under u-<at>.
+    key=$(status_line_decision_key "$line") || { open=$after; continue; }
     verb=$(status_line_verb "$line")
     note=$(status_line_note "$line")
     case "$verb" in
@@ -3519,9 +3537,6 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
               ;;
           esac
         fi
-        ;;
-      "$resolve"|"$held")
-        _fm_open_set_has "$after" "$key" || origins=$(_fm_decision_origin_drop "$origins" "$key")
         ;;
     esac
     open=$after
@@ -3573,7 +3588,10 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
     verb=$(status_line_verb "$line")
     case "$verb" in
       needs-decision|blocked)
-        key=$(_fm_decision_key "$line") || {
+        # The fold's key, not the stated one: an unkeyed line after the cutover
+        # folds under its synthetic u-<at> key, so matching it against the
+        # origins below needs that key, or the open ask is never surfaced.
+        key=$(status_line_decision_key "$line") || {
           [ -n "$events" ] && events="${events} ; "
           events="${events}${line}"
           [ "$verb" = needs-decision ] && _fm_span_needs_decision=1
@@ -3699,6 +3717,11 @@ crew_is_paused() {  # <id>
 # crew_gate_awaits_human_decision below is its only consumer.
 FM_GATE_HUMAN_DECISION='ask-user: authority decision'
 
+# The prefix of the component bin/fm-crew-state.sh mints right after
+# FM_GATE_HUMAN_DECISION, carrying a digest of that gate's raw findings table;
+# crew_parked_human_gate below is its only consumer.
+FM_GATE_FINDINGS_CHECKSUM_PREFIX='ask-user findings checksum: '
+
 # 0 if crew <id>'s authoritative current state is a no-mistakes gate whose answer
 # is owed by a human rather than by the crewmate itself.
 #
@@ -3739,6 +3762,34 @@ crew_gate_awaits_human_decision() {  # <id> [state-line] -> <run-id> on stdout
   [ -n "$human" ] && [ -n "$run" ] || return 1
   case "$run" in *[[:space:]]*) return 1 ;; esac
   printf '%s\n' "$run"
+}
+
+# Prints "<run>\t<step>\t<findings-checksum>" when crew <id>'s authoritative
+# current state is a gate owed a human, by exactly the test
+# crew_gate_awaits_human_decision applies, else fails. <step> is the gate name
+# from the verdict's `parked at <step>` component, which is the <step> of the
+# `nm-<run>-<step>` key the brief mandates for a gate escalation, and the
+# checksum is the FM_GATE_FINDINGS_CHECKSUM_PREFIX component. A verdict naming no
+# step or no checksum cannot key a once-per-gate notice, so it fails.
+# Same cost and caveat as crew_absorb_class: one fm-crew-state.sh read.
+crew_parked_human_gate() {  # <id> <read-budget-seconds> -> "<run>\t<step>\t<checksum>"
+  local id=$1 line run step='' checksum='' rest part
+  [ -n "$id" ] || return 1
+  line=$(fm_run_timed "$2" "$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || return 1
+  [ -n "$line" ] || return 1
+  run=$(crew_gate_awaits_human_decision "$id" "$line") || return 1
+  rest="$line · "
+  while [ -n "$rest" ]; do
+    part=${rest%% · *}
+    rest=${rest#* · }
+    case "$part" in
+      "parked at "?*) step=${part#parked at }; step=${step%%:*} ;;
+      "$FM_GATE_FINDINGS_CHECKSUM_PREFIX"?*) checksum=${part#"$FM_GATE_FINDINGS_CHECKSUM_PREFIX"} ;;
+    esac
+  done
+  case "$step" in ''|*[[:space:]]*) return 1 ;; esac
+  case "$checksum" in ''|*[[:space:]]*) return 1 ;; esac
+  printf '%s\t%s\t%s\n' "$run" "$step" "$checksum"
 }
 
 # 0 if crew <id>'s authoritative current state is an attributed no-mistakes run

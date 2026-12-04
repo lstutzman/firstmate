@@ -456,6 +456,33 @@ test_unkeyed_resolution_after_cutover_closes_only_a_lone_ask() {
 }
 test_unkeyed_resolution_after_cutover_closes_only_a_lone_ask
 
+# The watcher's span classifier must surface a stamped unkeyed ask that the
+# fold holds open under its synthetic key, as a needs-decision, and must stop
+# surfacing it once a later unkeyed resolution in the same span closes it. A
+# classifier keyed "default" while the fold keys "u-<at>" never finds the open
+# ask, so the wake lands as a plain signal and the decision is missed.
+test_span_surfaces_an_open_unkeyed_ask_after_the_cutover() {
+  local dir start rc record needs
+  dir=$(case_dir unkeyed-span)
+  printf 'working [at=900]: building the review\n' > "$dir/s.status"
+  start=$(wc -c < "$dir/s.status")
+  printf 'needs-decision [at=1000]: review ready for the captain\n' >> "$dir/s.status"
+  record=''; needs=0
+  FM_CLASSIFY_UNKEYED_CUTOVER=500 status_span_first_actionable_record "$dir/s.status" "$start" record needs
+  rc=$?
+  assert_equals 0 "$rc" "an open unkeyed ask after the cutover is actionable: $record"
+  assert_equals 1 "$needs" "an open unkeyed ask after the cutover is a needs-decision"
+  assert_contains "$record" "needs-decision [at=1000]: review ready for the captain" "the span names the ask"
+  printf 'resolved [at=1100]: captain said yes\n' >> "$dir/s.status"
+  record=''; needs=0
+  FM_CLASSIFY_UNKEYED_CUTOVER=500 status_span_first_actionable_record "$dir/s.status" "$start" record needs
+  rc=$?
+  assert_equals 1 "$rc" "an unkeyed ask closed later in the span is not actionable: $record"
+  assert_equals 0 "$needs" "a closed unkeyed ask is not a needs-decision"
+  pass "the span classifier surfaces an open unkeyed ask under its synthetic key and drops it once resolved"
+}
+test_span_surfaces_an_open_unkeyed_ask_after_the_cutover
+
 # An unstamped bare resolution still clears a worker's single open ask when that
 # ask was stamped after the cutover, as it did before synthetic keys; with
 # several asks open it closes none.

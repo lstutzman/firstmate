@@ -2,18 +2,21 @@
 # Each duration_ms is the slowest successful sample of that tests/*.test.sh
 # script on this fork's CI runners (the values the fork measured before the
 # upstream sync of 2026-11-25). A script the fork never measured keeps the
-# upstream value (upstream main CI runs 43359484992 43331691300 43209319634,
-# refreshed 2026-11-13).
+# upstream value (the median across upstream main CI runs 47097184207
+# 47088910373 47083511760 46952505319 46917905059 46836205214 46804713521,
+# refreshed 2026-12-03, as of the 2026-12-04 upstream sync).
 # bin/fm-test-run.sh reads this file to pack portable parallel and serial shards.
 # Split-file weights for fm-watch-triage-busy, fm-captain-hold-teardown, and the
 # reduced watch-triage/captain-hold parents are the fork's measured parent
 # durations divided in upstream's split proportions, pending a refresh from
 # green CI.
+# fm-mail-check carries upstream's value: its measured sample plus the budget
+# timeouts its new .env budget cases wait out, pending a refresh from green CI.
 path	duration_ms
 tests/fm-afk-contract.test.sh	13978
 tests/fm-afk-inject-e2e.test.sh	41755
-tests/fm-afk-inject-herdr-e2e.test.sh	60223
-tests/fm-afk-launch.test.sh	53562
+tests/fm-afk-inject-herdr-e2e.test.sh	59547
+tests/fm-afk-launch.test.sh	46846
 tests/fm-afk-pi-herdr-return-e2e.test.sh	367
 tests/fm-afk-return.test.sh	64431
 tests/fm-agy-harness.test.sh	66691
@@ -24,23 +27,23 @@ tests/fm-approval-failover.test.sh	15713
 tests/fm-arm-pretool-check.test.sh	34520
 tests/fm-ask-user-authority.test.sh	654
 tests/fm-assertions.test.sh	489
-tests/fm-backend-autodetect-smoke.test.sh	7232
+tests/fm-backend-autodetect-smoke.test.sh	5866
 tests/fm-backend-cmux-smoke.test.sh	37
 tests/fm-backend-cmux.test.sh	4523
 tests/fm-backend-hc-appdetect-smoke.test.sh	414
 tests/fm-backend-hc-liveness-live-e2e.test.sh	376
 tests/fm-backend-hc-smoke.test.sh	333
 tests/fm-backend-hc.test.sh	3911
-tests/fm-backend-herdr-agent-exit-shell-e2e.test.sh	153
-tests/fm-backend-herdr-eventwait-smoke.test.sh	1863
-tests/fm-backend-herdr-focus-flash-e2e.test.sh	2900
-tests/fm-backend-herdr-launcher-workspace-e2e.test.sh	36908
-tests/fm-backend-herdr-presentation-e2e.test.sh	362814
-tests/fm-backend-herdr-prune-safety-e2e.test.sh	6619
-tests/fm-backend-herdr-respawn-idem-e2e.test.sh	2243
-tests/fm-backend-herdr-smoke.test.sh	5013
-tests/fm-backend-herdr-stale-active-tab-e2e.test.sh	980
-tests/fm-backend-herdr-workspace-per-home-e2e.test.sh	16179
+tests/fm-backend-herdr-agent-exit-shell-e2e.test.sh	93
+tests/fm-backend-herdr-eventwait-smoke.test.sh	1603
+tests/fm-backend-herdr-focus-flash-e2e.test.sh	2352
+tests/fm-backend-herdr-launcher-workspace-e2e.test.sh	32369
+tests/fm-backend-herdr-presentation-e2e.test.sh	300581
+tests/fm-backend-herdr-prune-safety-e2e.test.sh	6274
+tests/fm-backend-herdr-respawn-idem-e2e.test.sh	2025
+tests/fm-backend-herdr-smoke.test.sh	4438
+tests/fm-backend-herdr-stale-active-tab-e2e.test.sh	894
+tests/fm-backend-herdr-workspace-per-home-e2e.test.sh	13335
 tests/fm-backend-herdr.test.sh	58783
 tests/fm-backend-orca.test.sh	36473
 tests/fm-backend-paseo-smoke.test.sh	40
@@ -94,6 +97,7 @@ tests/fm-claude-stop-autoarm.test.sh	95159
 tests/fm-claude-tool-exclude-live.test.sh	221
 tests/fm-claude-trust.test.sh	16322
 tests/fm-cmux-claude-composer-live-e2e.test.sh	409
+tests/fm-codex-account-quota.test.sh	302
 tests/fm-codex-continuity-live-e2e.test.sh	331
 tests/fm-codex-hook-layer-live-e2e.test.sh	435
 tests/fm-codex-stop-park.test.sh	33525
@@ -105,7 +109,7 @@ tests/fm-composer-lib.test.sh	28715
 tests/fm-composer-matrix-live-e2e.test.sh	346
 tests/fm-config-split.test.sh	3500
 tests/fm-contributions.test.sh	225054
-tests/fm-control-herdr-smoke.test.sh	14926
+tests/fm-control-herdr-smoke.test.sh	14268
 tests/fm-control-relaunch.test.sh	286750
 tests/fm-control.test.sh	108599
 tests/fm-cortex-harness.test.sh	11865
@@ -150,12 +154,12 @@ tests/fm-harness-adapter-references.test.sh	355
 tests/fm-harness-liveness-drift-live-e2e.test.sh	1368
 tests/fm-harness-precedence.test.sh	7167
 tests/fm-hc-lab.test.sh	902
-tests/fm-herdr-attached-viewer-live-e2e.test.sh	2482
+tests/fm-herdr-attached-viewer-live-e2e.test.sh	2070
 tests/fm-herdr-groups.test.sh	4890
 tests/fm-herdr-lab.test.sh	18189
 tests/fm-herdr-pi-stale-registration-live-e2e.test.sh	409
 tests/fm-herdr-projected-cd-live-e2e.test.sh	413
-tests/fm-herdr-session-cleanup-e2e.test.sh	2745
+tests/fm-herdr-session-cleanup-e2e.test.sh	1918
 tests/fm-herdr-session-cleanup.test.sh	23135
 tests/fm-herdr-submit-confirm-live-e2e.test.sh	412
 tests/fm-herdr-terminal-check.test.sh	1095
@@ -191,7 +195,7 @@ tests/fm-live-gate.test.sh	20697
 tests/fm-live-lab-isolation.test.sh	4026
 tests/fm-live-lab-up-mate.test.sh	18652
 tests/fm-live-lab.test.sh	84466
-tests/fm-mail-check.test.sh	8125
+tests/fm-mail-check.test.sh	24500
 tests/fm-mail.test.sh	11399
 tests/fm-merge-local.test.sh	9180
 tests/fm-muse-harness.test.sh	67485
@@ -228,6 +232,7 @@ tests/fm-park.test.sh	70085
 tests/fm-peek-remote.test.sh	1662
 tests/fm-pending-reply-sweep.test.sh	4798
 tests/fm-pending-reply.test.sh	102933
+tests/fm-pi-bash-timeout.test.sh	304
 tests/fm-pi-branch-extension.test.sh	118707
 tests/fm-pi-branch-live-e2e.test.sh	346
 tests/fm-pi-branch-responsiveness-live-e2e.test.sh	13465
@@ -243,13 +248,16 @@ tests/fm-polytoken-harness.test.sh	29300
 tests/fm-polytoken-signals-live-e2e.test.sh	274
 tests/fm-pr-adopt.test.sh	17365
 tests/fm-pr-check-security.test.sh	538426
+tests/fm-pr-follow-live-e2e.test.sh	10469
+tests/fm-pr-follow.test.sh	6252
 tests/fm-pr-health.test.sh	79347
 tests/fm-pr-merge-stack.test.sh	83292
 tests/fm-pr-merge.test.sh	621532
 tests/fm-pr-reviewers.test.sh	438
 tests/fm-pr-state-live-e2e.test.sh	410
 tests/fm-pr-state.test.sh	1219
-tests/fm-primary-boot.test.sh	1648
+tests/fm-primary-boot.test.sh	1512
+tests/fm-primary-hook-scope.test.sh	4122
 tests/fm-procevent-extension-errors.test.sh	106978
 tests/fm-procevent-quota.test.sh	19917
 tests/fm-procevent-when.test.sh	30472
@@ -337,8 +345,8 @@ tests/fm-spawn-home-summary.test.sh	6200
 tests/fm-spawn-manual-pr-text.test.sh	10177
 tests/fm-spawn-orca-worktree.test.sh	62375
 tests/fm-spawn-pool-base-freshen.test.sh	264249
-tests/fm-spawn-secondmate-pool.test.sh	3798
 tests/fm-spawn-project-root.test.sh	8000
+tests/fm-spawn-secondmate-pool.test.sh	3560
 tests/fm-spawn-setup.test.sh	39482
 tests/fm-spawn-worktree-settle.test.sh	47430
 tests/fm-startup-growth-check.test.sh	6116
@@ -397,9 +405,11 @@ tests/fm-warm-compact-herdr-live-e2e.test.sh	328
 tests/fm-warm-compact.test.sh	724
 tests/fm-watch-arm.test.sh	354997
 tests/fm-watch-backstop.test.sh	12151
+tests/fm-watch-beacon-progress.test.sh	41186
 tests/fm-watch-checkpoint.test.sh	26078
 tests/fm-watch-inbox-meta.test.sh	571
 tests/fm-watch-limit-resume.test.sh	17843
+tests/fm-watch-meta-index.test.sh	2703
 tests/fm-watch-office-provisioning.test.sh	1397
 tests/fm-watch-open-decisions.test.sh	26977
 tests/fm-watch-recovery-loop.test.sh	64395

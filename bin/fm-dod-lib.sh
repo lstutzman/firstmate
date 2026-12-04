@@ -1063,8 +1063,10 @@ fm_dod_local_done_head() {  # <meta>
 # Latch the head before reporting readiness, not at landing time. Snapshot
 # callers may supply captured meta; compare it with the live record under the
 # existing control/meta locks before publishing to the live owner only. A caller
-# already holding the live meta lock passes meta-locked and retains its locks.
-fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [meta-locked]
+# already holding the live control lock passes control-locked and only the live
+# meta lock is taken; one already holding the live meta lock passes meta-locked
+# and retains its locks.
+fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [control-locked|meta-locked]
   local state=$1 id=$2 meta=$3 sha=$4 captured=$5 script_dir live control='' lock='' tmp='' pinned
   script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   # These lazy imports are canonical lint roots. Keep their subshell-local
@@ -1074,13 +1076,20 @@ fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [met
   # shellcheck source=/dev/null
   . "$script_dir/fm-backlog-transition-lib.sh"
   live="$state/$id.meta"
-  if [ "${6:-}" != meta-locked ]; then
-    control="$state/.control-$id.lock"
-    lock=$(fm_meta_lock_path "$live") || return 1
-    fm_lock_try_acquire "$control" || return 1
-    trap 'fm_lock_release "$control" || true' EXIT
-    fm_lock_try_acquire "$lock" || return 1
-  fi
+  case "${6:-}" in
+    meta-locked) ;;
+    control-locked)
+      lock=$(fm_meta_lock_path "$live") || return 1
+      fm_lock_try_acquire "$lock" || return 1
+      ;;
+    *)
+      control="$state/.control-$id.lock"
+      lock=$(fm_meta_lock_path "$live") || return 1
+      fm_lock_try_acquire "$control" || return 1
+      trap 'fm_lock_release "$control" || true' EXIT
+      fm_lock_try_acquire "$lock" || return 1
+      ;;
+  esac
   trap '[ -z "$tmp" ] || rm -f -- "$tmp"; [ -z "$lock" ] || fm_lock_release "$lock" || true; [ -z "$control" ] || fm_lock_release "$control" || true' EXIT
   fm_backlog_record_present "$live" 'local readiness metadata' "$state" || return 1
   cmp -s "$meta" "$live" || return 1
@@ -1308,7 +1317,7 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # output. <state> <id> <meta> supply pr=,
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
-fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [meta-locked]]
+fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked]]
   local mode=$2 wt=$3 meta=${8:-} url pr_head=
   fm_dod_should_gate_ship_done "$1" "$mode" "$5" || return 0
   fm_dod_accept_named_head "$@" || return 1
@@ -1469,7 +1478,7 @@ fm_dod_copy_moved_on() {  # <worktree> <meta>
 }
 
 # The named-head half of fm_dod_accept_ship_done, for a done it gates.
-fm_dod_accept_named_head() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [meta-locked] [<pr-head>]]
+fm_dod_accept_named_head() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked] [<pr-head>]]
   local mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha tip gerrit pr_head=${10:-} captured=''
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
     captured=$(cat "$meta") || return 1
