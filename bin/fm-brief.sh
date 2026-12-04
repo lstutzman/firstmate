@@ -609,7 +609,7 @@ if [ "$PR_DRAIN_SET" -eq 1 ]; then
     exit 1
   }
   python3 "$SCRIPT_DIR/fm-pr-drain.py" class "$PR_DRAIN" || {
-    echo "error: --pr-drain must be an exemption class (cve, security, sdlc-fix, brittle-test, gate-speed, wolverine, lee-research, lee-explicit, officer, scheduled) or a landing job (restack, red-gate-fix, returned-pr-fix, review), or production-outage (skips the CI-slots cap only; the drain still holds its PR) (got '$PR_DRAIN')" >&2
+    echo "error: --pr-drain must be an exemption class (cve, security, sdlc-fix, brittle-test, gate-speed, lee-explicit) or a landing job (restack, red-gate-fix, returned-pr-fix, review), or production-outage (skips the CI-slots cap only; the drain still holds its PR) (got '$PR_DRAIN')" >&2
     exit 1
   }
   if { [ "$PR_DRAIN" = security ] || [ "$PR_DRAIN" = cve ]; } && [ -z "$LINEAR_ITEM" ]; then

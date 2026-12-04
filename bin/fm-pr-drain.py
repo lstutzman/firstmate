@@ -45,12 +45,12 @@ gate is the worker's pre-PR check, run just before it opens a pull request (bin/
 a brief). It prints `open <owner/repo>`, or `none` off github.com, and never holds: no cap on open PRs exists, because
 the CI slots cap running gates, never open PRs (Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the
 number of slots or anything like that. We need to keep pressing."). It reads neither GitHub nor config.
-class exits 0 when <value> is a recognised drain declaration: an exemption class (cve, security, sdlc-fix, brittle-test, gate-speed, wolverine, lee-research, lee-explicit, officer, scheduled) or a landing job (restack,
+class exits 0 when <value> is a recognised drain declaration: an exemption class (cve, security, sdlc-fix, brittle-test, gate-speed, lee-explicit) or a landing job (restack,
 red-gate-fix, returned-pr-fix, review) or `production-outage` (a declaration that only skips the CI-slots cap and
 is still held by the drain, fleet rules v39 and section 3), and 2 otherwise. bin/fm-brief.sh --pr-drain writes it into a
 brief and bin/fm-spawn.sh reads it back.
 slots-class exits 0 when <value> is a drain declaration that also bypasses the CI-slots cap: production-outage, cve,
-security, lee-explicit and the four landing jobs; wolverine, lee-research, officer and scheduled stay held. It is
+security, lee-explicit and the four landing jobs; sdlc-fix, brittle-test and gate-speed stay held. It is
 bin/fm-brief.sh's one list of the classes whose briefs carry no CI slots check.
 evidence reads a brief's `## Captain's intent` section body on stdin (bin/fm-spawn.sh extracts it with
 bin/fm-brief-heading-lib.sh) and exits 0 when it holds a quoted captain instruction with a timestamp,
@@ -87,13 +87,13 @@ HELD_LABEL = 'held'
 PILE_HEAD = 'landing/pile-'
 MEMBERS = re.compile(r'\bMembers?(?: in order)?\s*:\s*(.*?)(?:\.(?:\s|$)|\n\s*\n|$)', re.S | re.I)
 MEMBER_REF = re.compile(r'(?:\bPR\s+#?|#|/pull/)(\d+)')
-EXEMPT = ('cve', 'security', 'sdlc-fix', 'brittle-test', 'gate-speed', 'wolverine', 'lee-research', 'lee-explicit', 'officer', 'scheduled')
+EXEMPT = ('cve', 'security', 'sdlc-fix', 'brittle-test', 'gate-speed', 'lee-explicit')
 LANDING = ('restack', 'red-gate-fix', 'returned-pr-fix', 'review')
 # Not a drain exemption (fleet rules v39: the drain still holds an outage fix's PR), but still a recognised declaration:
 # fleet rules section 3 keeps production outages exempt from the CI-slots cap (SLOTS_EXEMPT).
 SLOTS_ONLY = ('production-outage',)
 # The classes that bypass the CI-slots cap (config/ci-slots): drain exemptions that carry real urgency or the
-# captain's word, and the landing jobs, which open no new PR. wolverine, lee-research, officer and scheduled stay held.
+# captain's word, and the landing jobs, which open no new PR. sdlc-fix, brittle-test and gate-speed stay held.
 SLOTS_EXEMPT = SLOTS_ONLY + ('cve', 'security', 'lee-explicit') + LANDING
 STAMP = re.compile(r'\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z\b')
 ITEM = re.compile(r'^PC-[0-9]+$')

@@ -64,7 +64,7 @@ test_non_github_origin_is_not_applicable() {
 
 test_classes_are_validated() {
   local value
-  for value in cve security sdlc-fix brittle-test gate-speed wolverine lee-research lee-explicit officer scheduled restack red-gate-fix returned-pr-fix review; do
+  for value in cve security sdlc-fix brittle-test gate-speed lee-explicit restack red-gate-fix returned-pr-fix review; do
     "$DRAIN" class "$value" || fail "$value was not accepted as a drain class"
   done
   "$DRAIN" class production-outage || fail "production-outage was not accepted as a declaration"
@@ -128,9 +128,11 @@ test_brief_tells_workers_to_check_drain_before_a_pr() {
   "$DRAIN" slots-class production-outage || fail "production-outage did not pass slots-class"
   brief x-outage no-mistakes --pr-drain production-outage || fail "the production-outage brief did not scaffold"
   grep -qx "# PR drain" "$home/data/x-outage/brief.md" || fail "a production-outage brief in drain has no PR drain section, so the drain would not hold it"
-  brief x-wolverine no-mistakes --pr-drain wolverine || fail "the wolverine brief did not scaffold"
-  grep -qx "# PR drain" "$home/data/x-wolverine/brief.md" || fail "a wolverine brief in drain has no PR drain section"
-  [ -n "$(drain_check x-wolverine)" ] || fail "a wolverine brief in drain does not carry the drain check"
+  # wolverine, lee-research, officer and scheduled are no longer drain exemptions (fleet rules v39).
+  for value in wolverine lee-research officer scheduled; do
+    "$DRAIN" class "$value" && fail "$value was accepted as a drain declaration"
+    brief "x-$value" no-mistakes --pr-drain "$value" && fail "a $value brief was given a drain exemption"
+  done
   brief bad no-mistakes --pr-drain feature && fail "an unknown --pr-drain class was accepted"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" scouted r --scout --pr-drain cve >/dev/null 2>&1 &&
     fail "--pr-drain was accepted on a scout"
@@ -487,7 +489,7 @@ test_brief_carries_the_ci_slots_gate_only_when_slots_are_declared() {
   brief no-slots no-mistakes || fail "the no-slots brief did not scaffold"
   assert_no_grep "CI slots check" "$home/data/no-slots/brief.md" "a project with no CI slots got the CI slots check"
   printf '%s\n' 'r 4' > "$home/config/ci-slots"
-  for id in classless:none wolverine:wolverine lee-research:lee-research officer:officer scheduled:scheduled; do
+  for id in classless:none sdlc-fix:sdlc-fix brittle-test:brittle-test gate-speed:gate-speed; do
     if [ "${id#*:}" = none ]; then brief "gate-${id%%:*}" no-mistakes; else brief "gate-${id%%:*}" no-mistakes --pr-drain "${id#*:}"; fi || fail "the ${id%%:*} brief did not scaffold"
     assert_grep "CI slots check: just before you open a new pull request" "$home/data/gate-${id%%:*}/brief.md" "a ${id%%:*} brief lacks the CI slots check"
     assert_grep "gate . r" "$home/data/gate-${id%%:*}/brief.md" "the ${id%%:*} brief's gate command does not name the project"
@@ -508,7 +510,7 @@ test_slots_classes_are_the_urgent_and_landing_ones() {
   for value in production-outage cve security lee-explicit restack red-gate-fix returned-pr-fix review; do
     "$DRAIN" slots-class "$value" || fail "$value was not accepted as exempt from the CI-slots cap"
   done
-  for value in wolverine lee-research officer scheduled feature ""; do
+  for value in sdlc-fix brittle-test gate-speed wolverine feature ""; do
     "$DRAIN" slots-class "$value" && fail "'$value' was accepted as exempt from the CI-slots cap"
   done
   pass "only the urgent classes, lee-explicit and the landing jobs are exempt from the CI-slots cap"

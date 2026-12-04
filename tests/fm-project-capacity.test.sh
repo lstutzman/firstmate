@@ -1282,7 +1282,7 @@ test_pr_drain_admits_every_class_and_landing_job() {
   case_dir=$(make_case drain-classes)
   home="$case_dir/home"
   drain_gh "$case_dir" 25
-  for class in production-outage wolverine lee-research officer scheduled restack red-gate-fix returned-pr-fix review; do
+  for class in production-outage sdlc-fix brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
     write_brief "$home" "d-$class"
     printf 'PR drain: %s\n' "$class" >> "$home/data/d-$class/brief.md"
     add_item "$home" "d-$class"
