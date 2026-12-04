@@ -88,7 +88,7 @@ PROC=$(fm_backend_rex_block_call "$T" process) || fail "the process block method
 CHILD=$(printf '%s' "$PROC" | jq -r '.child.pid | if type == "number" then tostring else empty end')
 [ -n "$CHILD" ] || fail "process must report a numeric child.pid, got $PROC"
 [ "$(fm_backend_rex_process_root "$T")" = "$CHILD" ] || fail "process_root must return the block's child.pid $CHILD"
-[ "$(ps -o sid= -p "$CHILD" | tr -d ' ')" = "$CHILD" ] || fail "the block's child $CHILD must lead its own session"
+[ "$(python3 -c 'import os, sys; print(os.getsid(int(sys.argv[1])))' "$CHILD")" = "$CHILD" ] || fail "the block's child $CHILD must lead its own session"
 pass "real rex: input_mode reports a boolean echo that goes false at a fresh shell's prompt; process reports a session-leading child.pid"
 
 # --- input, capture, viewport ------------------------------------------------
