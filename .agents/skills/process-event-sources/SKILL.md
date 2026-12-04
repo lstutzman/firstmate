@@ -125,7 +125,7 @@ The crew-hosted recovery ordering and arm-and-acknowledge rule are owned by the 
   Retirement stops future completions; it is independent of acknowledging a result already captured, which only `handled` does.
 
 `process-event source stranded` or `process-event source failed to start` (queue keys `procevent:<source-id>:stranded:<claim-token>`, `procevent:<source-id>:launch-failed:<registration-identity>-<episode-nonce>` and `procevent:<source-id>:launch-failed:unregistered-<episode-nonce>`)
-: Nothing was captured: the source named in the payload is registered but nothing is confirmed to be collecting from it. There is no result file to read and no `handled` call to make; the ordinary drain acknowledgement consumes the row.
+: Nothing was captured: the source named in the payload is registered, or for an `unregistered` key expected to be, but nothing is confirmed to be collecting from it. There is no result file to read and no `handled` call to make; the ordinary drain acknowledgement consumes the row.
 : The payload says which shape it is and what clears it. Follow it exactly as the arming section above describes - a `start` is named only for the reused-pid strand, a leaderless group is a human check and reclaims itself once its group is empty, and a launch that never proved its claim closes its own episode if a later cycle finds the source owned.
 : A payload that says the registration is gone means the source was lost, not finished.
   Re-register it with its adapter (`bin/fm-procevent-remote-reply.sh arm <secondmate-id>` for a remote reply source), then confirm `list` shows it `live`.
