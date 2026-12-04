@@ -175,6 +175,75 @@ SH
   pass "a classifier job that dies without a verdict still counts as one ACTION line"
 }
 
+# reaped_after <ok|error|TERM|INT>: run the classifier over six paused rows whose crew-state
+# stub records its pid, end it that way, and require that it exits with that way's status,
+# that its stdout and stderr reach end of file at once (no child keeps them open for a caller's
+# command substitution or CI step to wait on), and that no stub it started is still alive.
+reaped_after() {
+  local mode=$1 d state stub i rs sp rc=0 want tries p alive
+  d=$(make_case "reap-$mode"); state="$d/state"
+  stub="$d/recording-crew-state"
+  cat > "$stub" <<'SH'
+#!/usr/bin/env bash
+echo "$$" >> "${FM_TEST_PIDS:?}"
+case "${FM_TEST_MODE:?}" in
+  ok) echo "state: paused · source: status-log · waiting on CI for $1" ;;
+  error) exit 1 ;;
+  *) exec sleep 15 ;;
+esac
+SH
+  chmod +x "$stub"
+  : > "$d/pids"
+  for i in 1 2 3 4 5 6; do
+    printf 'paused [cause=external]: waiting on CI\n' > "$state/w$i.status"
+    row "$i" signal "w$i.status" "signal: w$i.status" >> "$d/rows"
+  done
+  mkfifo "$d/out"
+  ( cat "$d/out" > "$d/out.txt"; : > "$d/eof" ) &
+  rs=$!
+  # A job started with & in a script inherits SIGINT ignored; perl restores it so INT can land.
+  FM_TEST_PIDS="$d/pids" FM_TEST_MODE="$mode" FM_WAKE_SUMMARY_CREW_STATE="$stub" FM_STATE_OVERRIDE="$state" \
+    perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$SUMMARY" < "$d/rows" > "$d/out" 2>&1 &
+  sp=$!
+  case "$mode" in
+    TERM|INT)
+      tries=0
+      until [ "$(grep -c . "$d/pids")" -ge 4 ]; do
+        tries=$((tries + 1)); [ "$tries" -le 200 ] || fail "$mode: four classifier jobs never started"
+        sleep 0.05
+      done
+      kill -"$mode" "$sp" ;;
+  esac
+  wait_for_exit "$sp" 200 || rc=$?
+  case "$mode" in ok) want=0 ;; error) want=1 ;; TERM) want=143 ;; INT) want=130 ;; esac
+  assert_equals "$want" "$rc" "$mode: the classifier's exit status"
+  tries=0
+  until [ -e "$d/eof" ]; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 60 ]; then
+      kill -TERM "$rs" 2>/dev/null
+      fail "$mode: a child of the classifier still held its stdout or stderr open after it exited"
+    fi
+    sleep 0.05
+  done
+  wait "$rs"
+  tries=0
+  while :; do
+    alive=
+    while read -r p; do is_live_non_zombie "$p" && alive="$alive $p"; done < "$d/pids"
+    [ -n "$alive" ] || break
+    tries=$((tries + 1)); [ "$tries" -le 40 ] || fail "$mode: crew-state children outlived the classifier:$alive"
+    sleep 0.05
+  done
+  [ "$mode" != ok ] || assert_equals 6 "$(grep -c ': no-action - ' "$d/out.txt")" "ok: six no-action lines"
+}
+
+test_no_classifier_child_outlives_the_classifier() {
+  local mode
+  for mode in ok error TERM INT; do reaped_after "$mode"; done
+  pass "no classifier child outlives the classifier on success, error, TERM or INT"
+}
+
 test_signal_on_an_unread_pause_needs_action() {
   local d state out rc=0
   d=$(make_case sig-unread-pause); state="$d/state"
@@ -755,6 +824,7 @@ test_signal_on_a_presented_declared_pause_is_no_action
 test_rows_are_classified_concurrently_and_printed_in_queue_order
 test_a_job_count_of_one_gives_the_same_lines
 test_a_job_that_dies_without_a_verdict_still_counts_as_action
+test_no_classifier_child_outlives_the_classifier
 test_signal_on_an_unread_pause_needs_action
 test_signal_refusals
 test_stale_on_a_declared_pause

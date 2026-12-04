@@ -200,7 +200,29 @@ JOBS=${FM_WAKE_SUMMARY_JOBS:-4}
 case "$JOBS" in ''|*[!0-9]*|0) JOBS=4 ;; esac
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-wake-summary.XXXXXX") || exit 2
-trap 'rm -rf -- "$WORK"' EXIT
+
+# On every exit, stop each classifier job still running (an interrupt leaves them) with its
+# whole process tree, then reap it: a bounded crew-state read runs in timeout's own process
+# group, so killing the job alone would leave it, and a leftover child holding this script's
+# stdout or stderr keeps a caller's command substitution (or a CI step) waiting. One ps
+# snapshot, parents before children; TERM, because background jobs here ignore INT.
+stop_jobs() {
+  local roots
+  roots=$(jobs -p)
+  if [ -n "$roots" ]; then
+    # shellcheck disable=SC2046  # one pid per word
+    kill -TERM $(ps -A -o pid= -o ppid= | awk -v roots="$roots" '
+      BEGIN { n = split(roots, r, /[[:space:]]+/); for (i = 1; i <= n; i++) if (r[i] != "") root[r[i]] = 1 }
+      { kids[$2] = kids[$2] " " $1; live[$1] = 1 }
+      END {
+        for (p in root) if (p in live) q[++t] = p
+        for (h = 1; h <= t; h++) { print q[h]; m = split(kids[q[h]], k, " "); for (j = 1; j <= m; j++) q[++t] = k[j] }
+      }') 2>/dev/null
+    wait
+  fi
+  rm -rf -- "$WORK"
+}
+trap stop_jobs EXIT
 
 # Background jobs get /dev/null for stdin, so none can consume the rows still queued here.
 n=0
