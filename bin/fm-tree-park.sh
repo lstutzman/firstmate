@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # fm-tree-park.sh - give a finished ship's pool slot back while its PR waits on
-# another home's merger, and take a fresh one when it needs code again.
+# another home's merger, and take a fresh one when it needs code again; stop a
+# worker's agent, keeping its copy, while it only waits.
 #
 # Usage: fm-tree-park.sh sweep
 #        fm-tree-park.sh park <task-id>
+#        fm-tree-park.sh stop <task-id>
 #        fm-tree-park.sh unpark <task-id>
 #
 # A ship's Treehouse slot otherwise stays leased from its ready PR until that PR
@@ -102,6 +104,34 @@
 #
 # bin/fm-teardown.sh treats a parked record as one with no copy to return, for a
 # parked ready branch too; it never deletes the pushed branch.
+#
+# Idle stop (FLEET-401): a waiting worker's agent holds memory for nothing. When
+# a task is no park candidate, the sweep stops its agent and keeps its copy when
+# all of these hold:
+#   - kind=ship or scout, not parked, not already stopped, on a herdr or rex
+#     backend, with its recorded copy present;
+#   - its latest status event (merge-handoff-* lines read past) is either a
+#     paused line whose tags declare an external wait - [cause=external],
+#     [dep=...], or [wait=<kind>] other than [wait=job] - or, for a ship, a done
+#     line whose PR this home merges itself: pr= recorded, no merge handoff,
+#     and the project's merger (bin/fm-project-mode.sh --merger) unset or this
+#     home;
+#   - no decision is open apart from merge-handoff-* keys;
+#   - no steer reached its inbox since that line (fm_office_inbox_quiet_since);
+#   - that line and the last turn end are both FM_IDLE_STOP_SECS (default 900)
+#     seconds old, the agent reads idle, and a no-mistakes ship has no live run.
+# Each declaring line is attempted once (state/<id>.idle-stop-attempt); a
+# refusal that can clear frees it. stop re-checks under the task's control lock
+# and the inbox-delivery lock fm-send writes under, writes state/<id>.idle-stop
+# (the declaring line) before it stops the agent with `bin/fm-control.sh <id>
+# exit --stop-background`, and removes it if the stop is not proven. Nothing is
+# written to the status log, so the worker's own declared wait stands.
+# A text steer brings it back: bin/fm-send.sh runs unpark, which relaunches the
+# agent in its own copy under the control lock with a note and removes the
+# record. A steer that raced the stop is caught by the next sweep, which runs
+# unpark for a stopped task with an unread inbox message. A later park of a
+# stopped task accepts its `unknown missing` busy verdict, keeps the agent
+# stopped if the park fails, and drops the record once parked.
 # Exit codes: 0 done (or nothing to do), 1 refused or failed, 2 usage.
 set -eu
 
@@ -128,6 +158,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-office-authority-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-task-inbox-lib.sh
+. "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 refuse() { printf 'not parked: %s\n' "$*" >&2; exit 1; }
@@ -253,6 +285,8 @@ park_agent_idle() {
   verdict=$(fm_busy_classify_meta "$META" "$ID" "$STATE")
   case "$verdict" in
     idle*|dead*) ;;
+    # The stop this script recorded is the control plane's proof the agent is gone.
+    "unknown missing") [ -f "$STATE/$ID.idle-stop" ] || { PARK_WHY="its agent reads '$verdict', not idle"; return 1; } ;;
     *) PARK_WHY="its agent reads '$verdict', not idle"; return 1 ;;
   esac
 }
@@ -266,6 +300,64 @@ park_no_live_run() {
     return 0
   fi
   ! fm_nm_run_is_active "$out" || { PARK_WHY="its no-mistakes run is still active"; return 1; }
+}
+
+# 0 when a paused line's tags, before its note, declare a wait on something
+# outside the worker: [cause=external], [dep=...], or [wait=<kind>] other than
+# [wait=job]. A plain paused line may hide the worker's own running job.
+idle_stop_external_wait() {  # <status-line>
+  local tags="${1%%]: *}]"
+  ! status_is_job_wait "$1" || return 1
+  case "$1" in *']: '*) ;; *) return 1 ;; esac
+  case "$tags" in *'[cause=external]'*|*'[dep='*|*'[wait='*) return 0 ;; esac
+  return 1
+}
+
+# The idle-stop candidate rules from the header. Sets IDLE_LINE (the declaring
+# status line) and PARK_WT, PARK_BRANCH and PARK_MODE for park_no_live_run;
+# returns 1 with PARK_WHY set otherwise.
+idle_stop_candidate() {
+  local kind status verb at since turn self merger
+  PARK_WHY=
+  [ -f "$META" ] && [ ! -L "$META" ] || { PARK_WHY="no task record"; return 1; }
+  kind=$(park_meta_value kind)
+  case "${kind:-ship}" in ship|scout) ;; *) PARK_WHY="not a ship or scout"; return 1 ;; esac
+  [ "$(park_meta_value parked)" != 1 ] || { PARK_WHY="already parked"; return 1; }
+  [ ! -e "$STATE/$ID.idle-stop" ] || { PARK_WHY="already stopped"; return 1; }
+  case "$(fm_backend_of_meta "$META")" in
+    herdr|rex) ;;
+    *) PARK_WHY="its backend cannot relaunch a stopped worker"; return 1 ;;
+  esac
+  PARK_WT=$(park_meta_value worktree)
+  [ -n "$PARK_WT" ] && [ -d "$PARK_WT" ] || { PARK_WHY="no recorded copy"; return 1; }
+  status=$STATE/$ID.status
+  [ -f "$status" ] && [ ! -L "$status" ] || { PARK_WHY="no status log"; return 1; }
+  IDLE_LINE=$(_fm_status_latest_event "$status" merge-handoff-)
+  status_line_verb "$IDLE_LINE" verb
+  case "$verb" in
+    paused) idle_stop_external_wait "$IDLE_LINE" || { PARK_WHY="its latest line declares no external wait"; return 1; } ;;
+    done)
+      # A done ship whose ready PR this home merges itself: no handoff parks it.
+      [ "${kind:-ship}" = ship ] && [ -n "$(park_meta_value pr)" ] || { PARK_WHY="done with no PR"; return 1; }
+      [ ! -e "$STATE/$ID.merge-handoff" ] || { PARK_WHY="its PR was handed to another home's merger"; return 1; }
+      self=$(park_home_id) || { PARK_WHY="this home's identity marker is unusable"; return 1; }
+      merger=$("$SCRIPT_DIR/fm-project-mode.sh" --merger "$(basename "$(park_meta_value project)")" 2>/dev/null) \
+        || { PARK_WHY="its project's merger cannot be read"; return 1; }
+      [ -z "$merger" ] || [ "$merger" = "$self" ] || { PARK_WHY="another home merges its PR"; return 1; }
+      ;;
+    *) PARK_WHY="its latest line is not a paused or done line"; return 1 ;;
+  esac
+  ! status_open_decisions "$status" ship | grep -qv '^merge-handoff-' || { PARK_WHY="a decision is open"; return 1; }
+  at=$(status_line_at_epoch "$IDLE_LINE") || { PARK_WHY="its latest line has no time"; return 1; }
+  fm_office_inbox_quiet_since "$STATE" "$ID" "$at" || { PARK_WHY="a steer reached it since its latest line"; return 1; }
+  since=$at
+  turn=$(fm_office_file_mtime "$STATE/$ID.turn-ended" 2>/dev/null) || turn=
+  case "$turn" in ''|*[!0-9]*) ;; *) [ "$turn" -le "$since" ] || since=$turn ;; esac
+  [ $(( $(date +%s) - since )) -ge "${FM_IDLE_STOP_SECS:-900}" ] || { PARK_WHY="quiet for less than ${FM_IDLE_STOP_SECS:-900} s"; return 1; }
+  PARK_MODE=$(park_meta_value mode)
+  [ -n "$PARK_MODE" ] || PARK_MODE=no-mistakes
+  [ "${kind:-ship}" = ship ] || PARK_MODE=none
+  PARK_BRANCH=$(git -C "$PARK_WT" symbolic-ref --quiet --short HEAD 2>/dev/null) || PARK_BRANCH=
 }
 
 # Rewrite the record without the keys <drop-regex> matches, adding <line>s.
@@ -346,6 +438,11 @@ park_restore_agent() {  # <why> <retry>
   local why=$1 retry=$2 note out
   park_release_above_control
   [ "$retry" != 1 ] || rm -f "$STATE/$ID.park-attempt"
+  # An agent the idle stop had already stopped stays stopped; a steer relaunches it.
+  if [ "$PARK_WAS_STOPPED" = 1 ]; then
+    park_report "$ID was not parked: $why; its agent stays stopped (state/$ID.idle-stop)"
+    exit 1
+  fi
   note=$(mktemp "${TMPDIR:-/tmp}/fm-tree-park-note.XXXXXX") \
     || { park_report "$ID's agent was stopped to park its copy, but $why, and it could not be relaunched (no note file); relaunch it with bin/fm-control.sh $ID relaunch --note <text>"; exit 1; }
   printf '%s\n' \
@@ -376,9 +473,11 @@ $(fm_control_harness_wiring_paths "$harness" "$1" "$STATE" "$ID" 2>/dev/null || 
 EOF
 }
 
+PARK_WAS_STOPPED=0
 cmd_park() {
   local out parked_at
   park_candidate || refuse "$ID: $PARK_WHY"
+  [ ! -f "$STATE/$ID.idle-stop" ] || PARK_WAS_STOPPED=1
   park_agent_idle || retry_later "$ID: $PARK_WHY"
   if ! park_copy_preserved; then
     [ "$PARK_TRANSIENT" = 1 ] && retry_later "$ID: $PARK_WHY"
@@ -421,11 +520,42 @@ cmd_park() {
   fi
   git -C "$PARK_PROJ" branch -D "$PARK_BRANCH" >/dev/null 2>&1 || true
   printf '%s\n' "$PARK_HANDOFF" > "$STATE/$ID.park-attempt" || true
+  # The parked record now owns the stopped agent, and unpark brings it back.
+  rm -f "$STATE/$ID.idle-stop" "$STATE/$ID.idle-stop-attempt"
   if [ -n "$PARK_URL" ]; then
     printf 'parked: %s returned its copy %s; its PR %s waits on its merger at %s\n' "$ID" "$PARK_WT" "$PARK_URL" "$PARK_HEAD"
   else
     printf 'parked: %s returned its copy %s; its branch %s waits for a CI slot at %s\n' "$ID" "$PARK_WT" "$PARK_BRANCH" "$PARK_HEAD"
   fi
+}
+
+# Stop a waiting worker's agent and keep its copy (the idle stop in the header).
+idle_stop_refuse() {  # <retry> <why>
+  [ "$1" != 1 ] || rm -f "$STATE/$ID.idle-stop-attempt"
+  printf 'not stopped: %s: %s\n' "$ID" "$2" >&2
+  exit 1
+}
+
+cmd_stop() {
+  local out flag=--stop-background inbox_lock
+  idle_stop_candidate || idle_stop_refuse 0 "$PARK_WHY"
+  park_agent_idle || idle_stop_refuse 1 "$PARK_WHY"
+  park_no_live_run || idle_stop_refuse 1 "$PARK_WHY"
+  fm_current_pid PARK_SELF_PID || die "cannot read this process's pid"
+  park_lock "$STATE/.control-$ID.lock" try || idle_stop_refuse 1 "another lifecycle action is running for the task"
+  # fm-send writes under this lock, so no steer lands between the re-check and the stop.
+  inbox_lock=$(fm_task_inbox_delivery_lock_path "$STATE" "$ID")
+  fm_task_inbox_lock_acquire "$inbox_lock" || idle_stop_refuse 1 "its inbox delivery lock is busy"
+  LOCKS_HELD+=("$inbox_lock")
+  idle_stop_candidate || idle_stop_refuse 0 "$PARK_WHY"
+  park_agent_idle || idle_stop_refuse 1 "$PARK_WHY"
+  # Written before the stop, so a steer that races it still relaunches the worker.
+  printf '%s\n' "$IDLE_LINE" > "$STATE/$ID.idle-stop" || idle_stop_refuse 1 "its stop record could not be written"
+  if ! out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" exit "$flag" 2>&1); then
+    rm -f "$STATE/$ID.idle-stop"
+    idle_stop_refuse 0 "the control plane could not prove its agent stopped: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+  fi
+  printf 'stopped: %s waits idle (%s); a steer relaunches it in its copy %s\n' "$ID" "$IDLE_LINE" "$PARK_WT"
 }
 
 UNPARK_WT=
@@ -450,6 +580,10 @@ unpark_refuse() {  # <reason>: the record is still parked; return the fresh slot
 cmd_unpark() {
   local head old branch remote rc note out project_lock moved=
   [ -f "$META" ] && [ ! -L "$META" ] || die "$ID has no task record"
+  if [ "$(park_meta_value parked)" != 1 ] && [ -f "$STATE/$ID.idle-stop" ]; then
+    unpark_idle_stop
+    return 0
+  fi
   [ "$(park_meta_value parked)" = 1 ] || { printf 'unparked: %s is not parked\n' "$ID"; return 0; }
   PARK_PROJ=$(park_meta_value project)
   PARK_URL=$(park_meta_value pr)
@@ -521,6 +655,25 @@ cmd_unpark() {
   printf 'unparked: %s relaunched in %s at %s%s\n' "$ID" "$UNPARK_WT" "$head" "${moved:+ (the PR head moved from $old)}"
 }
 
+# An idle-stopped worker kept its copy: relaunch it there, under the control lock
+# the stop held, and drop the record. A failed relaunch keeps the record.
+unpark_idle_stop() {
+  local note out
+  fm_current_pid PARK_SELF_PID || die "cannot read this process's pid"
+  park_lock "$STATE/.control-$ID.lock" wait || die "$ID's control lock cannot be taken"
+  [ -f "$STATE/$ID.idle-stop" ] || { printf 'unparked: %s is not stopped\n' "$ID"; return 0; }
+  note=$(mktemp "${TMPDIR:-/tmp}/fm-tree-park-note.XXXXXX") || die "the relaunch note for $ID could not be written"
+  printf '%s\n' \
+    "You were stopped while you waited idle ($(cat "$STATE/$ID.idle-stop")); your copy and branch are as you left them, but your earlier conversation is gone." \
+    "Read your steering inbox now for the instruction that brought you back." > "$note"
+  if ! out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" relaunch --note-file "$note" 2>&1); then
+    rm -f "$note"
+    die "$ID's stopped worker could not be relaunched ($(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)); it stays stopped"
+  fi
+  rm -f "$note" "$STATE/$ID.idle-stop"
+  printf 'unparked: %s relaunched in its copy %s\n' "$ID" "$(park_meta_value worktree)"
+}
+
 # A relaunch that failed leaves no agent in the fresh copy, so the record goes
 # back to parked and the copy back to the pool; a step that cannot finish is
 # named, with the copy the record or the pool still holds.
@@ -539,6 +692,16 @@ unpark_relaunch_failed() {  # <branch> <head> <why>
   die "$lead, so it was parked again"
 }
 
+# One idle-stop attempt per declaring line; a refusal that can clear frees it.
+idle_stop_sweep() {
+  idle_stop_candidate || return 0
+  park_agent_idle || return 0
+  [ "$(park_record_line "$STATE/$ID.idle-stop-attempt" || true)" != "$IDLE_LINE" ] || return 0
+  printf '%s\n' "$IDLE_LINE" > "$STATE/$ID.idle-stop-attempt" || return 0
+  fm_detach_session "$STATE/$ID.park-log" "$SCRIPT_DIR/fm-tree-park.sh" stop "$ID" || \
+    printf '%s could not start stopping its idle worker\n' "$ID"
+}
+
 cmd_sweep() {
   local meta report handoff
   for meta in "$STATE"/*.meta; do
@@ -552,7 +715,18 @@ cmd_sweep() {
       cat "$report" 2>/dev/null || true
       rm -f "$report"
     fi
-    park_candidate || continue
+    # A steer that raced the idle stop sits unread by a stopped agent.
+    if [ -f "$STATE/$ID.idle-stop" ]; then
+      if find "$STATE/$ID.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .; then
+        fm_detach_session "$STATE/$ID.park-log" "$SCRIPT_DIR/fm-tree-park.sh" unpark "$ID" || \
+          printf '%s could not start relaunching its stopped worker for a waiting steer\n' "$ID"
+        continue
+      fi
+    fi
+    if ! park_candidate; then
+      idle_stop_sweep
+      continue
+    fi
     park_agent_idle || continue
     handoff=$PARK_HANDOFF
     [ "$(park_record_line "$STATE/$ID.park-attempt" || true)" != "$handoff" ] || continue
@@ -562,7 +736,7 @@ cmd_sweep() {
   done
 }
 
-[ "$#" -ge 1 ] || { echo "usage: fm-tree-park.sh sweep | park <task-id> | unpark <task-id>" >&2; exit 2; }
+[ "$#" -ge 1 ] || { echo "usage: fm-tree-park.sh sweep | park <task-id> | stop <task-id> | unpark <task-id>" >&2; exit 2; }
 VERB=$1
 shift
 case "$VERB" in
@@ -570,12 +744,12 @@ case "$VERB" in
     [ "$#" -eq 0 ] || { echo "usage: fm-tree-park.sh sweep" >&2; exit 2; }
     cmd_sweep
     ;;
-  park|unpark)
+  park|stop|unpark)
     [ "$#" -eq 1 ] || { echo "usage: fm-tree-park.sh $VERB <task-id>" >&2; exit 2; }
     ID=$1
     fm_pr_task_id_valid "$ID" || { echo "error: invalid task id" >&2; exit 2; }
     META="$STATE/$ID.meta"
     "cmd_$VERB"
     ;;
-  *) echo "usage: fm-tree-park.sh sweep | park <task-id> | unpark <task-id>" >&2; exit 2 ;;
+  *) echo "usage: fm-tree-park.sh sweep | park <task-id> | stop <task-id> | unpark <task-id>" >&2; exit 2 ;;
 esac

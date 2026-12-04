@@ -13,7 +13,8 @@
 # A text steer to a parked task (its PR waits on a merger, or its pushed branch
 # waits for a CI slot) first runs bin/fm-tree-park.sh unpark, which gives it a
 # fresh copy and a relaunched worker, and a refused unpark sends nothing; a --key
-# to a parked task is refused.
+# to a parked task is refused. A task whose waiting agent the idle stop stopped
+# (state/<id>.idle-stop) is handled the same way, relaunched in its own copy.
 # The text must be nonempty: an empty or whitespace-only message is refused
 # before anything is marked, recorded, or submitted, because an empty marked
 # secondmate request delivers only marker and correlation bytes and leaves the
@@ -685,8 +686,12 @@ done
 # only then is recorded; a refused or failed unpark sends nothing. A key has no agent to
 # reach, so it is refused.
 if [ -n "$TARGET_SELECTOR" ] && [ -n "$TARGET_META" ] && [ "$TARGET_BACKEND" != remote ] &&
-  [ "$(fm_meta_get "$TARGET_META" parked)" = 1 ]; then
+  { [ "$(fm_meta_get "$TARGET_META" parked)" = 1 ] || [ -f "$STATE/$(fm_send_id_from_meta "$TARGET_META").idle-stop" ]; }; then
   PARKED_TASK_ID=$(fm_send_id_from_meta "$TARGET_META")
+  if [ "${1:-}" = --key ] && [ -f "$STATE/$PARKED_TASK_ID.idle-stop" ]; then
+    echo "error: task $PARKED_TASK_ID's agent was stopped while it waited idle, so it has no agent for a key; send text to bring it back" >&2
+    exit 1
+  fi
   if [ "${1:-}" = --key ]; then
     echo "error: task $PARKED_TASK_ID is parked: its copy was returned to the pool while it waits ($([ -n "$(fm_meta_get "$TARGET_META" pr)" ] && echo "its PR waits on its merger" || echo "its pushed branch waits for a CI slot")), so it has no agent for a key; send text to bring it back" >&2
     exit 1

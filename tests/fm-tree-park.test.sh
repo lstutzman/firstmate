@@ -997,6 +997,199 @@ test_refusal_after_the_stop_relaunches_the_agent() {
 }
 
 
+# --- idle stop (FLEET-401) ---------------------------------------------------
+
+# make_wait_lab <name> <status-line>: a lab task that is no park candidate (no
+# merge handoff) whose only status line is <status-line>, long quiet and idle.
+make_wait_lab() {
+  local dir
+  dir=$(make_lab "$1")
+  rm -f "$dir/home/state/$ID.merge-handoff" "$dir/home/state/$ID.nm-released"
+  printf '%s\n' "$2" > "$dir/home/state/$ID.status"
+  printf '%s\n' "$dir"
+}
+
+stop_task() {  # <dir>
+  lab_env "$1" "$1/root/bin/fm-tree-park.sh" stop "$ID"
+}
+
+assert_not_stopped() {  # <dir> <label>
+  [ ! -e "$1/home/state/$ID.idle-stop" ] || fail "$2: a stop record was written"
+  ! grep -q " exit" "$1/control.log" || fail "$2: the agent was stopped: $(cat "$1/control.log")"
+}
+
+test_idle_stop_stops_a_worker_waiting_on_something_outside_it() {
+  local dir out tag
+  for tag in '[cause=external]' '[dep=pr/o/r/7]' '[wait=admission]'; do
+    dir=$(make_wait_lab "stop-$(printf '%s' "$tag" | tr -dc '[:lower:]')" "paused [at=1700000100] $tag: waiting for admission")
+    out=$(stop_task "$dir" 2>"$dir/err") || fail "stop $tag: a worker waiting on something outside it was not stopped: $(cat "$dir/err")"
+    case "$out" in "stopped: $ID"*) ;; *) fail "stop $tag: stop did not report: $out" ;; esac
+    grep -qx "$ID exit --stop-background" "$dir/control.log" || fail "stop $tag: the agent was not stopped through the control plane"
+    assert_grep "$tag" "$dir/home/state/$ID.idle-stop" "stop $tag: the record does not hold the declaring line"
+    [ "$(meta_value "$dir" worktree)" = "$dir/pool/1/project" ] || fail "stop $tag: the record stopped naming its copy"
+    [ -z "$(meta_value "$dir" parked)" ] || fail "stop $tag: the task was marked parked"
+    ! grep -q '^return' "$dir/treehouse.log" || fail "stop $tag: the copy was returned to the pool"
+    [ "$(wc -l < "$dir/home/state/$ID.status" | tr -d ' ')" = 1 ] || fail "stop $tag: stop wrote to the task's status"
+  done
+  pass "a worker idle on a declared external wait has its agent stopped, keeping its copy, record, and status"
+}
+
+test_idle_stop_refuses_each_near_miss() {
+  local dir msg
+  dir=$(make_wait_lab stop-job 'paused [at=1700000100] [wait=job] [cause=external]: boat run, then admission')
+  stop_task "$dir" >/dev/null 2>"$dir/err" && fail "stop-job: a worker waiting on its own job was stopped"
+  assert_grep "no external wait" "$dir/err" "stop-job: the refusal does not say why"
+  assert_not_stopped "$dir" stop-job
+
+  dir=$(make_wait_lab stop-plain 'paused [at=1700000100]: boat.dev focused rerun running')
+  stop_task "$dir" >/dev/null 2>&1 && fail "stop-plain: an untagged pause was stopped"
+  assert_not_stopped "$dir" stop-plain
+
+  dir=$(make_wait_lab stop-tag-in-note 'paused [at=1700000100]: waiting, see [dep=pr/o/r/7] later')
+  stop_task "$dir" >/dev/null 2>&1 && fail "stop-tag-in-note: a tag in the note text was read as a declaration"
+  assert_not_stopped "$dir" stop-tag-in-note
+
+  dir=$(make_wait_lab stop-working 'working [at=1700000100]: building')
+  stop_task "$dir" >/dev/null 2>&1 && fail "stop-working: a working worker was stopped"
+  assert_not_stopped "$dir" stop-working
+
+  dir=$(make_wait_lab stop-decision 'paused [at=1700000100] [cause=external]: waiting')
+  printf 'needs-decision [at=1700000110] [key=q1]: pick one\n' >> "$dir/home/state/$ID.status"
+  stop_task "$dir" >/dev/null 2>&1 && fail "stop-decision: a worker with an open decision was stopped"
+  assert_not_stopped "$dir" stop-decision
+
+  dir=$(make_wait_lab stop-unread 'paused [at=1700000100] [cause=external]: waiting')
+  mkdir -p "$dir/home/state/$ID.inbox"
+  printf 'restack\n' > "$dir/home/state/$ID.inbox/0001.msg"
+  stop_task "$dir" >/dev/null 2>&1 && fail "stop-unread: a worker with an unread steer was stopped"
+  assert_not_stopped "$dir" stop-unread
+
+  dir=$(make_wait_lab stop-steered 'paused [at=1700000100] [cause=external]: waiting')
+  mkdir -p "$dir/home/state/$ID.inbox/handled"
+  msg="$dir/home/state/$ID.inbox/handled/0001.msg"
+  printf 'schema=fm-task-inbox.v1\nat=%s\n--\nrestack\n' "$(date -u -d '@1700000200' +%Y-%m-%dT%H:%M:%SZ)" > "$msg"
+  stop_task "$dir" >/dev/null 2>&1 && fail "stop-steered: a worker steered since its line was stopped"
+  assert_not_stopped "$dir" stop-steered
+
+  dir=$(make_wait_lab stop-recent "paused [at=$(date +%s)] [cause=external]: waiting")
+  stop_task "$dir" >/dev/null 2>"$dir/err" && fail "stop-recent: a worker quiet for less than the window was stopped"
+  assert_grep "quiet for less than" "$dir/err" "stop-recent: the refusal does not say why"
+  assert_not_stopped "$dir" stop-recent
+
+  dir=$(make_wait_lab stop-turn 'paused [at=1700000100] [cause=external]: waiting')
+  : > "$dir/home/state/$ID.turn-ended"
+  stop_task "$dir" >/dev/null 2>&1 && fail "stop-turn: a worker whose turn just ended was stopped"
+  assert_not_stopped "$dir" stop-turn
+
+  dir=$(make_wait_lab stop-busy 'paused [at=1700000100] [cause=external]: waiting')
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/home/state" "$ID" busy --current-gen --source claude-hook --event prompt \
+    || fail "stop-busy: could not record a busy agent"
+  stop_task "$dir" >/dev/null 2>&1 && fail "stop-busy: a busy agent was stopped"
+  assert_not_stopped "$dir" stop-busy
+
+  dir=$(make_wait_lab stop-run 'paused [at=1700000100] [cause=external]: waiting')
+  FM_TEST_NM_STATUS=running stop_task "$dir" >/dev/null 2>&1 && fail "stop-run: a worker with a live no-mistakes run was stopped"
+  assert_not_stopped "$dir" stop-run
+
+  dir=$(make_wait_lab stop-secondmate 'paused [at=1700000100] [cause=external]: waiting')
+  sed -i 's/^kind=ship$/kind=secondmate/' "$dir/home/state/$ID.meta"
+  stop_task "$dir" >/dev/null 2>&1 && fail "stop-secondmate: a second mate was stopped"
+  assert_not_stopped "$dir" stop-secondmate
+
+  dir=$(make_wait_lab stop-unproven 'paused [at=1700000100] [cause=external]: waiting')
+  FM_TEST_CONTROL_EXIT_RC=1 stop_task "$dir" >/dev/null 2>&1 && fail "stop-unproven: an unproven stop reported success"
+  [ ! -e "$dir/home/state/$ID.idle-stop" ] || fail "stop-unproven: an unproven stop kept its record"
+  pass "a job wait, an untagged pause, a note-only tag, working, an open decision, a steer, a recent line or turn, a busy agent, a live run, a second mate, or an unproven stop is never recorded as stopped"
+}
+
+test_idle_stop_covers_only_this_homes_own_merges() {
+  local dir
+  dir=$(make_wait_lab stop-merger "done [at=1700000100]: PR $URL checks green")
+  printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' > "$dir/home/data/projects.md"
+  stop_task "$dir" >/dev/null 2>"$dir/err" || fail "stop-merger: a done ship whose PR this home merges was not stopped: $(cat "$dir/err")"
+  grep -qx "$ID exit --stop-background" "$dir/control.log" || fail "stop-merger: the agent was not stopped"
+
+  dir=$(make_wait_lab stop-other-merger "done [at=1700000100]: PR $URL checks green")
+  stop_task "$dir" >/dev/null 2>"$dir/err" && fail "stop-other-merger: a done ship another home merges was stopped"
+  assert_grep "another home merges its PR" "$dir/err" "stop-other-merger: the refusal does not say why"
+  assert_not_stopped "$dir" stop-other-merger
+
+  dir=$(make_lab stop-handed)
+  stop_task "$dir" >/dev/null 2>"$dir/err" && fail "stop-handed: a handed lane was stopped rather than left to park"
+  assert_grep "handed to another home's merger" "$dir/err" "stop-handed: the refusal does not say why"
+  assert_not_stopped "$dir" stop-handed
+  pass "a done ship is stopped only when this home merges its PR; a handed lane is left to park"
+}
+
+test_idle_stop_sweep_attempts_each_line_once() {
+  local dir i
+  dir=$(make_wait_lab stop-sweep 'paused [at=1700000100] [cause=external]: waiting')
+  lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep >/dev/null 2>&1 || fail "stop-sweep: the sweep failed"
+  i=0
+  until [ -f "$dir/home/state/$ID.idle-stop" ] || [ "$i" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -f "$dir/home/state/$ID.idle-stop" ] || fail "stop-sweep: the detached stop never finished: $(cat "$dir/home/state/$ID.park-log" 2>/dev/null)"
+  rm -f "$dir/home/state/$ID.idle-stop"
+  : > "$dir/control.log"
+  lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep >/dev/null 2>&1 || fail "stop-sweep: a second sweep failed"
+  sleep 0.5
+  ! grep -q " exit" "$dir/control.log" || fail "stop-sweep: the same line was attempted twice"
+  pass "the watcher sweep stops an idle waiting worker once per declaring line"
+}
+
+test_steer_relaunches_a_stopped_worker_in_its_copy() {
+  local dir out
+  dir=$(make_wait_lab stop-steer 'paused [at=1700000100] [cause=external]: waiting')
+  stop_task "$dir" >/dev/null 2>"$dir/err" || fail "stop-steer: setup stop failed: $(cat "$dir/err")"
+  out=$(lab_env "$dir" "$dir/root/bin/fm-send.sh" "$ID" "admission passed, hand it off" 2>&1) \
+    || fail "stop-steer: the steer to a stopped task failed: $out"
+  grep -q "^$ID relaunch --note-file" "$dir/control.log" || fail "stop-steer: the worker was not relaunched: $(cat "$dir/control.log")"
+  grep -q "^relaunch worktree=$dir/pool/1/project " "$dir/control.log" || fail "stop-steer: the worker was not relaunched in its own copy"
+  [ ! -e "$dir/home/state/$ID.idle-stop" ] || fail "stop-steer: the stop record survived the relaunch"
+  ! grep -q '^get' "$dir/treehouse.log" || fail "stop-steer: a fresh copy was leased for a task that kept its own"
+  grep -rqF 'admission passed' "$dir/home/state/$ID.inbox" || fail "stop-steer: the steer was not recorded"
+
+  dir=$(make_wait_lab stop-race 'paused [at=1700000100] [cause=external]: waiting')
+  stop_task "$dir" >/dev/null 2>&1 || fail "stop-race: setup stop failed"
+  mkdir -p "$dir/home/state/$ID.inbox"
+  printf 'raced\n' > "$dir/home/state/$ID.inbox/0001.msg"
+  lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep >/dev/null 2>&1 || fail "stop-race: the sweep failed"
+  i=0
+  until [ ! -e "$dir/home/state/$ID.idle-stop" ] || [ "$i" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ ! -e "$dir/home/state/$ID.idle-stop" ] || fail "stop-race: a stopped worker with an unread steer was not relaunched: $(cat "$dir/home/state/$ID.park-log" 2>/dev/null)"
+
+  dir=$(make_wait_lab stop-relaunch-fails 'paused [at=1700000100] [cause=external]: waiting')
+  stop_task "$dir" >/dev/null 2>&1 || fail "stop-relaunch-fails: setup stop failed"
+  FM_TEST_CONTROL_RELAUNCH_RC=1 lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" unpark "$ID" >/dev/null 2>&1 \
+    && fail "stop-relaunch-fails: a failed relaunch reported success"
+  [ -f "$dir/home/state/$ID.idle-stop" ] || fail "stop-relaunch-fails: a failed relaunch dropped the stop record"
+  pass "a steer relaunches a stopped worker in its own copy, a raced steer is caught by the sweep, and a failed relaunch keeps it stopped"
+}
+
+# Item 2: a handed lane whose agent the idle stop already stopped reads
+# `unknown missing`; its record proves the stop, so it still parks.
+test_park_accepts_an_agent_the_idle_stop_stopped() {
+  local dir
+  dir=$(make_lab park-stopped)
+  rm -f "$dir/home/state/$ID.busy-state" "$dir/home/state/$ID.busy-gen"
+  printf 'paused [at=1700000090] [cause=external]: waiting\n' > "$dir/home/state/$ID.idle-stop"
+  park "$dir" >/dev/null 2>"$dir/err" || fail "park-stopped: a handed lane the idle stop stopped was not parked: $(cat "$dir/err")"
+  [ "$(meta_value "$dir" parked)" = 1 ] || fail "park-stopped: the record is not marked parked"
+  [ ! -e "$dir/home/state/$ID.idle-stop" ] || fail "park-stopped: the stop record outlived the park"
+
+  dir=$(make_lab park-missing)
+  rm -f "$dir/home/state/$ID.busy-state" "$dir/home/state/$ID.busy-gen"
+  park "$dir" >/dev/null 2>"$dir/err" && fail "park-missing: an agent reading unknown missing with no stop record was parked"
+  assert_not_parked "$dir" park-missing
+
+  dir=$(make_lab park-stopped-fails)
+  rm -f "$dir/home/state/$ID.busy-state" "$dir/home/state/$ID.busy-gen"
+  printf 'paused [at=1700000090] [cause=external]: waiting\n' > "$dir/home/state/$ID.idle-stop"
+  FM_TEST_TH_RETURN_RC=1 park "$dir" >/dev/null 2>&1 && fail "park-stopped-fails: a failed return reported success"
+  ! grep -q '^relaunch' "$dir/control.log" || fail "park-stopped-fails: a failed park relaunched an agent the idle stop had stopped"
+  [ -f "$dir/home/state/$ID.idle-stop" ] || fail "park-stopped-fails: the stop record was dropped"
+  pass "park accepts an agent the idle stop stopped, refuses one with no record, and keeps it stopped when the park fails"
+}
+
 fm_test_run \
   test_parks_a_clean_handed_off_task \
   test_routed_handoff_record_releases_and_parks \
@@ -1022,4 +1215,10 @@ fm_test_run \
   test_teardown_of_a_parked_ready_branch_matches_an_unparked_one \
   test_busy_lifecycle_lock_leaves_the_agent_running \
   test_park_holds_the_lifecycle_lock_across_the_stop \
-  test_refusal_after_the_stop_relaunches_the_agent
+  test_refusal_after_the_stop_relaunches_the_agent \
+  test_idle_stop_stops_a_worker_waiting_on_something_outside_it \
+  test_idle_stop_refuses_each_near_miss \
+  test_idle_stop_covers_only_this_homes_own_merges \
+  test_idle_stop_sweep_attempts_each_line_once \
+  test_steer_relaunches_a_stopped_worker_in_its_copy \
+  test_park_accepts_an_agent_the_idle_stop_stopped
