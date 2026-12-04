@@ -1921,6 +1921,66 @@ test_paused_bg_job_until_timeout_rechecks_after_the_job_ends() {
   pass "until set to a background job's timeout rechecks the worker paused on it once the job must have ended"
 }
 
+# An undated `[wait=job]` pause names the worker's own background job, which
+# can end without any status line. The watcher rechecks it on the short
+# FM_JOB_WAIT_RECHECK_SECS cadence; a dated one keeps its declared time and a
+# plain `paused:` keeps the long PAUSE_RESURFACE_SECS cadence.
+job_wait_round() {  # <dir> <exit|absorb>
+  FM_JOB_WAIT_RECHECK_SECS=60 parked_watch_round "$1/state" "$1/fakebin" "$1/watch.out" "$1/pane.txt" test:fm-parked "$2"
+}
+
+job_wait_after_first_sight() {  # <name> <status-line> -> dir, throttle aged past the short cadence
+  local dir state
+  dir=$(bg_job_paused_case "$1" "$2"); state="$dir/state"
+  job_wait_round "$dir" exit || fail "[$1] first sight of the paused worker did not surface"
+  ack_stopped_cycle "$state" || fail "[$1] could not acknowledge the first-sight alert"
+  printf 'nightly build running, elapsed 2s' > "$dir/pane.txt"
+  job_wait_round "$dir" absorb || fail "[$1] a sight inside the short cadence did not stay absorbed"
+  [ "$(bg_job_stale_wakes "$state")" -eq 0 ] || fail "[$1] a sight inside the short cadence re-alarmed"
+  set_mtime "$(( $(date +%s) - 120 ))" "$state/.paused-resurfaced-$(watch_window_key test:fm-parked)"
+  printf '[bg done] nightly build - Exited with code 0' > "$dir/pane.txt"
+  printf '%s\n' "$dir"
+}
+
+test_undated_job_wait_rechecks_on_the_short_cadence() {
+  local dir
+  dir=$(job_wait_after_first_sight job-wait-undated \
+    "paused [wait=job] [at=$(date +%s)]: nightly build running in background, log ends with DONE")
+  job_wait_round "$dir" exit || fail "an undated [wait=job] pause was not rechecked after the short cadence"
+  [ "$(bg_job_stale_wakes "$dir/state")" -eq 1 ] || fail "the short-cadence recheck queued the wrong number of wakes"
+  # The bounded-cadence path (a secondmate here) applies the same short cadence.
+  dir=$(paused_until_fixture job-wait-bounded "$(date +%s)" 120)
+  printf 'paused [wait=job]: nightly build running in background, log ends with DONE\n' > "$dir/state/until.status"
+  set_mtime "$(( $(date +%s) - 120 ))" "$dir/state/until.status"
+  printf '%s' "$(seen_sig "$dir/state/until.status")" > "$dir/state/.seen-until_status"
+  FM_JOB_WAIT_RECHECK_SECS=60 until_watch "$dir" 999
+  wait_for_exit "$UNTIL_PID" 100 \
+    || { reap "$UNTIL_PID"; fail "a bounded undated [wait=job] pause was not rechecked after the short cadence"; }
+  grep -F 'on its own job with no declared time' "$dir/watch.out" >/dev/null \
+    || fail "the bounded job-wait recheck gave the wrong reason: $(cat "$dir/watch.out")"
+  pass "an undated [wait=job] pause is rechecked after FM_JOB_WAIT_RECHECK_SECS"
+}
+
+test_dated_job_wait_keeps_its_declared_time() {
+  local dir started
+  started=$(( $(date +%s) - 120 ))
+  dir=$(bg_job_paused_case job-wait-dated \
+    "paused [wait=job] [at=$started]: nightly build running in background; until $(iso_utc_at "$(( started + 720 ))")")
+  set_mtime "$started" "$dir/state/parked.status"
+  job_wait_round "$dir" absorb || fail "a dated [wait=job] pause woke before its declared time"
+  [ "$(bg_job_stale_wakes "$dir/state")" -eq 0 ] || fail "a dated [wait=job] pause was rechecked before its declared time"
+  pass "a dated [wait=job] pause keeps its declared time, not the short cadence"
+}
+
+test_plain_pause_keeps_the_long_cadence() {
+  local dir
+  dir=$(job_wait_after_first_sight plain-pause \
+    "paused [at=$(date +%s)]: waiting on the vendor reply")
+  job_wait_round "$dir" absorb || fail "a plain paused: line woke on the short job-wait cadence"
+  [ "$(bg_job_stale_wakes "$dir/state")" -eq 0 ] || fail "a plain paused: line was rechecked on the short job-wait cadence"
+  pass "a plain paused: line keeps the long PAUSE_RESURFACE_SECS cadence"
+}
+
 test_required_captain_hold_tests_fail_without_tasks_axi() {
   local name out
   out="$TMP_ROOT/missing-tasks-axi.out"
@@ -2181,4 +2241,7 @@ fm_test_run \
   test_silent_recheck_flag_on_wakes_when_the_agent_exited \
   test_silent_recheck_flag_on_wakes_when_declared_time_is_due \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
-  test_paused_bg_job_until_timeout_rechecks_after_the_job_ends
+  test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \
+  test_undated_job_wait_rechecks_on_the_short_cadence \
+  test_dated_job_wait_keeps_its_declared_time \
+  test_plain_pause_keeps_the_long_cadence
