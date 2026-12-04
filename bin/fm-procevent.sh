@@ -1198,7 +1198,7 @@ cmd_start() {
         return 1
       fi
     done
-    if [ "$current" != "$CLAIM_REG_IDENTITY" ]; then
+    if ! fm_procevent_registration_identity_matches "$registration" "$CLAIM_REG_IDENTITY"; then
       if ! fm_procevent_claim_adopt_registration_locked \
         "$id" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN" "$current"; then
         fm_procevent_source_lock_release "$id"
@@ -1506,7 +1506,7 @@ EOF
 # mid-exit), and a generation this runner no longer owns is never unregistered.
 # The EXIT trap's own release then no-ops, because the generation is already gone.
 retire_owned_terminal_source() {  # <source-id>
-  local id=$1 status=0 registration current_identity
+  local id=$1 status=0 registration
   registration=$(source_file "$id")
   fm_procevent_source_lock_acquire "$id" || return 1
   if source_retirement_blocked_locked "$id"; then
@@ -1518,8 +1518,7 @@ retire_owned_terminal_source() {  # <source-id>
     && [ "$FM_PROCEVENT_CLAIM_PID" = "$CLAIM_PID" ] \
     && [ "$FM_PROCEVENT_CLAIM_TOKEN" = "$CLAIM_TOKEN" ] \
     && [ "$FM_PROCEVENT_CLAIM_REG_IDENTITY" = "$CLAIM_REG_IDENTITY" ] \
-    && current_identity=$(fm_procevent_registration_identity "$registration" 2>/dev/null) \
-    && [ "$current_identity" = "$CLAIM_REG_IDENTITY" ] \
+    && fm_procevent_registration_identity_matches "$registration" "$CLAIM_REG_IDENTITY" \
     && fm_procevent_claim_mark_terminal_locked "$id" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN"; then
     if rm -f -- "$registration" && [ ! -e "$registration" ] && [ ! -L "$registration" ]; then
       fm_procevent_claim_release_terminal_self_locked "$id" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN" || status=1
@@ -2090,7 +2089,11 @@ generation_is_listening() {  # <source-id> <registration-identity>
   state=$?
   if [ "$state" -eq 0 ]; then
     result=3
-    [ "$FM_PROCEVENT_CLAIM_REG_IDENTITY" != "$identity" ] || result=0
+    if [ "$FM_PROCEVENT_CLAIM_REG_IDENTITY" = "$identity" ] \
+      || { [ "$(fm_procevent_registration_identity "$(source_file "$id")" 2>/dev/null)" = "$identity" ] \
+        && fm_procevent_registration_identity_matches "$(source_file "$id")" "$FM_PROCEVENT_CLAIM_REG_IDENTITY"; }; then
+      result=0
+    fi
   fi
   fm_procevent_source_lock_release "$id"
   return "$result"

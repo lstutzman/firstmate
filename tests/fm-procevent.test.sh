@@ -782,6 +782,46 @@ pe_adapter "$HLEGACY" start legacy-src >/dev/null 2>&1
 assert_absent "$LEGACY_REG" "a registration with no generation token still retires by device:inode"
 pass "a legacy registration without a generation token falls back to device:inode"
 
+# FLEET-455: the extension and task-owned registrations get the same generation
+# compare. Under the same inode stub two successive registrations of one source
+# share a device:inode, so only their generation identities can tell them apart.
+# A claim adopted before the upgrade holds a device:inode identity: it still
+# matches the extension registration it adopted, and never a tokened successor.
+HGENKIND="$TMP_ROOT/hgenkind"; new_home "$HGENKIND"
+fm_test_track_procevent_home "$HGENKIND"
+genkind_out=$(PATH="$SAME_INODE_BIN:$PATH" FM_HOME="$HGENKIND" bash -c '
+  . "$1/bin/fm-pr-lib.sh"
+  . "$1/bin/fm-wake-lib.sh"
+  . "$1/bin/fm-procevent-lib.sh"
+  state=$2 reg="$2/procevent"
+  digest=sha256:$(printf "%064d" 0)
+  tok1=sha256:$(printf "1%063d" 0) tok2=sha256:$(printf "2%063d" 0)
+  check() { if fm_procevent_registration_identity_matches "$1" "$2"; then echo "$3=match"; else echo "$3=differ"; fi; }
+  fm_procevent_source_lock_acquire ext-src || exit 1
+  fm_procevent_extension_registration_publish_locked "$state" extad ext-src ext.one 1.0 1 \
+    "$digest" "$digest" cfg "$tok1" || exit 1
+  first=$(fm_procevent_registration_identity "$reg/ext-src.source") || exit 1
+  check "$reg/ext-src.source" 77:4242 ext-legacy-own
+  fm_procevent_extension_registration_publish_locked "$state" extad ext-src ext.one 1.0 1 \
+    "$digest" "$digest" cfg "$tok2" || exit 1
+  check "$reg/ext-src.source" "$first" ext-predecessor
+  check "$reg/ext-src.source" "$(fm_procevent_registration_identity "$reg/ext-src.source")" ext-current
+  fm_procevent_source_lock_release ext-src
+  fm_procevent_source_lock_acquire task-src || exit 1
+  fm_procevent_task_registration_publish_locked "$state" lavish task-src worker-5 /bin/true || exit 1
+  first=$(fm_procevent_registration_identity "$reg/task-src.source") || exit 1
+  fm_procevent_task_registration_publish_locked "$state" lavish task-src worker-5 /bin/true || exit 1
+  check "$reg/task-src.source" "$first" task-predecessor
+  check "$reg/task-src.source" "$(fm_procevent_registration_identity "$reg/task-src.source")" task-current
+  check "$reg/task-src.source" 77:4242 task-legacy-successor
+  fm_procevent_source_lock_release task-src
+' _ "$ROOT" "$HGENKIND/state" 2>&1) || fail "the generation-kind fixture failed: $genkind_out"
+for expect in ext-legacy-own=match ext-predecessor=differ ext-current=match \
+  task-predecessor=differ task-current=match task-legacy-successor=differ; do
+  assert_contains "$genkind_out" "$expect" "generation compare: $expect"
+done
+pass "extension and task-owned registrations compare by generation, and a pre-upgrade claim still matches"
+
 HRETFAIL="$TMP_ROOT/hretfail"; new_home "$HRETFAIL"
 fm_test_track_procevent_home "$HRETFAIL"
 FAIL_RM_BIN=$(fm_fakebin "$TMP_ROOT/retire-fail-bin")

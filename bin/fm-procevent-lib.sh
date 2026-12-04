@@ -273,6 +273,24 @@ fm_procevent_registration_identity() {  # <registration-file>
   esac
 }
 
+# 0 when <registration-file> is the registration whose identity is <expected>.
+# A claim adopted before generation tokens existed holds a device:inode
+# identity; it still matches a file that carries no `generation=` token,
+# compared by device:inode as it was adopted.
+fm_procevent_registration_identity_matches() {  # <registration-file> <expected-identity>
+  local file=$1 expected=$2 current
+  fm_procevent_registration_identity_valid "$expected" || return 1
+  case "$expected" in
+    gen:*) current=$(fm_procevent_registration_identity "$file" 2>/dev/null) || return 1 ;;
+    *)
+      [ -f "$file" ] && [ ! -L "$file" ] || return 1
+      [ -z "$(sed -n '1,/^argv:$/{/^generation=/p;}' "$file" 2>/dev/null)" ] || return 1
+      current=$(fm_pr_file_identity "$file" 2>/dev/null) || return 1
+      ;;
+  esac
+  [ "$current" = "$expected" ]
+}
+
 # A registration identity is `<device>:<inode>` or `gen:<token>`.
 fm_procevent_registration_identity_valid() {  # <identity>
   case "${1-}" in
@@ -325,7 +343,7 @@ fm_procevent_launch_floor_prune_locked() {  # <state-root> <source-id> <registra
 }
 
 fm_procevent_launch_floor_wait() {  # <state-root> <source-id> <registration-identity> <seconds>
-  local state=$1 id=$2 expected=$3 floor=$4 reg stamp registration current_identity status=0
+  local state=$1 id=$2 expected=$3 floor=$4 reg stamp registration status=0
   stamp=$(fm_procevent_launch_floor_stamp_path "$state" "$id" "$expected") || return 1
   reg=$(fm_procevent_registry_dir "$state") || return 1
   [ ! -L "$stamp" ] || return 1
@@ -351,8 +369,7 @@ fm_procevent_launch_floor_wait() {  # <state-root> <source-id> <registration-ide
   # pruning pacing state, so a superseded sleeper cannot recreate its stamp.
   fm_procevent_source_lock_acquire "$id" || return 1
   registration="$reg/$id.source"
-  current_identity=$(fm_procevent_registration_identity "$registration" 2>/dev/null) || current_identity=
-  if [ "$current_identity" != "$expected" ]; then
+  if ! fm_procevent_registration_identity_matches "$registration" "$expected"; then
     fm_procevent_source_lock_release "$id" || return 1
     return 2
   fi
@@ -803,14 +820,13 @@ fm_procevent_pid_state() {
 # <source-id>: 0 live, 1 stale/absent, 2 uncertain, 3 leader gone with its owned
 # process group still alive, 4 terminal retirement pending.
 fm_procevent_claim_state_locked() {
-  local claim registration current_identity
+  local claim registration
   claim=$(fm_procevent_claim_path "$1")
   [ -e "$claim" ] || return 1
   fm_procevent_claim_load_locked "$1" || return 2
   if [ "$FM_PROCEVENT_CLAIM_TERMINAL" = terminal ] && [ -n "$FM_PROCEVENT_CLAIM_REG_IDENTITY" ]; then
     registration="$FM_PROCEVENT_CLAIM_REG_DIR/$1.source"
-    current_identity=$(fm_procevent_registration_identity "$registration" 2>/dev/null || true)
-    [ "$current_identity" = "$FM_PROCEVENT_CLAIM_REG_IDENTITY" ] && return 4
+    fm_procevent_registration_identity_matches "$registration" "$FM_PROCEVENT_CLAIM_REG_IDENTITY" && return 4
   fi
   fm_procevent_pid_state "$FM_PROCEVENT_CLAIM_PID" "$FM_PROCEVENT_CLAIM_IDENTITY"
 }
