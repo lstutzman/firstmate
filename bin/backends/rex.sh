@@ -626,6 +626,85 @@ fm_backend_rex_target_ready() {  # <target> [expected-label]
   fm_backend_rex_block_call "$1" size >/dev/null
 }
 
+# fm_backend_rex_shell_ready: the block's shell has taken over its terminal and
+# is reading input. Rex's `input_mode` block method reports the terminal's tty
+# modes: while a login shell still runs its startup files the tty keeps the
+# kernel's line discipline (echo on, canonical), and a line-editing shell
+# (zsh, bash, fish) turns echo off when it reaches its prompt (verified live on
+# Rex 1.0.1: a shell that sleeps in its rc reads echo=true until the prompt
+# appears, then echo=false). Input typed before that point is only queued, so
+# a slow shell start leaves it unexecuted. Returns 0 when ready, 1 when not
+# yet, 2 when the block is gone, 3 when the server cannot answer the question
+# (an unreadable block call on a present block).
+fm_backend_rex_shell_ready() {  # <target>
+  local out err rc echo_mode
+  fm_backend_rex_parse_target "$1" || return 2
+  err=$(mktemp "${TMPDIR:-/tmp}/fm-rex-err.XXXXXX") || return 3
+  out=$(fm_backend_rex_read block call -s "$FM_BACKEND_REX_SESSION" -b "$FM_BACKEND_REX_BLOCK" input_mode 2>"$err")
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$err"
+    # A structured not-found names the block or the method; the block's own
+    # presence tells them apart.
+    case "$(fm_backend_rex_block_presence "$1")" in
+      missing) return 2 ;;
+      *) return 3 ;;
+    esac
+  fi
+  rm -f "$err"
+  echo_mode=$(printf '%s' "$out" | jq -r 'if (.echo | type) == "boolean" then (.echo | tostring) else "unknown" end' 2>/dev/null)
+  case "$echo_mode" in
+    false) return 0 ;;
+    true) return 1 ;;
+    *) return 3 ;;
+  esac
+}
+
+# fm_backend_rex_wait_shell_ready: block until the new tab's shell is reading
+# input, so the first command typed into it runs when it is sent instead of
+# sitting unexecuted behind a slow shell start. FM_BACKEND_REX_SHELL_READY_SECS
+# (default 180) only backstops a shell that never reaches a line editor, such
+# as plain sh. A readiness question the server cannot answer degrades to the
+# earlier behavior (type at once; the caller's own cwd wait still decides)
+# with a warning, so an older Rex build is not refused for lacking the method.
+fm_backend_rex_wait_shell_ready() {  # <target> [label]
+  local target=$1 label=${2:-} secs=${FM_BACKEND_REX_SHELL_READY_SECS:-180} start now rc
+  case "$secs" in ''|*[!0-9]*) secs=180 ;; esac
+  start=$(date +%s)
+  while :; do
+    rc=0
+    fm_backend_rex_shell_ready "$target" || rc=$?
+    case "$rc" in
+      0) return 0 ;;
+      2)
+        echo "error: rex block $target${label:+ for '$label'} disappeared while waiting for its shell to start" >&2
+        return 1
+        ;;
+      3)
+        echo "warning: could not read rex block $target's input mode; typing into its shell without a readiness check" >&2
+        return 0
+        ;;
+    esac
+    now=$(date +%s)
+    if [ $((now - start)) -ge "$secs" ]; then
+      echo "error: rex block $target${label:+ for '$label'} did not start reading input within ${secs}s; its shell may be stuck in a slow startup file, or is not a line-editing shell" >&2
+      return 1
+    fi
+    sleep 0.2
+  done
+}
+
+# fm_backend_rex_process_root: the pid of the block's terminal child, the
+# process Rex started on the block's pty. It leads its own session and process
+# group, so every process the block runs, including ones that outlive the
+# shell, carries that session id: it is the block's process boundary, recorded
+# at spawn so cleanup can stop exactly that family. Empty on any error.
+fm_backend_rex_process_root() {  # <target>
+  local out
+  out=$(fm_backend_rex_block_call "$1" process) || return 0
+  printf '%s' "$out" | jq -r '(.child.pid // empty) | tostring' 2>/dev/null
+}
+
 # fm_backend_rex_current_path: the block's foreground process cwd, which
 # follows a nested subshell such as `treehouse get` (verified live). Empty on
 # any error.

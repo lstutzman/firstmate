@@ -1881,6 +1881,9 @@ CONFIG_INHERIT_LOCK_HELD=0
 GIT_HOOKS_DIR=
 SPAWN_LAUNCH_SENT=0
 SPAWN_ENDPOINT_CLOSED=0
+# A fresh Rex tab this spawn opened; closed again if the spawn ends before its
+# launch is delivered and no task record survives.
+SPAWN_REX_TAB_OPENED=0
 SPAWN_STAGED_LAUNCH_FILE=
 
 spawn_fresh_commit_rollback() {
@@ -2094,6 +2097,20 @@ spawn_abort_cleanup() {
   if [ "$SPAWN_META_LOCK_HELD" = 1 ]; then
     SPAWN_META_LOCK_HELD=0
     fm_lock_release "$SPAWN_META_LOCK" || true
+  fi
+  # A fresh Rex spawn that fails before its launch is delivered and leaves no
+  # record holds nothing but the tab it opened (its shell, and the `treehouse
+  # get` subshell that leased a slot), so the tab is closed rather than left for
+  # a retry to trip over; a polytoken spawn closes its own endpoint below.
+  if [ "$status" -ne 0 ] && [ "$SPAWN_REX_TAB_OPENED" = 1 ] && [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
+    [ "$RELAUNCH" -eq 0 ] && [ "${HARNESS:-}" != polytoken ] && [ -n "${T:-}" ] &&
+    [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    SPAWN_REX_TAB_OPENED=0
+    if fm_backend_kill rex "$T" 2>/dev/null; then
+      SPAWN_ENDPOINT_CLOSED=1
+    else
+      echo "warning: could not close rex tab $T after the failed spawn of $ID; close it by hand" >&2
+    fi
   fi
   # A fresh polytoken spawn that fails and leaves no record must leave the pool
   # as it found it. Before its launch is delivered, the endpoint it opened holds nothing but
@@ -5091,7 +5108,7 @@ spawn_worktree_isolated() { # <path>
 # fresh polytoken spawn closes its endpoint on abort, so only it points away
 # from the window; every other harness keeps the plain inspect pointer.
 spawn_endpoint_closes_on_abort() {
-  [ "$SPAWN_FRESH_ENDPOINT_OPENED" = 1 ] && [ "$SPAWN_LAUNCH_SENT" = 0 ]
+  { [ "$SPAWN_FRESH_ENDPOINT_OPENED" = 1 ] || [ "$SPAWN_REX_TAB_OPENED" = 1 ]; } && [ "$SPAWN_LAUNCH_SENT" = 0 ]
 }
 
 spawn_endpoint_hint() {
@@ -5833,6 +5850,7 @@ EOF
       exit 1
     fi
     T=$(fm_backend_rex_target "$FM_REX_TASK_SESSION_ID" "$FM_REX_TASK_BLOCK_ID")
+    SPAWN_REX_TAB_OPENED=1
     ;;
   tern)
     TERN_SESSION_ID=$(fm_backend_tern_container_ensure) || exit 1
@@ -6649,6 +6667,12 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     if ! fm_treehouse_lease_recorded_slots "$PROJ_ABS" "$STATE"/*.meta; then
       echo "error: could not durably lease the Treehouse pool slots this home's task records still name ($FM_TREEHOUSE_SLOT_LEASE_ERROR); refusing to allocate a slot that could be one of them; $(spawn_endpoint_hint)" >&2
       exit 1
+    fi
+    # A new Rex tab's login shell can spend a long time in its startup files, and
+    # input typed meanwhile only queues behind them, so the command would sit
+    # unexecuted past the worktree wait below. Type once the shell reads input.
+    if [ "$BACKEND" = rex ]; then
+      fm_backend_rex_wait_shell_ready "$WT_TARGET" "$W" || exit 1
     fi
     if [ -n "$SPAWN_TREEHOUSE_ROOT" ]; then
       spawn_send_text_line "$WT_TARGET" "treehouse --root $(shell_quote "$SPAWN_TREEHOUSE_ROOT") get"
@@ -7919,12 +7943,14 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 # The session id a runtime backend created for this endpoint, recorded so
 # bin/fm-teardown.sh can stop exactly this worker's process family later
 # (bin/fm-proc-family.py owns the boundary). Prints "<pid> <identity>" only for
-# a backend that can name the endpoint's shell and only when that shell leads its
-# own session; prints nothing otherwise, and never fails a spawn.
+# a backend that can name the endpoint's shell (Rex: the block's pty child, which
+# leads the block's session) and only when that process leads its own session;
+# prints nothing otherwise, and never fails a spawn.
 spawn_proc_root_capture() {
   local pid='' identity
   case "$BACKEND" in
     tmux) pid=$(tmux display-message -p -t "$T" '#{pane_pid}' 2>/dev/null) || pid='' ;;
+    rex) pid=$(fm_backend_rex_process_root "$T" 2>/dev/null) || pid='' ;;
     herdr)
       pid=$(fm_backend_herdr_cli "$HERDR_SES" pane process-info --pane "$HERDR_PANE_ID" 2>/dev/null \
         | jq -er --arg pane "$HERDR_PANE_ID" '
