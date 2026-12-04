@@ -82,13 +82,17 @@ _fm_parent_channel_id_valid() {  # <id>
 # The secondmate identity of <home>, printed, or non-zero for a main home (1)
 # or an unusable identity marker (2).
 fm_parent_channel_home_id() {  # <home>
-  local home=$1 marker id
+  local home=$1 marker id bytes stripped
   marker="$home/.fm-secondmate-home"
   if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
     return 1
   fi
   [ -f "$marker" ] && [ ! -L "$marker" ] || return 2
-  [ "$(wc -c < "$marker")" -eq "$(LC_ALL=C tr -d '\0' < "$marker" | wc -c)" ] || return 2
+  # Sequential $(), never both in one test: a TERM in the first fires a TERM
+  # trap while bash parses the second, which fails under bash 5.2.
+  bytes=$(wc -c < "$marker") || return 2
+  stripped=$(LC_ALL=C tr -d '\0' < "$marker" | wc -c) || return 2
+  [ "$bytes" -eq "$stripped" ] || return 2
   id=$(cat "$marker" 2>/dev/null) || return 2
   _fm_parent_channel_id_valid "$id" || return 2
   printf '%s\n' "$id"

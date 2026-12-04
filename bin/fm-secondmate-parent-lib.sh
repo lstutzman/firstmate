@@ -14,7 +14,7 @@
 # marker remains the seed-completion point.
 
 fm_secondmate_parent_record_parse() {
-  local file=$1 line schema='' route='' parent_home='' parent_host=''
+  local file=$1 line schema='' route='' parent_home='' parent_host='' bytes stripped
   local schema_count=0 route_count=0 parent_home_count=0 parent_host_count=0
 
   FM_SECONDMATE_PARENT_ROUTE=
@@ -27,7 +27,12 @@ fm_secondmate_parent_record_parse() {
   # bytes together), so a NUL-bearing parent_home can resolve to a home the
   # record's bytes never name contiguously. Reject the whole record as corrupt
   # before any field parsing instead of letting the interpreter pick a home.
-  [ "$(wc -c < "$file")" -eq "$(LC_ALL=C tr -d '\0' < "$file" | wc -c)" ] || return 1
+  # Two sequential $(), never one test with both: a TERM landing in the first
+  # fires a caller's TERM trap while bash parses the second, which fails under
+  # bash 5.2 and leaves the trap's exit unrun.
+  bytes=$(wc -c < "$file") || return 1
+  stripped=$(LC_ALL=C tr -d '\0' < "$file" | wc -c) || return 1
+  [ "$bytes" -eq "$stripped" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       schema=*)

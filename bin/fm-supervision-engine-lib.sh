@@ -192,12 +192,16 @@ fm_supervision_host_outcomes_drained() {
 # and no conversation, latch, or dialog kept under an earlier key is reused.
 # Needs bin/fm-wake-lib.sh sourced first.
 fm_supervision_host_main_key() {
-  local pid identity
+  local pid identity identity_sum session_sum
   pid=$(sed -n '1p' "$1/.lock" 2>/dev/null)
   _fm_wake_require_session_lock
   identity=$(fm_session_pid_identity "$pid" 2>/dev/null) && [ -n "$identity" ] || return 1
-  printf '%s:%s:%s\n' "$pid" "$(printf '%s\n' "$identity" | cksum | awk '{ print $1 }')" \
-    "$(sed -n '1p' "$1/.lock-session" 2>/dev/null | cksum | awk '{ print $1 }')"
+  # Sequential assignments, never two $() in one command: a TERM that lands in
+  # the first one fires the host's TERM trap while bash parses the second, and
+  # that parse fails under bash 5.2, so the trap's exit never runs.
+  identity_sum=$(printf '%s\n' "$identity" | cksum | awk '{ print $1 }') || true
+  session_sum=$(sed -n '1p' "$1/.lock-session" 2>/dev/null | cksum | awk '{ print $1 }') || true
+  printf '%s:%s:%s\n' "$pid" "$identity_sum" "$session_sum"
 }
 
 # fm_supervision_host_health_key <state-dir>: the key the host's
