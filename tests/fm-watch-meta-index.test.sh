@@ -51,6 +51,7 @@ test_index_matches_scan() {
   # A T3 Code record names its thread instead of a terminal.
   fm_write_meta "$state/golf.meta" window=sess:w6:p6 t3_thread_id=thread-golf kind=ship
   fm_write_meta "$state/hotel.meta" window=sess:w7:p7 terminal=term-hotel t3_thread_id=thread-hotel kind=ship
+  touch -t 200001010000 "$state"/*.meta
   fm_backend_meta_index_build "$state"
   for target in sess:w1:p1 sess:w1:p2 term-bravo sess:w2:p3 sess:dup:p4 sess:old:p9 thread-golf thread-hotel term-hotel nowhere; do
     want=$(scan_meta "$target" "$state")
@@ -146,7 +147,7 @@ test_index_hit_reads_no_other_meta() {
   # create and falls back to the scan.
   fifo="$state/0-block.meta"
   mkfifo "$fifo" || fail "could not create the blocking meta"
-  touch -t 200001010000 "$fifo"
+  touch -t 200001010000 "$fifo" "$state/mike.meta" "$state/november.meta" "$state/oscar.meta" "$state/papa.meta"
   fm_backend_meta_index_build "$state"
 
   ( fm_backend_meta_for_window sess:w5:p5 "$state" > "$out" ) &
