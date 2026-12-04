@@ -1911,6 +1911,29 @@ test_spawn_relaunch_without_a_harness_reuses_the_recorded_one() {
   pass "fm-spawn --relaunch: with no explicit harness it reuses the task's recorded one, never the crew default"
 }
 
+test_spawn_relaunch_stages_beside_the_recorded_task_tmp() {
+  local dir out rc recorded current id=rl79 launch_dirs
+  dir=$(new_case recordedtmp "$id")
+  add_ship_task "$dir" "$id" claude
+  recorded="$TMP_ROOT/recorded-tmp"
+  current="$TMP_ROOT/current-tmp"
+  mkdir -p "$recorded" "$current"
+  sed -i "s|^tasktmp=.*|tasktmp=$recorded/fm-$id|" "$dir/home/state/$id.meta"
+  printf 'zsh' > "$dir/fake/command"
+  out=$(TMPDIR=$current run_spawn "$dir" "$id" --relaunch); rc=$?
+  expect_code 0 "$rc" "a relaunch under a different TMPDIR should succeed"$'\n'"$out"
+  [ "$(meta_field "$dir" "$id" tasktmp)" = "$recorded/fm-$id" ] \
+    || fail "a relaunch must keep the recorded tasktmp=, got '$(meta_field "$dir" "$id" tasktmp)'"
+  assert_grep "export GOTMPDIR=$recorded/fm-$id/gotmp" "$dir/fake/keys" \
+    "a relaunch must point GOTMPDIR at the recorded task temp root, not the current TMPDIR"
+  assert_present "$recorded/fm-$id/gotmp" "a relaunch did not stage gotmp in the recorded task temp root"
+  launch_dirs=$(find "$recorded" -maxdepth 1 -name "fm-$id+*" | wc -l)
+  [ "$launch_dirs" -eq 1 ] || fail "a relaunch must stage its launch directory beside the recorded task temp root, found $launch_dirs"
+  [ -z "$(find "$current" -mindepth 1 -maxdepth 1 -name "fm-$id*")" ] \
+    || fail "a relaunch staged under the current TMPDIR instead of the recorded root: $(ls "$current")"
+  pass "fm-spawn --relaunch: the task temp root and launch directory stay beside the recorded tasktmp= whatever TMPDIR says"
+}
+
 # A promoted scout records kind=ship and a custom ship branch in its meta, but
 # its brief is the scout scaffold: it never gained a Ship branch line, and a
 # relaunch cannot regenerate the brief (--branch-prefix is refused there). The
@@ -3471,6 +3494,7 @@ test_secondmate_relaunch_onto_a_crewmate_only_adapter_refuses_before_stop
 test_explicit_secondmate_harness_ignores_configured_profile_axes
 test_ship_relaunch_ignores_the_crew_harness_config
 test_spawn_relaunch_without_a_harness_reuses_the_recorded_one
+test_spawn_relaunch_stages_beside_the_recorded_task_tmp
 test_spawn_relaunch_of_promoted_scout_uses_the_recorded_branch
 test_promoted_scout_relaunch_receives_the_current_delivery_contract
 test_prefixed_prior_harness_wiring_is_still_retired

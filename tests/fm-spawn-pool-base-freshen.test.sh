@@ -18,6 +18,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-spawn-pool-base-freshen)
+SPAWN_TMP_BASE=${TMPDIR:-/tmp}
+SPAWN_TMP_BASE=${SPAWN_TMP_BASE%/}
 
 make_case() {
   local name=$1 id=$2 default=${3:-main} case_dir home project origin pool publisher fakebin initial
@@ -1088,7 +1090,7 @@ test_refused_launch_leaves_the_pool_for_a_retry_and_a_second_task() {
   local rec id other out status slot_root world claim1 claim2
   id='pool-refused-retry-r1'
   other='pool-refused-second-r1'
-  rm -rf "/tmp/fm-$id" "/tmp/fm-$other"
+  rm -rf "$SPAWN_TMP_BASE/fm-$id" "$SPAWN_TMP_BASE/fm-$other"
   rec=$(make_case refused-retry "$id")
   read_case_record "$rec"
   fm_test_spawn_brief "$HOME_DIR" "$other"
@@ -1124,7 +1126,7 @@ SH
   [ ! -e "$world/fm-$id.id" ] \
     || fail "the refused launch left its window open, still leasing $(cat "$world/fm-$id.path")"
   [ ! -e "$claim1" ] && [ ! -e "$claim2" ] || fail "the refused launch left a slot claim behind"
-  [ ! -e "/tmp/fm-$id" ] || fail "the refused launch left its task temp root behind"
+  [ ! -e "$SPAWN_TMP_BASE/fm-$id" ] || fail "the refused launch left its task temp root behind"
 
   out=$(run_spawn "$id" --harness codex --mode no-mistakes --yolo off)
   status=$?
@@ -1139,7 +1141,7 @@ SH
     "the second task was handed the retried task's slot"
   grep -Fxq -- "task=$id" "$claim1" || fail "slot 1 is not claimed by the retried task: $(cat "$claim1" 2>/dev/null)"
   grep -Fxq -- "task=$other" "$claim2" || fail "slot 2 is not claimed by the second task: $(cat "$claim2" 2>/dev/null)"
-  rm -rf "/tmp/fm-$id" "/tmp/fm-$other" "/tmp/fm-$id+"* "/tmp/fm-$other+"*
+  rm -rf "$SPAWN_TMP_BASE/fm-$id" "$SPAWN_TMP_BASE/fm-$other" "$SPAWN_TMP_BASE/fm-$id+"* "$SPAWN_TMP_BASE/fm-$other+"*
   pass "a launch refused after its slot claim leaves the pool for a retry and a second task"
 }
 
@@ -1151,7 +1153,7 @@ SH
 test_refused_launch_spares_per_id_paths_under_a_contended_spawn_lock() {
   local rec id out status slot_root world holder_pid
   id='pool-refused-contended-r1'
-  rm -rf "/tmp/fm-$id"
+  rm -rf "$SPAWN_TMP_BASE/fm-$id"
   rec=$(make_case refused-contended "$id")
   read_case_record "$rec"
   mkdir -p "$CASE_DIR/publisher/.polytoken"
@@ -1197,10 +1199,10 @@ SH
   [ -e "$CASE_DIR/holder.ready" ] || fail "the stand-in retry never took the per-id spawn lock"$'\n'"$out"
   assert_contains "$out" "another spawn of $id holds its spawn lock" \
     "the abort did not report skipping its per-id cleanup"$'\n'"$out"
-  [ -d "/tmp/fm-$id" ] || fail "the abort removed the task temp root while another spawn held the per-id lock"
+  [ -d "$SPAWN_TMP_BASE/fm-$id" ] || fail "the abort removed the task temp root while another spawn held the per-id lock"
   [ ! -e "$world/fm-$id.id" ] || fail "the contended abort left its window open"
   [ ! -e "$slot_root/1/.fm-slot-owner" ] || fail "the contended abort left its slot claim behind"
-  rm -rf "/tmp/fm-$id"
+  rm -rf "$SPAWN_TMP_BASE/fm-$id"
   pass "a refused polytoken launch leaves its per-id paths alone while another spawn holds the per-id lock"
 }
 
@@ -1298,7 +1300,7 @@ SH
     "a fresh polytoken isolation refusal must name the worktree and the closed window"$'\n'"$out"
   assert_not_contains "$out" "Inspect target firstmate:fm-$id" \
     "a fresh polytoken isolation refusal must not point at its closed window"
-  rm -rf "/tmp/fm-$id" "/tmp/fm-$id+"*
+  rm -rf "$SPAWN_TMP_BASE/fm-$id" "$SPAWN_TMP_BASE/fm-$id+"*
   pass "the treehouse-get isolation refusal points only at what survives the abort"
 }
 
