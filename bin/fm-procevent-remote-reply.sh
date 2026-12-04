@@ -14,11 +14,12 @@
 #
 # `arm` registers one blocking, non-destructive delta source for the remote
 # home's state/parent-replies.status log. The process-event runner owns blocking,
-# capture, publication, and one machine-wide source owner. Each captured delta is
-# terminal for that exact registration; `handle` validates and idempotently
-# ingests it, acknowledges the captured generation, then registers the next
-# cursor-anchored source. `relisten` tells that runner to poll again in the same
-# process, still holding the claim, after an empty window and after that re-arm.
+# capture, publication, and one machine-wide source owner. A captured delta is
+# terminal only until `handle` has applied it: `handle` validates and idempotently
+# ingests it, registers the next cursor-anchored source (and `expect`s it, so a
+# later loss raises a wake), then acknowledges it. `relisten` tells that runner to
+# poll again in the same process, still holding the claim, after an empty window
+# and after that re-arm.
 # A window the remote job worker preempted is reported to the runner as an empty
 # window, so it relistens too (see JOB_PREEMPTED below).
 # A continuity break is escalated and not re-armed, so the registration is dropped
@@ -284,7 +285,21 @@ cmd_arm_locked() {
   sid=$(source_id "$id")
   "$SCRIPT_DIR/fm-procevent.sh" register remote-reply "$sid" -- \
     "$SCRIPT_DIR/fm-procevent-remote-reply.sh" source "$id" || return 1
+  "$SCRIPT_DIR/fm-procevent.sh" expect "$sid" >/dev/null || return 1
   printf 'armed: %s offset=%s\n' "$sid" "$CURSOR_OFFSET"
+}
+
+# The runner asks this after every capture and retires the registration it
+# adopted when the answer is yes. A delta that was applied has already been
+# acknowledged AFTER handle re-armed the next source, so the registration now on
+# disk is the successor, not the spent one: calling it terminal let the runner
+# delete the live successor whenever its file identity (device:inode, which the
+# filesystem reuses) matched the one the runner had adopted.
+cmd_terminal() {
+  local result=${1:-}
+  [ -s "$result" ] || return 1
+  [ -f "${result%.result}.handled" ] && [ "$(classify_result "$result")" = delta ] && return 1
+  return 0
 }
 
 cmd_arm() {
@@ -791,6 +806,10 @@ cmd_handle_locked() {
   fi
   if [ "$class" = delta ]; then
     cmd_arm_locked "$id" || return 1
+  else
+    # A continuity break is acknowledged and never re-armed: it ends the source
+    # on purpose, so it must stop being reported as lost.
+    "$SCRIPT_DIR/fm-procevent.sh" unexpect "$sid" >/dev/null || return 1
   fi
   "$SCRIPT_DIR/fm-procevent.sh" handled "$sid" "$seq" || return 1
   return "$rc"
@@ -926,7 +945,7 @@ case "${1:-}" in
   autohandle) shift; [ "$#" -eq 3 ] || usage; cmd_autohandle "$@" ;;
   ingest) shift; [ "$#" -eq 2 ] || usage; cmd_ingest "$@" ;;
   classify) shift; [ "$#" -eq 1 ] || usage; classify_result "$1" ;;
-  terminal) shift; [ "$#" -eq 1 ] || usage; [ -s "$1" ] ;;
+  terminal) shift; [ "$#" -eq 1 ] || usage; cmd_terminal "$1" ;;
   self-announcing) shift; [ "$#" -eq 0 ] || usage; exit 0 ;;
   source-id) shift; [ "$#" -eq 1 ] || usage; source_id "$1" ;;
   relisten) shift; [ "$#" -eq 0 ] || usage; exit 0 ;;

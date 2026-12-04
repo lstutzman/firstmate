@@ -1341,6 +1341,11 @@ assert_contains "$(status_open_decisions "$PARENT/state/ios.status")" \
   $'remote-reply-continuity-ios\t' \
   "a repeated read of the later continuity break closed the decision"
 pass "a later continuity break after repair and re-advance opens the decision again"
+# A break ends the source on purpose: it is acknowledged, never re-armed, and
+# must not later be announced as a lost source.
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 remote_env "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null 2>&1 || true
+assert_no_grep "procevent:$SID:launch-failed:unregistered-" "$PARENT/state/.wake-queue" \
+  "a continuity break was announced as a lost source"
 
 # A line from before the reader position was recorded names the route and the
 # reason only. It does not match the new line, so this same break appends once.
@@ -1598,5 +1603,134 @@ handoff_ingest "$HD" || fail "a delta with many handoffs stopped the ingest: $(c
 assert_grep "$(handoff_line 1700000004)" "$HD/state/ios.status" "the fourth handoff in one delta was not kept to wake the parent"
 [ "$(handoff_open "$HD")" -eq 1 ] || fail "the fourth handoff in one delta does not stand open on the parent"
 pass "a delta delivers at most three handoffs and leaves the rest to wake the parent"
+
+# FLEET-452: the runner retires the registration it adopted when the adapter
+# calls a captured result terminal. A delta that was applied has already
+# re-armed its successor, so only an unapplied delta or a continuity break
+# (never re-armed) is terminal; an empty result is not a result at all.
+TERM_DIR="$TMP_ROOT/terminal-verdict"
+mkdir -p "$TERM_DIR"
+terminal_verdict() { "$ADAPTER" terminal "$1" >/dev/null 2>&1 && echo terminal || echo kept; }
+cp "$RESULT_FOUR" "$TERM_DIR/applied.4.result"
+cp "$RESULT_FOUR" "$TERM_DIR/unapplied.5.result"
+: > "$TERM_DIR/applied.4.handled"
+cp "$TMP_ROOT/leak-continuity.result" "$TERM_DIR/break.6.result"
+: > "$TERM_DIR/break.6.handled"
+: > "$TERM_DIR/empty.7.result"
+[ "$(terminal_verdict "$TERM_DIR/applied.4.result")" = kept ] \
+  || fail "an applied delta was called terminal, so the runner could retire its re-armed successor"
+[ "$(terminal_verdict "$TERM_DIR/unapplied.5.result")" = terminal ] \
+  || fail "an unapplied delta was not called terminal, so a failed apply would be captured again"
+[ "$(terminal_verdict "$TERM_DIR/break.6.result")" = terminal ] \
+  || fail "a continuity break was not called terminal, so the runner would keep polling a broken channel"
+[ "$(terminal_verdict "$TERM_DIR/empty.7.result")" = kept ] \
+  || fail "an empty result was called terminal"
+pass "only an unapplied delta or a continuity break is terminal for the remote reply source"
+
+# The same runner against a filesystem that hands a re-armed registration the
+# file identity (device:inode) the runner adopted. Real ext4 does this after two
+# re-registrations inside one poll window; a stat that reports one inode for
+# every registration reproduces it on any filesystem. The applied delta must
+# leave its successor registered and listening.
+STAT_FAKE="$TMP_ROOT/stat-reuse"
+mkdir -p "$STAT_FAKE"
+cat > "$STAT_FAKE/stat" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = -c ] && [ "${2:-}" = %i ] && [ "${3:-}" != "${3%.source}" ]; then
+  echo reused >> "$FM_STAT_REUSE_LOG"
+  echo 4242
+  exit 0
+fi
+exec "$FM_REAL_STAT" "$@"
+SH
+chmod +x "$STAT_FAKE/stat"
+stop_reply_listener || fail "the reply listener would not stop before the identity-reuse run"
+remote_env "$ADAPTER" arm ios >/dev/null || fail "the reply source could not be re-armed for the identity-reuse run"
+REUSE_REG="$PARENT/state/procevent/$SID.source"
+REUSE_GEN=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" -print \
+  | sed -n "s#.*/$SID\.\([0-9][0-9]*\)\.result#\1#p" | sort -n | tail -1)
+REUSE_GEN=$((REUSE_GEN + 1))
+printf 'working: identity reuse\n' >> "$REMOTE/state/parent-replies.status"
+REAL_STAT=$(command -v stat)
+PATH="$STAT_FAKE:$PATH" FM_REAL_STAT=$REAL_STAT FM_STAT_REUSE_LOG="$TMP_ROOT/stat-reuse.log" \
+  remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" > "$TMP_ROOT/reuse-start.out" 2>&1 &
+for _ in $(seq 1 800); do
+  grep -q 'captured: ' "$TMP_ROOT/reuse-start.out" 2>/dev/null && break
+  sleep 0.05
+done
+assert_grep 'captured: ' "$TMP_ROOT/reuse-start.out" "the identity-reuse run never captured the delta: $(cat "$TMP_ROOT/reuse-start.out")"
+assert_grep 'autohandled: ' "$TMP_ROOT/reuse-start.out" "the identity-reuse delta was not applied by the runner"
+assert_no_grep 'retired: ' "$TMP_ROOT/reuse-start.out" "the runner retired the re-armed registration of an applied delta"
+[ -f "$REUSE_REG" ] || fail "the applied delta left no registration: the source vanished"
+[ "$(reply_owner)" = live ] || fail "the re-armed source is not listened to after an applied delta"
+printf 'working: after identity reuse\n' >> "$REMOTE/state/parent-replies.status"
+await_reply_result "$PARENT/state/procevent-inbox/$SID.$((REUSE_GEN + 1)).result" \
+  || fail "the source stopped delivering after an applied delta whose registration reused its identity"
+stop_reply_listener || true
+# macOS reads inodes through /usr/bin/stat by absolute path, so the stub is never
+# consulted there and the run above proves nothing about identity reuse.
+if [ -s "$TMP_ROOT/stat-reuse.log" ]; then
+  pass "an applied delta keeps its re-armed registration even when the registration identity repeats"
+else
+  printf 'skip - identity reuse could not be emulated here: the stat stub was never consulted\n'
+fi
+
+# A registration that goes missing without the adapter dropping it is reported
+# by reconcile (bin/fm-procevent.sh expect), not left to a silent channel.
+remote_env "$ROOT/bin/fm-procevent.sh" retire "$SID" >/dev/null
+remote_env "$ADAPTER" arm ios >/dev/null || fail "the reply source could not be armed for the vanish run"
+rm -f -- "$REUSE_REG"
+vanish_rc=0
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 remote_env "$ROOT/bin/fm-procevent.sh" reconcile \
+  > "$TMP_ROOT/vanish-reconcile.out" 2>&1 || vanish_rc=$?
+[ "$vanish_rc" -ne 0 ] || fail "reconcile reported a vanished reply source as healthy: $(cat "$TMP_ROOT/vanish-reconcile.out")"
+assert_grep "procevent:$SID:launch-failed:unregistered-" "$PARENT/state/.wake-queue" \
+  "a vanished reply source raised no wake"
+# Re-arming starts a new episode at once: a second loss before the next
+# reconcile cycle must announce again, not wait for one to clear the marker.
+remote_env "$ADAPTER" arm ios >/dev/null || fail "the vanished reply source could not be re-armed"
+rm -f -- "$REUSE_REG"
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 remote_env "$ROOT/bin/fm-procevent.sh" reconcile \
+  > "$TMP_ROOT/vanish-reconcile2.out" 2>&1 || true
+[ "$(grep -cF "procevent:$SID:launch-failed:unregistered-" "$PARENT/state/.wake-queue")" -eq 2 ] \
+  || fail "a second loss right after a re-arm raised no second wake"
+remote_env "$ADAPTER" arm ios >/dev/null || fail "the vanished reply source could not be re-armed"
+remote_env "$ROOT/bin/fm-procevent.sh" retire "$SID" >/dev/null
+pass "a reply source whose registration vanished raises a wake instead of going quiet"
+
+# FLEET-452 review F1: the runner's terminal retirement compares file identity,
+# which can match a re-armed successor. When the runner's own application of a
+# delta fails, the delta is unapplied and terminal, the registration is retired,
+# and the result stays unhandled. The expectation must survive that retirement:
+# once a hand-run handle's re-armed successor has been deleted the same way and
+# the result is acknowledged, nothing is pending and reconcile must announce it.
+printf '# Retry document\n' > "$REMOTE/data/reply/f1.md"
+remote_env "$ADAPTER" arm ios >/dev/null || fail "the reply source could not be armed for the failed-apply run"
+F1_GEN=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" -print \
+  | sed -n "s#.*/$SID\.\([0-9][0-9]*\)\.result#\1#p" | sort -n | tail -1)
+F1_GEN=$((F1_GEN + 1))
+printf 'done [key=lost-after-failed-apply]: storage obstructed report=data/reply/f1.md\n' \
+  >> "$REMOTE/state/parent-replies.status"
+f1_destination="$PARENT/data/remote-secondmates/ios/data/reply/f1.md"
+mkdir -p "$(dirname "$f1_destination")"
+printf 'local decoy\n' > "$TMP_ROOT/f1-decoy.md"
+ln -s "$TMP_ROOT/f1-decoy.md" "$f1_destination"
+remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" >/dev/null 2>&1 \
+  || fail "the obstructed delta was not captured"
+[ -s "$PARENT/state/procevent-inbox/$SID.$F1_GEN.result" ] || fail "the obstructed delta left no captured result"
+assert_absent "$PARENT/state/procevent-inbox/$SID.$F1_GEN.handled" \
+  "a delta whose automatic application failed was acknowledged"
+assert_absent "$REUSE_REG" "the runner did not retire the source of an unapplied delta"
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 remote_env "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null 2>&1 || true
+[ "$(grep -cF "procevent:$SID:launch-failed:unregistered-" "$PARENT/state/.wake-queue")" -eq 2 ] \
+  || fail "a source with an unhandled captured result was announced as lost"
+remote_env "$ROOT/bin/fm-procevent.sh" handled "$SID" "$F1_GEN" >/dev/null
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 remote_env "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null 2>&1 || true
+[ "$(grep -cF "procevent:$SID:launch-failed:unregistered-" "$PARENT/state/.wake-queue")" -eq 3 ] \
+  || fail "a source retired with an unapplied delta and then acknowledged was never announced as lost"
+rm -f -- "$f1_destination"
+remote_env "$ADAPTER" arm ios >/dev/null || fail "the reply source could not be re-armed after the failed-apply run"
+remote_env "$ROOT/bin/fm-procevent.sh" retire "$SID" >/dev/null
+pass "a terminal retirement of an unapplied delta keeps the expectation, so a lost successor is announced"
 
 echo "ALL TESTS PASSED"

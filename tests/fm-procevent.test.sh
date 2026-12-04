@@ -5569,4 +5569,86 @@ assert_stop_proof MINGW64_NT-10.0-26300 cygwin
 assert_stop_proof Linux procps
 pass "stopping a runner signals only a process group its platform's ps proves it leads"
 
+# --- a source its adapter expects to stay registered cannot vanish silently ---
+# Reconcile only repairs registered sources, so a registration that disappeared
+# (FLEET-452: the runner retired a live successor) left no record, no claim and
+# no listing: the channel just went quiet. `expect` is the adapter's durable
+# statement that it re-arms the source, and reconcile announces a missing one
+# once per episode through the launch-failed wake family.
+HMS="$TMP_ROOT/hms"; new_home "$HMS"
+MS_CMD="$TMP_ROOT/missing-source.sh"
+printf '#!/usr/bin/env bash\nprintf "missing source result\\n"\n' > "$MS_CMD"
+chmod +x "$MS_CMD"
+ms_reconcile() {  # <expected-failed-count>; sets ms_out
+  local rc=0
+  ms_out=$(FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 pe "$HMS" reconcile) || rc=$?
+  assert_contains "$ms_out" "failed=$1" "reconcile miscounted missing sources: $ms_out"
+  if [ "$1" -eq 0 ]; then [ "$rc" -eq 0 ] || fail "reconcile exited $rc with nothing missing: $ms_out"
+  else [ "$rc" -ne 0 ] || fail "reconcile exited 0 with a missing source: $ms_out"; fi
+}
+ms_lose() {  # remove the registration the way a stray delete or a bad retire would
+  rm -f -- "$HMS/state/procevent/missing-src.source"
+}
+pe_register "$HMS" lavish missing-src -- "$MS_CMD" >/dev/null
+pe "$HMS" expect missing-src >/dev/null || fail "expect refused a registered source"
+pe "$HMS" expect nope-src >/dev/null 2>&1 && fail "expect accepted a source that is not registered"
+for _ in $(seq 1 100); do [ -e "$FM_PROCEVENT_CLAIM_ROOT/missing-src.claim" ] || break; sleep 0.1; done
+ms_lose
+ms_reconcile 1
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 1 ] \
+  || fail "a source that vanished while expected raised no wake: $ms_out"
+ms_key=$(launch_failed_wake_keys "$HMS" missing-src)
+case "$ms_key" in procevent:missing-src:launch-failed:unregistered-*) ;; *) fail "the missing-source wake has an unexpected key: $ms_key" ;; esac
+ms_wake=$(launch_failed_wake_payloads "$HMS" missing-src)
+assert_contains "$ms_wake" "missing-src" "the missing-source wake does not name the source: $ms_wake"
+assert_contains "$ms_wake" "registration is gone" "the missing-source wake does not say what was lost: $ms_wake"
+ms_reconcile 1
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 1 ] \
+  || fail "the same loss raised a second wake: $ms_out"
+pe "$HMS" retire missing-src >/dev/null || fail "retire refused a lost source"
+ms_reconcile 0
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 1 ] \
+  || fail "a retired source still raised a wake: $ms_out"
+# Re-registering and expecting it again starts a new episode, and a captured
+# result still waiting for its handler is that handler's wake, not a second one.
+pe_register "$HMS" lavish missing-src -- "$MS_CMD" >/dev/null
+pe "$HMS" expect missing-src >/dev/null
+ms_lose
+ms_reconcile 1
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 2 ] \
+  || fail "a second loss after retirement was not announced: $ms_out"
+pe "$HMS" retire missing-src >/dev/null
+pe_register "$HMS" lavish missing-src -- "$MS_CMD" >/dev/null
+pe "$HMS" start missing-src >/dev/null 2>&1 || true
+ms_result=$(first_result "$HMS" missing-src)
+[ -n "$ms_result" ] || fail "the pending-result fixture captured nothing"
+pe_register "$HMS" lavish missing-src -- "$MS_CMD" >/dev/null
+pe "$HMS" expect missing-src >/dev/null
+ms_lose
+ms_reconcile 0
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 2 ] \
+  || fail "a missing source with a captured result waiting raised a second wake: $ms_out"
+pe "$HMS" retire missing-src >/dev/null
+ms_seq=${ms_result##*/}; ms_seq=${ms_seq%.result}; ms_seq=${ms_seq##*.}
+pe "$HMS" handled missing-src "$ms_seq" >/dev/null || fail "the pending-result fixture could not be acknowledged"
+# An adapter that ends a source on purpose says so with unexpect, and a second
+# loss right after re-expecting announces at once instead of waiting for a
+# reconcile to clear the first loss's marker.
+pe_register "$HMS" lavish missing-src -- "$MS_CMD" >/dev/null
+pe "$HMS" expect missing-src >/dev/null
+ms_lose
+ms_reconcile 1
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 3 ] || fail "the third loss was not announced: $ms_out"
+pe_register "$HMS" lavish missing-src -- "$MS_CMD" >/dev/null
+pe "$HMS" expect missing-src >/dev/null
+ms_lose
+ms_reconcile 1
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 4 ] \
+  || fail "a loss right after re-expecting was suppressed by the previous loss's marker: $ms_out"
+pe "$HMS" unexpect missing-src >/dev/null || fail "unexpect refused an expected source"
+ms_reconcile 0
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 4 ] || fail "a source its adapter ended on purpose was announced: $ms_out"
+pe "$HMS" retire missing-src >/dev/null
+pass "a source its adapter expects to stay registered raises one wake when it vanishes"
+
 printf '\nall procevent tests passed\n'
