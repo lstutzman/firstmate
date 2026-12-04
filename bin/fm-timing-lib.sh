@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # fm-timing-lib.sh - the single owner of the deferred network stage's elapsed-time
-# instrumentation.
+# instrumentation, also used by the wake drain's opt-in per-step and per-wake
+# records (bin/fm-wake-drain.sh, FM_WAKE_DRAIN_TIMING_LOG).
 #
 # Sourced, never executed.
 #
