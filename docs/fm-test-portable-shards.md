@@ -16,6 +16,9 @@ The fork's measured durations are higher than upstream's for most shared scripts
 Failed or cancelled scripts are ignored, so a timeout does not become a packing weight.
 Upstream split `tests/fm-captain-hold-lifecycle.test.sh` into itself and `tests/fm-captain-hold-teardown.test.sh`, and `tests/fm-watch-triage.test.sh` into itself and `tests/fm-watch-triage-busy.test.sh`.
 The four split-member rows are the fork's measured parent duration divided in upstream's split proportions, pending a refresh from green CI.
+The 2026-12-04 upstream sync adopted upstream's median hints (main CI runs 47097184207, 47088910373, 47083511760, 46952505319, 46917905059, 46836205214, 46804713521, refreshed 2026-12-03) for the eighteen scripts the fork had not measured and for the seven scripts upstream added.
+`tests/fm-mail-check.test.sh` carries upstream's 24500 ms, its measured sample plus the budget timeouts its new `.env` cases wait out, pending a refresh from green CI.
+Every other value stays this fork's own measurement.
 
 The portable serial hint table was refreshed on 2026-11-11 from eight green Ubuntu CI runs on `lstutzman/firstmate` (43033498585, 43035551247, 43040775586, 43048626902, 43054650715, 43060395564, 43065245021, 43071495585), covering all 349 serial members.
 It holds the slowest successful `duration_ms` per script from those runs' `fm-test-timing-portable-serial-*` artifacts, with no local or provisional exception.
@@ -36,8 +39,8 @@ This covered all 24 parallel and 201 serial members at that refresh; an existing
 Observed maxima provide conservative packing weights, not an upper bound on future durations.
 A passing coverage guard does not establish a healthy job duration; refresh the table from uploaded timing artifacts when a member grows or the lane gains scripts.
 
-The native-Windows-only `tests/fm-pi-windows-shell-invocation.test.sh` retains a separate measurement and is skipped by the portable CI shards.
-Measure that script through the focused Git Bash runner rather than a portable skip.
+The native-Windows-only `tests/fm-pi-windows-shell-invocation.test.sh` is skipped by the portable CI shards, and the table records that Ubuntu skip duration.
+Measure a real Windows duration through the focused Git Bash runner rather than a portable skip.
 
 The supervision-host suite is four serial members so no one file occupies a whole CI shard: `tests/fm-supervision-host-drain.test.sh` (report, dispatch, BRANCH OUTCOMES), `tests/fm-supervision-host-hook.test.sh` (Claude Stop-hook re-arm and hand-back), `tests/fm-supervision-host.test.sh` (host loop wakes, closes, mirror, return), and `tests/fm-supervision-host-park.test.sh` (latch, park boundary, compaction, lock ownership).
 The single file had run 1192918 ms alone in a serial shard in run [39642852135](https://github.com/kunchenguid/firstmate/actions/runs/39642852135) and was cancelled at the 30-minute job cap in run 39765114423.
@@ -49,9 +52,6 @@ The native-Windows-only `tests/fm-pi-windows-shell-invocation.test.sh` capabilit
 The coverage-guard test owns modeled real-hint headroom under that budget.
 Do not discount a local speedup from CI packing weights; refresh from CI artifacts instead.
 `tests/fm-backend-t3code.test.sh` and `tests/fm-t3-mcp.test.sh` run in the portable parallel lanes, so their hints sit in `tests/fm-test-ci-timings.tsv` and follow the 2026-11-07 parallel refresh above: every case id the backend suite spawns carries a per-run suffix and its cleanup removes only the `/tmp/fm-<id>` directories that run created, and both suites passed running concurrently with each other and beside another parallel suite (see [`fm-test-isolation-proof.md`](fm-test-isolation-proof.md)).
-
-The 2026-11-13 `tests/fm-pi-bash-timeout.test.sh` serial hint is a provisional local measurement of 1486 ms, the slowest of five successful `bin/fm-test-run.sh tests/fm-pi-bash-timeout.test.sh` samples (1288-1486 ms) on a macOS arm64 host, collected separately from coverage and lint checks.
-Replace it with an Ubuntu timing-artifact maximum at the next CI refresh; this is not whole-shard CI timing evidence.
 
 ## Parallel lanes
 

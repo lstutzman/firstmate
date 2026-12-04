@@ -45,11 +45,13 @@ h2	supervision.md	Supervision host
 h2	supervision.md	Codex native Stop park
 h2	supervision.md	Warm-cache compaction
 h2	supervision.md	Waiting worker spends no turns
+h2	supervision.md	Steering-inbox busy time bound
 h2	away-and-alarms.md	Away-mode supervisor backend
 h2	away-and-alarms.md	Away-mode wedge alarm channels
 h2	away-and-alarms.md	Turn-end pane-churn absorb
 h2	away-and-alarms.md	Aborted-run turn-end absorb
 h2	away-and-alarms.md	Parked-gate wait deferral
+h2	away-and-alarms.md	Parked-gate notice
 h2	away-and-alarms.md	Wedge evidence guards
 h2	away-and-alarms.md	Worker-declared wait deferral
 h2	away-and-alarms.md	Validating-run deferral
@@ -83,6 +85,7 @@ h2	prs-and-pipeline.md	Pool slot reclaim
 h2	prs-and-pipeline.md	PR registration scan
 h2	prs-and-pipeline.md	No-mistakes pipeline spend
 h2	prs-and-pipeline.md	No-mistakes home resolver
+h2	secondmates-and-offices.md	Correlated reply child state
 h2	prs-and-pipeline.md	PR-ready line after green
 h2	prs-and-pipeline.md	Gate defaults
 h2	prs-and-pipeline.md	Contribution review bots

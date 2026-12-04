@@ -301,6 +301,7 @@ Removing it stops further retries and leaves the current watcher for the ordinar
 Create the empty, home-local `config/codex-stop-park` file to let a Codex primary wait for watcher wakes outside the model between turns.
 The feature is off when the file is absent, and every Codex session then keeps the bounded foreground checkpoint protocol.
 The park requires a native interactive Codex session registered through the project SessionStart hook and holding this home's session lock.
+A session resumed in a new Codex process, such as after an app-server restart or upgrade, re-registers through that hook and parks again once the session start it is asked to run takes the lock.
 The running Codex executable must report a canonical `codex-cli major.minor.patch` release at or above `0.163.0`, without leading zeroes, prerelease suffixes, or build metadata.
 A version below the minimum, malformed output, or a failed version probe leaves the session on the foreground checkpoint.
 [Runtime verification](../verification/runtime-backends.md#native-codex-supervision-park) lists the releases exercised live.
@@ -448,4 +449,16 @@ Retiring a second mate runs the same removal for the retired home (`bin/fm-teard
 The optional local, gitignored `config/wait-no-turns` presence flag opts this home into keeping a waiting worker from spending turns until it is answered.
 With it present, ship and scout briefs gain the `# Waiting` section and the foreground no-mistakes drive text, every brief's inbox section keeps the natural-checkpoint check and adds that a waiting worker does not poll or list its inbox because a waiting instruction rings, a pending-reply recovery waits while that mate is actually waiting, meaning its latest status event is a declared pause, a captain hold or an open keyed decision (and escalates once, as a held decision, after `FM_PENDING_REPLY_HOLD_ESCALATE_SECS` of that wait), while a mate that carries open decisions but has reported later work is still reposted once, and a fire-and-forget steer whose doorbell did not land gets one later ring.
 With the file absent, generated briefs omit the waiting section and the no-poll inbox line, the drive text backgrounds the call, recovery sends even while the mate is waiting, and a fire-and-forget steer is not owed a retry ring.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Steering-inbox busy time bound (config/task-inbox-busy-bound)
+
+Create the optional local, gitignored regular file `config/task-inbox-busy-bound` to defer stuck-busy alerts until `FM_BUSY_TURN_MAX_SECS` (default 3600 seconds).
+Remove the file to restore the `FM_TASK_INBOX_BUSY_MAX` count-based alert (default two consecutive busy-deferred due checks).
+The file's contents do not matter.
+The time bound starts at the first consecutive busy-deferred due check for the oldest unhandled instruction, not at enqueue or worker launch.
+Its start is durable across watcher restarts, and an allowed due check or acknowledgement resets it with the deferral count.
+At the bound, the alert names elapsed busy seconds and the deferred doorbell count without typing into the busy worker.
+This does not mark the instruction read or handled.
+`bin/fm-task-inbox-lib.sh` owns the durable record and legacy-record transition.
 The flag is a home-local preference and is not inherited by secondmate homes.
