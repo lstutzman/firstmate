@@ -57,8 +57,8 @@ bin/fm-brief-heading-lib.sh) and exits 0 when it holds a quoted captain instruct
 the proof a `lee-explicit` brief needs: at least one double-quoted span, and an ISO-8601 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) on the same line as a quote or on the line before it.
 It exits 2 and names what is missing otherwise. It does not check that the quote is real.
 security reads the Linear item <PC-n> (read-only) and exits 0 when it carries the label `security` (any case)
-and its priority is Urgent (1) or High (2), the proof a `security` brief needs (fleet rules s3: high or critical
-security fixes start at once). It exits 2 and names the item and what is missing otherwise, including when Linear
+and its priority is Urgent (1) or High (2), the proof a `security` or `cve` brief needs (fleet rules s3: high or critical
+security fixes start at once; Lee, main chat, 2026-12-04T10:37:45Z). It exits 2 and names the item and what is missing otherwise, including when Linear
 cannot be read. Linear is read through one helper, read_item: a read-only GraphQL query authenticated by
 `linear-token header --print-to-pipe` (the credential linear-axi uses; never printed or stored).
 FM_PR_DRAIN_LINEAR_READER names an executable that replaces it (tests): it gets the item id as its argument and

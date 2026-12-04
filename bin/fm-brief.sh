@@ -612,8 +612,8 @@ if [ "$PR_DRAIN_SET" -eq 1 ]; then
     echo "error: --pr-drain must be an exemption class (production-outage, cve, security, sdlc-fix, brittle-test, gate-speed, wolverine, lee-research, lee-explicit, officer, scheduled) or a landing job (restack, red-gate-fix, returned-pr-fix, review) (got '$PR_DRAIN')" >&2
     exit 1
   }
-  if [ "$PR_DRAIN" = security ] && [ -z "$LINEAR_ITEM" ]; then
-    echo "error: --pr-drain security needs --linear <PC-n>: the Linear item labelled security with Urgent or High priority is the proof, and bin/fm-spawn.sh checks it before launch" >&2
+  if { [ "$PR_DRAIN" = security ] || [ "$PR_DRAIN" = cve ]; } && [ -z "$LINEAR_ITEM" ]; then
+    echo "error: --pr-drain $PR_DRAIN needs --linear <PC-n>: the Linear item labelled security with Urgent or High priority is the proof, and bin/fm-spawn.sh checks it before launch" >&2
     exit 1
   fi
 fi

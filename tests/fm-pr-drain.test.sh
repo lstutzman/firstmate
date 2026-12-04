@@ -108,7 +108,7 @@ test_brief_tells_workers_to_check_drain_before_a_pr() {
   [ -n "$(drain_check drained)" ] || fail "a brief written in drain has no PR drain check"
   assert_grep "A PR drain holds pull request openings, never ship starts: build and test as usual" "$home/data/drained/brief.md" \
     "the drained brief does not say the ship builds as usual and only its PR opening is held"
-  for id in cve sdlc-fix brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
+  for id in sdlc-fix brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
     brief "x-$id" no-mistakes --pr-drain "$id" || fail "the $id brief did not scaffold"
     assert_no_grep "PR drain check" "$home/data/x-$id/brief.md" "a $id brief was told to check the drain"
     assert_no_regex "^# PR drain$" "$home/data/x-$id/brief.md" "a $id brief in drain was told not to open a PR"
@@ -116,6 +116,10 @@ test_brief_tells_workers_to_check_drain_before_a_pr() {
   done
   # A product bug fix has no exempt class: Lee, main chat, 2026-12-04T09:30:41Z, "let's not mean a bug fix in Property Compass".
   "$DRAIN" class bug && fail "bug was accepted as a drain exemption class"
+  brief x-cve no-mistakes --pr-drain cve && fail "a cve brief with no --linear was scaffolded"
+  assert_grep "needs --linear" "$TMP_ROOT/brief.out" "the cve refusal did not name --linear"
+  brief x-cve no-mistakes --pr-drain cve --linear PC-5174 || fail "a cve brief with --linear did not scaffold: $(cat "$TMP_ROOT/brief.out")"
+  assert_no_regex "^# PR drain$" "$home/data/x-cve/brief.md" "a cve brief in drain was told not to open a PR"
   brief x-bug no-mistakes --pr-drain bug && fail "a bug fix was given a drain exemption"
   brief x-bugfix no-mistakes || fail "the unclassed brief did not scaffold"
   [ -n "$(drain_check x-bugfix)" ] || fail "a product bug-fix brief at 8 or more open PRs carries no drain check"
