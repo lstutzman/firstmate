@@ -28,6 +28,8 @@ set -u
 
 SPAWN="$ROOT/bin/fm-spawn.sh"
 TMP_ROOT=$(fm_test_tmproot fm-spawn-orca-worktree)
+SPAWN_TMP_BASE=${TMPDIR:-/tmp}
+SPAWN_TMP_BASE=${SPAWN_TMP_BASE%/}
 
 # make_orca_fakebin <dir>: a fake `orca` CLI that performs a REAL `git
 # worktree add` for `worktree create` (so spawn_worktree_isolated's checks are
@@ -380,7 +382,7 @@ EOF
     fi
     if [ "$setting" = sendfail ]; then
       expect_code 1 "$status" "undelivered controlled-source launch must fail: $out"
-      for staged in /tmp/fm-"$id"+*/launch.*.sh; do
+      for staged in "$SPAWN_TMP_BASE"/fm-"$id"+*/launch.*.sh; do
         [ ! -e "$staged" ] || fail "undelivered launch left credentials in $staged"
       done
       pass "Orca removes the credential launch file when the launch cannot be delivered"
@@ -572,7 +574,7 @@ EOF
 #!/bin/sh
 if [ "\$#" -eq 2 ] && [ "\$1" = -- ]; then
   case "\$2" in
-    /tmp/fm-$id+*/launch.*.sh) "$real_rm" -f -- "\$2"; exit 1 ;;
+    "$SPAWN_TMP_BASE"/fm-$id+*/launch.*.sh) "$real_rm" -f -- "\$2"; exit 1 ;;
   esac
 fi
 exec "$real_rm" "\$@"
@@ -754,7 +756,7 @@ EOF
     cat > "$fb/sleep" <<SH
 #!/bin/sh
 if [ "\$1" = 0.3 ] && [ ! -e '$case_dir/published' ]; then
-  for f in /tmp/fm-$id+*/launch.*.sh; do
+  for f in "$SPAWN_TMP_BASE"/fm-$id+*/launch.*.sh; do
     [ -f "\$f" ] || continue
     printf '%s\n' "\$f" > '$case_dir/published'
     i=0
