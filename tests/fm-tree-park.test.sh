@@ -61,7 +61,6 @@ case "${2:-}" in
     printf 'exit lock-owner=%s held-by=%s\n' "$(cat "$FM_TEST_LAB/home/state/.control-$1.lock/pid" 2>/dev/null)" \
       "${FM_CONTROL_LOCK_HELD_BY:-}" >> "$FM_TEST_LAB/control-lock.log"
     [ -z "${FM_TEST_CONTROL_EXIT_HOOK:-}" ] || eval "$FM_TEST_CONTROL_EXIT_HOOK"
-    [ -z "${FM_TEST_CONTROL_EXIT_OUT:-}" ] || printf '%s\n' "$FM_TEST_CONTROL_EXIT_OUT" >&2
     exit "${FM_TEST_CONTROL_EXIT_RC:-0}"
     ;;
   relaunch)
@@ -1208,9 +1207,7 @@ test_idle_stop_backs_out_of_the_background_work_picker() {
 printf '%s\n' "$*" >> "$FM_TEST_LAB/send.log"
 SH
   chmod +x "$dir/root/bin/fm-send.sh"
-  FM_TEST_CONTROL_EXIT_RC=1 \
-    FM_TEST_CONTROL_EXIT_OUT="error: task $ID is blocked on a prompt: Claude background-task exit picker. Refusing to type Enter into it." \
-    stop_task "$dir" >/dev/null 2>"$dir/err" && fail "stop-background: a worker with background work was reported stopped"
+  FM_TEST_CONTROL_EXIT_RC=3 stop_task "$dir" >/dev/null 2>"$dir/err" && fail "stop-background: a worker with background work was reported stopped"
   assert_grep "background work" "$dir/err" "stop-background: the refusal does not say why"
   grep -qx "$ID --key Escape" "$dir/send.log" || fail "stop-background: the exit picker was not cancelled with Escape: $(cat "$dir/send.log" 2>/dev/null)"
   ! grep -q -- '--stop-background' "$dir/control.log" || fail "stop-background: the idle stop asked to stop background work"

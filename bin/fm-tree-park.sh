@@ -540,7 +540,7 @@ idle_stop_refuse() {  # <retry> <why>
 }
 
 cmd_stop() {
-  local out inbox_lock
+  local out inbox_lock rc=0
   idle_stop_candidate || idle_stop_refuse 0 "$PARK_WHY"
   park_agent_idle || idle_stop_refuse 1 "$PARK_WHY"
   park_no_live_run || idle_stop_refuse 1 "$PARK_WHY"
@@ -554,16 +554,15 @@ cmd_stop() {
   park_agent_idle || idle_stop_refuse 1 "$PARK_WHY"
   # Written before the stop, so a steer that races it still relaunches the worker.
   printf '%s\n' "$IDLE_LINE" > "$STATE/$ID.idle-stop" || idle_stop_refuse 1 "its stop record could not be written"
-  if ! out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" exit 2>&1); then
+  out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" exit 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
     rm -f "$STATE/$ID.idle-stop"
-    case "$out" in
-      *'Claude background-task exit picker'*)
-        # Its background work keeps running: cancel the exit, never stop that work.
-        "$SCRIPT_DIR/fm-send.sh" "$ID" --key Escape >/dev/null 2>&1 \
-          || park_report "$ID's agent shows Claude's background-task exit picker after an idle stop was backed out, and Escape could not be sent; press Escape in its pane"
-        idle_stop_refuse 0 "its agent still runs background work"
-        ;;
-    esac
+    if [ "$rc" = 3 ]; then
+      # Its background work keeps running: cancel the exit, never stop that work.
+      "$SCRIPT_DIR/fm-send.sh" "$ID" --key Escape >/dev/null 2>&1 \
+        || park_report "$ID's agent shows Claude's background-task exit picker after an idle stop was backed out, and Escape could not be sent; press Escape in its pane"
+      idle_stop_refuse 0 "its agent still runs background work"
+    fi
     idle_stop_refuse 0 "the control plane could not prove its agent stopped: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
   fi
   printf 'stopped: %s waits idle (%s); a steer relaunches it in its copy %s\n' "$ID" "$IDLE_LINE" "$PARK_WT"
