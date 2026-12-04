@@ -668,7 +668,8 @@ fm_backend_rex_shell_ready() {  # <target>
 # earlier behavior (type at once; the caller's own cwd wait still decides)
 # with a warning, so an older Rex build is not refused for lacking the method.
 fm_backend_rex_wait_shell_ready() {  # <target> [label]
-  local target=$1 label=${2:-} secs=${FM_BACKEND_REX_SHELL_READY_SECS:-180} start now rc
+  local target=$1 label=${2:-} secs=${FM_BACKEND_REX_SHELL_READY_SECS:-180} start now rc for_label=''
+  [ -n "$label" ] && for_label=" for '$label'"
   case "$secs" in ''|*[!0-9]*) secs=180 ;; esac
   start=$(date +%s)
   while :; do
@@ -677,7 +678,7 @@ fm_backend_rex_wait_shell_ready() {  # <target> [label]
     case "$rc" in
       0) return 0 ;;
       2)
-        echo "error: rex block $target${label:+ for '$label'} disappeared while waiting for its shell to start" >&2
+        echo "error: rex block $target$for_label disappeared while waiting for its shell to start" >&2
         return 1
         ;;
       3)
@@ -687,7 +688,7 @@ fm_backend_rex_wait_shell_ready() {  # <target> [label]
     esac
     now=$(date +%s)
     if [ $((now - start)) -ge "$secs" ]; then
-      echo "error: rex block $target${label:+ for '$label'} did not start reading input within ${secs}s; its shell may be stuck in a slow startup file, or is not a line-editing shell" >&2
+      echo "error: rex block $target$for_label did not start reading input within ${secs}s; its shell may be stuck in a slow startup file, or is not a line-editing shell" >&2
       return 1
     fi
     sleep 0.2
