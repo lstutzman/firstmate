@@ -76,6 +76,174 @@ test_signal_on_a_presented_declared_pause_is_no_action() {
   pass "a signal whose status file has no unread line and ends in a declared pause on a paused crew is no-action"
 }
 
+# FLEET-432: a drain's wall time was the sum of one crew-state read per paused row (each costs
+# herdr pane reads), so the classifier runs rows concurrently. The stub below is a barrier: it
+# answers only once three calls are live at the same time, and leaves a marker when it gave up
+# waiting. A one-row-at-a-time classifier never reaches the barrier, so this fails by marker
+# rather than by a timing guess.
+test_rows_are_classified_concurrently_and_printed_in_queue_order() {
+  local d state out rc=0 i rows='' gate stub
+  d=$(make_case sig-concurrent); state="$d/state"
+  gate="$d/gate"; mkdir -p "$gate"
+  stub="$d/barrier-crew-state"
+  cat > "$stub" <<'SH'
+#!/usr/bin/env bash
+gate=${FM_TEST_GATE:?}
+: > "$gate/started.$$"
+tries=0
+until [ "$(find "$gate" -name 'started.*' | wc -l)" -ge 3 ]; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 400 ]; then : > "$gate/gave-up.$$"; break; fi
+  sleep 0.05
+done
+echo "state: paused · source: status-log · waiting on CI for $1"
+SH
+  chmod +x "$stub"
+  for i in 1 2 3 4 5 6 7 8; do
+    printf 'paused [cause=external]: waiting on CI\n' > "$state/w$i.status"
+    rows="$rows$(row "$i" signal "w$i.status" "signal: w$i.status")"$'\n'
+  done
+  out=$(printf '%s' "$rows" | FM_TEST_GATE="$gate" FM_WAKE_SUMMARY_CREW_STATE="$stub" FM_STATE_OVERRIDE="$state" "$SUMMARY") || rc=$?
+  assert_equals 0 "$rc" "all eight rows are no-action, so the classifier exits 0"
+  [ -z "$(find "$gate" -name 'gave-up.*')" ] || fail "no three crew-state calls were ever live together: rows ran one at a time"
+  assert_equals 8 "$(printf '%s\n' "$out" | grep -c ': no-action - ')" "eight no-action lines"
+  for i in 1 2 3 4 5 6 7 8; do
+    assert_equals "#$i signal w$i.status: no-action - declared pause already presented; state: paused · source: status-log · waiting on CI for w$i" \
+      "$(printf '%s\n' "$out" | sed -n "${i}p")" "line $i is line $i of the queue, whichever call finished first"
+  done
+  pass "rows are classified concurrently and printed in queue order"
+}
+
+test_a_job_count_of_one_gives_the_same_lines() {
+  local d state out rc=0 i rows=''
+  d=$(make_case sig-one-job); state="$d/state"
+  for i in 1 2 3; do
+    printf 'paused [cause=external]: waiting on CI\n' > "$state/w$i.status"
+    crew_state "$state" "w$i" "state: paused · source: status-log · waiting on CI for w$i"
+    rows="$rows$(row "$i" signal "w$i.status" "signal: w$i.status")"$'\n'
+  done
+  printf 'needs-decision [key=k]: pick one\n' > "$state/w4.status"
+  rows="$rows$(row 4 signal w4.status 'signal: w4.status')"$'\n'
+  out=$(printf '%s' "$rows" | FM_WAKE_SUMMARY_JOBS=1 FM_STATE_OVERRIDE="$state" "$SUMMARY") || rc=$?
+  assert_equals 1 "$rc" "one ACTION row makes the batch exit 1"
+  assert_equals "$out" "$(printf '%s' "$rows" | FM_WAKE_SUMMARY_JOBS=0 FM_STATE_OVERRIDE="$state" "$SUMMARY")" "an invalid job count falls back to the default and prints the same lines"
+  assert_contains "$out" "#4 signal w4.status: ACTION" "the action row keeps its place"
+  pass "a job count of one, and an invalid one, print the same lines"
+}
+
+# A classifier job that dies before writing its verdict must still leave one ACTION line in its
+# queue place: the drain counts lines against rows (fm-wake-drain.sh summary_tail) and only a
+# full count of no-action lines may auto-acknowledge. The stub SIGKILLs the job that called it
+# for w2: of the ancestors running the classifier (identical args), the one just below the top.
+test_a_job_that_dies_without_a_verdict_still_counts_as_action() {
+  local d state out rc=0 i rows='' stub
+  d=$(make_case sig-job-dies); state="$d/state"
+  stub="$d/killer-crew-state"
+  cat > "$stub" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = w2 ]; then
+  chain=() pid=$PPID ref=''
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    args=$(ps -o args= -p "$pid")
+    if [ -z "$ref" ]; then
+      case "$args" in *bin/fm-wake-summary.sh) ref=$args ;; esac
+    fi
+    if [ -n "$ref" ]; then
+      [ "$args" = "$ref" ] || break
+      chain+=("$pid")
+    fi
+    pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+  done
+  [ "${#chain[@]}" -ge 2 ] && kill -9 "${chain[${#chain[@]}-2]}"
+  exit 1
+fi
+echo "state: paused · source: status-log · waiting on CI for $1"
+SH
+  chmod +x "$stub"
+  for i in 1 2 3; do
+    printf 'paused [cause=external]: waiting on CI\n' > "$state/w$i.status"
+    rows="$rows$(row "$i" signal "w$i.status" "signal: w$i.status")"$'\n'
+  done
+  out=$(printf '%s' "$rows" | FM_WAKE_SUMMARY_CREW_STATE="$stub" FM_STATE_OVERRIDE="$state" "$SUMMARY" 2>/dev/null) || rc=$?
+  assert_equals 1 "$rc" "a row with no verdict makes the batch exit 1"
+  assert_equals 3 "$(printf '%s\n' "$out" | grep -c .)" "one line per row, the dead job's row included"
+  assert_equals "#1 signal w1.status: no-action - declared pause already presented; state: paused · source: status-log · waiting on CI for w1" \
+    "$(printf '%s\n' "$out" | sed -n 1p)" "row 1 keeps its verdict"
+  assert_equals "#? row 2: ACTION - classifier job ended without a verdict" \
+    "$(printf '%s\n' "$out" | sed -n 2p)" "the dead job's row is ACTION in its queue place"
+  assert_contains "$(printf '%s\n' "$out" | sed -n 3p)" "#3 signal w3.status: no-action" "row 3 keeps its place"
+  pass "a classifier job that dies without a verdict still counts as one ACTION line"
+}
+
+# reaped_after <ok|error|TERM|INT>: run the classifier over six paused rows whose crew-state
+# stub records its pid, end it that way, and require that it exits with that way's status,
+# that its stdout and stderr reach end of file at once (no child keeps them open for a caller's
+# command substitution or CI step to wait on), and that no stub it started is still alive.
+reaped_after() {
+  local mode=$1 d state stub i rs sp rc=0 want tries p alive
+  d=$(make_case "reap-$mode"); state="$d/state"
+  stub="$d/recording-crew-state"
+  cat > "$stub" <<'SH'
+#!/usr/bin/env bash
+echo "$$" >> "${FM_TEST_PIDS:?}"
+case "${FM_TEST_MODE:?}" in
+  ok) echo "state: paused · source: status-log · waiting on CI for $1" ;;
+  error) exit 1 ;;
+  *) exec sleep 15 ;;
+esac
+SH
+  chmod +x "$stub"
+  : > "$d/pids"
+  for i in 1 2 3 4 5 6; do
+    printf 'paused [cause=external]: waiting on CI\n' > "$state/w$i.status"
+    row "$i" signal "w$i.status" "signal: w$i.status" >> "$d/rows"
+  done
+  mkfifo "$d/out"
+  ( cat "$d/out" > "$d/out.txt"; : > "$d/eof" ) &
+  rs=$!
+  # A job started with & in a script inherits SIGINT ignored; perl restores it so INT can land.
+  FM_TEST_PIDS="$d/pids" FM_TEST_MODE="$mode" FM_WAKE_SUMMARY_CREW_STATE="$stub" FM_STATE_OVERRIDE="$state" \
+    perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$SUMMARY" < "$d/rows" > "$d/out" 2>&1 &
+  sp=$!
+  case "$mode" in
+    TERM|INT)
+      tries=0
+      until [ "$(grep -c . "$d/pids")" -ge 4 ]; do
+        tries=$((tries + 1)); [ "$tries" -le 200 ] || fail "$mode: four classifier jobs never started"
+        sleep 0.05
+      done
+      kill -"$mode" "$sp" ;;
+  esac
+  wait_for_exit "$sp" 200 || rc=$?
+  case "$mode" in ok) want=0 ;; error) want=1 ;; TERM) want=143 ;; INT) want=130 ;; esac
+  assert_equals "$want" "$rc" "$mode: the classifier's exit status"
+  tries=0
+  until [ -e "$d/eof" ]; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 60 ]; then
+      kill -TERM "$rs" 2>/dev/null
+      fail "$mode: a child of the classifier still held its stdout or stderr open after it exited"
+    fi
+    sleep 0.05
+  done
+  wait "$rs"
+  tries=0
+  while :; do
+    alive=
+    while read -r p; do is_live_non_zombie "$p" && alive="$alive $p"; done < "$d/pids"
+    [ -n "$alive" ] || break
+    tries=$((tries + 1)); [ "$tries" -le 40 ] || fail "$mode: crew-state children outlived the classifier:$alive"
+    sleep 0.05
+  done
+  [ "$mode" != ok ] || assert_equals 6 "$(grep -c ': no-action - ' "$d/out.txt")" "ok: six no-action lines"
+}
+
+test_no_classifier_child_outlives_the_classifier() {
+  local mode
+  for mode in ok error TERM INT; do reaped_after "$mode"; done
+  pass "no classifier child outlives the classifier on success, error, TERM or INT"
+}
+
 test_signal_on_an_unread_pause_needs_action() {
   local d state out rc=0
   d=$(make_case sig-unread-pause); state="$d/state"
@@ -653,6 +821,10 @@ test_every_classified_wake_is_counted_once
 test_signal_pause_batch_is_auto_acked_and_a_new_decision_is_not
 test_signal_without_annotation_reads_the_newest_status_line
 test_signal_on_a_presented_declared_pause_is_no_action
+test_rows_are_classified_concurrently_and_printed_in_queue_order
+test_a_job_count_of_one_gives_the_same_lines
+test_a_job_that_dies_without_a_verdict_still_counts_as_action
+test_no_classifier_child_outlives_the_classifier
 test_signal_on_an_unread_pause_needs_action
 test_signal_refusals
 test_stale_on_a_declared_pause

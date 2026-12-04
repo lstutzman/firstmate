@@ -56,6 +56,18 @@ SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-timing-lib.sh
+. "$SCRIPT_DIR/fm-timing-lib.sh"
+
+# Opt-in timing (FLEET-432): FM_WAKE_DRAIN_TIMING_LOG names a file that gets one
+# fm-timing-lib.sh v1 record per drain phase and one per queued wake's status
+# annotation, so a slow drain can be attributed to a step from the record alone.
+# The drain's own variable replaces any inherited FM_TIMING_LOG, so a drain never
+# writes into another run's timing record. Unset, every record is a no-op.
+FM_TIMING_LOG=${FM_WAKE_DRAIN_TIMING_LOG:-}
+FM_TIMING_EPOCH_MS=$(fm_timing_now_ms)
+export FM_TIMING_LOG FM_TIMING_EPOCH_MS
+DRAIN_T0=$FM_TIMING_EPOCH_MS
 
 DRAIN_TMP=
 DRAIN_VIEW_TMP=
@@ -297,7 +309,10 @@ fi
 # Persistent-watcher models still require the live identity-matched watcher.
 # Never let a guard hiccup change the drain's exit status.
 assert_watcher_liveness() {
+  local t
+  t=$(fm_timing_now_ms)
   "$SCRIPT_DIR/fm-guard.sh" || true
+  fm_timing_record drain watcher-liveness "$t"
 }
 
 # Mark presentation-stage inactive terminal outcomes only after the handling
@@ -728,6 +743,14 @@ EOF
 # (bin/fm-afk-return.sh) keeps its catch-up gated instead of clearing over
 # outcomes a later drain would present again.
 print_branch_outcomes_section() {
+  local t rc=0
+  t=$(fm_timing_now_ms)
+  print_branch_outcomes_section_body || rc=$?
+  fm_timing_record drain branch-outcomes "$t"
+  return "$rc"
+}
+
+print_branch_outcomes_section_body() {
   local config rows through captain routine line seq task task_line target i
   local text='' used=0 shown=0 held=0 bytes item_bytes=600 captain_bytes=4000 routine_bytes=2000
   local routine_lines='' routine_count=0 routine_shown=0
@@ -908,24 +931,33 @@ print_status_presentation() {  # [<deduped-raw-rows>]
     fi
     return 1
   fi
+  local t
   if [ "$PRESENT_SNAPSHOT_SET" = true ]; then
     snapshot=$PRESENT_SNAPSHOT
   else
+    t=$(fm_timing_now_ms)
     snapshot=$(status_presentation_snapshot "$STATE") || {
       printf 'STATUS PRESENTATION INCOMPLETE: status snapshot could not be read.\n'
       rc=1
     }
+    fm_timing_record drain status-snapshot "$t"
   fi
   if [ "$rc" -eq 0 ] && [ -n "$rows" ]; then
+    t=$(fm_timing_now_ms)
     fm_wake_print_annotations "$rows" "$snapshot" || rc=1
+    fm_timing_record drain annotations "$t"
     if [ "$rc" -eq 0 ]; then
       annotation_manifest=$(fm_wake_annotation_manifest "$rows") || rc=1
       fully_presented=$(printf '%s\n' "$annotation_manifest" | awk -F '\t' '$2 == "direct" { sub(/\.status$/, "", $1); print $1 }') || rc=1
     fi
   fi
+  t=$(fm_timing_now_ms)
   if [ "$rc" -eq 0 ] && [ -n "$snapshot" ]; then print_status_sections "$snapshot" "$fully_presented" || rc=1; fi
+  fm_timing_record drain status-sections "$t"
   # Outside the status sections: a home with no status files still owes a due default.
+  t=$(fm_timing_now_ms)
   print_defaults_due_section || rc=1
+  fm_timing_record drain defaults-due "$t"
   fm_lock_release "$lock"
   return "$rc"
 }
@@ -1149,6 +1181,7 @@ summary_tail() {  # <deduped-rows> <ack-through|""> <generation|"">
 # shellcheck disable=SC2317,SC2329 # Invoked by trap handlers below.
 cleanup() {
   local status=$?
+  fm_timing_record drain total "$DRAIN_T0" "exit:$status"
   [ -z "$DRAIN_TMP" ] || rm -f -- "$DRAIN_TMP" 2>/dev/null || true
   [ -z "$DRAIN_VIEW_TMP" ] || rm -f -- "$DRAIN_VIEW_TMP" 2>/dev/null || true
   if [ "$DRAIN_LOCK_HELD" = true ]; then
@@ -1182,6 +1215,8 @@ else
 fi
 DRAIN_LOCK_HELD=true
 QUIET_LOCK_TAKEN=true
+fm_timing_record drain queue-lock "$DRAIN_T0"
+DRAIN_PREP_T=$(fm_timing_now_ms)
 rotate_scratch_locked
 [ "$ACTOR" = branch ] || reclaim_stale_branch_grant_locked || exit 1
 [ "$ACTOR" != main ] || retire_unconsumable_rows_locked
@@ -1417,7 +1452,10 @@ awk -F '\t' -v seqs="$ACTOR_ROWS_FILE" '
   BEGIN { while ((getline line < seqs) > 0) keep[line]=1 }
   NF >= 5 && ($2 in keep)
 ' "$FM_WAKE_QUEUE" > "$DRAIN_VIEW_TMP" || exit 1
+fm_timing_record drain prepare "$DRAIN_PREP_T"
+DRAIN_T=$(fm_timing_now_ms)
 RAW_ROWS=$(fm_wake_print_deduped "$DRAIN_VIEW_TMP") || exit "$?"
+! fm_timing_enabled || fm_timing_record drain dedupe "$DRAIN_T" "rows:$(printf '%s' "$RAW_ROWS" | awk 'END { print NR }')"
 rm -f -- "$DRAIN_VIEW_TMP" || exit 1
 DRAIN_VIEW_TMP=
 ACK_THROUGH=$(printf '%s\n' "$RAW_ROWS" | awk -F '\t' '$2 ~ /^[0-9]+$/ && $2 > max { max=$2 } END { print (max == "" ? 0 : max) }') || exit 1

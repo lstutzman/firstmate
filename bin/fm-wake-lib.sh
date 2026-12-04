@@ -3643,6 +3643,7 @@ fm_wake_latest_event() {  # <validated-status-path> <tail-byte-cap>
 fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
   local rows=$1 snapshot=${2:-} manifest status_key mode path prefix line task endpoint
   local snapshot_task snapshot_endpoint _snapshot_ident offset last_event event_line
+  local wake_t='' wake_key=''
   local LC_ALL=C
 
   manifest=$(fm_wake_annotation_manifest "$rows" | awk -F '\t' '
@@ -3671,6 +3672,16 @@ fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
 
   while IFS=$(printf '\t') read -r status_key mode; do
     [ -n "$status_key" ] || continue
+    # One timing record per queued wake's annotation (FLEET-432); a no-op unless
+    # the caller sourced fm-timing-lib.sh and set FM_TIMING_LOG.
+    if [ -n "$wake_t" ] && command -v fm_timing_record >/dev/null 2>&1; then
+      fm_timing_record drain wake-annotation "$wake_t" "$wake_key"
+    fi
+    wake_key=$status_key
+    wake_t=
+    if [ -n "${FM_TIMING_LOG:-}" ] && command -v fm_timing_now_ms >/dev/null 2>&1; then
+      wake_t=$(fm_timing_now_ms)
+    fi
     path="$STATE/$status_key"
     # A turn-ended-only (historical) row's annotation would show unread status
     # lines even when those bytes are fully covered by the seen marker - already
@@ -3707,7 +3718,10 @@ EOF
     last_event=$FM_WAKE_EVENT_LINE
     while IFS= read -r event_line || [ -n "$event_line" ]; do
       [ -n "$event_line" ] || continue
-      event_line=$(printf '%s' "$event_line" | LC_ALL=C tr '\t\r' '  ')
+      # Builtin substitution, not a printf|tr pipeline: a fork per unread line
+      # cost about 19s per queued wake on a 10,000-line status log (FLEET-432).
+      event_line=${event_line//$'\t'/ }
+      event_line=${event_line//$'\r'/ }
       prefix="wake annotation: latest wake-EVENT observed at drain, not current state"
       if [ "$event_line" != "$last_event" ]; then
         prefix="wake annotation: unread wake-EVENT since last drain, not current state"
@@ -3723,6 +3737,9 @@ EOF
   done <<EOF
 $manifest
 EOF
+  if [ -n "$wake_t" ]; then
+    fm_timing_record drain wake-annotation "$wake_t" "$wake_key"
+  fi
 
   return 0
 }
