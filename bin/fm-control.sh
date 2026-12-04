@@ -41,7 +41,9 @@
 #              the backend's recovery-grade classifier reports the agent gone.
 #              Already-stopped is success (idempotent). By default a recognised
 #              dialog that a further Enter would answer is refused, never
-#              answered. --stop-background is the explicit opt-in for ONE such
+#              answered; Claude's background-task exit picker refuses with
+#              exit status 3, so a caller can tell it from other refusals.
+#              --stop-background is the explicit opt-in for ONE such
 #              dialog: Claude's "Background work is running" exit picker. When
 #              the screen is that picker AND its selected row is "Exit and stop
 #              tasks", exit confirms it with the single Enter that row needs
@@ -533,14 +535,14 @@ require_state_verified_backend() {  # <verb>
 # or choose. For the one dialog --stop-background can answer, the refusal also
 # names that opt-in so the operator can close a finished agent.
 refuse_blocking_prompt() {  # <dialog-name>
-  local hint=
   if [ "$1" = "$BACKGROUND_PICKER_NAME" ] && [ "$VERB" = exit ]; then
-    hint=" To close a finished agent anyway, rerun with --stop-background, which confirms 'Exit and stop tasks' and so stops its background tasks."
+    echo "error: task $ID is blocked on a prompt: $1. Refusing to type Enter into it. To close a finished agent anyway, rerun with --stop-background, which confirms 'Exit and stop tasks' and so stops its background tasks." >&2
+    exit 3
   fi
   case "$1" in
     'Codex hook review picker'|'Codex hook browser')
       die "task $ID is blocked on a prompt: $1. Refusing further input. Resolve the dialog in Codex, then retry '$VERB'." ;;
-    *) die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it.$hint" ;;
+    *) die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it." ;;
   esac
 }
 
@@ -1429,6 +1431,8 @@ do_relaunch() {
     die "the replacement agent for $ID did not come up within ${LAUNCH_WAIT}s (endpoint reads '$state')"
   }
   RELAUNCH_AGENT_CONFIRMED=1
+  # The agent is back, so bin/fm-tree-park.sh's idle-stop record no longer holds.
+  rm -f "$STATE/$ID.idle-stop" "$STATE/$ID.idle-stop-steer"
 
   journal_write complete "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
   RELAUNCH_ACTIVE=0

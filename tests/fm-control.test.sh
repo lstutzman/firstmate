@@ -1108,7 +1108,7 @@ test_exit_refuses_an_open_background_picker() {
   alive_as "$dir" claude
   exit_picker_screen > "$dir/fake/pane"
   out=$(run_control "$dir" t1 exit); rc=$?
-  expect_code 1 "$rc" "an open exit picker should refuse"$'\n'"$out"
+  expect_code 3 "$rc" "an open exit picker should refuse"$'\n'"$out"
   assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" \
     "the refusal should name the dialog"
   assert_not_contains "$out" "Esc" "the refusal must not name a dismissal key"
@@ -1126,7 +1126,7 @@ test_exit_refuses_the_confirming_enter() {
   out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
     FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 \
     "$CONTROL" t1 exit 2>&1); rc=$?
-  expect_code 1 "$rc" "the confirming Enter should refuse"$'\n'"$out"
+  expect_code 3 "$rc" "the confirming Enter should refuse"$'\n'"$out"
   assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" \
     "the refusal should name the dialog"
   assert_not_contains "$out" "Esc" "the refusal must not name a dismissal key"
@@ -1149,7 +1149,7 @@ test_exit_names_a_picker_that_renders_after_the_submit() {
   out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
     FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 \
     "$CONTROL" t1 exit 2>&1); rc=$?
-  expect_code 1 "$rc" "a picker that renders after the submit should refuse"$'\n'"$out"
+  expect_code 3 "$rc" "a picker that renders after the submit should refuse"$'\n'"$out"
   [ "$(cat "$dir/fake/after-enter-late")" = 0 ] \
     || fail "the submit should have read the ordinary pane once after Enter"
   assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" \
@@ -1170,7 +1170,7 @@ test_refusal_names_the_stop_background_opt_in() {
   alive_as "$dir" claude
   exit_picker_screen > "$dir/fake/pane"
   out=$(run_control "$dir" t1 exit); rc=$?
-  expect_code 1 "$rc" "an open picker still refuses without the flag"$'\n'"$out"
+  expect_code 3 "$rc" "an open picker still refuses without the flag"$'\n'"$out"
   assert_contains "$out" "--stop-background" "the refusal should name the opt-in"
   assert_not_contains "$out" "Esc" "the refusal must not name a dismissal key"
   pass "fm-control exit: the picker refusal names --stop-background"

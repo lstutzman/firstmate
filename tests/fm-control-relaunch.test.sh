@@ -392,6 +392,30 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
   pass "fm-control relaunch: a same-harness relaunch replaces the agent in the same endpoint and worktree"
 }
 
+# bin/fm-tree-park.sh records an agent it stopped while it waited idle
+# (state/<id>.idle-stop). Any relaunch brings that agent back, so a confirmed
+# relaunch drops the record; a refused one keeps it.
+test_relaunch_drops_an_idle_stop_record_once_the_agent_is_back() {
+  local dir out rc
+  dir=$(new_case idle-stop rl91)
+  add_ship_task "$dir" rl91 claude
+  printf 'paused [at=1700000100] [cause=external]: waiting\n' > "$dir/home/state/rl91.idle-stop"
+  printf '0001.msg\n' > "$dir/home/state/rl91.idle-stop-steer"
+  out=$(run_control "$dir" rl91 relaunch --note "gate sign-off recorded"); rc=$?
+  expect_code 0 "$rc" "a relaunch of an idle-stopped worker should succeed"$'\n'"$out"
+  [ ! -e "$dir/home/state/rl91.idle-stop" ] || fail "a relaunched agent kept its idle-stop record"
+  [ ! -e "$dir/home/state/rl91.idle-stop-steer" ] || fail "a relaunched agent kept its raced-steer record"
+
+  dir=$(new_case idle-stop-refused rl92)
+  add_ship_task "$dir" rl92 claude
+  printf 'paused [at=1700000100] [cause=external]: waiting\n' > "$dir/home/state/rl92.idle-stop"
+  printf 'i' > "$dir/fake/composer"
+  out=$(run_control "$dir" rl92 relaunch --note "gate sign-off recorded"); rc=$?
+  expect_code 1 "$rc" "a relaunch over pending composer text must refuse"
+  [ -f "$dir/home/state/rl92.idle-stop" ] || fail "a refused relaunch dropped the idle-stop record"
+  pass "fm-control relaunch: a confirmed relaunch drops the idle-stop record and a refused one keeps it"
+}
+
 # A lane relaunched after its PR was recorded keeps that PR as its record's
 # tail, so the armed merge poll still validates against it.
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll() {
@@ -3396,6 +3420,7 @@ test_relaunch_off_opencode_removes_tracked_wiring
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
+test_relaunch_drops_an_idle_stop_record_once_the_agent_is_back
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven

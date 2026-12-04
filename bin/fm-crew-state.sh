@@ -24,7 +24,7 @@
 # Output is one stable, parseable, token-tight line firstmate can read every
 # heartbeat:
 #
-#   state: <working|parked|done|blocked|paused|failed|unknown> · source: <run-step|pane|status-log|remote-endpoint|review-park|none> · <detail>
+#   state: <working|parked|done|blocked|paused|failed|unknown> · source: <run-step|pane|status-log|remote-endpoint|review-park|idle-stop|none> · <detail>
 #
 # A run-step reading whose run came from inventory selection ends its detail
 # with a `run: <id>` field naming that run, and a terminal one appends
@@ -37,7 +37,8 @@
 # Logic, numbered for reference; rules 2b and 3 each record that rule 3's
 # status-log reconciliation is applied before rule 2b. A lane parked on review
 # by bin/fm-park.sh short-circuits after the worktree check: paused, or blocked
-# when its relaunch failed.
+# when its relaunch failed. So does a worker bin/fm-tree-park.sh stopped while
+# it waited idle: its declared wait, paused or done, is the state.
 #   1. Resolve worktree + backend target + kind from state/<id>.meta. A meta
 #      recording remote_host= is a remote secondmate: its worktree and endpoint
 #      live on that host, so the local worktree and pane reads are skipped and
@@ -342,6 +343,14 @@ if [ -f "$PARK_RECORD" ]; then
     emit paused review-park "parking on review: PR $PARK_PR at ${PARK_HEAD:0:12} since $PARK_WHEN; the agent's stop is not yet confirmed"
   fi
   emit paused review-park "parked on review: PR $PARK_PR at ${PARK_HEAD:0:12} since $PARK_WHEN; agent stopped, relaunches on review activity"
+fi
+
+# A worker bin/fm-tree-park.sh stopped while it waited idle; its declared wait,
+# not the stopped pane or an old run, is the current state.
+if [ -f "$STATE/$ID.idle-stop" ]; then
+  IDLE_STOP_LINE=$(head -n 1 "$STATE/$ID.idle-stop" 2>/dev/null || true)
+  case "$IDLE_STOP_LINE" in done*) IDLE_STOP_STATE="done" ;; *) IDLE_STOP_STATE=paused ;; esac
+  emit "$IDLE_STOP_STATE" idle-stop "agent stopped while it waited, relaunches on a steer: ${IDLE_STOP_LINE:0:160}"
 fi
 
 # --- status log ------------------------------------------------------------
