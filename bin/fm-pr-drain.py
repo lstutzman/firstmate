@@ -9,30 +9,32 @@ Usage: fm-pr-drain.py state <project-dir> [<project-name>]
        fm-pr-drain.py evidence < <captain's-intent-text>
        fm-pr-drain.py security <PC-n>
 
-A repository enters drain at 24 or more eligible open PRs and leaves it when its eligible count is at or below S (its
-config/ci-slots line; 0 when it declares none). An eligible PR is a ready (non-draft) open PR that is not a promotion PR
-(head branch `staging`) and, where a local task record shows it, not waiting for the captain's merge word; a PR held
-for a release day (Wednesday) or another home's wait is left out when its holding home labels it `held`.
+A repository enters drain at 8 or more eligible open PRs and leaves it as soon as its eligible count is below 8 (Lee,
+main chat, 2026-12-04T08:38:19Z: "no new property compass work until our PR account goes down below 8"). The drain applies
+only to the projects the home's config/pr-drain-projects lists (one registered project name per line, `#` comments allowed;
+same config directory and inheritance as config/ci-slots); any other project reads `off <owner/repo> <n> (not in
+config/pr-drain-projects: ...)` however many PRs it has, and so does every project when the file is absent. An eligible PR is
+a ready (non-draft) open PR that is not a promotion PR (head branch `staging`) and, where a local task record shows it, not
+waiting for the captain's merge word; a PR held for a release day (Wednesday) or another home's wait is left out when its
+holding home labels it `held`.
 One function, tally, counts for state and open, so the two read the same PRs. It counts each landing unit once: a
 landing pile (a ready PR whose head branch starts `landing/pile-`) and the member PRs its body names (`Member: PR n` or
 `Members in order: PR n ... and PR m ...`, read only up to the end of that sentence) are one unit, counted as the pile,
 because the pile is the PR that takes the CI slot (one exact-head gate on its merged tree) and its members wait unmerged
-in it. A draft pile folds nothing; the same rule applies to the closed PRs in state's walk-back.
+in it. A draft pile folds nothing.
 state prints one line and exits 0:
   on <owner/repo> <open>       in drain
   off <owner/repo> <open>      not in drain
-  unknown <owner/repo> <why>   GitHub could not be read or the history is not decisive
+  unknown <owner/repo> <why>   GitHub or config/pr-drain-projects could not be read
   none                         the clone's origin is not on github.com, so the rule does not apply
-The state is derived from GitHub itself, so every home on every machine reads the same answer with no
-shared marker: the open list gives the eligible count now, and when it is above S and below 24 the PRs closed in the
-last 14 days are walked back from now (a close adds one PR, a creation removes one; closed PRs count as eligible unless
-they were drafts, promotion PRs or labelled `held`) until the count was 24 or more (on) or S or fewer (off). Read-only: one `gh pr list`
-of open PRs, plus one of recently closed PRs only in that band. FM_PR_DRAIN_TIMEOUT (default 20) bounds each read in seconds.
-When the home's config/pr-drain-off lists the project (one registered project name per line, `#` comments allowed; same
-config directory and inheritance as config/ci-slots), state prints `off <owner/repo> <n> (drain off by config/pr-drain-off)`
-and walks no closed PRs: Lee, main chat, 2026-11-26T14:29:24Z: "pr drain: go with (a) — switch the drain off for
-PropertyCompass2 now and amend the rule by PR so only the CI-slot gate holds PRs". A malformed file (unreadable, or a
-project named twice) is named in the line and ignored. gate, open and the CI-slot count are unchanged.
+The state is derived from GitHub itself, so every home on every machine reads the same answer with no shared marker:
+the one open list gives the eligible count now, and there is no walk-back through closed PRs. Read-only: one `gh pr list`
+of open PRs. FM_PR_DRAIN_TIMEOUT (default 20) bounds each read in seconds.
+When the home's config/pr-drain-off also lists a listed project (same format and inheritance), state prints
+`off <owner/repo> <n> (drain off by config/pr-drain-off)`: Lee, main chat, 2026-11-26T14:29:24Z: "pr drain: go with (a) -
+switch the drain off for PropertyCompass2 now and amend the rule by PR so only the CI-slot gate holds PRs". A malformed
+pr-drain-off (unreadable, or a project named twice) is named in the line and ignored; a malformed pr-drain-projects makes
+the state unknown. gate, open and the CI-slot count are unchanged.
 open prints one line, the CI-slot count (P: the eligible count state reads, so drafts, promotion PRs, PRs waiting for the
 captain and PRs labelled `held` are left out, and a pile counts once) that bin/fm-fleet-alarm.py compares with a project's
 CI slots (config/ci-slots; bin/fm-project-capacity-lib.sh owns it), from one `gh pr list` read:
@@ -44,7 +46,7 @@ a brief). It prints `open <owner/repo>`, or `none` off github.com, and never hol
 the CI slots cap running gates, never open PRs (Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the
 number of slots or anything like that. We need to keep pressing."). It reads neither GitHub nor config.
 class exits 0 when <value> is a recognised drain declaration: an exemption class (production-outage,
-cve, security, wolverine, lee-research, lee-explicit, officer, scheduled) or a landing job (restack,
+cve, security, bug, brittle-test, gate-speed, wolverine, lee-research, lee-explicit, officer, scheduled) or a landing job (restack,
 red-gate-fix, returned-pr-fix, review), and 2 otherwise. bin/fm-brief.sh --pr-drain writes it into a
 brief and bin/fm-spawn.sh reads it back.
 slots-class exits 0 when <value> is a drain declaration that also bypasses the CI-slots cap: production-outage, cve,
@@ -63,7 +65,6 @@ FM_PR_DRAIN_LINEAR_READER names an executable that replaces it (tests): it gets 
 prints JSON such as {"priority": 1, "labels": ["Bug", "security"]}. FM_PR_DRAIN_LINEAR_URL replaces the GraphQL
 endpoint (tests).
 """
-from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
@@ -72,7 +73,8 @@ import sys
 import urllib.request
 
 BIN = os.path.dirname(os.path.abspath(__file__))
-THRESHOLD = 24
+# Lee, main chat, 2026-12-04T08:38:19Z: "no new property compass work until our PR account goes down below 8. So I'm changing it from 24 to 8."
+THRESHOLD = 8
 PROMOTION_HEAD = 'staging'
 # The one label a holding home sets on a PR it holds (Wednesday pile, waiting for the captain's word) and removes when the
 # hold ends: the PR uses no CI slot, so it leaves the slot counts.
@@ -85,9 +87,7 @@ HELD_LABEL = 'held'
 PILE_HEAD = 'landing/pile-'
 MEMBERS = re.compile(r'\bMembers?(?: in order)?\s*:\s*(.*?)(?:\.(?:\s|$)|\n\s*\n|$)', re.S | re.I)
 MEMBER_REF = re.compile(r'(?:\bPR\s+#?|#|/pull/)(\d+)')
-WINDOW_DAYS = 14
-CLOSED_LIMIT = 1000
-EXEMPT = ('production-outage', 'cve', 'security', 'wolverine', 'lee-research', 'lee-explicit', 'officer', 'scheduled')
+EXEMPT = ('production-outage', 'cve', 'security', 'bug', 'brittle-test', 'gate-speed', 'wolverine', 'lee-research', 'lee-explicit', 'officer', 'scheduled')
 LANDING = ('restack', 'red-gate-fix', 'returned-pr-fix', 'review')
 # The classes that bypass the CI-slots cap (config/ci-slots): drain exemptions that carry real urgency or the
 # captain's word, and the landing jobs, which open no new PR. wolverine, lee-research, officer and scheduled stay held.
@@ -107,10 +107,6 @@ def gh(repo, *args):
     if result.returncode:
         raise ValueError((result.stderr.strip().splitlines() or ['gh failed'])[0][:160])
     return json.loads(result.stdout)
-
-
-def when(stamp):
-    return datetime.fromisoformat(stamp.replace('Z', '+00:00'))
 
 
 def repo_of(project):
@@ -146,26 +142,19 @@ def open_prs(project):
 
 
 def fold_piles(prs):
-    """(prs without the members a ready landing pile in the list carries, those members). A pile and its members are one
-    landing unit, counted once as the pile: the pile is the PR that takes the CI slot (one exact-head gate on its merged
-    tree), and its members wait in it unmerged. Before the pile existed each member counted on its own, so each carried
-    member is returned with its closedAt set to when the earliest pile carrying it was created (or its own creation, when
-    later). A draft pile folds nothing, a pile is never folded into another pile, and a number the list does not hold is
-    ignored."""
+    """The prs without the members a ready landing pile in the list carries. A pile and its members are one landing unit,
+    counted once as the pile: the pile is the PR that takes the CI slot (one exact-head gate on its merged tree), and its
+    members wait in it unmerged. A draft pile folds nothing, a pile is never folded into another pile, and a number the
+    list does not hold is ignored."""
     piles = [pr for pr in prs if pr['head'].startswith(PILE_HEAD)]
-    carried = {}
+    carried = set()
     for pile in piles:
         if not pile['isDraft'] and not pile['promotion']:
             clause = MEMBERS.search(pile['body'])
-            for n in {int(n) for n in MEMBER_REF.findall(clause.group(1))} if clause else set():
-                if n not in carried or when(pile['createdAt']) < when(carried[n]):
-                    carried[n] = pile['createdAt']
-    for pile in piles:
-        carried.pop(pile['number'], None)
+            carried |= {int(n) for n in MEMBER_REF.findall(clause.group(1))} if clause else set()
+    carried -= {pile['number'] for pile in piles}
     kept = [pr for pr in prs if pr['number'] not in carried]
-    members = [dict(pr, closedAt=max(pr['createdAt'], carried[pr['number']], key=when))
-               for pr in prs if pr['number'] in carried]
-    return kept, members
+    return kept, len(prs) - len(kept)
 
 
 def tally(project, prs):
@@ -173,21 +162,17 @@ def tally(project, prs):
     promotion PR, not labelled held, not waiting for the captain, a pile and its members as the pile alone), and the
     counts left out of it: `drafts`, `promotion`, `held` (waiting for the captain, by a task record), `labelled`
     (labelled held, no record showing them waiting for the captain) and `folded` (members a pile carries). `held` and
-    `labelled` PRs use no CI slot, so `units` is the CI-slot count (state and open). `carried` holds the folded
-    members that were eligible on their own (ready, not held by label or record) before their pile existed, closed at
-    that pile's creation (state's walk-back)."""
-    prs, members = fold_piles(prs)
-    folded = len(members)
+    `labelled` PRs use no CI slot, so `units` is the CI-slot count (state and open)."""
+    prs, folded = fold_piles(prs)
     ready = [pr for pr in prs if not pr['isDraft'] and not pr['promotion']]
-    members = [pr for pr in members if not pr['isDraft'] and not pr['promotion'] and not pr['labelHeld']]
-    urls = [pr['url'] for pr in ready + members]
+    urls = [pr['url'] for pr in ready]
     recorded = held_urls(project, urls) if urls else set()
     held = recorded & {pr['url'] for pr in ready}
     units = [pr for pr in ready if pr['url'] not in held and not pr['labelHeld']]
     labelled = sum(1 for pr in ready if pr['labelHeld'] and pr['url'] not in held)
     return {'units': units, 'drafts': sum(1 for pr in prs if pr['isDraft']),
             'held': len(held), 'promotion': sum(1 for pr in prs if pr['promotion'] and not pr['isDraft']),
-            'labelled': labelled, 'folded': folded, 'carried': [pr for pr in members if pr['url'] not in recorded]}
+            'labelled': labelled, 'folded': folded}
 
 
 def open_count(project):
@@ -232,59 +217,25 @@ def state(project, name=None):
     if not repo:
         return 'none'
     name = name or os.path.basename(os.path.abspath(project))
-    note = ''
     try:
-        if project_mode('--pr-drain-off', name) == 'off':
-            found = open_prs(project)
-            if isinstance(found, str):
-                return found
-            return f"off {found[0]} {len(tally(project, found[1])['units'])} (drain off by config/pr-drain-off)"
+        listed = project_mode('--pr-drain-projects', name) == 'listed'
+    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+        return f'unknown {repo} config/pr-drain-projects is unreadable: {error}'.replace('\n', ' ')
+    note = ''
+    switched_off = False
+    try:
+        switched_off = project_mode('--pr-drain-off', name) == 'off'
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         note = f' (config/pr-drain-off is malformed and ignored: {error})'
-    return state_by_count(project, repo, name) + note
-
-
-def state_by_count(project, repo, name):
-    try:
-        # The open read (no --search) proves the repository is readable; a search answers [] when it is not.
-        found = open_prs(project)
-        if isinstance(found, str):
-            return found
-        repo, prs = found
-        seen = tally(project, prs)
-        opened = seen['units'] + seen['carried']
-        count = len(seen['units'])
-        try:
-            # S when the project declares CI slots, else drain ends only at 0.
-            floor = int(project_mode('--ci-slots', name) or 0)
-        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
-            return f'unknown {repo} the CI slots declaration for {name} is unreadable: {error}'.replace('\n', ' ')
-        if count >= THRESHOLD or count <= floor:
-            return f"{'on' if count > floor else 'off'} {repo} {count}"
-        since = datetime.now(timezone.utc) - timedelta(days=WINDOW_DAYS)
-        closed = [pr for pr in gh(repo, '--state', 'closed', '--search', f"closed:>={since:%Y-%m-%dT%H:%M:%SZ}",
-                                  '--limit', str(CLOSED_LIMIT), '--json', 'number,createdAt,closedAt,isDraft,headRefName,labels,body')]
-        if len(closed) >= CLOSED_LIMIT:
-            return f'unknown {repo} {CLOSED_LIMIT} or more PRs closed in {WINDOW_DAYS} days (the GitHub search cap)'
-        # The same landing-unit rule as the open list: a closed pile and the members it carried count once.
-        closed = [pr for pr in sum(fold_piles([normal(pr) for pr in closed]), [])
-                  if not pr['isDraft'] and not pr['promotion'] and not pr['labelHeld']]
-        steps = {}
-        for pr in opened + closed:
-            if when(pr['createdAt']) >= since:
-                steps[when(pr['createdAt'])] = steps.get(when(pr['createdAt']), 0) - 1
-            if pr['closedAt'] and when(pr['closedAt']) >= since:
-                steps[when(pr['closedAt'])] = steps.get(when(pr['closedAt']), 0) + 1
-        live = count
-        # Events sharing one timestamp apply together, so a same-second open and close is no false peak or floor.
-        for moment in sorted(steps, reverse=True):
-            live += steps[moment]
-            if live >= THRESHOLD or live <= floor:
-                return f"{'on' if live > floor else 'off'} {repo} {count}"
-        # shortcut: 14 days between S and 23 eligible open PRs is undecided; widen WINDOW_DAYS if that becomes common.
-        return f'unknown {repo} eligible open count stayed between {floor + 1} and {THRESHOLD - 1} for {WINDOW_DAYS} days'
-    except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as error:
-        return f'unknown {repo} GitHub unreadable: {error}'.replace('\n', ' ')
+    found = open_prs(project)
+    if isinstance(found, str):
+        return found
+    count = len(tally(project, found[1])['units'])
+    if not listed:
+        return f'off {found[0]} {count} (not in config/pr-drain-projects: the drain applies only to the projects it lists)'
+    if switched_off:
+        return f'off {found[0]} {count} (drain off by config/pr-drain-off)'
+    return f"{'on' if count >= THRESHOLD else 'off'} {found[0]} {count}{note}"
 
 
 def evidence(text):

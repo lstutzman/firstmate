@@ -54,62 +54,6 @@ peak_then() {  # <open>
   timeline "${args[@]}"
 }
 
-test_twenty_four_open_turns_drain_on() {
-  local args=() i
-  for ((i = 0; i < 24; i++)); do args+=(3); done
-  timeline "${args[@]}" --
-  assert_equals "on o/r 24" "$("$DRAIN" state "$PROJECT")" "24 open PRs did not read as drain on"
-  args=()
-  for ((i = 0; i < 23; i++)); do args+=(3); done
-  timeline "${args[@]}" --
-  assert_equals "off o/r 23" "$("$DRAIN" state "$PROJECT")" "23 open PRs with no peak turned the drain on"
-  pass "24 open PRs turn the drain on and 23 do not"
-}
-
-test_drain_holds_from_twenty_three_down_to_one() {
-  local n
-  for n in 23 22 21 20 19 18 17 16 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1; do
-    peak_then "$n"
-    assert_equals "on o/r $n" "$("$DRAIN" state "$PROJECT")" "$n open PRs after a peak of 24 did not stay in drain"
-  done
-  pass "after a peak of 24 the drain holds at every count from 23 down to 1"
-}
-
-test_zero_open_turns_drain_off() {
-  peak_then 0
-  assert_equals "off o/r 0" "$("$DRAIN" state "$PROJECT")" "0 open PRs did not end the drain"
-  pass "0 open PRs end the drain"
-}
-
-test_a_zero_since_the_peak_keeps_drain_off() {
-  # 24 opened and closed 30 hours ago, then 0, then 5 new PRs 2 hours ago.
-  local args=(2 2 2 2 2 --) i
-  for ((i = 0; i < 24; i++)); do args+=(40:30); done
-  timeline "${args[@]}"
-  assert_equals "off o/r 5" "$("$DRAIN" state "$PROJECT")" "5 open PRs after a return to 0 read as drain on"
-  pass "a return to 0 after the peak keeps later PRs out of drain"
-}
-
-test_unreadable_or_undecided_history_is_unknown() {
-  local out
-  timeline 5 5 --
-  out=$(FAKE_GH_FAIL=1 "$DRAIN" state "$PROJECT")
-  assert_contains "$out" "unknown o/r GitHub unreadable: HTTP 502" "an unreadable GitHub did not read as unknown: $out"
-  timeline 900 900 --
-  out=$("$DRAIN" state "$PROJECT")
-  assert_contains "$out" "unknown o/r eligible open count stayed between 1 and 23" "a window with no 0 or 24 did not read as unknown: $out"
-  pass "an unreadable GitHub or a history with no 0 or 24 in the window reads as unknown"
-}
-
-test_closed_list_at_the_search_cap_is_unknown() {
-  local args=(5 --) i
-  for ((i = 0; i < 1200; i++)); do args+=(48:24); done
-  timeline "${args[@]}"
-  assert_contains "$("$DRAIN" state "$PROJECT")" "unknown o/r 1000 or more PRs closed in 14 days" \
-    "a closed list cut at GitHub's 1000-result search cap was walked as if complete"
-  pass "a closed list that reaches GitHub's 1000-result search cap reads as unknown"
-}
-
 test_non_github_origin_is_not_applicable() {
   local other="$TMP_ROOT/other"
   fm_git_init_commit "$other"
@@ -120,7 +64,7 @@ test_non_github_origin_is_not_applicable() {
 
 test_classes_are_validated() {
   local value
-  for value in production-outage cve security wolverine lee-research lee-explicit officer scheduled restack red-gate-fix returned-pr-fix review; do
+  for value in production-outage cve security bug brittle-test gate-speed wolverine lee-research lee-explicit officer scheduled restack red-gate-fix returned-pr-fix review; do
     "$DRAIN" class "$value" || fail "$value was not accepted as a drain class"
   done
   "$DRAIN" class feature && fail "an unknown drain class was accepted"
@@ -152,19 +96,19 @@ test_brief_tells_workers_to_check_drain_before_a_pr() {
     assert_no_regex "^# PR drain$" "$home/data/${id%%:*}/brief.md" "a brief written outside drain has a PR drain section"
   done
   # The command the brief hands the worker reads the live state from the worktree.
-  peak_then 7
-  assert_equals "on o/r 7" "$(cd "$PROJECT" && eval "$check")" "the brief's drain check did not read the live drain"
+  peak_then 8
+  assert_equals "on o/r 8" "$(cd "$PROJECT" && FM_HOME="$home" eval "$check")" "the brief's drain check did not read the live drain"
   peak_then 0
-  assert_equals "off o/r 0" "$(cd "$PROJECT" && eval "$check")" "the brief's drain check did not see the drain end"
+  assert_equals "off o/r 0" "$(cd "$PROJECT" && FM_HOME="$home" eval "$check")" "the brief's drain check did not see the drain end"
   brief local local-only || fail "the local-only brief did not scaffold"
   assert_no_grep "PR drain" "$home/data/local/brief.md" "a local-only brief mentions the PR drain"
-  peak_then 7
+  peak_then 8
   brief drained no-mistakes || fail "the drained brief did not scaffold"
   grep -qx "# PR drain" "$home/data/drained/brief.md" || fail "a brief written in drain has no PR drain section"
   [ -n "$(drain_check drained)" ] || fail "a brief written in drain has no PR drain check"
   assert_grep "A PR drain holds pull request openings, never ship starts: build and test as usual" "$home/data/drained/brief.md" \
     "the drained brief does not say the ship builds as usual and only its PR opening is held"
-  for id in cve restack red-gate-fix returned-pr-fix review; do
+  for id in cve bug brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
     brief "x-$id" no-mistakes --pr-drain "$id" || fail "the $id brief did not scaffold"
     assert_no_grep "PR drain check" "$home/data/x-$id/brief.md" "a $id brief was told to check the drain"
     assert_no_regex "^# PR drain$" "$home/data/x-$id/brief.md" "a $id brief in drain was told not to open a PR"
@@ -177,25 +121,6 @@ test_brief_tells_workers_to_check_drain_before_a_pr() {
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" scouted r --scout --pr-drain cve >/dev/null 2>&1 &&
     fail "--pr-drain was accepted on a scout"
   pass "PR-opening briefs carry a live drain check, landing jobs and cve skip it, and --pr-drain is validated"
-}
-
-test_worktree_drain_check_ends_at_s() {
-  local home="$TMP_ROOT/home" check wt="$TMP_ROOT/wt-not-the-name"
-  mkdir -p "$home/data" "$home/config"
-  printf '%s\n' 'r 6' > "$home/config/ci-slots"
-  peak_then 0
-  brief wt-name no-mistakes || fail "the brief did not scaffold: $(cat "$TMP_ROOT/brief.out")"
-  check=$(drain_check wt-name)
-  [ -n "$check" ] || fail "the brief has no PR drain check"
-  git -C "$PROJECT" worktree add --quiet -b wt-not-the-name "$wt"
-  peak_then 3
-  assert_equals "off o/r 3" "$(cd "$wt" && FM_HOME="$home" eval "$check")" \
-    "the brief's drain check, run from a worktree not named after the project, did not end the drain at S = 6"
-  peak_then 7
-  assert_equals "on o/r 7" "$(cd "$wt" && FM_HOME="$home" eval "$check")" "the worktree drain check ended the drain above S"
-  git -C "$PROJECT" worktree remove --force "$wt"
-  rm "$home/config/ci-slots"
-  pass "a worker's drain check from a worktree reads the project's S by name, not by the worktree's basename"
 }
 
 # shellcheck source=bin/fm-brief-heading-lib.sh
@@ -386,6 +311,7 @@ test_open_leaves_drafts_out_of_the_count() {
 
 GATE_HOME="$TMP_ROOT/gate-home"
 mkdir -p "$GATE_HOME/config" "$GATE_HOME/state" "$GATE_HOME/data"
+printf '%s\n' r > "$GATE_HOME/config/pr-drain-projects"
 gate() {  # prints the verdict line for project r
   FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" r
 }
@@ -436,7 +362,7 @@ PY2
   pass "a PR labelled held leaves the CI-slot count; an unlabelled one, or one with no labels field, counts as before"
 }
 
-# state with a declared S: drain starts at 24 eligible and ends at S or fewer, never counting drafts or promotion PRs.
+# state as a listed project r (the drain starts at 8 eligible PRs and ends below 8).
 state_r() {
   FM_HOME="$GATE_HOME" "$DRAIN" state "$PROJECT" r
 }
@@ -463,107 +389,6 @@ PY2
   rm -f "$GATE_HOME/state/held-1.meta"
   printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
   pass "a PR waiting for the captain takes no CI slot, labelled or not"
-}
-
-test_drain_walk_back_leaves_record_held_pile_members_out() {
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  rm -f "$GATE_HOME"/state/held-*.meta
-  fm_write_meta "$GATE_HOME/state/held-61.meta" "project=$PROJECT" "kind=ship" "yolo=off" "pr=https://github.com/o/r/pull/61"
-  fm_write_meta "$GATE_HOME/state/held-62.meta" "project=$PROJECT" "kind=ship" "yolo=off" "pr=https://github.com/o/r/pull/62"
-  python3 -I - "$GHDATA" <<'PY2'
-import json, sys, time
-def iso(hours):
-    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - hours * 3600))
-pr = lambda n, hours, head='fm/b%d', body='': {'number': n, 'createdAt': iso(hours), 'isDraft': False, 'url': f'https://github.com/o/r/pull/{n}',
-                                                'headRefName': head % n if '%d' in head else head, 'body': body}
-others = [pr(n, 200) for n in range(1, 23)]
-pile = pr(50, 1, 'landing/pile-a', 'Members in order: PR 61 and PR 62 ...')
-json.dump(others + [pile, pr(61, 96), pr(62, 96)], open(sys.argv[1] + '/open.json', 'w'))
-json.dump([], open(sys.argv[1] + '/closed.json', 'w'))
-PY2
-  assert_equals "off o/r 23" "$(state_r)" "two pile members waiting for the captain were counted before their pile (22, not 22 + 2 = 24)"
-  rm -f "$GATE_HOME"/state/held-*.meta
-  assert_equals "on o/r 23" "$(state_r)" "two unheld pile members were not counted before their pile (22 + 2 = 24)"
-  pass "drain's walk-back leaves pile members waiting for the captain out of the time before their pile"
-}
-
-test_drain_leaves_label_held_prs_out() {
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  rm -f "$GATE_HOME"/state/held-*.meta
-  python3 -I - "$GHDATA" <<'PY2'
-import json, sys, time
-def iso(hours):
-    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - hours * 3600))
-pr = lambda n, labels: {'createdAt': iso(48), 'isDraft': False, 'url': f'https://github.com/o/r/pull/{n}', 'headRefName': f'fm/b{n}',
-                        'labels': [{'name': name} for name in labels]}
-json.dump([pr(n, ['held'] if n <= 22 else ['other']) for n in range(1, 27)], open(sys.argv[1] + '/open.json', 'w'))
-json.dump([], open(sys.argv[1] + '/closed.json', 'w'))
-PY2
-  assert_equals "off o/r 4" "$(state_r)" "22 PRs labelled held among 26 ready kept the drain on with S = 4"
-  python3 -I - "$GHDATA" <<'PY2'
-import json, sys, time
-def iso(hours):
-    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - hours * 3600))
-json.dump([{'createdAt': iso(400), 'isDraft': False, 'url': f'https://github.com/o/r/pull/{n}', 'headRefName': f'fm/b{n}'} for n in range(1, 16)],
-          open(sys.argv[1] + '/open.json', 'w'))
-json.dump([{'createdAt': iso(48), 'closedAt': iso(24), 'isDraft': False, 'headRefName': 'fm/w', 'labels': [{'name': 'held'}]}] * 10,
-          open(sys.argv[1] + '/closed.json', 'w'))
-PY2
-  assert_contains "$(state_r)" "unknown o/r" "10 labelled PRs closed yesterday pushed the walk-back from 15 to a peak of 24"
-  python3 -I - "$GHDATA" <<'PY2'
-import json, sys
-closed = json.load(open(sys.argv[1] + '/closed.json'))
-json.dump([dict(pr, labels=[]) for pr in closed], open(sys.argv[1] + '/closed.json', 'w'))
-PY2
-  assert_equals "on o/r 15" "$(state_r)" "10 unlabelled PRs closed yesterday did not count in the walk-back"
-  pass "drain leaves PRs labelled held out of its open count and its closed-PR walk-back"
-}
-
-test_drain_with_slots_ends_at_s_not_zero() {
-  printf '%s\n' 'r 6' > "$GATE_HOME/config/ci-slots"
-  local n
-  for n in 23 12 7; do
-    peak_then "$n"
-    assert_equals "on o/r $n" "$(state_r)" "$n eligible PRs after a peak of 24 did not stay in drain with S = 6"
-  done
-  for n in 6 3 0; do
-    peak_then "$n"
-    assert_equals "off o/r $n" "$(state_r)" "$n eligible PRs after a peak of 24 did not end the drain at S = 6"
-  done
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  pass "with S declared the drain holds from 23 down to S + 1 and ends at S or fewer"
-}
-
-test_drain_counts_only_eligible_prs() {
-  printf '%s\n' 'r 6' > "$GATE_HOME/config/ci-slots"
-  printf '[]' > "$GHDATA/closed.json"
-  open_prs 23 30 5
-  assert_contains "$(state_r)" "unknown o/r" "drafts and promotion PRs pushed 18 eligible PRs into drain"
-  open_prs 30 30 6
-  assert_equals "on o/r 24" "$(state_r)" "24 eligible PRs among 30 ready, 6 promotion and 30 drafts did not read as on"
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  pass "drain counts ready PRs without drafts and promotion PRs"
-}
-
-test_drain_walk_back_leaves_held_prs_out() {
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  python3 -I - "$GHDATA" <<'PY2'
-import json, sys, time
-def iso(hours):
-    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - hours * 3600))
-pr = lambda n, h: {'createdAt': iso(h), 'isDraft': False, 'url': f'https://github.com/o/r/pull/{n}', 'headRefName': f'fm/b{n}'}
-json.dump([pr(n, 10) for n in range(1, 7)] + [pr(n, 1) for n in range(7, 10)], open(sys.argv[1] + '/open.json', 'w'))
-json.dump([{'createdAt': iso(10), 'closedAt': iso(2), 'isDraft': False, 'headRefName': 'fm/c'}] * 18,
-          open(sys.argv[1] + '/closed.json', 'w'))
-PY2
-  local n
-  for n in 7 8 9; do
-    fm_write_meta "$GATE_HOME/state/held-$n.meta" "project=$PROJECT" "kind=ship" "yolo=off" "pr=https://github.com/o/r/pull/$n"
-  done
-  assert_equals "on o/r 6" "$(state_r)" "3 held PRs opened an hour ago pulled the walk-back below S = 4 before the peak of 24"
-  rm -f "$GATE_HOME"/state/held-*.meta
-  assert_equals "on o/r 9" "$(state_r)" "with no held PR the 9 ready PRs were not all counted"
-  pass "drain's walk-back leaves out the PRs waiting for the captain, as its starting count does"
 }
 
 # A project's open PRs for the pile tests: plain ready 1-2, draft 3, promotion 4, labelled held 5, then the pile 6 that
@@ -619,43 +444,6 @@ test_a_pile_folds_only_the_members_it_names() {
   pass "a pile folds only the ready members its own member clause names; a draft pile or one with no clause folds nothing"
 }
 
-test_drain_walk_back_counts_a_closed_pile_once() {
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  python3 -I - "$GHDATA" <<'PY2'
-import json, sys, time
-def iso(hours):
-    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - hours * 3600))
-pr = lambda n, head='fm/b%d', body='': {'number': n, 'createdAt': iso(400), 'isDraft': False, 'url': f'https://github.com/o/r/pull/{n}',
-                                         'headRefName': head % n if '%d' in head else head, 'body': body}
-json.dump([pr(n) for n in range(1, 23)], open(sys.argv[1] + '/open.json', 'w'))
-closed = lambda n, head='fm/c%d', body='': {'number': n, 'createdAt': iso(10), 'closedAt': iso(2), 'isDraft': False,
-                                             'headRefName': head % n if '%d' in head else head, 'body': body}
-json.dump([closed(101, 'landing/pile-z', 'Members in order: PR 102, PR 103 and PR 104.'), closed(102), closed(103), closed(104)],
-          open(sys.argv[1] + '/closed.json', 'w'))
-PY2
-  assert_contains "$(state_r)" "unknown o/r" "a closed pile and its three members were counted as four PRs in the walk-back (22 + 4 = 26 reads on)"
-  pass "drain's walk-back counts a closed pile and its members once, as its open count does"
-}
-
-test_drain_walk_back_counts_pile_members_before_their_pile() {
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  python3 -I - "$GHDATA" <<'PY2'
-import json, sys, time
-def iso(hours):
-    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - hours * 3600))
-pr = lambda n, hours, head='fm/b%d', body='': {'number': n, 'createdAt': iso(hours), 'isDraft': False, 'url': f'https://github.com/o/r/pull/{n}',
-                                                'headRefName': head % n if '%d' in head else head, 'body': body}
-others = [pr(n, 200) for n in range(1, 21)]
-pile = pr(50, 1, 'landing/pile-a', 'Members in order: PR 61, PR 62 and PR 63 ...')
-members = [pr(n, 96) for n in (61, 62, 63)]
-json.dump(others + [pile] + members, open(sys.argv[1] + '/open.json', 'w'))
-json.dump([{'number': 70, 'createdAt': iso(300), 'closedAt': iso(48), 'isDraft': False, 'headRefName': 'fm/c70', 'body': ''}],
-          open(sys.argv[1] + '/closed.json', 'w'))
-PY2
-  assert_contains "$(state_r)" "on o/r 21" "members open on their own for four days before their pile (20 + 3 + 1 closed = 24 two days ago) did not read on"
-  pass "drain's walk-back counts each pile member on its own until its pile was created"
-}
-
 test_config_pr_drain_off_switches_only_the_drain_off() {
   local i args=()
   for ((i = 0; i < 96; i++)); do args+=(3); done
@@ -675,14 +463,6 @@ test_config_pr_drain_off_switches_only_the_drain_off() {
   assert_equals "open o/r" "$(gate)" "the file changed the gate"
   rm -f "$GATE_HOME/config/pr-drain-off" "$GATE_HOME/config/ci-slots"
   pass "config/pr-drain-off switches the drain off for a listed project only; a malformed file is named and ignored; gate and open are unchanged"
-}
-
-test_unreadable_s_makes_drain_unknown() {
-  printf '%s\n' 'r four' > "$GATE_HOME/config/ci-slots"
-  peak_then 3
-  assert_contains "$(state_r)" "unknown o/r the CI slots declaration for r is unreadable" "a malformed ci-slots file did not make the drain state unknown"
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  pass "an unreadable CI slots declaration makes the drain state unknown rather than ending only at 0"
 }
 
 test_brief_carries_the_ci_slots_gate_only_when_slots_are_declared() {
@@ -720,30 +500,63 @@ test_slots_classes_are_the_urgent_and_landing_ones() {
   pass "only the urgent classes, lee-explicit and the landing jobs are exempt from the CI-slots cap"
 }
 
+# The drain applies only to the projects in config/pr-drain-projects (Lee, main chat, 2026-12-04T08:38:19Z).
+mkdir -p "$TMP_ROOT/home/config"
+printf '%s\n' '# PropertyCompass2 stands in as r' 'r' > "$TMP_ROOT/home/config/pr-drain-projects"
+
+test_drain_starts_at_eight_and_ends_below_eight() {
+  local n
+  for n in 8 9 23 96; do
+    peak_then 0
+    open_prs "$n" 0
+    assert_equals "on o/r $n" "$(state_r)" "$n eligible PRs did not read on"
+  done
+  for n in 7 4 0; do
+    open_prs "$n" 0
+    assert_equals "off o/r $n" "$(state_r)" "$n eligible PRs did not read off"
+  done
+  # A history of 24 PRs earlier in the window keeps nothing in drain: the count alone decides.
+  peak_then 7
+  assert_equals "off o/r 7" "$(state_r)" "7 open PRs after an earlier peak of 24 stayed in drain"
+  # Drafts, promotion PRs and PRs labelled held leave the count: 13 ready, 5 promotion = 8, plus 30 drafts.
+  open_prs 13 30 5
+  assert_equals "on o/r 8" "$(state_r)" "8 eligible PRs among 13 ready, 5 promotion and 30 drafts did not read on"
+  open_prs 12 30 5
+  assert_equals "off o/r 7" "$(state_r)" "7 eligible PRs among 12 ready, 5 promotion and 30 drafts did not read off"
+  pass "the drain starts at 8 eligible open PRs, ends as soon as the count is below 8, and counts only eligible PRs"
+}
+
+test_drain_applies_only_to_listed_projects() {
+  local other="$TMP_ROOT/other-listed" out
+  fm_git_init_commit "$other"
+  git -C "$other" remote add origin git@github.com:o/fleet.git
+  open_prs 96 0
+  out=$(FM_HOME="$GATE_HOME" "$DRAIN" state "$other" fleet)
+  assert_contains "$out" "off o/fleet 96 (not in config/pr-drain-projects" "an unlisted project with 96 open PRs was in drain: $out"
+  rm -f "$GATE_HOME/config/pr-drain-projects"
+  assert_contains "$(state_r)" "off o/r 96 (not in config/pr-drain-projects" "a home with no pr-drain-projects file put a project in drain"
+  printf '%s\n' 'fleet' > "$GATE_HOME/config/pr-drain-projects"
+  assert_contains "$(state_r)" "off o/r 96 (not in config/pr-drain-projects" "a project missing from the list was in drain"
+  printf '%s\n' 'r' 'r' > "$GATE_HOME/config/pr-drain-projects"
+  assert_contains "$(state_r)" "unknown o/r config/pr-drain-projects is unreadable" "a malformed list did not read unknown"
+  printf '%s\n' 'r' > "$GATE_HOME/config/pr-drain-projects"
+  assert_equals "on o/r 96" "$(state_r)" "a listed project with 96 open PRs was not in drain"
+  assert_equals "open o/fleet" "$(FM_HOME="$GATE_HOME" "$DRAIN" gate "$other" fleet)" "the gate changed for an unlisted project"
+  pass "only a project listed in config/pr-drain-projects can be in drain; others read off with the reason, a malformed list reads unknown"
+}
+
 fm_test_run \
-  test_twenty_four_open_turns_drain_on \
-  test_drain_holds_from_twenty_three_down_to_one \
-  test_zero_open_turns_drain_off \
-  test_a_zero_since_the_peak_keeps_drain_off \
-  test_unreadable_or_undecided_history_is_unknown \
-  test_closed_list_at_the_search_cap_is_unknown \
+  test_drain_starts_at_eight_and_ends_below_eight \
+  test_drain_applies_only_to_listed_projects \
   test_non_github_origin_is_not_applicable \
   test_classes_are_validated \
   test_open_count_reads_one_repository \
   test_open_leaves_drafts_out_of_the_count \
   test_gate_never_holds_a_pr_opening \
   test_label_held_prs_leave_the_slot_count \
-  test_drain_with_slots_ends_at_s_not_zero \
-  test_drain_counts_only_eligible_prs \
-  test_drain_walk_back_leaves_held_prs_out \
   test_a_recorded_hold_uses_no_slot \
   test_a_pile_and_its_members_count_once_in_every_subcommand \
   test_a_pile_folds_only_the_members_it_names \
-  test_drain_walk_back_counts_a_closed_pile_once \
-  test_drain_walk_back_counts_pile_members_before_their_pile \
-  test_drain_walk_back_leaves_record_held_pile_members_out \
-  test_drain_leaves_label_held_prs_out \
-  test_unreadable_s_makes_drain_unknown \
   test_config_pr_drain_off_switches_only_the_drain_off \
   test_brief_carries_the_ci_slots_gate_only_when_slots_are_declared \
   test_slots_classes_are_the_urgent_and_landing_ones \
@@ -751,5 +564,4 @@ fm_test_run \
   test_security_needs_the_label_and_urgent_or_high_priority \
   test_security_reads_linear_graphql_without_echoing_the_credential \
   test_security_brief_needs_a_linear_item \
-  test_brief_tells_workers_to_check_drain_before_a_pr \
-  test_worktree_drain_check_ends_at_s
+  test_brief_tells_workers_to_check_drain_before_a_pr

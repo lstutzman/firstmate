@@ -112,9 +112,11 @@
 # CI-slot count. bin/fm-project-mode.sh --ci-slots reads S back; bin/fm-fleet-alarm.py announces P > S. Ready PRs of a remote home's
 # ships that wait for the captain's merge word stay out of the slots too (Remote homes, below).
 #
-# PR drain off: config/pr-drain-off (one project name per line, same config
-# directory and inheritance as ci-slots) switches bin/fm-pr-drain.py state off for
-# the listed project; fm-project-mode.sh --pr-drain-off reads it back.
+# PR drain projects: config/pr-drain-projects (one project name per line, same config
+# directory and inheritance as ci-slots) lists the only projects bin/fm-pr-drain.py
+# state can put in drain; fm-project-mode.sh --pr-drain-projects reads it back.
+# PR drain off: config/pr-drain-off (same format) switches state off for a listed
+# project; fm-project-mode.sh --pr-drain-off reads it back.
 #
 # Remote homes: a remote secondmate's task records live on its own host and are
 # never walked. Its ships reach the CI-slot hold count and the landing-lag check through
@@ -258,19 +260,19 @@ fm_ci_slots_lookup() {  # <config-dir> <project-name>
   return "$rc"
 }
 
-# Read config/pr-drain-off, one registered project name per line ('#' comments
+# Read a one-name-per-line project list from <config-dir>/<file-name> ('#' comments
 # and blank lines skipped), the same config directory and inheritance as ci-slots.
-# Sets FM_PR_DRAIN_OFF to 1 when <project-name> is listed, else empty, and
-# FM_PR_DRAIN_OFF_ERROR; returns 1 when the file is unreadable or names a project twice.
-fm_pr_drain_off_lookup() {  # <config-dir> <project-name>
-  local file=$1/pr-drain-off name=$2 line seen='|'
-  FM_PR_DRAIN_OFF=
-  FM_PR_DRAIN_OFF_ERROR=
+# Sets FM_LISTED to 1 when <project-name> is listed, else empty, and FM_LISTED_ERROR;
+# returns 1 when the file is unreadable or names a project twice.
+fm_project_list_lookup() {  # <config-dir> <file-name> <project-name>
+  local file=$1/$2 name=$3 line seen='|'
+  FM_LISTED=
+  FM_LISTED_ERROR=
   if [ ! -e "$file" ] && [ ! -L "$file" ]; then
     return 0
   fi
   if [ ! -f "$file" ] || [ ! -r "$file" ]; then
-    FM_PR_DRAIN_OFF_ERROR="$file is not a readable regular file"
+    FM_LISTED_ERROR="$file is not a readable regular file"
     return 1
   fi
   while IFS= read -r line || [ -n "$line" ]; do
@@ -280,15 +282,33 @@ fm_pr_drain_off_lookup() {  # <config-dir> <project-name>
     case "$line" in '' | '#'*) continue ;; esac
     case "$seen" in
       *"|$line|"*)
-        FM_PR_DRAIN_OFF=
-        FM_PR_DRAIN_OFF_ERROR="$file names $line a second time"
+        FM_LISTED=
+        FM_LISTED_ERROR="$file names $line a second time"
         return 1
         ;;
     esac
     seen="$seen$line|"
-    [ "$line" != "$name" ] || FM_PR_DRAIN_OFF=1
+    [ "$line" != "$name" ] || FM_LISTED=1
   done < "$file"
   return 0
+}
+
+# config/pr-drain-off: FM_PR_DRAIN_OFF / FM_PR_DRAIN_OFF_ERROR.
+fm_pr_drain_off_lookup() {  # <config-dir> <project-name>
+  local rc=0
+  fm_project_list_lookup "$1" pr-drain-off "$2" || rc=$?
+  FM_PR_DRAIN_OFF=$FM_LISTED
+  FM_PR_DRAIN_OFF_ERROR=$FM_LISTED_ERROR
+  return "$rc"
+}
+
+# config/pr-drain-projects: FM_PR_DRAIN_PROJECTS / FM_PR_DRAIN_PROJECTS_ERROR.
+fm_pr_drain_projects_lookup() {  # <config-dir> <project-name>
+  local rc=0
+  fm_project_list_lookup "$1" pr-drain-projects "$2" || rc=$?
+  FM_PR_DRAIN_PROJECTS=$FM_LISTED
+  FM_PR_DRAIN_PROJECTS_ERROR=$FM_LISTED_ERROR
+  return "$rc"
 }
 
 # Collect this machine's worker task records for one project identity.

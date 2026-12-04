@@ -93,7 +93,7 @@
 # never holds a ship start (bin/fm-spawn.sh launches it); it holds the PR opening. When
 # --project names a GitHub clone whose repository is in drain at scaffold time
 # (bin/fm-pr-drain.py owns the state), the brief also gets a `# PR drain`
-# section saying so, unless the class is production-outage, cve, security or a landing
+# section saying so, unless the class is production-outage, cve, security, bug, brittle-test, gate-speed or a landing
 # job. Every PR-opening ship brief (no-mistakes or direct-PR on a forge with
 # pull requests) without --pr-drain carries a PR drain check in its Definition
 # of done: just before opening a new pull request the worker reads the live state
@@ -609,7 +609,7 @@ if [ "$PR_DRAIN_SET" -eq 1 ]; then
     exit 1
   }
   python3 "$SCRIPT_DIR/fm-pr-drain.py" class "$PR_DRAIN" || {
-    echo "error: --pr-drain must be an exemption class (production-outage, cve, security, wolverine, lee-research, lee-explicit, officer, scheduled) or a landing job (restack, red-gate-fix, returned-pr-fix, review) (got '$PR_DRAIN')" >&2
+    echo "error: --pr-drain must be an exemption class (production-outage, cve, security, bug, brittle-test, gate-speed, wolverine, lee-research, lee-explicit, officer, scheduled) or a landing job (restack, red-gate-fix, returned-pr-fix, review) (got '$PR_DRAIN')" >&2
     exit 1
   }
   if [ "$PR_DRAIN" = security ] && [ -z "$LINEAR_ITEM" ]; then
@@ -1281,14 +1281,14 @@ $(fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$REPO")"
 fi
 PR_DRAIN_SECTION=
 case "$PR_DRAIN" in
-  production-outage | cve | security | restack | red-gate-fix | returned-pr-fix | review) ;;
+  production-outage | cve | security | bug | brittle-test | gate-speed | restack | red-gate-fix | returned-pr-fix | review) ;;
   *)
     if [ "$MODE" != local-only ] && [ -n "$PROJECT_DIR" ]; then
       read -r PR_DRAIN_STATE PR_DRAIN_REPO PR_DRAIN_OPEN _ < <(python3 "$SCRIPT_DIR/fm-pr-drain.py" state "$PROJECT_DIR" "$REPO") || true
       [ "$PR_DRAIN_STATE" != on ] || PR_DRAIN_SECTION="
 
 # PR drain
-$PR_DRAIN_REPO was in PR drain ($PR_DRAIN_OPEN open PRs) when this brief was written: it takes no new pull requests until its eligible open PRs are merged down to its CI slots S or fewer (0 when it declares none).
+$PR_DRAIN_REPO was in PR drain ($PR_DRAIN_OPEN open PRs) when this brief was written: it takes no new pull requests until its eligible open PRs are below 8.
 A PR drain holds pull request openings, never ship starts: build and test as usual, and only the opening of the pull request waits.
 ${PR_DRAIN_DOD:+Follow the PR drain check in the Definition of done before you open a pull request.}${PR_DRAIN_DOD:-$PR_DRAIN_RULE}"
     fi
