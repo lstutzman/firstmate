@@ -1179,7 +1179,7 @@ cmd_start() {
       return 1
     fi
     now_adapter=$(read_adapter "$id" 2>/dev/null || true)
-    current=$(fm_pr_file_identity "$registration" 2>/dev/null || true)
+    current=$(fm_procevent_registration_identity "$registration" 2>/dev/null || true)
     previous=("${ARGV[@]}")
     if [ "$now_adapter" != "$adapter" ] || [ -z "$current" ] || ! read_argv "$id"; then
       ARGV=("${previous[@]}")
@@ -1518,7 +1518,7 @@ retire_owned_terminal_source() {  # <source-id>
     && [ "$FM_PROCEVENT_CLAIM_PID" = "$CLAIM_PID" ] \
     && [ "$FM_PROCEVENT_CLAIM_TOKEN" = "$CLAIM_TOKEN" ] \
     && [ "$FM_PROCEVENT_CLAIM_REG_IDENTITY" = "$CLAIM_REG_IDENTITY" ] \
-    && current_identity=$(fm_pr_file_identity "$registration" 2>/dev/null) \
+    && current_identity=$(fm_procevent_registration_identity "$registration" 2>/dev/null) \
     && [ "$current_identity" = "$CLAIM_REG_IDENTITY" ] \
     && fm_procevent_claim_mark_terminal_locked "$id" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN"; then
     if rm -f -- "$registration" && [ ! -e "$registration" ] && [ ! -L "$registration" ]; then
@@ -1709,7 +1709,7 @@ report_stranded_source() {  # <source-id> <claim-token> <why-and-recovery>
 # announce.
 report_launch_failure() {  # <source-id> <registration-identity>
   local id=$1 identity=$2 episode nonce
-  case "$identity" in ''|*[!0-9:]*) episode=unreadable ;; *) episode=${identity//:/-} ;; esac
+  episode=$(fm_procevent_registration_identity_label "$identity")
   nonce="$RANDOM$RANDOM"
   announce_source_once "$(launch_failed_file "$id")" "$episode" \
     "procevent:$id:launch-failed:$episode-$nonce" \
@@ -1722,8 +1722,8 @@ report_launch_failure() {  # <source-id> <registration-identity>
 # the same registration is still visible through the durable wake deduplicator.
 report_extension_cleanup_failure() {  # <source-id>
   local id=$1 identity episode nonce
-  identity=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) || identity=
-  case "$identity" in ''|*[!0-9:]*) episode=unreadable ;; *) episode=${identity//:/-} ;; esac
+  identity=$(fm_procevent_registration_identity "$(source_file "$id")" 2>/dev/null) || identity=
+  episode=$(fm_procevent_registration_identity_label "$identity")
   nonce="$RANDOM$RANDOM"
   announce_source_once "$REG/.$id.cleanup-failed" "$episode" \
     "procevent:$id:launch-failed:$episode-$nonce" \
@@ -1927,7 +1927,7 @@ cmd_reconcile() {
           # this stamp after it claims and before it runs the source command,
           # and nothing removes it on the way out, so an advanced or newly
           # appeared value is durable evidence the launch got going.
-          launch_identity=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) || launch_identity=
+          launch_identity=$(fm_procevent_registration_identity "$(source_file "$id")" 2>/dev/null) || launch_identity=
           launch_mark=
           if [ -n "$launch_identity" ] \
             && launch_stamp=$(fm_procevent_launch_floor_stamp_path "$STATE" "$id" "$launch_identity"); then
@@ -2122,7 +2122,7 @@ cmd_ensure_listening() {
     || die "FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS must be whole seconds from $FM_PROCEVENT_LAUNCH_CONFIRM_MIN_SECONDS to $FM_PROCEVENT_LAUNCH_CONFIRM_MAX_SECONDS"
   [ -f "$(source_file "$id")" ] && [ ! -L "$(source_file "$id")" ] \
     || die "source is not registered: $id"
-  identity=$(fm_pr_file_identity "$(source_file "$id")" 2>/dev/null) \
+  identity=$(fm_procevent_registration_identity "$(source_file "$id")" 2>/dev/null) \
     || die "cannot identify the registration: $id"
   before=
   if stamp=$(fm_procevent_launch_floor_stamp_path "$STATE" "$id" "$identity"); then

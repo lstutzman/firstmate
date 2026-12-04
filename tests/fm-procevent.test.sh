@@ -729,6 +729,59 @@ assert_contains "$out" "captured:" "the replacement registration remains indepen
 pe_adapter "$HREPLACE" retire replace-src >/dev/null
 pass "terminal retirement preserves and releases a concurrently replaced registration"
 
+# FLEET-455: a deleted registration's inode can be reused by its successor, so a
+# device:inode compare mistakes a live successor for the generation the runner
+# adopted. The stat stub makes every registration file report one device:inode,
+# which is exactly that reuse; only the per-registration generation token can
+# still tell the generations apart.
+HREUSE="$TMP_ROOT/hreuse"; new_home "$HREUSE"
+fm_test_track_procevent_home "$HREUSE"
+SAME_INODE_BIN=$(fm_fakebin "$TMP_ROOT/same-inode-bin")
+REAL_STAT=$(command -v stat)
+export REAL_STAT
+cat > "$SAME_INODE_BIN/stat" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *.source*) case "$*" in *%i*) echo 4242; exit 0 ;; *%d*) echo 77; exit 0 ;; esac ;;
+esac
+exec "$REAL_STAT" "$@"
+SH
+chmod +x "$SAME_INODE_BIN/stat"
+REUSE_TRIGGER="$TMP_ROOT/reuse-trigger"
+REUSE_STARTED="$TMP_ROOT/reuse-started"
+export SAME_INODE_BIN
+PATH="$SAME_INODE_BIN:$PATH" pe_adapter "$HREUSE" register endnow reuse-src -- \
+  "$STARTED_BLOCKER" "$REUSE_STARTED" "$BLOCKER" "$REUSE_TRIGGER" "old terminal payload" >/dev/null
+PATH="$SAME_INODE_BIN:$PATH" pe_adapter "$HREUSE" start reuse-src > "$TMP_ROOT/reuse-old.out" 2>&1 &
+reuse_old_pid=$!
+wait_for "$REUSE_STARTED" || fail "the reuse-test registration never started"
+PATH="$SAME_INODE_BIN:$PATH" pe_adapter "$HREUSE" register openended reuse-src -- /bin/echo "successor payload" >/dev/null
+touch "$REUSE_TRIGGER"
+wait "$reuse_old_pid" || fail "the old terminal runner failed under an inode collision"
+assert_contains "$(cat "$TMP_ROOT/reuse-old.out")" "cannot retire terminal source" \
+  "an old runner refuses to retire a successor that reuses its inode"
+assert_contains "$(cat "$HREUSE/state/procevent/reuse-src.source")" "adapter=openended" \
+  "a successor that reuses the old inode survives the old runner's retirement"
+PATH="$SAME_INODE_BIN:$PATH" pe_adapter "$HREUSE" retire reuse-src >/dev/null
+# Control: with no successor, the same collision stub still retires the original.
+PATH="$SAME_INODE_BIN:$PATH" pe_adapter "$HREUSE" register endnow reuse-own -- /bin/echo "own terminal payload" >/dev/null
+PATH="$SAME_INODE_BIN:$PATH" pe_adapter "$HREUSE" start reuse-own >/dev/null 2>&1
+assert_absent "$HREUSE/state/procevent/reuse-own.source" \
+  "the generation the runner adopted is still retired under the same inode stub"
+pass "terminal retirement compares the generation token, not a reusable device:inode"
+
+# A registration written before generation tokens existed carries none, and still
+# retires by the device:inode compare it always used.
+HLEGACY="$TMP_ROOT/hlegacy"; new_home "$HLEGACY"
+fm_test_track_procevent_home "$HLEGACY"
+pe_adapter "$HLEGACY" register endnow legacy-src -- /bin/echo "legacy terminal payload" >/dev/null
+LEGACY_REG="$HLEGACY/state/procevent/legacy-src.source"
+grep -v '^generation=' "$LEGACY_REG" > "$LEGACY_REG.tmp" && cat "$LEGACY_REG.tmp" > "$LEGACY_REG" && rm -f -- "$LEGACY_REG.tmp"
+assert_not_contains "$(cat "$LEGACY_REG")" "generation=" "the legacy fixture carries no generation token"
+pe_adapter "$HLEGACY" start legacy-src >/dev/null 2>&1
+assert_absent "$LEGACY_REG" "a registration with no generation token still retires by device:inode"
+pass "a legacy registration without a generation token falls back to device:inode"
+
 HRETFAIL="$TMP_ROOT/hretfail"; new_home "$HRETFAIL"
 fm_test_track_procevent_home "$HRETFAIL"
 FAIL_RM_BIN=$(fm_fakebin "$TMP_ROOT/retire-fail-bin")
@@ -2492,7 +2545,7 @@ ep_key=$(launch_failed_wake_keys "$HEP" episode-src)
 # <registration identity>-<per-episode nonce>: the watcher remembers every key
 # it has surfaced for good, so the identity alone would announce only the first
 # episode of a registration (tests/fm-watch-triage.test.sh proves delivery).
-[[ "$ep_key" =~ ^(procevent:episode-src:launch-failed:[0-9]+-[0-9]+)-[0-9]+$ ]] \
+[[ "$ep_key" =~ ^(procevent:episode-src:launch-failed:(gen-[0-9a-f]{8}|[0-9]+-[0-9]+))-[0-9]+$ ]] \
   || fail "the launch-failed wake is not keyed by source, registration identity and episode: $ep_key"
 ep_episode_prefix=${BASH_REMATCH[1]}
 ep_wake=$(launch_failed_wake_payloads "$HEP" episode-src)
