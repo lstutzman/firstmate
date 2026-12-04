@@ -744,7 +744,7 @@ test_competing_resume_waits_for_the_lock_claim() {
 # its Stop arms must queue the event durably, re-enter the owning session once,
 # and present it once as an open captain decision. A re-armed park stays quiet.
 test_gap_event_after_an_expired_checkpoint_reenters_the_session_once() {
-  local real home out log ack status
+  local real home out log ack status decision_at
   real="$TMP_ROOT/real-code"
   mkdir -p "$real"
   git init -q "$real"
@@ -765,7 +765,8 @@ test_gap_event_after_an_expired_checkpoint_reenters_the_session_once() {
   [ -z "$ack" ] || (cd "$real" && FM_HOME="$home" bash -c "$ack") >> "$home/drain0.out" 2>&1 \
     || fail "fixture: could not acknowledge the checkpoint's wake: $(cat "$home/drain0.out")"
   [ ! -e "$home/state/.watch.lock/pid" ] || fail "fixture: a watcher outlived the expired checkpoint"
-  printf 'needs-decision [at=%s]: review ready for the captain\n' "$(date +%s)" >> "$home/state/qitt.status"
+  decision_at=$(date +%s)
+  printf 'needs-decision [at=%s]: review ready for the captain\n' "$decision_at" >> "$home/state/qitt.status"
   out=$(under_codex "$home" "$STALE_PARK""$RESUME"'
     printf "%s\n" "$PPID" > "$FM_HOME/state/.lock"
     "$PARK" --capable; echo "capable=$?"
@@ -792,7 +793,9 @@ test_gap_event_after_an_expired_checkpoint_reenters_the_session_once() {
     "no wake may reach another session: $log"
   assert_equals 1 "$(grep -c "	needs-decision: .*/qitt.status$" "$home/drain1.out")" \
     "the durable queue must hold the gap event as one actionable wake: $(cat "$home/drain1.out")"
-  assert_equals 1 "$(grep -c '^qitt \[key=default\] needs-decision: review ready for the captain$' "$home/drain1.out")" \
+  # This fork keys a stamped unkeyed ask under its synthetic u-<at> key (the key
+  # grammar in bin/fm-classify-lib.sh), where upstream folds it under "default".
+  assert_equals 1 "$(grep -c "^qitt \\[key=u-$decision_at\\] needs-decision: review ready for the captain\$" "$home/drain1.out")" \
     "the drain must present the gap event once as an open captain decision: $(cat "$home/drain1.out")"
   assert_contains "$out" "acked=0" "the presented wake must be acknowledged: $(cat "$home/drain1.out")"
   assert_equals 0 "$(grep -c "	needs-decision: .*/qitt.status$" "$home/drain2.out")" "an acknowledged gap event must not be queued again: $(cat "$home/drain2.out")"

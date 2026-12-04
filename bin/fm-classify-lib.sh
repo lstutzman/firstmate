@@ -3494,6 +3494,19 @@ $1
 EOF
 }
 
+# Keep only the origins whose key is still open in <open-set>: any line the
+# fold closes an entry on (a keyed or unkeyed resolution, a captain hold, a
+# corr-matched done or keyed copy) retires that entry's origin.
+_fm_decision_origin_keep_open() {  # <origins> <open-set>
+  local origin
+  while IFS= read -r origin; do
+    [ -n "$origin" ] || continue
+    _fm_open_set_has "$2" "${origin%%$'\t'*}" && printf '%s\n' "$origin"
+  done <<EOF
+$1
+EOF
+}
+
 _fm_status_open_decision_origins() {  # <status-file> [<kind>]
   local f=$1 line open='' after key verb note number=0 origins=''
   local resolve held kind
@@ -3503,8 +3516,13 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
   while IFS= read -r line || [ -n "$line" ]; do
     number=$((number + 1))
     after=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind")
-    [ -n "$after" ] || origins=''
-    key=$(_fm_decision_key "$line") || { open=$after; continue; }
+    if [ -z "$after" ]; then
+      origins=''
+    elif [ -n "$origins" ]; then
+      origins=$(_fm_decision_origin_keep_open "$origins" "$after")
+    fi
+    # The fold's key: an unkeyed line after the cutover opens under u-<at>.
+    key=$(status_line_decision_key "$line") || { open=$after; continue; }
     verb=$(status_line_verb "$line")
     note=$(status_line_note "$line")
     case "$verb" in
@@ -3519,9 +3537,6 @@ _fm_status_open_decision_origins() {  # <status-file> [<kind>]
               ;;
           esac
         fi
-        ;;
-      "$resolve"|"$held")
-        _fm_open_set_has "$after" "$key" || origins=$(_fm_decision_origin_drop "$origins" "$key")
         ;;
     esac
     open=$after
@@ -3573,7 +3588,10 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
     verb=$(status_line_verb "$line")
     case "$verb" in
       needs-decision|blocked)
-        key=$(_fm_decision_key "$line") || {
+        # The fold's key, not the stated one: an unkeyed line after the cutover
+        # folds under its synthetic u-<at> key, so matching it against the
+        # origins below needs that key, or the open ask is never surfaced.
+        key=$(status_line_decision_key "$line") || {
           [ -n "$events" ] && events="${events} ; "
           events="${events}${line}"
           [ "$verb" = needs-decision ] && _fm_span_needs_decision=1
