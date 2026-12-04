@@ -315,6 +315,7 @@ run_spawn() {
     FM_FAKE_MCP_MARKER_LOG="$case_dir/marker.log" \
     FM_FAKE_BRIEF_REAL="$(cd "$home/data/$id" && pwd -P)/launch-brief.md" \
     FM_KIMI_READY_POLLS="${FM_KIMI_READY_POLLS:-2}" FM_KIMI_DELIVERY_POLLS=2 FM_KIMI_POLL_INTERVAL=0 \
+    TMPDIR="${FM_TEST_SPAWN_TMPDIR:-/tmp}" \
     PATH="$fakebin:$BASE_PATH" \
     "$SPAWN" "$id" "$proj" --harness kimi --mode no-mistakes --yolo off "$@" 2>&1
 }
@@ -474,6 +475,89 @@ test_kimi_spawn_refuses_shared_task_temp_root() {
     || fail "kimi spawn did not type a short line sourcing its namespaced launch command"
   rm -rf "$task_tmp" "$launch_dir"
   pass "fm-spawn: unsafe task roots are refused, owned roots are tightened, and launch files stay unique and 0600"
+}
+
+# TMPDIR support: spawn stages its task temp root and launch directory under
+# TMPDIR (default /tmp), so a full /tmp cannot stop a spawn, and teardown and
+# relaunch find the same paths.
+test_kimi_spawn_stages_under_tmpdir() {
+  local id rec out rc scratch task_tmp launch_dir meta
+  id="kimi-tmpdir-z1-$$"
+  scratch="$TMP_ROOT/tmpdir-scratch"
+  mkdir -p "$scratch"
+  task_tmp="$scratch/fm-$id"
+  rec=$(make_spawn_case tmpdir "$id")
+  read_spawn_record "$rec"
+  launch_dir=$(kimi_launch_dir "$id" "$HOME_DIR")
+  launch_dir="$scratch/${launch_dir#/tmp/}"
+  KIMI_RUNTIME_TASK_TMP=/tmp/fm-$id
+  KIMI_RUNTIME_LAUNCH_DIR=$(kimi_launch_dir "$id" "$HOME_DIR")
+  out=$(FM_TEST_SPAWN_TMPDIR=$scratch run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id")
+  rc=$?
+  expect_code 0 "$rc" "spawn with TMPDIR set should succeed: $out"
+  meta="$HOME_DIR/state/$id.meta"
+  assert_grep "tasktmp=$task_tmp" "$meta" "meta did not record the TMPDIR task temp root"
+  assert_present "$task_tmp/gotmp" "spawn did not create gotmp under TMPDIR"
+  assert_present "$launch_dir" "spawn did not stage its launch directory under TMPDIR"
+  assert_absent "/tmp/fm-$id" "spawn wrote the task temp root to /tmp despite TMPDIR"
+  assert_absent "$(kimi_launch_dir "$id" "$HOME_DIR")" "spawn wrote the launch directory to /tmp despite TMPDIR"
+  assert_grep "export GOTMPDIR=$task_tmp/gotmp" "$CASE_DIR/tmux-calls.log" "pane did not get the TMPDIR-based GOTMPDIR"
+  HOME="$HOME_DIR" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
+    FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_SPAWN_NO_GUARD=1 TMPDIR=/tmp PATH="$FAKEBIN_DIR:$BASE_PATH" \
+    "$TEARDOWN" "$id" --force >/dev/null 2>&1 || fail "teardown after a TMPDIR spawn failed"
+  assert_absent "$task_tmp" "teardown left the TMPDIR task temp root"
+  assert_absent "$launch_dir" "teardown left the TMPDIR launch directory"
+  pass "fm-spawn: task temp root and launch directory follow TMPDIR and teardown removes them"
+}
+
+test_kimi_spawn_unwritable_tmpdir_names_directory_and_tmpdir() {
+  local id rec out rc scratch
+  id="kimi-tmpdir-z2-$$"
+  scratch="$TMP_ROOT/tmpdir-missing/nope"
+  rec=$(make_spawn_case tmpdirmissing "$id")
+  read_spawn_record "$rec"
+  KIMI_RUNTIME_TASK_TMP=/tmp/fm-$id
+  KIMI_RUNTIME_LAUNCH_DIR=$(kimi_launch_dir "$id" "$HOME_DIR")
+  out=$(FM_TEST_SPAWN_TMPDIR=$scratch run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id")
+  rc=$?
+  [ "$rc" -ne 0 ] || fail "spawn succeeded with an unusable TMPDIR"
+  assert_contains "$out" "$scratch/fm-$id" "error did not name the staging directory"
+  assert_contains "$out" "TMPDIR=$scratch" "error did not name TMPDIR"
+  assert_absent "/tmp/fm-$id" "spawn fell back to /tmp silently"
+  [ ! -s "$CASE_DIR/launch.log" ] || fail "spawn launched despite an unusable TMPDIR"
+  id="kimi-tmpdir-z2r-$$"
+  rec=$(make_spawn_case tmpdirrelative "$id")
+  read_spawn_record "$rec"
+  out=$(FM_TEST_SPAWN_TMPDIR=relative/dir run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id")
+  rc=$?
+  [ "$rc" -ne 0 ] || fail "spawn accepted a relative TMPDIR"
+  assert_contains "$out" "not an absolute directory" "error did not explain the relative TMPDIR"
+  pass "fm-spawn: an unusable TMPDIR fails naming the directory and TMPDIR, with no /tmp fallback"
+}
+
+test_kimi_teardown_cleans_legacy_tmp_spawn_under_new_tmpdir() {
+  local id rec out rc scratch hash
+  id="kimi-tmpdir-z3-$$"
+  scratch="$TMP_ROOT/tmpdir-legacy"
+  mkdir -p "$scratch"
+  rec=$(make_spawn_case tmpdirlegacy "$id")
+  read_spawn_record "$rec"
+  KIMI_RUNTIME_TASK_TMP=/tmp/fm-$id
+  KIMI_RUNTIME_LAUNCH_DIR=$(kimi_launch_dir "$id" "$HOME_DIR")
+  out=$(run_spawn "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id")
+  rc=$?
+  expect_code 0 "$rc" "default-TMPDIR spawn should succeed: $out"
+  assert_grep "tasktmp=/tmp/fm-$id" "$HOME_DIR/state/$id.meta" "default spawn did not stage in /tmp"
+  HOME="$HOME_DIR" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$HOME_DIR" \
+    FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
+    FM_SPAWN_NO_GUARD=1 TMPDIR=$scratch PATH="$FAKEBIN_DIR:$BASE_PATH" \
+    "$TEARDOWN" "$id" --force >/dev/null 2>&1 || fail "teardown under a different TMPDIR failed"
+  assert_absent "/tmp/fm-$id" "teardown under a new TMPDIR left the /tmp task temp root"
+  assert_absent "$(kimi_launch_dir "$id" "$HOME_DIR")" "teardown under a new TMPDIR left the /tmp launch directory"
+  pass "fm-teardown: a task spawned under /tmp still cleans up when TMPDIR differs"
 }
 
 test_kimi_hook_install_is_surgical_idempotent_and_removable() {
@@ -1263,6 +1347,9 @@ test_kimi_hook_fails_closed_on_missing_malformed_or_partial_config
 test_kimi_hook_install_refuses_without_jq
 test_kimi_launch_then_send_is_verified
 test_kimi_spawn_refuses_shared_task_temp_root
+test_kimi_spawn_stages_under_tmpdir
+test_kimi_spawn_unwritable_tmpdir_names_directory_and_tmpdir
+test_kimi_teardown_cleans_legacy_tmp_spawn_under_new_tmpdir
 test_kimi_hook_is_silent_and_requires_registered_workspace_token
 test_kimi_spawn_refuses_unsafe_global_config_before_pane_creation
 test_kimi_teardown_removes_pointer_and_registry_token

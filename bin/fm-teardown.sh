@@ -4509,7 +4509,13 @@ teardown_launch_home_token() {
 }
 LAUNCH_HOME_TOKEN=$(teardown_launch_home_token "$FM_HOME") || LAUNCH_HOME_TOKEN=
 if [ -n "$LAUNCH_HOME_TOKEN" ]; then
+  # The launch directory sits beside the recorded task temp root (spawn stages
+  # both under TMPDIR); tasks spawned before TMPDIR support, or without a
+  # tasktmp=, used /tmp.
   rm -rf "/tmp/fm-$ID+$LAUNCH_HOME_TOKEN"
+  case "$TASK_TMP" in
+    /*) rm -rf "$(dirname "$TASK_TMP")/fm-$ID+$LAUNCH_HOME_TOKEN" ;;
+  esac
 fi
 remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
 # A nested remote retirement keeps this state directory inside the home that
