@@ -1251,6 +1251,9 @@ drain_gh() {  # <case-dir> <open|fail>
   # Fetches still reach the local bare origin; only the configured URL names GitHub.
   git -C "$1/project" config "url.$(git -C "$1/project" remote get-url origin).insteadOf" git@github.com:o/r.git
   git -C "$1/project" remote set-url origin git@github.com:o/r.git
+  # The drain applies only to the projects config/pr-drain-projects lists (FLEET-446).
+  mkdir -p "$1/home/config"
+  printf '%s\n' "$(basename "$1/project")" > "$1/home/config/pr-drain-projects"
   python3 -I -c 'import json, sys, time
 stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
 json.dump([{"createdAt": stamp}] * int(sys.argv[1]), sys.stdout)' "${2/fail/0}" > "$1/open.json"
@@ -1279,7 +1282,7 @@ test_pr_drain_admits_every_class_and_landing_job() {
   case_dir=$(make_case drain-classes)
   home="$case_dir/home"
   drain_gh "$case_dir" 25
-  for class in production-outage cve wolverine lee-research officer scheduled restack red-gate-fix returned-pr-fix review; do
+  for class in production-outage sdlc-fix brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
     write_brief "$home" "d-$class"
     printf 'PR drain: %s\n' "$class" >> "$home/data/d-$class/brief.md"
     add_item "$home" "d-$class"
@@ -1399,6 +1402,45 @@ STUB
   grep -q 'PR drain check:\|CI slots check:' "$home/data/sec-local/launch-brief.md" &&
     fail "a local-only security ship, which opens no pull request, got a PR drain or CI slots check"
   pass "a security ship in drain always launches, and keeps its PR drain exemption only with a qualifying Linear item, across a relaunch too"
+}
+
+test_pr_drain_cve_needs_the_same_linear_proof_as_security() {
+  # Lee, main chat, 2026-12-04T10:37:45Z: high and critical security fixes may open PRs during the drain.
+  local case_dir home out rc reader id
+  case_dir=$(make_case drain-cve cve-ok cve-low cve-noitem)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 25
+  reader="$case_dir/linear-reader"
+  cat > "$reader" <<'STUB'
+#!/usr/bin/env bash
+printf %s "$FAKE_LINEAR_JSON"
+STUB
+  chmod +x "$reader"
+  export FM_PR_DRAIN_LINEAR_READER="$reader"
+  for id in cve-ok cve-low cve-noitem; do
+    write_brief "$home" "$id"
+    printf 'PR drain: cve\n' >> "$home/data/$id/brief.md"
+    [ "$id" = cve-noitem ] || printf '> Quoted from Linear PC-5174 (read-only, verbatim). Stub.\n' >> "$home/data/$id/brief.md"
+    add_item "$home" "$id"
+  done
+  rc=0
+  out=$(FAKE_LINEAR_JSON='{"priority": 1, "labels": ["security"]}' spawn_ship "$case_dir" cve-ok) || rc=$?
+  expect_code 0 "$rc" "a cve ship with a qualifying item was refused: $out"
+  grep -q 'PR drain check:' "$home/data/cve-ok/launch-brief.md" && fail "a qualifying cve ship lost its PR drain exemption"
+  rc=0
+  out=$(FAKE_LINEAR_JSON='{"priority": 3, "labels": ["security"]}' spawn_ship "$case_dir" cve-low) || rc=$?
+  expect_code 0 "$rc" "a cve ship at Medium priority was refused a start: $out"
+  assert_contains "$out" "class cve" "the warning did not name the cve class: $out"
+  assert_contains "$out" "priority Urgent or High" "the warning did not name the priority: $out"
+  rc=0
+  out=$(FAKE_LINEAR_JSON='{"priority": 1, "labels": ["security"]}' spawn_ship "$case_dir" cve-noitem) || rc=$?
+  assert_contains "$out" "names no Linear item" "the warning did not name the missing item: $out"
+  unset FM_PR_DRAIN_LINEAR_READER
+  for id in cve-low cve-noitem; do
+    grep -q 'PR drain check: just before you open a new pull request' "$home/data/$id/launch-brief.md" ||
+      fail "an unproven cve ship $id kept its PR drain exemption"
+  done
+  pass "a cve ship keeps its PR drain exemption only with a qualifying Linear item, as a security ship does"
 }
 
 test_pr_drain_security_out_of_drain_reads_no_linear() {
@@ -1706,6 +1748,7 @@ test_pr_drain_starts_a_ship_without_a_class
 test_pr_drain_admits_every_class_and_landing_job
 test_pr_drain_lee_explicit_needs_the_quoted_word
 test_pr_drain_security_needs_a_qualifying_linear_item
+test_pr_drain_cve_needs_the_same_linear_proof_as_security
 test_pr_drain_security_out_of_drain_reads_no_linear
 test_pr_drain_unknown_or_off_launches
 test_ci_slots_never_hold_a_ship_start

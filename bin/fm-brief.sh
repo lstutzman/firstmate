@@ -93,9 +93,9 @@
 # never holds a ship start (bin/fm-spawn.sh launches it); it holds the PR opening. When
 # --project names a GitHub clone whose repository is in drain at scaffold time
 # (bin/fm-pr-drain.py owns the state), the brief also gets a `# PR drain`
-# section saying so, unless the class is production-outage, cve, security or a landing
+# section saying so, unless the class is cve, security, sdlc-fix, brittle-test, gate-speed or a landing
 # job. Every PR-opening ship brief (no-mistakes or direct-PR on a forge with
-# pull requests) without --pr-drain carries a PR drain check in its Definition
+# pull requests) without --pr-drain, or with --pr-drain production-outage, carries a PR drain check in its Definition
 # of done: just before opening a new pull request the worker reads the live state
 # with bin/fm-pr-drain.py and, while it is on, pushes its branch only and
 # reports it. Refused on --scout and --secondmate.
@@ -609,11 +609,11 @@ if [ "$PR_DRAIN_SET" -eq 1 ]; then
     exit 1
   }
   python3 "$SCRIPT_DIR/fm-pr-drain.py" class "$PR_DRAIN" || {
-    echo "error: --pr-drain must be an exemption class (production-outage, cve, security, wolverine, lee-research, lee-explicit, officer, scheduled) or a landing job (restack, red-gate-fix, returned-pr-fix, review) (got '$PR_DRAIN')" >&2
+    echo "error: --pr-drain must be an exemption class (cve, security, sdlc-fix, brittle-test, gate-speed, lee-explicit) or a landing job (restack, red-gate-fix, returned-pr-fix, review), or production-outage (skips the CI-slots cap only; the drain still holds its PR) (got '$PR_DRAIN')" >&2
     exit 1
   }
-  if [ "$PR_DRAIN" = security ] && [ -z "$LINEAR_ITEM" ]; then
-    echo "error: --pr-drain security needs --linear <PC-n>: the Linear item labelled security with Urgent or High priority is the proof, and bin/fm-spawn.sh checks it before launch" >&2
+  if { [ "$PR_DRAIN" = security ] || [ "$PR_DRAIN" = cve ]; } && [ -z "$LINEAR_ITEM" ]; then
+    echo "error: --pr-drain $PR_DRAIN needs --linear <PC-n>: the Linear item labelled security with Urgent or High priority is the proof, and bin/fm-spawn.sh checks it before launch" >&2
     exit 1
   fi
 fi
@@ -1261,8 +1261,12 @@ PR_DRAIN_RULE=$(fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "$REPO")
 PR_DRAIN_DOD=
 case "$MODE:$FORGE" in
   local-only:* | *:gerrit | *:external) ;;
-  *) [ -n "$PR_DRAIN" ] || PR_DRAIN_DOD="
+  *)
+    case "$PR_DRAIN" in
+      '' | production-outage) PR_DRAIN_DOD="
 $PR_DRAIN_RULE" ;;
+    esac
+    ;;
 esac
 # A project that declares CI slots (config/ci-slots) never holds a ship start: the worker runs the CI slots check
 # (bin/fm-pr-drain.py gate, which never holds today) just before it opens a PR, unless its class is exempt (bin/fm-pr-drain.py slots-class).
@@ -1281,14 +1285,14 @@ $(fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$REPO")"
 fi
 PR_DRAIN_SECTION=
 case "$PR_DRAIN" in
-  production-outage | cve | security | restack | red-gate-fix | returned-pr-fix | review) ;;
+  cve | security | sdlc-fix | brittle-test | gate-speed | restack | red-gate-fix | returned-pr-fix | review) ;;
   *)
     if [ "$MODE" != local-only ] && [ -n "$PROJECT_DIR" ]; then
       read -r PR_DRAIN_STATE PR_DRAIN_REPO PR_DRAIN_OPEN _ < <(python3 "$SCRIPT_DIR/fm-pr-drain.py" state "$PROJECT_DIR" "$REPO") || true
       [ "$PR_DRAIN_STATE" != on ] || PR_DRAIN_SECTION="
 
 # PR drain
-$PR_DRAIN_REPO was in PR drain ($PR_DRAIN_OPEN open PRs) when this brief was written: it takes no new pull requests until its eligible open PRs are merged down to its CI slots S or fewer (0 when it declares none).
+$PR_DRAIN_REPO was in PR drain ($PR_DRAIN_OPEN open PRs) when this brief was written: it takes no new pull requests until its eligible open PRs are below 8.
 A PR drain holds pull request openings, never ship starts: build and test as usual, and only the opening of the pull request waits.
 ${PR_DRAIN_DOD:+Follow the PR drain check in the Definition of done before you open a pull request.}${PR_DRAIN_DOD:-$PR_DRAIN_RULE}"
     fi
