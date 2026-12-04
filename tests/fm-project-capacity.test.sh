@@ -1251,6 +1251,9 @@ drain_gh() {  # <case-dir> <open|fail>
   # Fetches still reach the local bare origin; only the configured URL names GitHub.
   git -C "$1/project" config "url.$(git -C "$1/project" remote get-url origin).insteadOf" git@github.com:o/r.git
   git -C "$1/project" remote set-url origin git@github.com:o/r.git
+  # The drain applies only to the projects config/pr-drain-projects lists (FLEET-446).
+  mkdir -p "$1/home/config"
+  printf '%s\n' "$(basename "$1/project")" > "$1/home/config/pr-drain-projects"
   python3 -I -c 'import json, sys, time
 stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
 json.dump([{"createdAt": stamp}] * int(sys.argv[1]), sys.stdout)' "${2/fail/0}" > "$1/open.json"

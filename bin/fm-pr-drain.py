@@ -46,7 +46,7 @@ a brief). It prints `open <owner/repo>`, or `none` off github.com, and never hol
 the CI slots cap running gates, never open PRs (Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the
 number of slots or anything like that. We need to keep pressing."). It reads neither GitHub nor config.
 class exits 0 when <value> is a recognised drain declaration: an exemption class (production-outage,
-cve, security, bug, brittle-test, gate-speed, wolverine, lee-research, lee-explicit, officer, scheduled) or a landing job (restack,
+cve, security, sdlc-fix, brittle-test, gate-speed, wolverine, lee-research, lee-explicit, officer, scheduled) or a landing job (restack,
 red-gate-fix, returned-pr-fix, review), and 2 otherwise. bin/fm-brief.sh --pr-drain writes it into a
 brief and bin/fm-spawn.sh reads it back.
 slots-class exits 0 when <value> is a drain declaration that also bypasses the CI-slots cap: production-outage, cve,
@@ -87,7 +87,7 @@ HELD_LABEL = 'held'
 PILE_HEAD = 'landing/pile-'
 MEMBERS = re.compile(r'\bMembers?(?: in order)?\s*:\s*(.*?)(?:\.(?:\s|$)|\n\s*\n|$)', re.S | re.I)
 MEMBER_REF = re.compile(r'(?:\bPR\s+#?|#|/pull/)(\d+)')
-EXEMPT = ('production-outage', 'cve', 'security', 'bug', 'brittle-test', 'gate-speed', 'wolverine', 'lee-research', 'lee-explicit', 'officer', 'scheduled')
+EXEMPT = ('production-outage', 'cve', 'security', 'sdlc-fix', 'brittle-test', 'gate-speed', 'wolverine', 'lee-research', 'lee-explicit', 'officer', 'scheduled')
 LANDING = ('restack', 'red-gate-fix', 'returned-pr-fix', 'review')
 # The classes that bypass the CI-slots cap (config/ci-slots): drain exemptions that carry real urgency or the
 # captain's word, and the landing jobs, which open no new PR. wolverine, lee-research, officer and scheduled stay held.

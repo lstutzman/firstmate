@@ -64,7 +64,7 @@ test_non_github_origin_is_not_applicable() {
 
 test_classes_are_validated() {
   local value
-  for value in production-outage cve security bug brittle-test gate-speed wolverine lee-research lee-explicit officer scheduled restack red-gate-fix returned-pr-fix review; do
+  for value in production-outage cve security sdlc-fix brittle-test gate-speed wolverine lee-research lee-explicit officer scheduled restack red-gate-fix returned-pr-fix review; do
     "$DRAIN" class "$value" || fail "$value was not accepted as a drain class"
   done
   "$DRAIN" class feature && fail "an unknown drain class was accepted"
@@ -108,12 +108,17 @@ test_brief_tells_workers_to_check_drain_before_a_pr() {
   [ -n "$(drain_check drained)" ] || fail "a brief written in drain has no PR drain check"
   assert_grep "A PR drain holds pull request openings, never ship starts: build and test as usual" "$home/data/drained/brief.md" \
     "the drained brief does not say the ship builds as usual and only its PR opening is held"
-  for id in cve bug brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
+  for id in cve sdlc-fix brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
     brief "x-$id" no-mistakes --pr-drain "$id" || fail "the $id brief did not scaffold"
     assert_no_grep "PR drain check" "$home/data/x-$id/brief.md" "a $id brief was told to check the drain"
     assert_no_regex "^# PR drain$" "$home/data/x-$id/brief.md" "a $id brief in drain was told not to open a PR"
     assert_grep "PR drain: $id" "$home/data/x-$id/brief.md" "--pr-drain did not record $id"
   done
+  # A product bug fix has no exempt class: Lee, main chat, 2026-12-04T09:30:41Z, "let's not mean a bug fix in Property Compass".
+  "$DRAIN" class bug && fail "bug was accepted as a drain exemption class"
+  brief x-bug no-mistakes --pr-drain bug && fail "a bug fix was given a drain exemption"
+  brief x-bugfix no-mistakes || fail "the unclassed brief did not scaffold"
+  [ -n "$(drain_check x-bugfix)" ] || fail "a product bug-fix brief at 8 or more open PRs carries no drain check"
   brief x-wolverine no-mistakes --pr-drain wolverine || fail "the wolverine brief did not scaffold"
   grep -qx "# PR drain" "$home/data/x-wolverine/brief.md" || fail "a wolverine brief in drain has no PR drain section"
   [ -n "$(drain_check x-wolverine)" ] || fail "a wolverine brief in drain does not carry the drain check"
