@@ -550,9 +550,13 @@ handle_attached_signal() {
   exit "$rc"
 }
 
-trap 'handle_attached_signal HUP 129' HUP
-trap 'handle_attached_signal TERM 143' TERM
-trap 'handle_attached_signal INT 130' INT
+# Bash 5.2 runs a pending trap while it still holds the parser state of a
+# command substitution it is parsing, so the trap text must end in a ')' line
+# or it fails to parse and the shell ignores the signal (FLEET-437). The
+# handler exits on its first line, so a normal parse never reaches the ')'.
+trap $'handle_attached_signal HUP 129\n)' HUP
+trap $'handle_attached_signal TERM 143\n)' TERM
+trap $'handle_attached_signal INT 130\n)' INT
 
 watch_output_has_wake() {
   local out=$1
@@ -790,9 +794,13 @@ handle_arm_signal() {
   exit "$rc"
 }
 
-trap 'handle_arm_signal HUP 129' HUP
-trap 'handle_arm_signal TERM 143' TERM
-trap 'handle_arm_signal INT 130' INT
+# Bash 5.2 runs a pending trap while it still holds the parser state of a
+# command substitution it is parsing, so the trap text must end in a ')' line
+# or it fails to parse and the shell ignores the signal (FLEET-437). The
+# handler exits on its first line, so a normal parse never reaches the ')'.
+trap $'handle_arm_signal HUP 129\n)' HUP
+trap $'handle_arm_signal TERM 143\n)' TERM
+trap $'handle_arm_signal INT 130\n)' INT
 
 child_out=$(mktemp "$STATE/.watch-arm-output.XXXXXX") || {
   echo "watcher: FAILED - no live watcher with a fresh beacon"

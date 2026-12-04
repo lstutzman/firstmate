@@ -2032,7 +2032,11 @@ fm_super_main() {
     log "daemon shutting down"
     exit 0
   }
-  trap cleanup TERM INT
+  # Bash 5.2 runs a pending trap while it still holds the parser state of a
+  # command substitution it is parsing, so the trap text must end in a ')' line
+  # or it fails to parse and the shell ignores the signal (FLEET-437). The
+  # cleanup exits on its first line, so a normal parse never reaches the ')'.
+  trap $'cleanup\n)' TERM INT
 
   # --- crash-loop guard -----------------------------------------------------
   local crash_times=() backoff_secs=$CRASH_NORMAL_SLEEP
