@@ -64,9 +64,10 @@ test_non_github_origin_is_not_applicable() {
 
 test_classes_are_validated() {
   local value
-  for value in production-outage cve security sdlc-fix brittle-test gate-speed wolverine lee-research lee-explicit officer scheduled restack red-gate-fix returned-pr-fix review; do
+  for value in cve security sdlc-fix brittle-test gate-speed wolverine lee-research lee-explicit officer scheduled restack red-gate-fix returned-pr-fix review; do
     "$DRAIN" class "$value" || fail "$value was not accepted as a drain class"
   done
+  "$DRAIN" class production-outage || fail "production-outage was not accepted as a declaration"
   "$DRAIN" class feature && fail "an unknown drain class was accepted"
   pass "every exemption class and landing job is accepted and nothing else"
 }
@@ -123,6 +124,10 @@ test_brief_tells_workers_to_check_drain_before_a_pr() {
   brief x-bug no-mistakes --pr-drain bug && fail "a bug fix was given a drain exemption"
   brief x-bugfix no-mistakes || fail "the unclassed brief did not scaffold"
   [ -n "$(drain_check x-bugfix)" ] || fail "a product bug-fix brief at 8 or more open PRs carries no drain check"
+  # production-outage only skips the CI-slots cap: the drain still holds its PR (fleet rules v39 and section 3).
+  "$DRAIN" slots-class production-outage || fail "production-outage did not pass slots-class"
+  brief x-outage no-mistakes --pr-drain production-outage || fail "the production-outage brief did not scaffold"
+  grep -qx "# PR drain" "$home/data/x-outage/brief.md" || fail "a production-outage brief in drain has no PR drain section, so the drain would not hold it"
   brief x-wolverine no-mistakes --pr-drain wolverine || fail "the wolverine brief did not scaffold"
   grep -qx "# PR drain" "$home/data/x-wolverine/brief.md" || fail "a wolverine brief in drain has no PR drain section"
   [ -n "$(drain_check x-wolverine)" ] || fail "a wolverine brief in drain does not carry the drain check"
