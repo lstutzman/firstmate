@@ -8,8 +8,8 @@
 # and "reason=<text>" lines (GITHUB_OUTPUT format). stock_parse and
 # stock_suites drive the stock macOS Bash job: the Bash 3.2 parse sweep runs
 # when a shell file changed, the stock-bash suites run when
-# bin/fm-test-tap-verify.sh or one of those suites changed, and both run
-# whenever full=true.
+# bin/fm-test-tap-verify.sh, one of those suites, or bin/fm-wake-lib.sh
+# changed, and both run whenever full=true.
 # A pull request labelled full-ci (read from $GITHUB_EVENT_PATH) also prints
 # full=true.
 # Only a pull_request event can select the narrow run; main pushes and the
