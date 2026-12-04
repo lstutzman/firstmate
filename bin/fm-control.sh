@@ -1429,6 +1429,8 @@ do_relaunch() {
     die "the replacement agent for $ID did not come up within ${LAUNCH_WAIT}s (endpoint reads '$state')"
   }
   RELAUNCH_AGENT_CONFIRMED=1
+  # The agent is back, so bin/fm-tree-park.sh's idle-stop record no longer holds.
+  rm -f "$STATE/$ID.idle-stop" "$STATE/$ID.idle-stop-steer"
 
   journal_write complete "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
   RELAUNCH_ACTIVE=0

@@ -124,12 +124,15 @@
 # refusal that can clear frees it. stop re-checks under the task's control lock
 # and the inbox-delivery lock fm-send writes under, writes state/<id>.idle-stop
 # (the declaring line) before it stops the agent with `bin/fm-control.sh <id>
-# exit --stop-background`, and removes it if the stop is not proven. Nothing is
-# written to the status log, so the worker's own declared wait stands.
+# exit`, and removes it if the stop is not proven. An agent with background work
+# still running opens Claude's exit picker instead; the stop sends Escape to
+# cancel it, never stops that work, and refuses. Nothing is written to the
+# status log, so the worker's own declared wait stands.
 # A text steer brings it back: bin/fm-send.sh runs unpark, which relaunches the
 # agent in its own copy under the control lock with a note and removes the
-# record. A steer that raced the stop is caught by the next sweep, which runs
-# unpark for a stopped task with an unread inbox message. A later park of a
+# record; so does any bin/fm-control.sh relaunch. A steer that raced the stop is
+# caught by the next sweep, which runs unpark once per newest unread inbox
+# message (state/<id>.idle-stop-steer) and reports a failed relaunch. A later park of a
 # stopped task accepts its `unknown missing` busy verdict, keeps the agent
 # stopped if the park fails, and drops the record once parked.
 # Exit codes: 0 done (or nothing to do), 1 refused or failed, 2 usage.
@@ -521,7 +524,7 @@ cmd_park() {
   git -C "$PARK_PROJ" branch -D "$PARK_BRANCH" >/dev/null 2>&1 || true
   printf '%s\n' "$PARK_HANDOFF" > "$STATE/$ID.park-attempt" || true
   # The parked record now owns the stopped agent, and unpark brings it back.
-  rm -f "$STATE/$ID.idle-stop" "$STATE/$ID.idle-stop-attempt"
+  rm -f "$STATE/$ID.idle-stop" "$STATE/$ID.idle-stop-attempt" "$STATE/$ID.idle-stop-steer"
   if [ -n "$PARK_URL" ]; then
     printf 'parked: %s returned its copy %s; its PR %s waits on its merger at %s\n' "$ID" "$PARK_WT" "$PARK_URL" "$PARK_HEAD"
   else
@@ -537,7 +540,7 @@ idle_stop_refuse() {  # <retry> <why>
 }
 
 cmd_stop() {
-  local out flag=--stop-background inbox_lock
+  local out inbox_lock
   idle_stop_candidate || idle_stop_refuse 0 "$PARK_WHY"
   park_agent_idle || idle_stop_refuse 1 "$PARK_WHY"
   park_no_live_run || idle_stop_refuse 1 "$PARK_WHY"
@@ -551,8 +554,16 @@ cmd_stop() {
   park_agent_idle || idle_stop_refuse 1 "$PARK_WHY"
   # Written before the stop, so a steer that races it still relaunches the worker.
   printf '%s\n' "$IDLE_LINE" > "$STATE/$ID.idle-stop" || idle_stop_refuse 1 "its stop record could not be written"
-  if ! out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" exit "$flag" 2>&1); then
+  if ! out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" exit 2>&1); then
     rm -f "$STATE/$ID.idle-stop"
+    case "$out" in
+      *'Claude background-task exit picker'*)
+        # Its background work keeps running: cancel the exit, never stop that work.
+        "$SCRIPT_DIR/fm-send.sh" "$ID" --key Escape >/dev/null 2>&1 \
+          || park_report "$ID's agent shows Claude's background-task exit picker after an idle stop was backed out, and Escape could not be sent; press Escape in its pane"
+        idle_stop_refuse 0 "its agent still runs background work"
+        ;;
+    esac
     idle_stop_refuse 0 "the control plane could not prove its agent stopped: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
   fi
   printf 'stopped: %s waits idle (%s); a steer relaunches it in its copy %s\n' "$ID" "$IDLE_LINE" "$PARK_WT"
@@ -668,9 +679,11 @@ unpark_idle_stop() {
     "Read your steering inbox now for the instruction that brought you back." > "$note"
   if ! out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" relaunch --note-file "$note" 2>&1); then
     rm -f "$note"
-    die "$ID's stopped worker could not be relaunched ($(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)); it stays stopped"
+    out="$ID's stopped worker could not be relaunched ($(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)); it stays stopped"
+    [ "${FM_TREE_PARK_REPORT:-}" != 1 ] || park_report "$out; a steer waits unread in its inbox, relaunch it with bin/fm-control.sh $ID relaunch --note <text>"
+    die "$out"
   fi
-  rm -f "$note" "$STATE/$ID.idle-stop"
+  rm -f "$note" "$STATE/$ID.idle-stop" "$STATE/$ID.idle-stop-steer"
   printf 'unparked: %s relaunched in its copy %s\n' "$ID" "$(park_meta_value worktree)"
 }
 
@@ -703,7 +716,7 @@ idle_stop_sweep() {
 }
 
 cmd_sweep() {
-  local meta report handoff
+  local meta report handoff steer
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] && [ ! -L "$meta" ] || continue
     ID=${meta##*/}
@@ -716,9 +729,13 @@ cmd_sweep() {
       rm -f "$report"
     fi
     # A steer that raced the idle stop sits unread by a stopped agent.
+    # Each newest unread message is attempted once; a failure is reported.
     if [ -f "$STATE/$ID.idle-stop" ]; then
-      if find "$STATE/$ID.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .; then
-        fm_detach_session "$STATE/$ID.park-log" "$SCRIPT_DIR/fm-tree-park.sh" unpark "$ID" || \
+      steer=$(find "$STATE/$ID.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | sort | tail -n 1)
+      if [ -n "$steer" ]; then
+        [ "$(park_record_line "$STATE/$ID.idle-stop-steer" || true)" != "${steer##*/}" ] || continue
+        printf '%s\n' "${steer##*/}" > "$STATE/$ID.idle-stop-steer" || continue
+        fm_detach_session "$STATE/$ID.park-log" env FM_TREE_PARK_REPORT=1 "$SCRIPT_DIR/fm-tree-park.sh" unpark "$ID" || \
           printf '%s could not start relaunching its stopped worker for a waiting steer\n' "$ID"
         continue
       fi

@@ -61,6 +61,7 @@ case "${2:-}" in
     printf 'exit lock-owner=%s held-by=%s\n' "$(cat "$FM_TEST_LAB/home/state/.control-$1.lock/pid" 2>/dev/null)" \
       "${FM_CONTROL_LOCK_HELD_BY:-}" >> "$FM_TEST_LAB/control-lock.log"
     [ -z "${FM_TEST_CONTROL_EXIT_HOOK:-}" ] || eval "$FM_TEST_CONTROL_EXIT_HOOK"
+    [ -z "${FM_TEST_CONTROL_EXIT_OUT:-}" ] || printf '%s\n' "$FM_TEST_CONTROL_EXIT_OUT" >&2
     exit "${FM_TEST_CONTROL_EXIT_RC:-0}"
     ;;
   relaunch)
@@ -1024,7 +1025,7 @@ test_idle_stop_stops_a_worker_waiting_on_something_outside_it() {
     dir=$(make_wait_lab "stop-$(printf '%s' "$tag" | tr -dc '[:lower:]')" "paused [at=1700000100] $tag: waiting for admission")
     out=$(stop_task "$dir" 2>"$dir/err") || fail "stop $tag: a worker waiting on something outside it was not stopped: $(cat "$dir/err")"
     case "$out" in "stopped: $ID"*) ;; *) fail "stop $tag: stop did not report: $out" ;; esac
-    grep -qx "$ID exit --stop-background" "$dir/control.log" || fail "stop $tag: the agent was not stopped through the control plane"
+    grep -qx "$ID exit" "$dir/control.log" || fail "stop $tag: the agent was not stopped through the control plane with a plain exit"
     assert_grep "$tag" "$dir/home/state/$ID.idle-stop" "stop $tag: the record does not hold the declaring line"
     [ "$(meta_value "$dir" worktree)" = "$dir/pool/1/project" ] || fail "stop $tag: the record stopped naming its copy"
     [ -z "$(meta_value "$dir" parked)" ] || fail "stop $tag: the task was marked parked"
@@ -1109,7 +1110,7 @@ test_idle_stop_covers_only_this_homes_own_merges() {
   dir=$(make_wait_lab stop-merger "done [at=1700000100]: PR $URL checks green")
   printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' > "$dir/home/data/projects.md"
   stop_task "$dir" >/dev/null 2>"$dir/err" || fail "stop-merger: a done ship whose PR this home merges was not stopped: $(cat "$dir/err")"
-  grep -qx "$ID exit --stop-background" "$dir/control.log" || fail "stop-merger: the agent was not stopped"
+  grep -qx "$ID exit" "$dir/control.log" || fail "stop-merger: the agent was not stopped"
   case "$(lab_env "$dir" "$dir/root/bin/fm-crew-state.sh" "$ID" 2>/dev/null)" in
     "state: done"*"source: idle-stop"*) ;;
     *) fail "stop-merger: crew state does not read the stopped done ship as done" ;;
@@ -1197,6 +1198,49 @@ test_park_accepts_an_agent_the_idle_stop_stopped() {
   pass "park accepts an agent the idle stop stopped, refuses one with no record, and keeps it stopped when the park fails"
 }
 
+# Claude opens its background-task exit picker for an agent whose background
+# work still runs; the stop cancels the exit with Escape and keeps that work.
+test_idle_stop_backs_out_of_the_background_work_picker() {
+  local dir
+  dir=$(make_wait_lab stop-background 'paused [at=1700000100] [cause=external]: waiting on CI')
+  cat > "$dir/root/bin/fm-send.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_TEST_LAB/send.log"
+SH
+  chmod +x "$dir/root/bin/fm-send.sh"
+  FM_TEST_CONTROL_EXIT_RC=1 \
+    FM_TEST_CONTROL_EXIT_OUT="error: task $ID is blocked on a prompt: Claude background-task exit picker. Refusing to type Enter into it." \
+    stop_task "$dir" >/dev/null 2>"$dir/err" && fail "stop-background: a worker with background work was reported stopped"
+  assert_grep "background work" "$dir/err" "stop-background: the refusal does not say why"
+  grep -qx "$ID --key Escape" "$dir/send.log" || fail "stop-background: the exit picker was not cancelled with Escape: $(cat "$dir/send.log" 2>/dev/null)"
+  ! grep -q -- '--stop-background' "$dir/control.log" || fail "stop-background: the idle stop asked to stop background work"
+  [ ! -e "$dir/home/state/$ID.idle-stop" ] || fail "stop-background: a stop record was kept for a running agent"
+  pass "an idle stop that meets Claude's background-work picker cancels it with Escape and leaves the agent running"
+}
+
+# A steer that raced the stop and whose relaunch fails is reported once, and
+# the same unread message is not retried on every sweep.
+test_raced_steer_relaunch_failure_is_reported_once() {
+  local dir out i
+  dir=$(make_wait_lab stop-race-fails 'paused [at=1700000100] [cause=external]: waiting')
+  stop_task "$dir" >/dev/null 2>&1 || fail "stop-race-fails: setup stop failed"
+  mkdir -p "$dir/home/state/$ID.inbox"
+  printf 'raced\n' > "$dir/home/state/$ID.inbox/0001.msg"
+  : > "$dir/control.log"
+  FM_TEST_CONTROL_RELAUNCH_RC=1 lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep >/dev/null 2>&1 || fail "stop-race-fails: the sweep failed"
+  i=0
+  until [ -s "$dir/home/state/$ID.park-report" ] || [ "$i" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -s "$dir/home/state/$ID.park-report" ] || fail "stop-race-fails: the failed relaunch was not reported: $(cat "$dir/home/state/$ID.park-log" 2>/dev/null)"
+  out=$(FM_TEST_CONTROL_RELAUNCH_RC=1 lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep 2>&1) || true
+  case "$out" in *"$ID's stopped worker could not be relaunched"*) ;; *) fail "stop-race-fails: the sweep did not report the failed relaunch: $out" ;; esac
+  out=$(FM_TEST_CONTROL_RELAUNCH_RC=1 lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep 2>&1) || true
+  case "$out" in *"could not be relaunched"*) fail "stop-race-fails: the failure was reported twice: $out" ;; esac
+  sleep 0.5
+  [ "$(grep -c "^$ID relaunch" "$dir/control.log")" = 1 ] || fail "stop-race-fails: the same steer was retried: $(cat "$dir/control.log")"
+  [ -f "$dir/home/state/$ID.idle-stop" ] || fail "stop-race-fails: a failed relaunch dropped the stop record"
+  pass "a raced steer whose relaunch fails is reported once by the sweep and not retried for the same message"
+}
+
 fm_test_run \
   test_parks_a_clean_handed_off_task \
   test_routed_handoff_record_releases_and_parks \
@@ -1228,4 +1272,6 @@ fm_test_run \
   test_idle_stop_covers_only_this_homes_own_merges \
   test_idle_stop_sweep_attempts_each_line_once \
   test_steer_relaunches_a_stopped_worker_in_its_copy \
-  test_park_accepts_an_agent_the_idle_stop_stopped
+  test_park_accepts_an_agent_the_idle_stop_stopped \
+  test_idle_stop_backs_out_of_the_background_work_picker \
+  test_raced_steer_relaunch_failure_is_reported_once
