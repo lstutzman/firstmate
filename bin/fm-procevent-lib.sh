@@ -248,12 +248,80 @@ fm_procevent_launch_confirm_seconds() {
   printf '%s\n' "$value"
 }
 
+# A registration's generation identity. Every registration carries a unique
+# generation token, so "the registration this runner adopted" is compared by that
+# token, never by device:inode: a deleted file's inode can be reused by the next
+# registration, which would then look like the one the runner adopted. The
+# identity is `gen:<token>`. An extension registration's own registration token
+# is its generation token. A registration written before generation tokens
+# existed has neither, and keeps the device:inode identity it always had.
+fm_procevent_registration_generation_new() {
+  local hex
+  hex=$(LC_ALL=C od -An -v -tx1 -N 16 /dev/urandom 2>/dev/null | tr -d ' \n') || return 1
+  [ "${#hex}" -eq 32 ] || return 1
+  printf '%s\n' "$hex"
+}
+
+fm_procevent_registration_identity() {  # <registration-file>
+  local file=$1 token
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  token=$(sed -n '1,/^argv:$/{s/^generation=//p;s/^registration_token=//p;}' "$file" 2>/dev/null | head -1) || return 1
+  case "$token" in
+    '') fm_pr_file_identity "$file" ;;
+    *[!A-Za-z0-9:]*) return 1 ;;
+    *) printf 'gen:%s\n' "$token" ;;
+  esac
+}
+
+# 0 when <registration-file> is the registration whose identity is <expected>.
+# A claim adopted before generation tokens existed holds a device:inode
+# identity; it still matches a file that carries no `generation=` token,
+# compared by device:inode as it was adopted.
+fm_procevent_registration_identity_matches() {  # <registration-file> <expected-identity>
+  local file=$1 expected=$2 current
+  fm_procevent_registration_identity_valid "$expected" || return 1
+  case "$expected" in
+    gen:*) current=$(fm_procevent_registration_identity "$file" 2>/dev/null) || return 1 ;;
+    *)
+      # An extension registration never carries `generation=`, so a legacy
+      # extension claim keeps the device:inode compare, inode reuse included,
+      # until it is re-claimed. FLEET-452's kept lost-source wake is the backstop.
+      [ -f "$file" ] && [ ! -L "$file" ] || return 1
+      [ -z "$(sed -n '1,/^argv:$/{/^generation=/p;}' "$file" 2>/dev/null)" ] || return 1
+      current=$(fm_pr_file_identity "$file" 2>/dev/null) || return 1
+      ;;
+  esac
+  [ "$current" = "$expected" ]
+}
+
+# A registration identity is `<device>:<inode>` or `gen:<token>`.
+fm_procevent_registration_identity_valid() {  # <identity>
+  case "${1-}" in
+    gen:*[!A-Za-z0-9:]*|gen:|gen::*) return 1 ;;
+    gen:*) return 0 ;;
+    ''|*[!0-9:]*) return 1 ;;
+    *:*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Short, key-safe label of an identity for a wake key: the watcher cannot mark a
+# key longer than 119 characters, so a generation token keeps only its first 8
+# characters. The per-episode nonce, not this label, keeps episodes distinct.
+fm_procevent_registration_identity_label() {  # <identity>
+  local token
+  fm_procevent_registration_identity_valid "${1-}" || { printf 'unreadable\n'; return 0; }
+  case "$1" in
+    gen:*) token=${1##*:}; printf 'gen-%s\n' "${token:0:8}" ;;
+    *) printf '%s\n' "${1//:/-}" ;;
+  esac
+}
+
 # The one place the launch-pacing stamp's name is constructed. Every writer,
 # pruner and reader goes through here so the naming rule is stated once.
 fm_procevent_launch_floor_stamp_path() {  # <state-root> <source-id> <registration-identity>
   local reg identity
-  case "$3" in *:*) ;; *) return 1 ;; esac
-  case "$3" in ''|*[!0-9:]*) return 1 ;; esac
+  fm_procevent_registration_identity_valid "$3" || return 1
   fm_procevent_source_id_valid "$2" || return 1
   reg=$(fm_procevent_registry_dir "$1") || return 1
   identity=${3//:/-}
@@ -278,7 +346,7 @@ fm_procevent_launch_floor_prune_locked() {  # <state-root> <source-id> <registra
 }
 
 fm_procevent_launch_floor_wait() {  # <state-root> <source-id> <registration-identity> <seconds>
-  local state=$1 id=$2 expected=$3 floor=$4 reg stamp registration current_identity status=0
+  local state=$1 id=$2 expected=$3 floor=$4 reg stamp registration status=0
   stamp=$(fm_procevent_launch_floor_stamp_path "$state" "$id" "$expected") || return 1
   reg=$(fm_procevent_registry_dir "$state") || return 1
   [ ! -L "$stamp" ] || return 1
@@ -304,8 +372,7 @@ fm_procevent_launch_floor_wait() {  # <state-root> <source-id> <registration-ide
   # pruning pacing state, so a superseded sleeper cannot recreate its stamp.
   fm_procevent_source_lock_acquire "$id" || return 1
   registration="$reg/$id.source"
-  current_identity=$(fm_pr_file_identity "$registration" 2>/dev/null) || current_identity=
-  if [ "$current_identity" != "$expected" ]; then
+  if ! fm_procevent_registration_identity_matches "$registration" "$expected"; then
     fm_procevent_source_lock_release "$id" || return 1
     return 2
   fi
@@ -376,7 +443,7 @@ fm_procevent_source_lock_release() {
 }
 
 fm_procevent_registration_publish_locked() {  # <state> <adapter> <source-id> <argv...>
-  local state=$1 adapter=$2 id=$3 reg dest tmp arg identity
+  local state=$1 adapter=$2 id=$3 reg dest tmp arg identity generation
   shift 3
   fm_procevent_adapter_valid "$adapter" || return 1
   fm_procevent_source_id_valid "$id" || return 1
@@ -389,13 +456,15 @@ fm_procevent_registration_publish_locked() {  # <state> <adapter> <source-id> <a
   [ -d "$reg" ] && [ ! -L "$reg" ] || return 1
   dest="$reg/$id.source"
   tmp=$(umask 077; mktemp "$reg/.source.XXXXXX") || return 1
+  generation=$(fm_procevent_registration_generation_new) || { rm -f -- "$tmp"; return 1; }
+  identity=gen:$generation
   if {
     printf 'adapter=%s\n' "$adapter"
+    printf 'generation=%s\n' "$generation"
     printf 'argc=%s\n' "$#"
     printf 'argv:\n'
     printf '%s\n' "$@"
   } > "$tmp" && chmod 0600 "$tmp" \
-    && identity=$(fm_pr_file_identity "$tmp") \
     && fm_procevent_launch_floor_reset_locked "$state" "$id" "$identity" \
     && mv -f -- "$tmp" "$dest"; then
     fm_procevent_launch_floor_prune_locked "$state" "$id" "$identity" 2>/dev/null || :
@@ -408,7 +477,7 @@ fm_procevent_registration_publish_locked() {  # <state> <adapter> <source-id> <a
 # Publish one task-owned registration. The single source record persists across
 # rounds; the handled marker, not a second ownership record, holds the round open.
 fm_procevent_task_registration_publish_locked() {  # <state> <adapter> <source-id> <task-id> <argv...>
-  local state=$1 adapter=$2 id=$3 task=$4 reg dest tmp arg identity
+  local state=$1 adapter=$2 id=$3 task=$4 reg dest tmp arg identity generation
   shift 4
   fm_procevent_adapter_valid "$adapter" || return 1
   fm_procevent_source_id_valid "$id" || return 1
@@ -422,15 +491,17 @@ fm_procevent_task_registration_publish_locked() {  # <state> <adapter> <source-i
   [ -d "$reg" ] && [ ! -L "$reg" ] || return 1
   dest="$reg/$id.source"
   tmp=$(umask 077; mktemp "$reg/.source.XXXXXX") || return 1
+  generation=$(fm_procevent_registration_generation_new) || { rm -f -- "$tmp"; return 1; }
+  identity=gen:$generation
   if {
     printf 'adapter=%s\n' "$adapter"
+    printf 'generation=%s\n' "$generation"
     printf 'kind=task-owned\n'
     printf 'owner_task=%s\n' "$task"
     printf 'argc=%s\n' "$#"
     printf 'argv:\n'
     printf '%s\n' "$@"
   } > "$tmp" && chmod 0600 "$tmp" \
-    && identity=$(fm_pr_file_identity "$tmp") \
     && fm_procevent_launch_floor_reset_locked "$state" "$id" "$identity" \
     && mv -f -- "$tmp" "$dest"; then
     fm_procevent_launch_floor_prune_locked "$state" "$id" "$identity" 2>/dev/null || :
@@ -460,6 +531,7 @@ fm_procevent_extension_registration_publish_locked() {  # <state> <adapter> <sou
   [ -d "$reg" ] && [ ! -L "$reg" ] || return 1
   dest="$reg/$id.source"
   tmp=$(umask 077; mktemp "$reg/.source.XXXXXX") || return 1
+  identity=gen:$registration_token
   if {
     printf 'adapter=%s\n' "$adapter"
     printf 'owner=extension\n'
@@ -474,7 +546,6 @@ fm_procevent_extension_registration_publish_locked() {  # <state> <adapter> <sou
     printf 'argc=0\n'
     printf 'argv:\n'
   } > "$tmp" && chmod 0600 "$tmp" \
-    && identity=$(fm_pr_file_identity "$tmp") \
     && fm_procevent_launch_floor_reset_locked "$state" "$id" "$identity" \
     && mv -f -- "$tmp" "$dest"; then
     fm_procevent_launch_floor_prune_locked "$state" "$id" "$identity" 2>/dev/null || :
@@ -598,7 +669,7 @@ fm_procevent_claim_load_locked() {  # <source-id>
   case "$token" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
   [ -n "$identity" ] || return 1
   case "$reg_dir" in ''|/*) ;; *) return 1 ;; esac
-  case "$reg_identity" in ''|*:* ) ;; *) return 1 ;; esac
+  [ -z "$reg_identity" ] || fm_procevent_registration_identity_valid "$reg_identity" || return 1
   case "$terminal" in active|terminal) ;; *) return 1 ;; esac
   if [ -n "$state_root" ]; then
     case "$state_root" in /*) ;; *) return 1 ;; esac
@@ -752,14 +823,13 @@ fm_procevent_pid_state() {
 # <source-id>: 0 live, 1 stale/absent, 2 uncertain, 3 leader gone with its owned
 # process group still alive, 4 terminal retirement pending.
 fm_procevent_claim_state_locked() {
-  local claim registration current_identity
+  local claim registration
   claim=$(fm_procevent_claim_path "$1")
   [ -e "$claim" ] || return 1
   fm_procevent_claim_load_locked "$1" || return 2
   if [ "$FM_PROCEVENT_CLAIM_TERMINAL" = terminal ] && [ -n "$FM_PROCEVENT_CLAIM_REG_IDENTITY" ]; then
     registration="$FM_PROCEVENT_CLAIM_REG_DIR/$1.source"
-    current_identity=$(fm_pr_file_identity "$registration" 2>/dev/null || true)
-    [ "$current_identity" = "$FM_PROCEVENT_CLAIM_REG_IDENTITY" ] && return 4
+    fm_procevent_registration_identity_matches "$registration" "$FM_PROCEVENT_CLAIM_REG_IDENTITY" && return 4
   fi
   fm_procevent_pid_state "$FM_PROCEVENT_CLAIM_PID" "$FM_PROCEVENT_CLAIM_IDENTITY"
 }
@@ -772,7 +842,7 @@ fm_procevent_claim_acquire_locked() {
   [ -f "$registration" ] && [ ! -L "$registration" ] || return 1
   reg_dir=${registration%/*}
   case "$reg_dir" in /*) ;; *) return 1 ;; esac
-  reg_identity=$(fm_pr_file_identity "$registration" 2>/dev/null) || return 1
+  reg_identity=$(fm_procevent_registration_identity "$registration" 2>/dev/null) || return 1
   identity=$(fm_pid_identity "$pid" 2>/dev/null) || return 1
   root=$(fm_procevent_claim_root)
   claim=$(fm_procevent_claim_path "$id")
@@ -907,8 +977,7 @@ fm_procevent_claim_mark_terminal_locked() {
 # and reconcile does not start a second poll. Caller holds the source lock.
 fm_procevent_claim_adopt_registration_locked() {  # <source-id> <home> <pid> <token> <registration-identity>
   local id=$1 home=$2 pid=$3 token=$4 reg_identity=$5 claim root tmp
-  case "$reg_identity" in *[!0-9:]*) return 1 ;; esac
-  case "$reg_identity" in *:*) ;; *) return 1 ;; esac
+  fm_procevent_registration_identity_valid "$reg_identity" || return 1
   claim=$(fm_procevent_claim_path "$id")
   fm_procevent_claim_load_locked "$id" \
     && [ "$FM_PROCEVENT_CLAIM_HOME" = "$home" ] \

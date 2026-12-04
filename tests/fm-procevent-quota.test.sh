@@ -2,6 +2,12 @@
 # Behavioral tests for bin/fm-procevent-quota.sh.
 set -u
 
+# Pin the fixture umask, as tests/lib.sh does for every suite that sources it.
+# bin/fm-wake-lib.sh creates a missing state root under the caller's umask, and
+# bin/fm-procevent.sh refuses a group-writable one, so an ambient 0002 (a fleet
+# host's default) failed the retire case below while CI's 022 passed it.
+umask 022
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 BIN="$FM_ROOT/bin"

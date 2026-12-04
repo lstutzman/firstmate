@@ -338,7 +338,7 @@ A later fresh failure gets a fresh key, because the watcher never re-surfaces a 
 - A source stranded on a claim nothing may automatically displace is announced the same way, once per stranded claim generation, as described above.
 - A source whose adapter asked to stay registered with `bin/fm-procevent.sh expect <source-id>` (the remote reply adapter does on every arm) that loses its registration while no captured result waits for a handler is announced once per loss, with key `procevent:<id>:launch-failed:unregistered-<nonce>`, and counted in `failed=`.
   Only `retire` and the adapter's `unexpect` (for a source it ends on purpose, such as a remote reply continuity break) drop the expectation, so a source that ends on purpose is never reported.
-  A terminal retirement does not drop it, because the registration identity it compares can match a re-armed successor that it then deletes.
+  A terminal retirement does not drop it: a claim adopted before registration generation tokens existed still compares device:inode, which can match a re-armed extension successor that it then deletes.
 - `bin/fm-watch.sh` surfaces both under their own headlines - `process-event source stranded` and `process-event source failed to start` - rather than as a captured result.
 
 An extension invocation cleanup refusal prevents a replacement launch and increments `uncertain=` instead of `failed=`.

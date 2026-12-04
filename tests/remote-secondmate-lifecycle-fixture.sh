@@ -544,15 +544,16 @@ seed_remote_ios_route() {
 
 # Launch the registered remote route on the remote home's own configured backend.
 spawn_remote_ios_on_herdr() {
-  local out
+  local out session
+  session=$(remote_herdr_expected_session "$REMOTE_ROOT") || fail "the remote code root has no Herdr session identity"
   out=$(remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate)
   assert_contains "$out" 'remote=remote-mac backend=herdr' "remote spawn did not report separate host and backend dimensions"
   assert_grep 'remote_host=remote-mac' "$PARENT/state/ios.meta" "parent metadata omitted the remote host"
   assert_grep 'remote_backend=herdr' "$PARENT/state/ios.meta" "parent metadata omitted the remote-local backend"
-  assert_grep 'remote_herdr_session=fm-remote' "$PARENT/state/ios.meta" "parent metadata omitted the pinned remote Herdr session"
-  assert_grep 'remote_target=fm-remote:' "$PARENT/state/ios.meta" "parent metadata did not record an fm-remote endpoint"
-  assert_grep 'herdr_session=fm-remote' "$REMOTE_HOME/state/parent-route/ios.meta" "remote metadata did not record the pinned Herdr session"
-  assert_grep '--session fm-remote' "$HERDR_LOG" "remote launch did not target the fm-remote session"
+  assert_grep "remote_herdr_session=$session" "$PARENT/state/ios.meta" "parent metadata omitted the pinned remote Herdr session"
+  assert_grep "remote_target=$session:" "$PARENT/state/ios.meta" "parent metadata did not record an fm-remote endpoint"
+  assert_grep "herdr_session=$session" "$REMOTE_HOME/state/parent-route/ios.meta" "remote metadata did not record the pinned Herdr session"
+  assert_grep "--session $session" "$HERDR_LOG" "remote launch did not target the fm-remote session"
   assert_no_grep '--session default' "$HERDR_LOG" "remote launch targeted the interactive default session"
   assert_grep 'window=remote:ios' "$PARENT/state/ios.meta" "parent metadata pretended the endpoint was local"
   assert_present "$PARENT/state/procevent/remote-reply-ios.source" "remote spawn did not arm its reply source"
