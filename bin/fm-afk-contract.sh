@@ -456,7 +456,7 @@ fm_afk_contract_render_readback() {  # <path>
 }
 
 fm_afk_contract_render_announcement() {  # <path>
-  local path=$1 expected words mandate_text
+  local path=$1 expected words mandate_text confirmed reach expected_text spend
   if [ "$(fm_afk_contract_record_mode "$path")" = quiet ]; then
     printf 'Quiet mode recorded at %s: %s Only an explicit /quiet off ends it.\n' \
       "$(fm_afk_contract_read_field "$path" confirmed)" "$FM_AFK_CONTRACT_QUIET_HOLDS_NOTHING"
@@ -470,12 +470,15 @@ fm_afk_contract_render_announcement() {  # <path>
   else
     mandate_text='No away instructions were recorded; the away session acts on standing authority only, and anything that needs you waits for your return.'
   fi
+  # Sequential assignments, never several $() in one command: a TERM landing in
+  # one fires a TERM trap while bash parses the next, which fails under bash 5.2.
+  confirmed=$(fm_afk_contract_read_field "$path" confirmed)
+  reach=$(fm_afk_contract_read_field "$path" reach_announced)
+  expected_text=$expected
+  [ "$expected" != - ] || expected_text='not given'
+  spend=$(fm_afk_contract_read_field "$path" spend_max_concurrent_workers)
   printf 'Away posture recorded at %s: hold-for-return only. %s %s Destructive, irreversible, and security-sensitive actions are never pre-authorizable, whatever the words say. Expected return: %s. Spend cap: %s concurrent workers.\n' \
-    "$(fm_afk_contract_read_field "$path" confirmed)" \
-    "$(fm_afk_contract_read_field "$path" reach_announced)" \
-    "$mandate_text" \
-    "$( [ "$expected" = - ] && printf 'not given' || printf '%s' "$expected")" \
-    "$(fm_afk_contract_read_field "$path" spend_max_concurrent_workers)"
+    "$confirmed" "$reach" "$mandate_text" "$expected_text" "$spend"
 }
 
 # --- subcommands ------------------------------------------------------------

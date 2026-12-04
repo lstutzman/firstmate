@@ -137,6 +137,45 @@ test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue() {
 }
 
 
+# A TERM that lands while the host runs the first of two command substitutions
+# in one command is held until bash parses the second. Under bash 5.2 the host's
+# TERM trap then fails to parse, its exit never runs, and the host parks on
+# (observed in CI as a host that did not stop on TERM). The attended close's
+# main-session key lookup (fm_supervision_host_main_key, run in the host's own
+# shell) held such a pair. The stub cksum sends that TERM from inside the first
+# one, so the delivery point is fixed by the host's own call instead of timing.
+
+test_term_inside_the_main_session_key_lookup_still_stops_the_host() {
+  local home real_cksum pid
+  home=$(make_home term-in-key attended)
+  real_cksum=$(command -v cksum) || fail "term in key: cksum is not installed"
+  cat > "$home/fakebin/cksum" <<SH
+#!/usr/bin/env bash
+if [ -s "\$FM_HOME/term-target" ] && [ ! -e "\$FM_HOME/term-sent" ]; then
+  IFS= read -r target < "\$FM_HOME/term-target" || true
+  if [ "\$(ps -o ppid= -p "\$PPID" 2>/dev/null | tr -d ' ')" = "\$target" ]; then
+    : > "\$FM_HOME/term-sent"
+    kill -TERM "\$target"
+  fi
+fi
+exec "$real_cksum" "\$@"
+SH
+  chmod +x "$home/fakebin/cksum"
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "term in key: the host never started a watcher cycle"
+  pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+  [ -n "$pid" ] || fail "term in key: no host record"
+  printf '%s\n' "$pid" > "$home/term-target"
+  append_status "$home" 'step one'
+  wait_until_deadline 60 host_exited "$home" || fail "term in key: the host did not stop on TERM: $(cat "$home/host.out")"
+  [ -e "$home/term-sent" ] || fail "term in key: the host stopped before the key lookup ran, so the check proved nothing"
+  [ "$(cat "$home/host.rc")" = 143 ] || fail "term in key: the host stopped with status $(cat "$home/host.rc"), not 143"
+  assert_no_re 'unexpected EOF' "$home/host.out" "the host's TERM trap failed to parse"
+  stop_home_processes "$home"
+  pass "host: a TERM landing inside the main-session key lookup still stops the host with 143"
+}
+
+
 # A wrapper may launch the engine in another time zone than the host's (one
 # observed wrapper exports a TZ the main session's hooks never see). The
 # process-table identity that ties the branch grant to the host must read the
@@ -958,6 +997,7 @@ fm_test_run \
   test_long_poll_still_streams_readiness_and_hands_back_a_close_promptly \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
+  test_term_inside_the_main_session_key_lookup_still_stops_the_host \
   test_engine_in_another_time_zone_handles_its_granted_rows \
   test_attended_captain_outcome_reaches_main_through_branch_outcomes \
   test_captain_leaving_mid_turn_keeps_its_captain_outcome_for_the_return \
