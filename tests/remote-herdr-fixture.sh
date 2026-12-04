@@ -41,10 +41,11 @@ SH
 printf '%s\n' "$*" >> "$LOG"
 jq_state() { jq "$@" "$STATE"; }
 save() { tmp="$STATE.tmp.$$"; cat > "$tmp" && mv "$tmp" "$STATE"; }
-ws=""; label=""; cwd=""; pane=""
+ws=""; label=""; cwd=""; pane=""; session=""
 args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
   case "${args[$i]}" in
+    --session) session=${args[$((i+1))]:-} ;;
     --workspace) ws=${args[$((i+1))]:-} ;;
     --label) label=${args[$((i+1))]:-} ;;
     --cwd) cwd=${args[$((i+1))]:-} ;;
@@ -113,12 +114,42 @@ case "${1:-} ${2:-}" in
     fi
     ;;
   "session list"*)
-    printf '{"sessions":[{"name":"default","running":true,"socket_path":"%s"},{"name":"fm-remote","running":true,"socket_path":"%s"}]}\n' "$SOCKET" "$SOCKET" ;;
+    # The host runs whichever session the caller addressed. A code root's remote
+    # session is fm-remote on a clean account but fm-remote-<root-id> when the
+    # account's ~/.firstmate/remote-herdr-owner names another root, as a fleet
+    # host's does; the remote entrypoint resolves that home from the account
+    # database, so no test environment can hide it. Listing only a fixed pair
+    # of names made the presentation-lock lookup fail on such a host.
+    jq -cn --arg socket "$SOCKET" --arg session "$session" \
+      '{sessions: ([{name:"default"},{name:"fm-remote"}]
+                   + (if $session == "" then [] else [{name:$session}] end)
+                   | unique_by(.name)
+                   | map(. + {running:true, socket_path:$socket}))}' ;;
 esac
 exit 0
 SH
   chmod +x "$script"
   reset_remote_herdr_fixture "$state"
+}
+
+# remote_herdr_expected_session <remote-root>: the Herdr session the product
+# names for that code root on this account, as the remote entrypoint resolves
+# it. The entrypoint unsets HOME and takes the account home from the account
+# database, so a host whose ~/.firstmate/remote-herdr-owner names another code
+# root (a fleet host does) gives the fixture root fm-remote-<root-id> instead of
+# the primary fm-remote that a clean CI account gives. A test that asserts the
+# session by name asks this helper rather than hard-coding either answer.
+remote_herdr_expected_session() { # <remote-root>
+  local identity_lib
+  identity_lib="$(dirname "${BASH_SOURCE[0]}")/../bin/fm-remote-herdr-identity-lib.sh"
+  (
+    unset HOME
+    HOME=$(CDPATH='' cd ~ 2>/dev/null && pwd -P) || exit 1
+    # shellcheck source=bin/fm-remote-herdr-identity-lib.sh
+    . "$identity_lib"
+    fm_remote_herdr_identity "$1" || exit 1
+    printf '%s' "$FM_REMOTE_HERDR_SESSION"
+  )
 }
 
 # reset_remote_herdr_fixture <state>: return the fake host to "no workspaces,
