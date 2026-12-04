@@ -2167,14 +2167,17 @@ spawn_abort_cleanup() {
       echo "warning: leaving task $ID's slot claim on $WT in place; the Treehouse project lock is no longer held, so the next spawn's claim replaces it" >&2
     fi
   fi
-  # A Herdr spawn leases its slot before its pane exists. Until its record is
-  # published no worker has been launched in the copy, so an abort closes the
-  # exact pane this spawn created and, once that pane is confirmed gone,
-  # returns the lease. From publication on the lease counts as
-  # SPAWN_SLOT_LEASED and is kept like any other.
-  if [ "$SPAWN_HERDR_LEASED" = 1 ] && [ "$SPAWN_SLOT_LEASED" != 1 ] && [ -n "${WT:-}" ] &&
+  # A Herdr spawn leases its slot before its pane exists. Until its launch is
+  # sent no worker has been launched in the copy, so an abort with no surviving
+  # record - before or after the record was published and rolled back - closes
+  # the exact pane this spawn created and, once that pane is confirmed gone,
+  # returns the lease. Once the launch was sent a worker may be running there,
+  # so the pane stays and the lease is kept like any other.
+  if [ "$SPAWN_HERDR_LEASED" = 1 ] && [ "$SPAWN_LAUNCH_SENT" = 0 ] && [ -n "${WT:-}" ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
     SPAWN_HERDR_LEASED=0
+    # This block reports the lease itself; the generic notice below must not repeat it.
+    SPAWN_SLOT_LEASED=0
     if [ -n "${T:-}" ] && ! { fm_backend_kill herdr "$T" >/dev/null 2>&1 &&
       fm_backend_herdr_endpoint_confirmed_gone "$T"; }; then
       echo "warning: task $ID's Treehouse pool slot $WT stays durably leased to $ID with no task record because its pane $T could not be confirmed closed; close that pane, then free the slot with: treehouse return --force $(shell_quote "$WT")" >&2

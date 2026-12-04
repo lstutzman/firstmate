@@ -237,6 +237,47 @@ test_rolled_back_spawn_after_launch_names_the_lease_it_keeps() {
   pass "a spawn rolled back after its launch keeps the lease and names the command that releases it"
 }
 
+# A spawn whose record was published and then rolled back before its launch was
+# sent closes the pane it created and returns the clean lease; the same abort
+# after the launch was sent leaves the pane, because a worker may be running.
+test_rolled_back_spawn_before_launch_closes_its_pane() {
+  local id=lease-staging-fails dir out status
+  dir=$(make_lease_case "$id")
+  : > "$dir/fake/session-lockable"
+  # Fail only the launch-file staging chmod, which runs after the record is published.
+  cat > "$dir/fakebin/chmod" <<'SH'
+#!/usr/bin/env bash
+case "$*" in *.launch.*.tmp*) exit 1 ;; esac
+exec /bin/chmod "$@"
+SH
+  chmod +x "$dir/fakebin/chmod"
+  out=$(run_lease_spawn "$dir" "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "spawn succeeded although launch staging failed"$'\n'"$out"
+  assert_contains "$out" "could not stage the launch command" "the failure was not launch staging"
+  [ ! -e "$dir/home/state/$id.meta" ] || fail "the failed spawn kept its task record"
+  [ ! -e "$dir/fake/launched-command" ] || fail "a launch was sent despite the staging failure"
+  assert_grep 'pane close' "$dir/fake/herdr-log" "a rolled-back spawn left the pane it created open"$'\n'"$out"
+  [ -e "$dir/fake/returned" ] || fail "a rolled-back spawn kept a clean lease although its pane is gone"$'\n'"$out"
+  ! printf '%s' "$out" | grep -q 'stays durably leased' || fail "a returned lease was still reported as kept"$'\n'"$out"
+  pass "a spawn rolled back after publication but before its launch closes its pane and returns the lease"
+}
+
+test_rolled_back_spawn_after_launch_leaves_its_pane() {
+  local id=lease-launch-sent dir out status
+  dir=$(make_lease_case "$id")
+  : > "$dir/fake/session-lockable"
+  : > "$dir/fake/launch-send-fails"
+  out=$(run_lease_spawn "$dir" "$id")
+  status=$?
+  [ "$status" -ne 0 ] || fail "spawn succeeded although its launch was not delivered"$'\n'"$out"
+  [ ! -e "$dir/home/state/$id.meta" ] || fail "the failed spawn kept its task record"
+  ! grep -q 'pane close' "$dir/fake/herdr-log" || fail "a spawn whose launch was sent had its pane closed"
+  [ ! -e "$dir/fake/returned" ] || fail "a spawn whose launch was sent had its lease returned"
+  assert_contains "$out" "stays durably leased to $id" "the kept lease was not named"
+  pass "a spawn rolled back after its launch was sent leaves its pane and keeps the lease"
+}
+
 # abort_polytoken_spawn <id> <dirty|launch-fails> [session-lockable]: a
 # polytoken spawn aborts, either before its launch into a dirty copy or after a
 # launch that was not delivered into a clean copy, and asks Herdr to close its
@@ -566,6 +607,8 @@ test_local_secondmate_leases_from_its_own_pool
 test_failed_lease_refuses_without_a_record
 test_aborted_spawn_names_the_lease_it_keeps
 test_rolled_back_spawn_after_launch_names_the_lease_it_keeps
+test_rolled_back_spawn_before_launch_closes_its_pane
+test_rolled_back_spawn_after_launch_leaves_its_pane
 test_abort_returns_a_clean_lease_once_the_pane_is_gone
 test_abort_keeps_a_dirty_lease_once_the_pane_is_gone
 test_abort_keeps_the_lease_while_the_pane_is_present
