@@ -60,7 +60,7 @@ The clear is refused before anything is sent when the recorded backend cannot de
 
 For a typed exit, `exit` reads the composer's state before typing the exit command and requires the exact `empty` verdict; a `pending` verdict refuses by naming the pending text, and any other verdict (`unknown`, `pending-unproven`, or an unreadable read) refuses as not proven empty, matching the fail-safe contract every other consumer that can overwrite composer input follows.
 `exit` also refuses, naming the dialog as `blocked on a prompt`, when the screen shows a recognised dialog that a further Enter would answer, whether the dialog was open before the exit command was typed or the submitting Enter opened it; it sends no Escape and chooses no option, so closing the dialog is left to the operator.
-For the background-task exit picker only, the refusal names `--stop-background`.
+For the background-task exit picker only, the refusal names `--stop-background` and exits with status 3, so a caller can tell it from other refusals.
 A stopped agent whose pane still shows the dialog text is not refused.
 
 **`exit --stop-background`** is the explicit opt-in for closing a *finished* agent that is parked on Claude's "Background work is running" picker, where a background shell or task would otherwise stall the close.
