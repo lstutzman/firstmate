@@ -54,6 +54,9 @@ cleanup() {
   if [ -n "$PUBLISH_PID" ]; then
     touch "$PUBLISH_RELEASE" 2>/dev/null || true
     kill "$PUBLISH_PID" 2>/dev/null || true
+    # The provisioner traps TERM, so bash defers it until its foreground child
+    # exits; stop a stalled child (its argv names this root) so the wait ends.
+    fm_test_reap_root_processes "$TMP_ROOT"
     wait "$PUBLISH_PID" 2>/dev/null || true
   fi
   FM_HOME="$PARENT" FM_PROCEVENT_CLAIM_ROOT="$CLAIMS" \
@@ -93,11 +96,14 @@ PATH="$PUBLISH_FAKEBIN:$PATH" FM_HOME="$PUBLISH_HOME" FM_ROOT_OVERRIDE="$ROOT" \
   FM_TEST_PUBLISH_RELEASE="$PUBLISH_RELEASE" \
   "$ROOT/bin/fm-remote-home-provision.sh" < "$PUBLISH_MANIFEST" >/dev/null 2>&1 &
 PUBLISH_PID=$!
-publish_wait=0
+# Bound the wait by elapsed time, not a poll count: provisioning takes about
+# 3 s on an idle host and longer under load, so a fixed count of polls failed
+# on a busy host. A provisioner that dies before the marker still fails at once,
+# and one that hangs fails by name at the deadline (FLEET-464).
+PUBLISH_DEADLINE=$((SECONDS + 300))
 while [ ! -f "$PUBLISH_ENTERED" ]; do
   kill -0 "$PUBLISH_PID" 2>/dev/null || fail "remote provisioning exited before its completion marker"
-  publish_wait=$((publish_wait + 1))
-  [ "$publish_wait" -le 250 ] || fail "remote provisioning never reached its completion marker"
+  [ "$SECONDS" -lt "$PUBLISH_DEADLINE" ] || fail "remote provisioning never reached its completion marker within 300 s"
   sleep 0.02
 done
 cmp -s "$PUBLISH_HOME/.fm-secondmate-parent" <(
