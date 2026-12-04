@@ -2958,7 +2958,7 @@ test_cache_never_stores_a_weaker_or_unproven_result() {
     pass "SKIP (ShellCheck $REQUIRED not resolved): result cache storage rules"
     return
   fi
-  local tmp repo cache list out rc fakebin
+  local tmp repo cache list out rc fakebin before
   tmp=$(fm_test_tmproot fm-lint-cache-rules)
   repo="$tmp/repo"
   cache="$tmp/cache"
@@ -3019,6 +3019,7 @@ SH
   fm_fallback_run bin/fixed.sh
   [ "$rc" -eq 0 ] && [ "$(fm_fallback_calls)" = 2 ] || fail "a cached memory-fallback root ran ShellCheck again: calls=$(fm_fallback_calls)"
   assert_contains "$out" "1 hits, 0 misses" "the cached fallback was not reported as a hit"
+  assert_contains "$out" "cached memory-fallback pass" "a cached fallback hid that it passed without cross-file codes"
   printf '# changed\n' >> "$repo/bin/fixed.sh"
   fm_fallback_run bin/fixed.sh
   [ "$(fm_fallback_calls)" = 4 ] || fail "a changed root was served from the memory-fallback cache: calls=$(fm_fallback_calls)"
@@ -3033,6 +3034,11 @@ SH
   if printf '%s' "$out" | grep -q 'per-root memory cap 4096'; then
     [ "$(fm_fallback_calls)" = 10 ] || fail "a changed memory cap was served from the memory-fallback cache: calls=$(fm_fallback_calls)"
   fi
+  before=$(fm_fallback_calls)
+  fm_fallback_run bin/fbsrc.sh FM_LINT_ROOT_MEMORY_KIB=16777216
+  [ "$(fm_fallback_calls)" = $((before + 2)) ] || fail "a changed address-space limit was served from the memory-fallback cache: calls=$(fm_fallback_calls)"
+  fm_fallback_run bin/fbsrc.sh FM_LINT_ROOT_MEMORY_KIB=16777216
+  [ "$(fm_fallback_calls)" = $((before + 2)) ] || fail "the same address-space limit missed the memory-fallback cache: calls=$(fm_fallback_calls)"
 
   # A source-path directive adds search directories the closure scan does not
   # model, so such a root is always linted.

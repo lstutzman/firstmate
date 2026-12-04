@@ -512,6 +512,11 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
       # run and nothing is skipped.
       printf '%s\n' "$hit_key" >> "$FM_LINT_INTERNAL_CACHE_USED"
       [ -z "${FM_LINT_INTERNAL_CACHE_KEEP_DAYS:-}" ] || touch -c "$FM_LINT_INTERNAL_CACHE_DIR/$hit_key" 2>/dev/null || true
+      if [ "$hit_key" = "$fallback_key" ]; then
+        final_follow_sources=0
+        printf 'fm-lint: %s cached memory-fallback pass; cross-file codes excluded (%s)\n' \
+          "$path" "$LOCAL_NOX_EXCLUDE" >> "$output_dir/shard.$shard_index.out"
+      fi
       end_ms=$(fm_lint_now_ms)
       if [ -n "${FM_LINT_INTERNAL_ROOTS_LOG:-}" ]; then
         printf 'cache\t%s\t%s\t%s\thit\n' "$index" "$path" "$shard_index" >> "$FM_LINT_INTERNAL_ROOTS_LOG"
