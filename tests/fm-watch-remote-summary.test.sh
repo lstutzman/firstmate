@@ -14,7 +14,7 @@ TMP_ROOT=$(fm_test_tmproot fm-watch-remote-summary)
 export FM_HOME="$TMP_ROOT/home" FM_STATE_OVERRIDE="$TMP_ROOT/home/state"
 export FM_CONFIG_OVERRIDE="$TMP_ROOT/home/config"
 mkdir -p "$FM_STATE_OVERRIDE" "$FM_CONFIG_OVERRIDE" "$FM_HOME/data" "$FM_HOME/projects"
-# shellcheck source=bin/fm-watch.sh
+# shellcheck source=/dev/null
 . "$ROOT/bin/fm-watch.sh"
 
 REAL_SCRIPT_DIR=$SCRIPT_DIR
