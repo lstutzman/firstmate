@@ -1961,6 +1961,29 @@ test_undated_job_wait_rechecks_on_the_short_cadence() {
   pass "an undated [wait=job] pause is rechecked after FM_JOB_WAIT_RECHECK_SECS"
 }
 
+test_undated_job_wait_wakes_with_paused_recheck_silent_on() {
+  local dir state back
+  dir=$(job_wait_after_first_sight job-wait-silent-on \
+    "paused [wait=job] [at=$(date +%s)]: nightly build running in background, log ends with DONE")
+  state="$dir/state"
+  mkdir -p "$dir/config"; : > "$dir/config/paused-recheck-silent"
+  back=$(( $(date +%s) - 1200 ))
+  set_mtime "$back" "$state/parked.status"
+  set_mtime "$back" "$state/.paused-resurfaced-$(watch_window_key test:fm-parked)"
+  FM_CONFIG_OVERRIDE="$dir/config" job_wait_round "$dir" exit \
+    || fail "an undated [wait=job] pause was rechecked silently with paused-recheck-silent on"
+  [ "$(bg_job_stale_wakes "$state")" -eq 1 ] || fail "the job-wait recheck with paused-recheck-silent on queued the wrong number of wakes"
+  dir=$(paused_until_fixture job-wait-bounded-silent-on "$(date +%s)" 1200)
+  printf 'paused [wait=job]: nightly build running in background, log ends with DONE\n' > "$dir/state/until.status"
+  set_mtime "$(( $(date +%s) - 1200 ))" "$dir/state/until.status"
+  printf '%s' "$(seen_sig "$dir/state/until.status")" > "$dir/state/.seen-until_status"
+  mkdir -p "$dir/config"; : > "$dir/config/paused-recheck-silent"
+  FM_JOB_WAIT_RECHECK_SECS=60 until_watch "$dir" 999
+  wait_for_exit "$UNTIL_PID" 100 \
+    || { reap "$UNTIL_PID"; fail "a bounded undated [wait=job] pause was rechecked silently with paused-recheck-silent on"; }
+  pass "an undated [wait=job] pause still wakes with paused-recheck-silent on"
+}
+
 test_dated_job_wait_keeps_its_declared_time() {
   local dir started
   started=$(( $(date +%s) - 120 ))
@@ -2243,5 +2266,6 @@ fm_test_run \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
   test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \
   test_undated_job_wait_rechecks_on_the_short_cadence \
+  test_undated_job_wait_wakes_with_paused_recheck_silent_on \
   test_dated_job_wait_keeps_its_declared_time \
   test_plain_pause_keeps_the_long_cadence
