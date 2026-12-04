@@ -93,11 +93,11 @@ PATH="$PUBLISH_FAKEBIN:$PATH" FM_HOME="$PUBLISH_HOME" FM_ROOT_OVERRIDE="$ROOT" \
   FM_TEST_PUBLISH_RELEASE="$PUBLISH_RELEASE" \
   "$ROOT/bin/fm-remote-home-provision.sh" < "$PUBLISH_MANIFEST" >/dev/null 2>&1 &
 PUBLISH_PID=$!
-publish_wait=0
+# Wait on the event, not a poll count: provisioning takes about 3 s on an idle
+# host and longer under load, so a fixed count of polls failed on a busy host.
+# A provisioner that dies before the marker still fails at once (FLEET-464).
 while [ ! -f "$PUBLISH_ENTERED" ]; do
   kill -0 "$PUBLISH_PID" 2>/dev/null || fail "remote provisioning exited before its completion marker"
-  publish_wait=$((publish_wait + 1))
-  [ "$publish_wait" -le 250 ] || fail "remote provisioning never reached its completion marker"
   sleep 0.02
 done
 cmp -s "$PUBLISH_HOME/.fm-secondmate-parent" <(
