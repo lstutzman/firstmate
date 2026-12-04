@@ -283,6 +283,9 @@ fm_procevent_registration_identity_matches() {  # <registration-file> <expected-
   case "$expected" in
     gen:*) current=$(fm_procevent_registration_identity "$file" 2>/dev/null) || return 1 ;;
     *)
+      # An extension registration never carries `generation=`, so a legacy
+      # extension claim keeps the device:inode compare, inode reuse included,
+      # until it is re-claimed. FLEET-452's kept lost-source wake is the backstop.
       [ -f "$file" ] && [ ! -L "$file" ] || return 1
       [ -z "$(sed -n '1,/^argv:$/{/^generation=/p;}' "$file" 2>/dev/null)" ] || return 1
       current=$(fm_pr_file_identity "$file" 2>/dev/null) || return 1

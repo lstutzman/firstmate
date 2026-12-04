@@ -786,7 +786,10 @@ pass "a legacy registration without a generation token falls back to device:inod
 # compare. Under the same inode stub two successive registrations of one source
 # share a device:inode, so only their generation identities can tell them apart.
 # A claim adopted before the upgrade holds a device:inode identity: it still
-# matches the extension registration it adopted, and never a tokened successor.
+# matches the extension registration it adopted, and never a tokened adapter or
+# task-owned successor. An extension file carries no `generation=` line, so a
+# legacy claim still matches a tokened extension successor that reuses its inode:
+# the accepted transitional window until the source is re-claimed.
 HGENKIND="$TMP_ROOT/hgenkind"; new_home "$HGENKIND"
 fm_test_track_procevent_home "$HGENKIND"
 genkind_out=$(PATH="$SAME_INODE_BIN:$PATH" FM_HOME="$HGENKIND" bash -c '
@@ -806,6 +809,7 @@ genkind_out=$(PATH="$SAME_INODE_BIN:$PATH" FM_HOME="$HGENKIND" bash -c '
     "$digest" "$digest" cfg "$tok2" || exit 1
   check "$reg/ext-src.source" "$first" ext-predecessor
   check "$reg/ext-src.source" "$(fm_procevent_registration_identity "$reg/ext-src.source")" ext-current
+  check "$reg/ext-src.source" 77:4242 ext-legacy-successor
   fm_procevent_source_lock_release ext-src
   fm_procevent_source_lock_acquire task-src || exit 1
   fm_procevent_task_registration_publish_locked "$state" lavish task-src worker-5 /bin/true || exit 1
@@ -816,7 +820,7 @@ genkind_out=$(PATH="$SAME_INODE_BIN:$PATH" FM_HOME="$HGENKIND" bash -c '
   check "$reg/task-src.source" 77:4242 task-legacy-successor
   fm_procevent_source_lock_release task-src
 ' _ "$ROOT" "$HGENKIND/state" 2>&1) || fail "the generation-kind fixture failed: $genkind_out"
-for expect in ext-legacy-own=match ext-predecessor=differ ext-current=match \
+for expect in ext-legacy-own=match ext-predecessor=differ ext-current=match ext-legacy-successor=match \
   task-predecessor=differ task-current=match task-legacy-successor=differ; do
   assert_contains "$genkind_out" "$expect" "generation compare: $expect"
 done
