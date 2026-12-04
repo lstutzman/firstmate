@@ -2197,16 +2197,19 @@ PY
 drain() { printf '%s\n' "$1" > "$HOME_FIX/drain-state"; }
 drain 'off o/r 3'
 [ -z "$(run_alarm check)" ] || fail 'a repository out of drain must be silent'
-drain 'on o/r 24'
-assert_contains "$(run_alarm check)" 'PR drain on: o/r has 24 eligible open PRs' 'reaching 24 eligible open PRs must announce drain-on'
+drain 'on o/r 8'
+assert_contains "$(run_alarm check)" 'PR drain on: o/r has 8 eligible open PRs (8 or more); only exempt work and PR landing may run there until it is below 8' \
+  'reaching 8 eligible open PRs must announce drain-on with the 8 threshold'
 for state in 'on o/r 19' 'on o/r 1' 'unknown o/r GitHub unreadable: HTTP 502'; do
   drain "$state"
   out=$(run_alarm check)
   [ -z "$out" ] || fail "a poll in the same drain state must be quiet ($state): $out"
 done
+drain 'off o/r 7'
+assert_contains "$(run_alarm check)" 'PR drain off: o/r has 7 eligible open PRs (below 8); ordinary ship work may resume there' \
+  'falling below 8 eligible open PRs must announce drain-off as below 8'
 drain 'off o/r 0'
-assert_contains "$(run_alarm check)" 'PR drain off: o/r has 0 eligible open PRs' 'reaching 0 eligible open PRs must announce drain-off'
-[ -z "$(run_alarm check)" ] || fail 'a second poll at 0 must be quiet'
+[ -z "$(run_alarm check)" ] || fail 'a second poll out of drain must be quiet'
 pass 'check announces drain-on and drain-off once each, and an unknown read keeps the state'
 drain 'on o/r 96'
 run_alarm check >/dev/null
@@ -2214,10 +2217,20 @@ drain 'off o/r 96 (drain off by config/pr-drain-off)'
 out=$(run_alarm check)
 assert_contains "$out" 'PR drain off: o/r has 96 eligible open PRs (switched off by config/pr-drain-off); ordinary ship work may resume there' \
   'a drain switched off by config must say so and keep the count a bare number'
-case "$out" in *'back to S or fewer'*) fail "a config-off drain must not claim the count fell: $out" ;; esac
+case "$out" in *'(below 8)'*) fail "a config-off drain must not claim the count fell: $out" ;; esac
 drain 'off o/r 0'
 [ -z "$(run_alarm check)" ] || fail 'a config-off drain falling to 0 must stay quiet'
-pass 'a drain switched off by config/pr-drain-off is announced as switched off, not as back to S or fewer'
+pass 'a drain switched off by config/pr-drain-off is announced as switched off, not as below 8'
+drain 'on o/r 96'
+run_alarm check >/dev/null
+drain 'off o/r 96 (not in config/pr-drain-projects: o/r)'
+out=$(run_alarm check)
+assert_contains "$out" 'PR drain off: o/r has 96 eligible open PRs (no longer in config/pr-drain-projects); ordinary ship work may resume there' \
+  'a project dropped from config/pr-drain-projects must be announced as no longer listed'
+case "$out" in *'(below 8)'*) fail "an unlisted project must not be announced as below 8: $out" ;; esac
+drain 'off o/r 0'
+[ -z "$(run_alarm check)" ] || fail 'an unlisted project falling to 0 must stay quiet'
+pass 'a project dropped from config/pr-drain-projects is announced as no longer listed, not as below 8'
 before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
 drain 'on o/r 25'
 run_alarm timer >/dev/null
