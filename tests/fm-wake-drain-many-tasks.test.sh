@@ -140,4 +140,70 @@ test_repeat_drain_costs_about_the_first() {
   pass "a 150-task home redrains in ${warm}s CPU after a ${cold}s first drain"
 }
 
-fm_test_run test_mixed_fixture_output_is_unchanged test_hundred_task_home_drains_within_the_bound test_repeat_drain_costs_about_the_first
+# FLEET-432: a slow plain drain must be attributable to a step from a record
+# alone. With FM_WAKE_DRAIN_TIMING_LOG set, the drain writes fm-timing-lib.sh v1
+# records: one per phase and one per queued wake's annotation. The oracle is the
+# fixture (three queued signal wakes, one per status file), and the drain's own
+# output must be the same as an untimed drain of an identical home.
+test_timing_log_names_each_queued_wake_and_phase() {
+  local dir out i name wakes
+  dir=$(make_case timing-log)
+  for i in 1 2 3; do
+    printf 'note: progress from t%s\n' "$i" > "$dir/state/t$i.status"
+    append_wake "$dir/state" signal "t$i.status" "signal: t$i.status" \
+      || fail "queueing the signal wake for t$i failed"
+  done
+  cp -a "$dir/state" "$dir/untimed"
+
+  FM_WAKE_DRAIN_TIMING_LOG="$dir/timing.log" FM_STATE_OVERRIDE="$dir/state" "$DRAIN" \
+    > "$dir/timed.out" 2>/dev/null || fail "timed plain drain failed"
+  FM_STATE_OVERRIDE="$dir/untimed" "$DRAIN" > "$dir/untimed.out" 2>/dev/null \
+    || fail "untimed plain drain failed"
+
+  diff "$dir/untimed.out" "$dir/timed.out" >/dev/null \
+    || fail "timing changed the drain output: $(diff "$dir/untimed.out" "$dir/timed.out")"
+  wakes=$(awk -F '\t' '$1 == "v1" && $2 == "drain" && $3 == "wake-annotation" { print $6 }' "$dir/timing.log" | sort | tr '\n' ' ')
+  [ "$wakes" = "t1.status t2.status t3.status " ] \
+    || fail "expected one wake-annotation record per queued wake, got '$wakes': $(cat "$dir/timing.log")"
+  for name in queue-lock prepare dedupe status-snapshot annotations status-sections defaults-due branch-outcomes watcher-liveness total; do
+    awk -F '\t' -v n="$name" '$1 == "v1" && $2 == "drain" && $3 == n && $5 ~ /^[0-9]+$/ { found = 1 } END { exit !found }' "$dir/timing.log" \
+      || fail "timing log has no '$name' phase record: $(cat "$dir/timing.log")"
+  done
+  [ ! -e "$dir/untimed/timing.log" ] || fail "an untimed drain wrote a timing log"
+  pass "a timed plain drain records every phase and one line per queued wake, with unchanged output"
+}
+
+# FLEET-432: the timing log showed each queued wake's annotation costing about
+# 19s when its status log held 10,000 unread lines, because every unread line
+# forked a printf|tr pipeline. Three queued wakes over 4,000 unread lines each
+# took about 23s that way; without per-line forks they take well under a second,
+# so a generous 8s CPU bound rejects the per-line forks. Annotation text must keep
+# its contract: a tab or CR inside a status line is shown as a space.
+test_long_unread_status_logs_annotate_within_the_bound() {
+  local dir state out i j cpu bound=${FM_DRAIN_ANNOTATION_CPU_BOUND:-8}
+  dir=$(make_case long-unread)
+  state="$dir/state"
+  out="$dir/drain.out"
+  for i in 1 2 3; do
+    {
+      for j in $(seq 1 4000); do printf 'working: routine filler line %s of task %s\n' "$j" "$i"; done
+      printf 'note: tab\there and cr\r there from t%s\n' "$i"
+    } > "$state/t$i.status"
+    append_wake "$state" signal "t$i.status" "signal: t$i.status" \
+      || fail "queueing the signal wake for t$i failed"
+  done
+
+  local TIMEFORMAT='%U %S'
+  cpu=$( { time FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2>/dev/null; } 2>&1 ) \
+    || fail "plain drain failed on long unread status logs"
+  cpu=$(printf '%s\n' "$cpu" | awk '{ printf "%d", $1 + $2 }')
+  [ "$(grep -c '^wake annotation: .*: t[123]\.status: working: routine filler line' "$out")" = 12000 ] \
+    || fail "expected 12000 annotated filler lines, got $(grep -c '^wake annotation: .*working: routine filler' "$out")"
+  grep -qxF 'wake annotation: latest wake-EVENT observed at drain, not current state: t2.status: note: tab here and cr  there from t2' "$out" \
+    || fail "the newest line lost its tab/CR-to-space contract: $(grep 't2.status: note' "$out")"
+  [ "$cpu" -le "$bound" ] \
+    || fail "annotating 3 wakes over 12000 unread lines took ${cpu}s CPU, over the ${bound}s bound (per-line forks are back)"
+  pass "3 queued wakes over 12000 unread status lines annotate in ${cpu}s CPU, within the ${bound}s bound"
+}
+
+fm_test_run test_mixed_fixture_output_is_unchanged test_hundred_task_home_drains_within_the_bound test_repeat_drain_costs_about_the_first test_timing_log_names_each_queued_wake_and_phase test_long_unread_status_logs_annotate_within_the_bound
