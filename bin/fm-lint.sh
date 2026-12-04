@@ -103,8 +103,11 @@
 # hash of every file in its source closure (a missing file hashes as missing, so
 # creating it changes the key). A marker named by that key is written only when
 # the main and ratchet checks both finished with reason ok and status 0, so
-# findings, memory fallbacks, timeouts and stale exception entries are never
-# cached. A hit is therefore the same pass on identical bytes; a miss, an
+# findings, timeouts and stale exception entries are never cached. A memory
+# fallback that passed is cached under that key plus the per-root cgroup cap and
+# address-space limit, so an unchanged root is not killed at the cap again on
+# every run, while a changed cap re-runs it. A hit is therefore the same pass on
+# identical bytes; a miss, an
 # unusable cache or an uncomputable key runs the full check. Backend purity,
 # the stale-exception scan and workflow lint still run on every invocation. A
 # run that checked every root of its set and passed prunes markers it did not
@@ -485,7 +488,7 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
   local start_ms end_ms duration_ms invocation_rc=0 reason rss_kib initial_rc initial_reason
   local fallback_secs
   local final_follow_sources=${FM_LINT_INTERNAL_FOLLOW_SOURCES:-1}
-  local cache_key cache_state=
+  local cache_key cache_state="" fallback_key hit_key
   local -a fallback_args
   start_ms=$(fm_lint_now_ms)
   if [ -n "${FM_LINT_INTERNAL_ROOTS_LOG:-}" ]; then
@@ -501,11 +504,19 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
     cache_key=$(fm_lint_cache_key "$path")
     if [ -z "$cache_key" ]; then
       cache_state=uncacheable
-    elif [ -f "$FM_LINT_INTERNAL_CACHE_DIR/$cache_key" ]; then
-      # Same inputs, same pinned analysis, last time passed with reason ok:
-      # this is that pass, so nothing is run and nothing is skipped.
-      printf '%s\n' "$cache_key" >> "$FM_LINT_INTERNAL_CACHE_USED"
-      [ -z "${FM_LINT_INTERNAL_CACHE_KEEP_DAYS:-}" ] || touch -c "$FM_LINT_INTERNAL_CACHE_DIR/$cache_key" 2>/dev/null || true
+    elif fallback_key="$cache_key.mem-${FM_LINT_INTERNAL_CAP_MIB:-off}-${FM_LINT_INTERNAL_MEMORY_KIB:-0}" \
+      && hit_key=$cache_key && { [ -f "$FM_LINT_INTERNAL_CACHE_DIR/$cache_key" ] \
+        || { hit_key=$fallback_key; [ -f "$FM_LINT_INTERNAL_CACHE_DIR/$fallback_key" ]; }; }; then
+      # Same inputs, same pinned analysis, last time passed with reason ok (or
+      # memory-fallback under this same cap): this is that pass, so nothing is
+      # run and nothing is skipped.
+      printf '%s\n' "$hit_key" >> "$FM_LINT_INTERNAL_CACHE_USED"
+      [ -z "${FM_LINT_INTERNAL_CACHE_KEEP_DAYS:-}" ] || touch -c "$FM_LINT_INTERNAL_CACHE_DIR/$hit_key" 2>/dev/null || true
+      if [ "$hit_key" = "$fallback_key" ]; then
+        final_follow_sources=0
+        printf 'fm-lint: %s cached memory-fallback pass; cross-file codes excluded (%s)\n' \
+          "$path" "$LOCAL_NOX_EXCLUDE" >> "$output_dir/shard.$shard_index.out"
+      fi
       end_ms=$(fm_lint_now_ms)
       if [ -n "${FM_LINT_INTERNAL_ROOTS_LOG:-}" ]; then
         printf 'cache\t%s\t%s\t%s\thit\n' "$index" "$path" "$shard_index" >> "$FM_LINT_INTERNAL_ROOTS_LOG"
@@ -590,9 +601,16 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
       fi
       ;;
   esac
-  if [ "$cache_state" = miss ] && [ "$reason" = ok ] && [ "$invocation_rc" -eq 0 ]; then
-    fm_lint_cache_store "$cache_key" "$path"
-    printf '%s\n' "$cache_key" >> "$FM_LINT_INTERNAL_CACHE_USED"
+  if [ "$cache_state" = miss ] && [ "$invocation_rc" -eq 0 ]; then
+    case "$reason" in
+      ok) hit_key=$cache_key ;;
+      memory-fallback) hit_key=$fallback_key ;;
+      *) hit_key= ;;
+    esac
+    if [ -n "$hit_key" ]; then
+      fm_lint_cache_store "$hit_key" "$path"
+      printf '%s\n' "$hit_key" >> "$FM_LINT_INTERNAL_CACHE_USED"
+    fi
   fi
   end_ms=$(fm_lint_now_ms)
   duration_ms=$((end_ms - start_ms))

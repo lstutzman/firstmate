@@ -12,7 +12,7 @@ export FM_HOME="$TMP_ROOT/home" FM_STATE_OVERRIDE="$TMP_ROOT/home/state"
 export FM_CONFIG_OVERRIDE="$TMP_ROOT/home/config"
 export FM_OFFICE_TODAY=2026-11-07
 mkdir -p "$FM_STATE_OVERRIDE" "$FM_CONFIG_OVERRIDE" "$FM_HOME/data"
-# shellcheck source=bin/fm-watch.sh
+# shellcheck source=/dev/null
 . "$ROOT/bin/fm-watch.sh"
 
 WAKES="$TMP_ROOT/wakes"
@@ -23,6 +23,7 @@ QM='- quartermaster - Drive the fleet (role: quartermaster; runs-on: h; added 20
 LIB='- librarian - Keep the documents (role: librarian; runs-on: h; added 2026-11-06)'
 
 reset_case() {
+  # shellcheck disable=SC2153 # STATE is set by the sourced watcher.
   rm -f -- "$STATE"/* "$STATE"/.[!.]* "$WAKES" "$FM_HOME/.fm-secondmate-home" "$FM_HOME/.fm-office" \
     "$FM_HOME/data/office-deferrals.md"
   printf '# Offices\n\n%s\n%s\n%s\n' "$NAV" "$QM" "$LIB" > "$FM_HOME/data/offices.md"

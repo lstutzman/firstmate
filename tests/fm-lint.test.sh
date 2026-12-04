@@ -2958,7 +2958,7 @@ test_cache_never_stores_a_weaker_or_unproven_result() {
     pass "SKIP (ShellCheck $REQUIRED not resolved): result cache storage rules"
     return
   fi
-  local tmp repo cache list out rc fakebin
+  local tmp repo cache list out rc fakebin before
   tmp=$(fm_test_tmproot fm-lint-cache-rules)
   repo="$tmp/repo"
   cache="$tmp/cache"
@@ -2985,8 +2985,9 @@ test_cache_never_stores_a_weaker_or_unproven_result() {
   [ "$rc" -ne 0 ] || fail "removing a root from the ratchet list still passed from the cache"
   assert_contains "$out" "SC2248" "the ratchet finding did not return once the exception was removed"
 
-  # A root that lints only after the memory fallback ran a weaker check, so it
-  # is not stored.
+  # A root that lints only after the memory fallback is cached under its own
+  # key (plus the memory cap), so an unchanged root is not killed again. A
+  # change to the root, its source closure or the cap re-runs it.
   cache="$tmp/cache-fallback"
   fakebin=$(fm_fakebin "$tmp")
   cat > "$fakebin/shellcheck" <<'SH'
@@ -3004,12 +3005,40 @@ exit 0
 SH
   chmod +x "$fakebin/shellcheck"
   : > "$tmp/calls"
-  for _ in 1 2; do
-    rc=0; out=$(PATH="$fakebin:$PATH" FM_TEST_CALL_LOG="$tmp/calls" FM_LINT_CACHE_DIR="$cache" \
-      "$repo/bin/fm-lint.sh" bin/fixed.sh 2>&1) || rc=$?
-  done
-  [ "$(wc -l < "$tmp/calls" | tr -d ' ')" = 4 ] || fail "a memory-fallback root was not re-linted on the second run"
-  [ "$(fm_lint_cache_markers "$cache")" = 0 ] || fail "a memory-fallback pass left a marker"
+  printf '%s\n' '#!/usr/bin/env bash' '# shellcheck source=lib/fb.sh' '. lib/fb.sh' > "$repo/bin/fbsrc.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'fb=1' > "$repo/lib/fb.sh"
+  fm_fallback_calls() { wc -l < "$tmp/calls" | tr -d ' '; }
+  fm_fallback_run() {  # <root> [env...]: lint one root against the fake ShellCheck
+    local root=$1; shift
+    rc=0; out=$(env PATH="$fakebin:$PATH" FM_TEST_CALL_LOG="$tmp/calls" FM_LINT_CACHE_DIR="$cache" "$@" \
+      "$repo/bin/fm-lint.sh" "$root" 2>&1) || rc=$?
+  }
+  fm_fallback_run bin/fixed.sh
+  [ "$rc" -eq 0 ] && [ "$(fm_fallback_calls)" = 2 ] || fail "the first memory-fallback run was not attempt plus fallback: rc=$rc calls=$(fm_fallback_calls)"
+  [ "$(fm_lint_cache_markers "$cache")" = 1 ] || fail "a passing memory fallback left no marker"
+  fm_fallback_run bin/fixed.sh
+  [ "$rc" -eq 0 ] && [ "$(fm_fallback_calls)" = 2 ] || fail "a cached memory-fallback root ran ShellCheck again: calls=$(fm_fallback_calls)"
+  assert_contains "$out" "1 hits, 0 misses" "the cached fallback was not reported as a hit"
+  assert_contains "$out" "cached memory-fallback pass" "a cached fallback hid that it passed without cross-file codes"
+  printf '# changed\n' >> "$repo/bin/fixed.sh"
+  fm_fallback_run bin/fixed.sh
+  [ "$(fm_fallback_calls)" = 4 ] || fail "a changed root was served from the memory-fallback cache: calls=$(fm_fallback_calls)"
+  fm_fallback_run bin/fbsrc.sh
+  fm_fallback_run bin/fbsrc.sh
+  [ "$(fm_fallback_calls)" = 6 ] || fail "the second fbsrc run was not a hit: calls=$(fm_fallback_calls)"
+  printf '# changed\n' >> "$repo/lib/fb.sh"
+  fm_fallback_run bin/fbsrc.sh
+  [ "$(fm_fallback_calls)" = 8 ] || fail "a changed source closure was served from the memory-fallback cache: calls=$(fm_fallback_calls)"
+  # The cap is part of the key, but only where the host applies one.
+  fm_fallback_run bin/fbsrc.sh FM_LINT_ROOT_CGROUP_MIB=4096
+  if printf '%s' "$out" | grep -q 'per-root memory cap 4096'; then
+    [ "$(fm_fallback_calls)" = 10 ] || fail "a changed memory cap was served from the memory-fallback cache: calls=$(fm_fallback_calls)"
+  fi
+  before=$(fm_fallback_calls)
+  fm_fallback_run bin/fbsrc.sh FM_LINT_ROOT_MEMORY_KIB=16777216
+  [ "$(fm_fallback_calls)" = $((before + 2)) ] || fail "a changed address-space limit was served from the memory-fallback cache: calls=$(fm_fallback_calls)"
+  fm_fallback_run bin/fbsrc.sh FM_LINT_ROOT_MEMORY_KIB=16777216
+  [ "$(fm_fallback_calls)" = $((before + 2)) ] || fail "the same address-space limit missed the memory-fallback cache: calls=$(fm_fallback_calls)"
 
   # A source-path directive adds search directories the closure scan does not
   # model, so such a root is always linted.
@@ -3020,7 +3049,7 @@ SH
     [ "$(fm_lint_cache_counts "$out")" = "0 0 1" ] || fail "a source-path root was cacheable: $out"
   done
   [ "$(fm_lint_cache_markers "$cache")" = 0 ] || fail "a source-path root left a marker"
-  pass "the cache never stores findings, stale exceptions, weaker fallbacks or unmodelled roots"
+  pass "the cache never stores findings, stale exceptions or unmodelled roots, and keys a memory fallback by its inputs and cap"
 }
 
 test_cache_unusable_directory_lints_every_root() {
