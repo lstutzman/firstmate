@@ -11,6 +11,7 @@
 #   fm-procevent.sh ensure-listening <source-id>
 #   fm-procevent.sh reconcile
 #   fm-procevent.sh classify <result-file>
+#   fm-procevent.sh expect <source-id>
 #   fm-procevent.sh handled <source-id> <sequence>
 #   fm-procevent.sh retire <source-id> [--if-absent|--if-matches <adapter> -- <argv>...|--if-owner <registration-token>]
 #   fm-procevent.sh sweep-home [--preflight]
@@ -96,6 +97,15 @@
 #            once that group is empty.
 #            Extension invocation cleanup refusals count as `uncertain`;
 #            docs/configuration.md owns their failure-wake and recovery policy.
+# expect     Record that an adapter re-registers this source after every result,
+#            so a registered source with no registration and no unhandled
+#            captured result is a lost source, never a finished one. Reconcile
+#            announces such a source once per episode as a durable `check` wake
+#            in the `launch-failed` key family (counted `failed=`), because
+#            nothing else notices a source that vanished. The record is dropped
+#            by `retire` and by an adapter-classified terminal retirement, and
+#            `register` is not enough to set it: only an adapter that re-arms
+#            asks for it, so a one-shot source that ends is never reported.
 # handled    Durably and idempotently record that a captured result has been
 #            fully handled: <source-id> <sequence>. Prints "handled: id seq"
 #            the first time for that exact source-and-sequence generation and
@@ -432,6 +442,8 @@ runner_file()  { printf '%s/%s.runner\n' "$REG" "$1"; }
 staging_file() { printf '%s/.%s.%s.output\n' "$REG" "$1" "$2"; }
 stranded_file() { printf '%s/.%s.stranded\n' "$REG" "$1"; }
 launch_failed_file() { printf '%s/.%s.launch-failed\n' "$REG" "$1"; }
+expected_file() { printf '%s/.%s.expected\n' "$REG" "$1"; }
+missing_file() { printf '%s/.%s.missing\n' "$REG" "$1"; }
 
 # Let the source's own adapter apply and acknowledge one captured result. See
 # the header for why this exists and what each exit means. An already
@@ -1505,6 +1517,7 @@ retire_owned_terminal_source() {  # <source-id>
     && [ "$current_identity" = "$CLAIM_REG_IDENTITY" ] \
     && fm_procevent_claim_mark_terminal_locked "$id" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN"; then
     if rm -f -- "$registration" && [ ! -e "$registration" ] && [ ! -L "$registration" ]; then
+      rm -f -- "$(expected_file "$id")" "$(missing_file "$id")"
       fm_procevent_claim_release_terminal_self_locked "$id" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN" || status=1
     else
       status=1
@@ -1749,6 +1762,59 @@ stranded_leaderless_detail() {  # <source-id>
   printf '%s' "its runner died and its polling child may still be attached to the source's session, so reconcile preserves that claim and starts no replacement, and nothing automatic will touch that group. Verify whether anything is still polling $1; once that process group is empty, the next reconcile reclaims the source on its own."
 }
 
+# Announce a source its adapter asked to keep registered (`expect`) that has no
+# registration and no unhandled captured result, once per episode. Nothing else
+# can notice it: a source with no record is not listed, has no claim to strand
+# and is never launched, so its channel simply goes quiet. The wake uses the
+# `launch-failed` key family so the watcher headlines it with the other sources
+# that are not collecting. The marker is cleared when the registration returns
+# or the expectation is dropped, so a later loss announces again.
+report_missing_source() {  # <source-id>
+  local id=$1 nonce="$RANDOM$RANDOM"
+  announce_source_once "$(missing_file "$id")" unregistered \
+    "procevent:$id:launch-failed:unregistered-$nonce" \
+    "check: process-event source $id is expected to stay registered but its registration is gone, and no captured result is waiting, so nothing is collecting from it and its channel has gone quiet. Re-register it with its adapter (for a remote secondmate: bin/fm-procevent-remote-reply.sh arm <secondmate-id>), then confirm it is live with bin/fm-procevent.sh list. This wake raises once for this loss." \
+    "unregistered $nonce"
+}
+
+# Check every expected source for a registration. Held under the source lock so
+# a registration being replaced or retired is never read half-done.
+check_expected_sources() {  # prints the number of missing sources
+  local rec id missing=0
+  for rec in "$REG"/.*.expected; do
+    [ -e "$rec" ] || continue
+    id=${rec##*/}; id=${id#.}; id=${id%.expected}
+    fm_procevent_source_id_valid "$id" || continue
+    fm_procevent_source_lock_acquire "$id" || continue
+    if [ -f "$(source_file "$id")" ] && [ ! -L "$(source_file "$id")" ]; then
+      rm -f -- "$(missing_file "$id")"
+    elif [ -e "$rec" ] && [ -z "$(source_pending "$id" | head -1)" ]; then
+      missing=$((missing + 1))
+      report_missing_source "$id" || true
+    fi
+    fm_procevent_source_lock_release "$id"
+  done
+  printf '%s\n' "$missing"
+}
+
+cmd_expect() {
+  local id=${1-}
+  [ "$#" -eq 1 ] || usage
+  fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
+  state_root_bind create || die "cannot safely prepare the process-event state root"
+  fm_procevent_source_lock_acquire "$id" || die "cannot lock source: $id"
+  if [ ! -f "$(source_file "$id")" ] || [ -L "$(source_file "$id")" ]; then
+    fm_procevent_source_lock_release "$id"
+    die "source is not registered: $id"
+  fi
+  (umask 077; : > "$(expected_file "$id")") || {
+    fm_procevent_source_lock_release "$id"
+    die "cannot record the expectation: $id"
+  }
+  fm_procevent_source_lock_release "$id"
+  printf 'expected: %s\n' "$id"
+}
+
 cmd_reconcile() {
   local rec id published started=0 stopped=0 uncertain=0 failed=0 claim owner pid token identity claim_state stop_state task_pending
   local launch_identity launch_stamp launch_mark unconfirmed entry
@@ -1864,6 +1930,7 @@ cmd_reconcile() {
             && [ ! -e "$(source_file "$id")" ] \
             && [ ! -L "$(source_file "$id")" ] \
             && fm_procevent_claim_reclaim_locked "$id" "$owner" "$pid" "$token" 2>/dev/null; then
+            rm -f -- "$(expected_file "$id")" "$(missing_file "$id")"
             stopped=$((stopped + 1))
           else
             uncertain=$((uncertain + 1))
@@ -1888,6 +1955,9 @@ cmd_reconcile() {
       fi
       fm_procevent_source_lock_release "$id"
     done
+  fi
+  if [ -d "$REG" ]; then
+    failed=$((failed + $(check_expected_sources)))
   fi
   if [ "${#launched[@]}" -gt 0 ]; then
     unconfirmed=$(confirm_launched_runners "${launched[@]}") \
@@ -2312,6 +2382,7 @@ cmd_retire() {
   rm -f -- "$(runner_file "$id")"
   rm -f -- "$(stranded_file "$id")"
   rm -f -- "$(launch_failed_file "$id")"
+  rm -f -- "$(expected_file "$id")" "$(missing_file "$id")"
   rm -f -- "$REG/.$id.cleanup-failed"
   rm -f -- "$REG/.$id.reply."*
   fm_procevent_source_lock_release "$id"
@@ -2632,6 +2703,7 @@ case "${1-}" in
   _owner-watchdog)    shift; cmd_owner_watchdog "$@" ;;
   reconcile)          shift; cmd_reconcile "$@" ;;
   classify)           shift; cmd_classify "$@" ;;
+  expect)             shift; cmd_expect "$@" ;;
   handled)            shift; cmd_handled "$@" ;;
   retire)             shift; cmd_retire "$@" ;;
   sweep-home)         shift; cmd_sweep_home "$@" ;;
