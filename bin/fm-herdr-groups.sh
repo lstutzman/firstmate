@@ -390,7 +390,7 @@ cmd_sync() {
 $diff
 EOF
         if fm_backend_herdr_cli "$session" pane report-metadata "$P_PANE" \
-          --source "$FM_HERDR_GROUPS_SOURCE" "${args[@]}" >/dev/null 2>&1; then
+          --source "$FM_HERDR_GROUPS_SOURCE" ${args[@]+"${args[@]}"} >/dev/null 2>&1; then
           changed=1
         else
           warn "could not tag pane $P_PANE for task $P_TASK"; rc=1
@@ -411,7 +411,7 @@ EOF
 $diff
 EOF
       fm_backend_herdr_cli "$session" workspace report-metadata "$P_WORKSPACE" \
-        --source "$FM_HERDR_GROUPS_SOURCE" "${args[@]}" >/dev/null 2>&1 || {
+        --source "$FM_HERDR_GROUPS_SOURCE" ${args[@]+"${args[@]}"} >/dev/null 2>&1 || {
         warn "could not tag workspace $P_WORKSPACE for task $P_TASK"; rc=1
       }
     done
@@ -447,12 +447,12 @@ EOF
 clear_task_tokens() {
   local rc=0
   fm_backend_herdr_cli "$P_SESSION" pane report-metadata "$P_PANE" \
-    --source "$FM_HERDR_GROUPS_SOURCE" "${pane_args[@]}" >/dev/null 2>&1 || {
+    --source "$FM_HERDR_GROUPS_SOURCE" ${pane_args[@]+"${pane_args[@]}"} >/dev/null 2>&1 || {
     warn "could not clear pane $P_PANE for task $P_TASK"; rc=1
   }
   projected_workspace "$P_TASK" "$P_SESSION" "$P_WORKSPACE" "$P_PANE" || return "$rc"
   fm_backend_herdr_cli "$P_SESSION" workspace report-metadata "$P_WORKSPACE" \
-    --source "$FM_HERDR_GROUPS_SOURCE" "${ws_args[@]}" >/dev/null 2>&1 || {
+    --source "$FM_HERDR_GROUPS_SOURCE" ${ws_args[@]+"${ws_args[@]}"} >/dev/null 2>&1 || {
     warn "could not clear workspace $P_WORKSPACE for task $P_TASK"; rc=1
   }
   return "$rc"

@@ -127,7 +127,7 @@ pr_check_reported_url() (  # <status-file>
   url=$FM_PR_URL
   # A later wait keeps the ready report only when every PR it names is this one.
   if [ -n "$rest" ]; then
-    for wait in "${waits[@]}"; do
+    for wait in ${waits[@]+"${waits[@]}"}; do
       [ -n "$wait" ] || exit 1
       named=0
       read -r -a words <<< "$wait"
