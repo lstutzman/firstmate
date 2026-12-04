@@ -697,10 +697,15 @@ if [ -n "$TARGET_SELECTOR" ] && [ -n "$TARGET_META" ] && [ "$TARGET_BACKEND" != 
     exit 1
   fi
   if [ -n "$(printf '%s' "$*" | tr -d '[:space:]')" ]; then
+    # The unpark's relaunch (bin/fm-control.sh) takes the same non-reentrant
+    # lease-command lock, so drop ours across it and take it again before the
+    # steer is recorded; holding it would deadlock the relaunch on its caller.
+    fm_lease_guard_release
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-tree-park.sh" unpark "$PARKED_TASK_ID" >&2 || {
       echo "error: steer not sent to $PARKED_TASK_ID: it was parked and could not be given a fresh copy and worker; the error above says what its record and the pool hold now" >&2
       exit 1
     }
+    [ -z "${LEASE_GUARD_TASK:-}" ] || fm_lease_guard "$LEASE_GUARD_TASK" "steer (fm-send)"
     fm_send_resolve_target "$RAW_TARGET" || exit 1
     T=$RESOLVED_TARGET
     # shellcheck disable=SC2034

@@ -1238,6 +1238,52 @@ test_raced_steer_relaunch_failure_is_reported_once() {
   pass "a raced steer whose relaunch fails is reported once by the sweep and not retried for the same message"
 }
 
+# A home whose supervision host runs engages the lease guard: fm-send holds the
+# home-wide lease-command lock, and the real fm-control takes that same lock
+# before it relaunches. A steer to a stopped or parked task must not hold it
+# across the unpark, or the relaunch waits on its own caller for ever.
+# guard_control <dir>: wrap the control stub so it takes the lease guard for
+# the task first, as bin/fm-control.sh does, and engage the guard in the home.
+guard_control() {
+  local dir=$1
+  mv "$dir/root/bin/fm-control.sh" "$dir/root/bin/fm-control-stub.sh"
+  cat > "$dir/root/bin/fm-control.sh" <<'SH'
+#!/usr/bin/env bash
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+STATE=$FM_HOME/state
+. "$SCRIPT_DIR/fm-lease-lib.sh"
+fm_lease_guard "$1" "lifecycle control (fm-control)"
+trap fm_lease_guard_release EXIT
+"$SCRIPT_DIR/fm-control-stub.sh" "$@"
+SH
+  chmod +x "$dir/root/bin/fm-control.sh"
+  touch "$dir/home/config/supervision-host"
+}
+
+test_steer_unpark_does_not_hold_the_lease_lock_over_the_relaunch() {
+  local dir out
+  dir=$(make_wait_lab lease-stop 'paused [at=1700000100] [cause=external]: waiting')
+  stop_task "$dir" >/dev/null 2>"$dir/err" || fail "lease-stop: setup stop failed: $(cat "$dir/err")"
+  guard_control "$dir"
+  out=$(timeout 30 env FM_TEST_LAB="$dir" FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$dir/root" FM_CONFIG_OVERRIDE="$dir/home/config" \
+    PATH="$dir/fakebin:$PATH" "$dir/root/bin/fm-send.sh" "$ID" "admission passed, hand it off" 2>&1) \
+    || fail "lease-stop: the steer to a stopped task did not return: $out"
+  grep -q "^$ID relaunch --note-file" "$dir/control.log" || fail "lease-stop: the worker was not relaunched: $(cat "$dir/control.log")"
+  [ ! -e "$dir/home/state/$ID.idle-stop" ] || fail "lease-stop: the stop record survived the relaunch"
+  grep -rqF 'admission passed' "$dir/home/state/$ID.inbox" || fail "lease-stop: the steer was not recorded"
+
+  dir=$(make_lab lease-park)
+  park "$dir" >/dev/null 2>"$dir/err" || fail "lease-park: setup park failed: $(cat "$dir/err")"
+  guard_control "$dir"
+  out=$(timeout 30 env FM_TEST_LAB="$dir" FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$dir/root" FM_CONFIG_OVERRIDE="$dir/home/config" \
+    PATH="$dir/fakebin:$PATH" "$dir/root/bin/fm-send.sh" "$ID" "restack onto main" 2>&1) \
+    || fail "lease-park: the steer to a parked task did not return: $out"
+  grep -q "^relaunch worktree=" "$dir/control.log" || fail "lease-park: the worker was not relaunched: $(cat "$dir/control.log")"
+  [ "$(meta_value "$dir" parked)" != 1 ] || fail "lease-park: the task stayed parked"
+  grep -rqF 'restack onto main' "$dir/home/state/$ID.inbox" || fail "lease-park: the steer was not recorded"
+  pass "a steer that unparks a stopped or parked task lets the relaunch take the lease guard"
+}
+
 fm_test_run \
   test_parks_a_clean_handed_off_task \
   test_routed_handoff_record_releases_and_parks \
@@ -1271,4 +1317,5 @@ fm_test_run \
   test_steer_relaunches_a_stopped_worker_in_its_copy \
   test_park_accepts_an_agent_the_idle_stop_stopped \
   test_idle_stop_backs_out_of_the_background_work_picker \
-  test_raced_steer_relaunch_failure_is_reported_once
+  test_raced_steer_relaunch_failure_is_reported_once \
+  test_steer_unpark_does_not_hold_the_lease_lock_over_the_relaunch
