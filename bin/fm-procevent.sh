@@ -12,6 +12,7 @@
 #   fm-procevent.sh reconcile
 #   fm-procevent.sh classify <result-file>
 #   fm-procevent.sh expect <source-id>
+#   fm-procevent.sh unexpect <source-id>
 #   fm-procevent.sh handled <source-id> <sequence>
 #   fm-procevent.sh retire <source-id> [--if-absent|--if-matches <adapter> -- <argv>...|--if-owner <registration-token>]
 #   fm-procevent.sh sweep-home [--preflight]
@@ -100,12 +101,16 @@
 # expect     Record that an adapter re-registers this source after every result,
 #            so a registered source with no registration and no unhandled
 #            captured result is a lost source, never a finished one. Reconcile
-#            announces such a source once per episode as a durable `check` wake
+#            announces such a source once per loss as a durable `check` wake
 #            in the `launch-failed` key family (counted `failed=`), because
-#            nothing else notices a source that vanished. The record is dropped
-#            by `retire` and by an adapter-classified terminal retirement, and
-#            `register` is not enough to set it: only an adapter that re-arms
-#            asks for it, so a one-shot source that ends is never reported.
+#            nothing else notices a source that vanished. Only `retire` and
+#            `unexpect` drop the record: a terminal retirement does not, since
+#            the file identity it compares can match a re-armed successor, and
+#            the record is what still reports that successor lost. `register`
+#            does not set it: only an adapter that re-arms asks, so a one-shot
+#            source that ends is never reported.
+# unexpect   Drop that record for a source an adapter ends on purpose, such as
+#            a remote reply continuity break, which is acknowledged and not re-armed.
 # handled    Durably and idempotently record that a captured result has been
 #            fully handled: <source-id> <sequence>. Prints "handled: id seq"
 #            the first time for that exact source-and-sequence generation and
@@ -1517,7 +1522,6 @@ retire_owned_terminal_source() {  # <source-id>
     && [ "$current_identity" = "$CLAIM_REG_IDENTITY" ] \
     && fm_procevent_claim_mark_terminal_locked "$id" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN"; then
     if rm -f -- "$registration" && [ ! -e "$registration" ] && [ ! -L "$registration" ]; then
-      rm -f -- "$(expected_file "$id")" "$(missing_file "$id")"
       fm_procevent_claim_release_terminal_self_locked "$id" "$CLAIM_HOME" "$CLAIM_PID" "$CLAIM_TOKEN" || status=1
     else
       status=1
@@ -1811,8 +1815,20 @@ cmd_expect() {
     fm_procevent_source_lock_release "$id"
     die "cannot record the expectation: $id"
   }
+  rm -f -- "$(missing_file "$id")"
   fm_procevent_source_lock_release "$id"
   printf 'expected: %s\n' "$id"
+}
+
+cmd_unexpect() {
+  local id=${1-}
+  [ "$#" -eq 1 ] || usage
+  fm_procevent_source_id_valid "$id" || die "source id must be path-safe: $id"
+  [ -d "$REG" ] || return 0
+  fm_procevent_source_lock_acquire "$id" || die "cannot lock source: $id"
+  rm -f -- "$(expected_file "$id")" "$(missing_file "$id")"
+  fm_procevent_source_lock_release "$id"
+  printf 'unexpected: %s\n' "$id"
 }
 
 cmd_reconcile() {
@@ -1930,7 +1946,6 @@ cmd_reconcile() {
             && [ ! -e "$(source_file "$id")" ] \
             && [ ! -L "$(source_file "$id")" ] \
             && fm_procevent_claim_reclaim_locked "$id" "$owner" "$pid" "$token" 2>/dev/null; then
-            rm -f -- "$(expected_file "$id")" "$(missing_file "$id")"
             stopped=$((stopped + 1))
           else
             uncertain=$((uncertain + 1))
@@ -2704,6 +2719,7 @@ case "${1-}" in
   reconcile)          shift; cmd_reconcile "$@" ;;
   classify)           shift; cmd_classify "$@" ;;
   expect)             shift; cmd_expect "$@" ;;
+  unexpect)           shift; cmd_unexpect "$@" ;;
   handled)            shift; cmd_handled "$@" ;;
   retire)             shift; cmd_retire "$@" ;;
   sweep-home)         shift; cmd_sweep_home "$@" ;;

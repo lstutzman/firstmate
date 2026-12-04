@@ -1341,6 +1341,11 @@ assert_contains "$(status_open_decisions "$PARENT/state/ios.status")" \
   $'remote-reply-continuity-ios\t' \
   "a repeated read of the later continuity break closed the decision"
 pass "a later continuity break after repair and re-advance opens the decision again"
+# A break ends the source on purpose: it is acknowledged, never re-armed, and
+# must not later be announced as a lost source.
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 remote_env "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null 2>&1 || true
+assert_no_grep "procevent:$SID:launch-failed:unregistered-" "$PARENT/state/.wake-queue" \
+  "a continuity break was announced as a lost source"
 
 # A line from before the reader position was recorded names the route and the
 # reason only. It does not match the new line, so this same break appends once.
@@ -1681,8 +1686,51 @@ FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 remote_env "$ROOT/bin/fm-procevent.sh" rec
 [ "$vanish_rc" -ne 0 ] || fail "reconcile reported a vanished reply source as healthy: $(cat "$TMP_ROOT/vanish-reconcile.out")"
 assert_grep "procevent:$SID:launch-failed:unregistered-" "$PARENT/state/.wake-queue" \
   "a vanished reply source raised no wake"
+# Re-arming starts a new episode at once: a second loss before the next
+# reconcile cycle must announce again, not wait for one to clear the marker.
+remote_env "$ADAPTER" arm ios >/dev/null || fail "the vanished reply source could not be re-armed"
+rm -f -- "$REUSE_REG"
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 remote_env "$ROOT/bin/fm-procevent.sh" reconcile \
+  > "$TMP_ROOT/vanish-reconcile2.out" 2>&1 || true
+[ "$(grep -cF "procevent:$SID:launch-failed:unregistered-" "$PARENT/state/.wake-queue")" -eq 2 ] \
+  || fail "a second loss right after a re-arm raised no second wake"
 remote_env "$ADAPTER" arm ios >/dev/null || fail "the vanished reply source could not be re-armed"
 remote_env "$ROOT/bin/fm-procevent.sh" retire "$SID" >/dev/null
 pass "a reply source whose registration vanished raises a wake instead of going quiet"
+
+# FLEET-452 review F1: the runner's terminal retirement compares file identity,
+# which can match a re-armed successor. When the runner's own application of a
+# delta fails, the delta is unapplied and terminal, the registration is retired,
+# and the result stays unhandled. The expectation must survive that retirement:
+# once a hand-run handle's re-armed successor has been deleted the same way and
+# the result is acknowledged, nothing is pending and reconcile must announce it.
+printf '# Retry document\n' > "$REMOTE/data/reply/f1.md"
+remote_env "$ADAPTER" arm ios >/dev/null || fail "the reply source could not be armed for the failed-apply run"
+F1_GEN=$(find "$PARENT/state/procevent-inbox" -name "$SID.*.result" -print \
+  | sed -n "s#.*/$SID\.\([0-9][0-9]*\)\.result#\1#p" | sort -n | tail -1)
+F1_GEN=$((F1_GEN + 1))
+printf 'done [key=lost-after-failed-apply]: storage obstructed report=data/reply/f1.md\n' \
+  >> "$REMOTE/state/parent-replies.status"
+f1_destination="$PARENT/data/remote-secondmates/ios/data/reply/f1.md"
+mkdir -p "$(dirname "$f1_destination")"
+printf 'local decoy\n' > "$TMP_ROOT/f1-decoy.md"
+ln -s "$TMP_ROOT/f1-decoy.md" "$f1_destination"
+remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" >/dev/null 2>&1 \
+  || fail "the obstructed delta was not captured"
+[ -s "$PARENT/state/procevent-inbox/$SID.$F1_GEN.result" ] || fail "the obstructed delta left no captured result"
+assert_absent "$PARENT/state/procevent-inbox/$SID.$F1_GEN.handled" \
+  "a delta whose automatic application failed was acknowledged"
+assert_absent "$REUSE_REG" "the runner did not retire the source of an unapplied delta"
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 remote_env "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null 2>&1 || true
+[ "$(grep -cF "procevent:$SID:launch-failed:unregistered-" "$PARENT/state/.wake-queue")" -eq 2 ] \
+  || fail "a source with an unhandled captured result was announced as lost"
+remote_env "$ROOT/bin/fm-procevent.sh" handled "$SID" "$F1_GEN" >/dev/null
+FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=2 remote_env "$ROOT/bin/fm-procevent.sh" reconcile >/dev/null 2>&1 || true
+[ "$(grep -cF "procevent:$SID:launch-failed:unregistered-" "$PARENT/state/.wake-queue")" -eq 3 ] \
+  || fail "a source retired with an unapplied delta and then acknowledged was never announced as lost"
+rm -f -- "$f1_destination"
+remote_env "$ADAPTER" arm ios >/dev/null || fail "the reply source could not be re-armed after the failed-apply run"
+remote_env "$ROOT/bin/fm-procevent.sh" retire "$SID" >/dev/null
+pass "a terminal retirement of an unapplied delta keeps the expectation, so a lost successor is announced"
 
 echo "ALL TESTS PASSED"

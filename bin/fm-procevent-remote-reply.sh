@@ -806,6 +806,10 @@ cmd_handle_locked() {
   fi
   if [ "$class" = delta ]; then
     cmd_arm_locked "$id" || return 1
+  else
+    # A continuity break is acknowledged and never re-armed: it ends the source
+    # on purpose, so it must stop being reported as lost.
+    "$SCRIPT_DIR/fm-procevent.sh" unexpect "$sid" >/dev/null || return 1
   fi
   "$SCRIPT_DIR/fm-procevent.sh" handled "$sid" "$seq" || return 1
   return "$rc"

@@ -5629,6 +5629,26 @@ ms_reconcile 0
 [ "$(launch_failed_wake_count "$HMS" missing-src)" = 2 ] \
   || fail "a missing source with a captured result waiting raised a second wake: $ms_out"
 pe "$HMS" retire missing-src >/dev/null
+ms_seq=${ms_result##*/}; ms_seq=${ms_seq%.result}; ms_seq=${ms_seq##*.}
+pe "$HMS" handled missing-src "$ms_seq" >/dev/null || fail "the pending-result fixture could not be acknowledged"
+# An adapter that ends a source on purpose says so with unexpect, and a second
+# loss right after re-expecting announces at once instead of waiting for a
+# reconcile to clear the first loss's marker.
+pe_register "$HMS" lavish missing-src -- "$MS_CMD" >/dev/null
+pe "$HMS" expect missing-src >/dev/null
+ms_lose
+ms_reconcile 1
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 3 ] || fail "the third loss was not announced: $ms_out"
+pe_register "$HMS" lavish missing-src -- "$MS_CMD" >/dev/null
+pe "$HMS" expect missing-src >/dev/null
+ms_lose
+ms_reconcile 1
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 4 ] \
+  || fail "a loss right after re-expecting was suppressed by the previous loss's marker: $ms_out"
+pe "$HMS" unexpect missing-src >/dev/null || fail "unexpect refused an expected source"
+ms_reconcile 0
+[ "$(launch_failed_wake_count "$HMS" missing-src)" = 4 ] || fail "a source its adapter ended on purpose was announced: $ms_out"
+pe "$HMS" retire missing-src >/dev/null
 pass "a source its adapter expects to stay registered raises one wake when it vanishes"
 
 printf '\nall procevent tests passed\n'
