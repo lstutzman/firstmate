@@ -105,8 +105,9 @@
 #            in the `launch-failed` key family (counted `failed=`), because
 #            nothing else notices a source that vanished. Only `retire` and
 #            `unexpect` drop the record: a terminal retirement does not, since
-#            the file identity it compares can match a re-armed successor, and
-#            the record is what still reports that successor lost. `register`
+#            a pre-upgrade extension claim still compares device:inode and can
+#            match a re-armed successor, and the record is what still reports
+#            that successor lost. `register`
 #            does not set it: only an adapter that re-arms asks, so a one-shot
 #            source that ends is never reported.
 # unexpect   Drop that record for a source an adapter ends on purpose, such as
