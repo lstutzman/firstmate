@@ -207,7 +207,13 @@ fm_run_bash_timeout() {
 fm_run_external_timeout() {
   local runner=$1 seconds=$2 status_file runner_pid runner_rc command_rc
   shift 2
-  status_file=$(mktemp "${TMPDIR:-/tmp}/fm-timeout-status.XXXXXX" 2>/dev/null) || return 124
+  if ! status_file=$(mktemp "${TMPDIR:-/tmp}/fm-timeout-status.XXXXXX" 2>/dev/null); then
+    # Keep the bound status callers already handle, but name the real cause:
+    # without this line an unusable TMPDIR reads as a command that timed out.
+    printf 'fm-timeout: could not create a temp file in %s; set TMPDIR to a writable absolute directory\n' \
+      "${TMPDIR:-/tmp}" >&2
+    return 124
+  fi
   # Run the executable path asynchronously (never a bare name: that is the omp
   # timeout builtin, and backgrounding it leaves $! empty) so its pid - also
   # the process-group id created by GNU/BSD timeout without --foreground -

@@ -398,8 +398,13 @@ fm_backlog_row_show() {  # <resolved-data-dir> <id> [flag...]
   # fragment as the first output line, and every caller reads the first line as
   # the failure reason. Whatever a timed-out read managed to emit is incomplete
   # by definition, so the bound speaks for it instead.
+  # The one exception is the timeout library's own report that it could not
+  # stage its temp file: the read never ran, so that line is the real reason.
   if [ "$status" -eq 124 ]; then
-    printf 'tasks-axi show %s exceeded its %ss backlog read bound\n' "$id" "$secs"
+    case "$out" in
+      'fm-timeout: could not create a temp file'*) printf '%s\n' "${out%%$'\n'*}" ;;
+      *) printf 'tasks-axi show %s exceeded its %ss backlog read bound\n' "$id" "$secs" ;;
+    esac
   else
     printf '%s\n' "$out"
   fi
