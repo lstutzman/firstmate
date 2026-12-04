@@ -1411,7 +1411,10 @@ test_pr_drain_cve_needs_the_same_linear_proof_as_security() {
   home="$case_dir/home"
   drain_gh "$case_dir" 25
   reader="$case_dir/linear-reader"
-  printf '#!/usr/bin/env bash\nprintf %%s "$FAKE_LINEAR_JSON"\n' > "$reader"
+  cat > "$reader" <<'STUB'
+#!/usr/bin/env bash
+printf %s "$FAKE_LINEAR_JSON"
+STUB
   chmod +x "$reader"
   export FM_PR_DRAIN_LINEAR_READER="$reader"
   for id in cve-ok cve-low cve-noitem; do
