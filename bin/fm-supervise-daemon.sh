@@ -989,7 +989,8 @@ escalate_flush_frozen() {  # <state> <buf>
   items=$(mktemp "$state/.subsuper-frozen.XXXXXX" 2>/dev/null) || return 1
   tail -n +3 "$buf.frozen" > "$items"
   # One substitution per command: bash 5.2 holds a TERM that lands in one until
-  # it parses the next, and the daemon's TERM trap then fails to parse.
+  # it parses the next and runs the trap there; see the TERM trap in
+  # fm_super_main for the form that keeps it parsing (FLEET-437).
   frozen_since=$(head -n 1 "$buf.frozen")
   recorded_since=$(cat "$buf.since" 2>/dev/null)
   if [ "$frozen_since" != "since=$recorded_since" ] || [ -z "$id" ] \
