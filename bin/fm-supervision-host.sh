@@ -1250,13 +1250,9 @@ if ! host_still_owner; then
   stand_down "this session does not own supervision"
 fi
 trap cleanup EXIT
-# Bash 5.2 runs a pending trap while it still holds the parser state of a
-# command substitution it is parsing, so the trap text must end in a ')' line
-# or it fails to parse and the shell ignores the signal (FLEET-437). The
-# action exits on its first line, so a normal parse never reaches the ')'.
-trap $'exit 129\n)' HUP
-trap $'exit 143\n)' TERM
-trap $'exit 130\n)' INT
+trap 'exit 129' HUP
+trap 'exit 143' TERM
+trap 'exit 130' INT
 activate || { echo "supervision-host stood down: the host record could not be written"; exit 0; }
 log_line "start	gen=$GEN	primary=$PRIMARY"
 

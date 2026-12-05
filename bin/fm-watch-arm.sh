@@ -281,9 +281,8 @@ cycle_log_append() {
   beacon_age=$(fm_path_age "$BEAT")
   lock_after=$(lock_snapshot)
   # One substitution per command, never several in one printf: bash 5.2 holds a
-  # TERM that lands in one until it parses the next, and runs the trap in that
-  # parse. The ')'-terminated trap form below keeps the trap parsing there; this
-  # shape narrows the window for a trap without it (FLEET-437).
+  # TERM that lands in one until it parses the next, and the trap then fails to
+  # parse, so the arm's exit never runs (FLEET-437).
   c_watcher=$(cycle_clean_field "$cycle_watcher_pid")
   c_origin=$(cycle_clean_field "$cycle_origin")
   c_exit=$(cycle_clean_field "$exit_code")
@@ -551,13 +550,9 @@ handle_attached_signal() {
   exit "$rc"
 }
 
-# Bash 5.2 runs a pending trap while it still holds the parser state of a
-# command substitution it is parsing, so the trap text must end in a ')' line
-# or it fails to parse and the shell ignores the signal (FLEET-437). The
-# handler exits on its first line, so a normal parse never reaches the ')'.
-trap $'handle_attached_signal HUP 129\n)' HUP
-trap $'handle_attached_signal TERM 143\n)' TERM
-trap $'handle_attached_signal INT 130\n)' INT
+trap 'handle_attached_signal HUP 129' HUP
+trap 'handle_attached_signal TERM 143' TERM
+trap 'handle_attached_signal INT 130' INT
 
 watch_output_has_wake() {
   local out=$1
@@ -795,13 +790,9 @@ handle_arm_signal() {
   exit "$rc"
 }
 
-# Bash 5.2 runs a pending trap while it still holds the parser state of a
-# command substitution it is parsing, so the trap text must end in a ')' line
-# or it fails to parse and the shell ignores the signal (FLEET-437). The
-# handler exits on its first line, so a normal parse never reaches the ')'.
-trap $'handle_arm_signal HUP 129\n)' HUP
-trap $'handle_arm_signal TERM 143\n)' TERM
-trap $'handle_arm_signal INT 130\n)' INT
+trap 'handle_arm_signal HUP 129' HUP
+trap 'handle_arm_signal TERM 143' TERM
+trap 'handle_arm_signal INT 130' INT
 
 child_out=$(mktemp "$STATE/.watch-arm-output.XXXXXX") || {
   echo "watcher: FAILED - no live watcher with a fresh beacon"

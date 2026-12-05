@@ -989,8 +989,7 @@ escalate_flush_frozen() {  # <state> <buf>
   items=$(mktemp "$state/.subsuper-frozen.XXXXXX" 2>/dev/null) || return 1
   tail -n +3 "$buf.frozen" > "$items"
   # One substitution per command: bash 5.2 holds a TERM that lands in one until
-  # it parses the next and runs the trap there; see the TERM trap in
-  # fm_super_main for the form that keeps it parsing (FLEET-437).
+  # it parses the next, and the daemon's TERM trap then fails to parse.
   frozen_since=$(head -n 1 "$buf.frozen")
   recorded_since=$(cat "$buf.since" 2>/dev/null)
   if [ "$frozen_since" != "since=$recorded_since" ] || [ -z "$id" ] \
@@ -2033,11 +2032,7 @@ fm_super_main() {
     log "daemon shutting down"
     exit 0
   }
-  # Bash 5.2 runs a pending trap while it still holds the parser state of a
-  # command substitution it is parsing, so the trap text must end in a ')' line
-  # or it fails to parse and the shell ignores the signal (FLEET-437). The
-  # cleanup exits on its first line, so a normal parse never reaches the ')'.
-  trap $'cleanup\n)' TERM INT
+  trap cleanup TERM INT
 
   # --- crash-loop guard -----------------------------------------------------
   local crash_times=() backoff_secs=$CRASH_NORMAL_SLEEP
