@@ -27,8 +27,13 @@
 # Refresh docs/verification/runtime-backends.md ("Composer classification
 # matrix") from this guard's output after any codex upgrade.
 #
-# Folder trust: codex is launched with the repo root as cwd, which the
-# operator's machine has normally already trusted; a trust dialog is a real
+# Launch directory: codex parks on a "Trust this folder?" dialog in any folder
+# it has not been told to trust, and answering it would write the operator's
+# codex config. A task worktree is never trusted (codex keys trust to the git
+# root of the primary checkout), so the guard launches codex in the repo root
+# only when that root is already trusted, and otherwise in a directory the
+# operator's codex config already trusts. FM_COMPOSER_CODEX_IDLE_LIVE_CWD
+# forces a directory. If no trusted directory exists the trust dialog is a real
 # unreadable-composer state and correctly fails the check.
 set -u
 
@@ -68,11 +73,35 @@ PATH="$SHIM_DIR:$PATH"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-composer-lib.sh"
 
+# A directory codex already trusts, read from the operator's codex config
+# (read-only): the repo root when listed, else the first trusted directory.
+TRUSTED_DIR_PY='import os, tomllib
+root = os.path.realpath(os.environ["LAUNCH_ROOT"])
+try:
+    with open(os.environ["CODEX_CFG"], "rb") as fh:
+        projects = tomllib.load(fh).get("projects", {})
+except (OSError, tomllib.TOMLDecodeError):
+    projects = {}
+trusted = [p for p, v in projects.items()
+           if v.get("trust_level") == "trusted" and os.path.isdir(p)]
+if any(os.path.realpath(p) == root for p in trusted):
+    print(root)
+elif trusted:
+    print(trusted[0])
+else:
+    print(root)'
+trusted_launch_dir() {
+  CODEX_CFG="${CODEX_HOME:-$HOME/.codex}/config.toml" LAUNCH_ROOT="$ROOT" \
+    python3 -I -c "$TRUSTED_DIR_PY" 2>/dev/null
+}
+LAUNCH_DIR=${FM_COMPOSER_CODEX_IDLE_LIVE_CWD:-$(trusted_launch_dir)}
+[ -d "$LAUNCH_DIR" ] || LAUNCH_DIR=$ROOT
+
 VERSION=$(codex --version 2>/dev/null | head -1)
 [ -n "$VERSION" ] || VERSION='version-unknown'
 
-tmux -L "$SOCKET" new-session -d -s "$SESSION" -x 160 -y 45 -c "$ROOT"
-tmux -L "$SOCKET" new-window -d -t "$SESSION:" -n "$WIN" -c "$ROOT" -- codex \
+tmux -L "$SOCKET" new-session -d -s "$SESSION" -x 160 -y 45 -c "$LAUNCH_DIR"
+tmux -L "$SOCKET" new-window -d -t "$SESSION:" -n "$WIN" -c "$LAUNCH_DIR" -- codex \
   || fail "codex ($VERSION): could not launch in the isolated tmux server"
 
 # The cursorless styled read exactly as bin/backends/herdr.sh describes its
@@ -108,10 +137,12 @@ while [ "$i" -lt "$budget" ]; do
   # on codex 0.146.0), which the strict classifier correctly refuses to call a
   # composer. Dismiss it once, mid-budget, with a single Escape - the one key
   # that submits nothing. Never Enter: on codex's dialog Enter would RUN the
-  # upgrade. A trust prompt also accepts Escape, but there it exits codex and
-  # erases the actionable failure surface, so it is left alone.
+  # upgrade. codex 0.174.0 also parks on a "Hooks need review" modal ("esc
+  # skip"), whose own text says "trust". The folder-trust dialog also accepts
+  # Escape, but there it exits codex and erases the actionable failure
+  # surface, so that one dialog is left alone.
   if [ "$dismissed" -eq 0 ] && [ "$i" -ge $((budget / 3)) ]; then
-    if ! tmux capture-pane -p -t "$SESSION:$WIN" 2>/dev/null | grep -qi 'trust'; then
+    if ! tmux capture-pane -p -t "$SESSION:$WIN" 2>/dev/null | grep -qi 'Trust this folder'; then
       tmux send-keys -t "$SESSION:$WIN" Escape 2>/dev/null || true
     fi
     dismissed=1
@@ -137,7 +168,7 @@ if [ "$tmux_verdict" = empty ] && [ "$cursorless_verdict" = empty ]; then
   pass "codex ($VERSION): real idle screen classifies empty on the cursor-anchored tmux read and the cursorless styled read"
 else
   printf '# codex pane tail at failure:\n' >&2
-  printf '%s\n' "$plain" | grep '[^[:space:]]' | tail -8 | sed 's/^/#   /' >&2
+  tmux capture-pane -p -t "$SESSION:$WIN" 2>/dev/null | grep '[^[:space:]]' | tail -8 | sed 's/^/#   /' >&2
   fail "codex ($VERSION): idle screen never classified empty (tmux read: ${tmux_verdict:-unreadable}, cursorless styled read: ${cursorless_verdict:-unreadable})"
 fi
 
