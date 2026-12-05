@@ -1250,8 +1250,11 @@ if ! host_still_owner; then
   stand_down "this session does not own supervision"
 fi
 trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 143' TERM
+# HUP and TERM use bash's own fatal-signal path, which runs cleanup through the
+# EXIT trap and then ends the host with that signal (status 129 or 143 to the
+# caller). A body like 'exit 143' can fail to parse under bash 5.2 and leave
+# the host running; watcher_stop_signals in bin/fm-watch.sh owns the reason.
+trap - HUP TERM
 trap 'exit 130' INT
 activate || { echo "supervision-host stood down: the host record could not be written"; exit 0; }
 log_line "start	gen=$GEN	primary=$PRIMARY"

@@ -2017,7 +2017,8 @@ fm_super_main() {
   # --- shutdown: flush buffered escalations, reap child, release lock -------
   local WATCHER_PID="" CUR_TMP=""
   cleanup() {
-    trap - TERM INT
+    local rc=${1:-$?}
+    trap - EXIT TERM INT
     wedge_alarm_stop_active_notifier
     escalate_flush "$STATE" 2>/dev/null || true
     if [ -n "${WATCHER_PID:-}" ]; then
@@ -2030,9 +2031,15 @@ fm_super_main() {
     fm_lock_release "$LOCK" 2>/dev/null || true
     rm -f "$PIDFILE" 2>/dev/null || true
     log "daemon shutting down"
-    exit 0
+    exit "$rc"
   }
-  trap cleanup TERM INT
+  # TERM uses bash's own fatal-signal path, which runs cleanup through the EXIT
+  # trap and then ends the daemon with TERM (status 143); a TERM trap's text can
+  # fail to parse under bash 5.2 (watcher_stop_signals in bin/fm-watch.sh owns
+  # the reason). INT keeps its trap and still exits 0.
+  trap cleanup EXIT
+  trap 'cleanup 0' INT
+  trap - TERM
 
   # --- crash-loop guard -----------------------------------------------------
   local crash_times=() backoff_secs=$CRASH_NORMAL_SLEEP

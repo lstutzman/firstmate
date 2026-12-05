@@ -261,6 +261,39 @@ SH
   pass "watch-arm: a TERM landing inside the cycle-log append still stops the arm with 143"
 }
 
+# A TERM that bash 5.2 holds until a command substitution's parse must still
+# stop the arm through its EXIT-trap stop work (the stop signals comment in
+# bin/fm-watch-arm.sh says why). The exported sleep fires that TERM from the
+# attached arm's own next poll.
+test_attached_arm_stops_on_a_term_whose_trap_runs_inside_a_substitution_parse() {
+  local dir state fakebin out armout status i
+  dir=$(make_case attached-term-in-parse)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  armout="$dir/arm.out"
+  start_seed_watcher "$state" "$fakebin" "$out"
+  fm_test_export_term_in_substitution "$dir/term-target"
+  start_attached_arm "$state" "$fakebin" "$armout" 5
+  unset -f sleep
+  printf '%s\n' "$ARM_PID" > "$dir/term-target"
+  i=0
+  while [ "$i" -lt 100 ] && is_live_non_zombie "$ARM_PID"; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  ! is_live_non_zombie "$ARM_PID" || fail "attached term in parse: the arm did not stop on TERM: $(cat "$armout")"
+  wait "$ARM_PID"
+  status=$?
+  [ -e "$dir/term-target.sent" ] || fail "attached term in parse: the TERM never fired, so the check proved nothing"
+  expect_code 143 "$status" "an attached arm stopped by TERM must exit 143"
+  grep -q 'exit_code=unknown	signal=HUP-or-TERM	reason=arm-interrupted' "$state/.watch-cycle-exits.log" \
+    || fail "attached term in parse: the stop work did not record the interruption: $(cat "$state/.watch-cycle-exits.log" 2>/dev/null)"
+  kill -TERM "$SEED_PID" 2>/dev/null || true
+  wait_for_exit "$SEED_PID" 50 >/dev/null 2>&1 || true
+  pass "watch-arm: an attached arm stops and records the interruption when a TERM lands in a command substitution's parse"
+}
+
 test_attached_arm_reports_the_delivered_wake_after_drain() {
   local dir state fakebin out armout status
   dir=$(make_case attached-drained-wake)
@@ -2142,6 +2175,7 @@ test_append_wakes_handling_successor after-ack malformed identical
 test_attached_arm_reports_the_delivered_wake
 test_term_inside_the_cycle_log_append_still_stops_the_arm
 test_attached_arm_reports_the_delivered_wake_after_drain
+test_attached_arm_stops_on_a_term_whose_trap_runs_inside_a_substitution_parse
 test_arm_refuses_an_unusable_launch_confirm_window
 test_arm_refuses_a_disposable_validation_checkout
 test_watcher_exits_when_its_state_directory_is_removed

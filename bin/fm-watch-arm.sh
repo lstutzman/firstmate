@@ -542,16 +542,44 @@ attach_and_wait() {
   done
 }
 
-# shellcheck disable=SC2329 # Invoked indirectly by the signal traps below.
+# Stop signals. HUP and TERM use bash's own fatal-signal path: bash runs the
+# EXIT trap and then ends the arm with that signal (status 129 or 143 to the
+# caller). A HUP or TERM trap's text can fail to parse under bash 5.2 and leave
+# the arm running; watcher_stop_signals in bin/fm-watch.sh owns the reason.
+# Every intentional exit goes through exit() below, so on_arm_exit does the
+# stop work only when a signal ended the arm. That path cannot tell HUP from
+# TERM, so its ledger row records exit_code=unknown signal=HUP-or-TERM. INT
+# keeps its trap.
+ARM_EXIT_INTENDED=0
+# shellcheck disable=SC2329 # Shadows the exit builtin for every exit below.
+exit() {
+  ARM_EXIT_INTENDED=1
+  builtin exit "$@"
+}
+
+# shellcheck disable=SC2329 # Run through ARM_STOP_WORK.
+attached_stop_work() {  # <exit-code> <signal>
+  cycle_log_append "$1" "$2" arm-interrupted none
+}
+ARM_STOP_WORK=attached_stop_work
+
+# shellcheck disable=SC2329 # Invoked by the EXIT trap.
+on_arm_exit() {
+  [ "$ARM_EXIT_INTENDED" -eq 0 ] || return 0
+  trap - HUP TERM INT
+  "$ARM_STOP_WORK" unknown HUP-or-TERM
+}
+
+# shellcheck disable=SC2329 # Invoked by the INT trap below.
 handle_attached_signal() {
   local signal=$1 rc=$2
   trap - HUP TERM INT
-  cycle_log_append "$rc" "$signal" arm-interrupted none
+  attached_stop_work "$rc" "$signal"
   exit "$rc"
 }
 
-trap 'handle_attached_signal HUP 129' HUP
-trap 'handle_attached_signal TERM 143' TERM
+trap on_arm_exit EXIT
+trap - HUP TERM
 trap 'handle_attached_signal INT 130' INT
 
 watch_output_has_wake() {
@@ -778,20 +806,24 @@ term_child_at_safe_point() {
   wait "$child" 2>/dev/null
 }
 
-# shellcheck disable=SC2329 # Invoked indirectly by the signal traps below.
-handle_arm_signal() {
-  local signal=$1 rc=$2
-  trap - HUP TERM INT
+# shellcheck disable=SC2329 # Run through ARM_STOP_WORK.
+arm_stop_work() {  # <exit-code> <signal>
   if [ -n "$child" ] && fm_pid_alive "$child"; then
     term_child_at_safe_point
   fi
-  cycle_log_append "$rc" "$signal" arm-interrupted none
+  cycle_log_append "$1" "$2" arm-interrupted none
   cleanup_child
+}
+ARM_STOP_WORK=arm_stop_work
+
+# shellcheck disable=SC2329 # Invoked by the INT trap below.
+handle_arm_signal() {
+  local signal=$1 rc=$2
+  trap - HUP TERM INT
+  arm_stop_work "$rc" "$signal"
   exit "$rc"
 }
 
-trap 'handle_arm_signal HUP 129' HUP
-trap 'handle_arm_signal TERM 143' TERM
 trap 'handle_arm_signal INT 130' INT
 
 child_out=$(mktemp "$STATE/.watch-arm-output.XXXXXX") || {
@@ -933,7 +965,7 @@ else
   wait "$child" 2>/dev/null
   rc=$?
 fi
-trap - HUP TERM INT
+trap - EXIT HUP TERM INT
 # Startup can fail while the safe-point wait is still joining the child.
 # Read its final output only after that join, before cleanup removes the file.
 print_watch_output "$child_out"
