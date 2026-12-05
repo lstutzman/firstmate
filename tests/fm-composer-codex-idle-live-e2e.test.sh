@@ -27,9 +27,15 @@
 # Refresh docs/verification/runtime-backends.md ("Composer classification
 # matrix") from this guard's output after any codex upgrade.
 #
-# Folder trust: codex is launched with the repo root as cwd, which the
-# operator's machine has normally already trusted; a trust dialog is a real
-# unreadable-composer state and correctly fails the check.
+# Folder trust: codex parks on a "Trust this folder?" dialog in any folder it
+# has not been told to trust, and a task worktree is never trusted. Answering
+# the dialog would write the operator's codex config, so the guard launches
+# codex in the repo root with a per-run override that trusts only that root:
+# `-c 'projects={"<root>"={trust_level="trusted"}}'`. Only this inline-table
+# form suppresses the dialog on codex 0.174.0; the dotted form
+# `-c 'projects."<root>".trust_level="trusted"'` still shows it. If the dialog
+# appears anyway it is a real unreadable-composer state and correctly fails
+# the check.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -37,7 +43,7 @@ set -u
 
 fm_live_gate default-on FM_COMPOSER_CODEX_IDLE_LIVE codex tmux
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 SOCKET="fm-codex-idle-$$"
 SESSION="codexidle"
@@ -68,11 +74,13 @@ PATH="$SHIM_DIR:$PATH"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-composer-lib.sh"
 
+TRUST_OVERRIDE="projects={\"$ROOT\"={trust_level=\"trusted\"}}"
+
 VERSION=$(codex --version 2>/dev/null | head -1)
 [ -n "$VERSION" ] || VERSION='version-unknown'
 
 tmux -L "$SOCKET" new-session -d -s "$SESSION" -x 160 -y 45 -c "$ROOT"
-tmux -L "$SOCKET" new-window -d -t "$SESSION:" -n "$WIN" -c "$ROOT" -- codex \
+tmux -L "$SOCKET" new-window -d -t "$SESSION:" -n "$WIN" -c "$ROOT" -- codex -c "$TRUST_OVERRIDE" \
   || fail "codex ($VERSION): could not launch in the isolated tmux server"
 
 # The cursorless styled read exactly as bin/backends/herdr.sh describes its
@@ -95,7 +103,7 @@ i=0
 tmux_verdict=''
 cursorless_verdict=''
 styled=''
-dismissed=0
+escapes=0
 while [ "$i" -lt "$budget" ]; do
   tmux_verdict=$(fm_tmux_composer_state "$SESSION:$WIN")
   styled=$(tmux capture-pane -e -p -t "$SESSION:$WIN" 2>/dev/null | tail -n "$FM_COMPOSER_CAPTURE_LINES")
@@ -104,17 +112,23 @@ while [ "$i" -lt "$budget" ]; do
     break
   fi
   i=$((i + 1))
-  # A fresh codex may park on a vendor update-available modal (observed live
-  # on codex 0.146.0), which the strict classifier correctly refuses to call a
-  # composer. Dismiss it once, mid-budget, with a single Escape - the one key
-  # that submits nothing. Never Enter: on codex's dialog Enter would RUN the
-  # upgrade. A trust prompt also accepts Escape, but there it exits codex and
-  # erases the actionable failure surface, so it is left alone.
-  if [ "$dismissed" -eq 0 ] && [ "$i" -ge $((budget / 3)) ]; then
-    if ! tmux capture-pane -p -t "$SESSION:$WIN" 2>/dev/null | grep -qi 'trust'; then
-      tmux send-keys -t "$SESSION:$WIN" Escape 2>/dev/null || true
-    fi
-    dismissed=1
+  # A fresh codex may park on vendor modals the strict classifier correctly
+  # refuses to call a composer: an update-available modal (observed live on
+  # codex 0.146.0) and, on codex 0.174.0, a "Hooks need review" modal ("esc
+  # skip"). Dismiss each one with Escape - the one key that submits nothing -
+  # up to a small fixed cap. Never Enter: on the update modal Enter would RUN
+  # the upgrade. The folder-trust dialog also accepts Escape, but there it
+  # exits codex and erases the actionable failure surface, so no Escape is
+  # sent while it is up.
+  if [ "$escapes" -lt 4 ]; then
+    screen=$(tmux capture-pane -p -t "$SESSION:$WIN" 2>/dev/null)
+    case "$screen" in
+      *'Trust this folder'*) ;;
+      *'Update available'* | *'Hooks need review'*)
+        tmux send-keys -t "$SESSION:$WIN" Escape 2>/dev/null || true
+        escapes=$((escapes + 1))
+        ;;
+    esac
   fi
   sleep 1
 done
@@ -137,7 +151,7 @@ if [ "$tmux_verdict" = empty ] && [ "$cursorless_verdict" = empty ]; then
   pass "codex ($VERSION): real idle screen classifies empty on the cursor-anchored tmux read and the cursorless styled read"
 else
   printf '# codex pane tail at failure:\n' >&2
-  printf '%s\n' "$plain" | grep '[^[:space:]]' | tail -8 | sed 's/^/#   /' >&2
+  tmux capture-pane -p -t "$SESSION:$WIN" 2>/dev/null | grep '[^[:space:]]' | tail -8 | sed 's/^/#   /' >&2
   fail "codex ($VERSION): idle screen never classified empty (tmux read: ${tmux_verdict:-unreadable}, cursorless styled read: ${cursorless_verdict:-unreadable})"
 fi
 

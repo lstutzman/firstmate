@@ -358,7 +358,7 @@ effective_for_provider_model() {
   ' 2>/dev/null
 }
 
-for c in "${CANDIDATES[@]}"; do
+for c in ${CANDIDATES[@]+"${CANDIDATES[@]}"}; do
   harness=${c%%:*}
   model=${c#*:}
   [ "$model" = "$c" ] && model="default"
@@ -371,7 +371,7 @@ for c in "${CANDIDATES[@]}"; do
 done
 
 chosen="none"
-for c in "${CANDIDATES[@]}"; do
+for c in ${CANDIDATES[@]+"${CANDIDATES[@]}"}; do
   harness=${c%%:*}
   model=${c#*:}
   [ "$model" = "$c" ] && model="default"

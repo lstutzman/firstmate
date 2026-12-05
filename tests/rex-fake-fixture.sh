@@ -22,6 +22,11 @@
 # (a close that leaves the block alive), and `do-fail` (`do` exits 3 before
 # subscribing). Per-block canned reads live in fake/process/<uuid>.json,
 # fake/status/<uuid>.json, fake/capture/<uuid>.txt and fake/capture/<uuid>.vt.
+# `shell-ready-after` (a read count) models a slow shell start: that many
+# `input_mode` reads answer echo=true before the shell reads input; `send-fail`
+# makes every `send` exit 1 after it is logged; `input-mode-broken` makes the
+# `input_mode` read fail on a live block.
+# `process-default.json` answers a `process` read for any block with no canned file of its own.
 # `do` stands in for the bounded event reader: it prints "@subscribed", then
 # replays fake/events (a `sleep N` line pauses), and exits 0.
 #
@@ -200,12 +205,27 @@ case "$cmd:$sub" in
             |= (.columns = $r.columns | .rows = $r.rows)' ;;
       process)
         if [ -f "$D/process/$u.json" ]; then cat "$D/process/$u.json"
+        elif [ -f "$D/process-default.json" ]; then cat "$D/process-default.json"
         elif [ -f "$D/agent-on-send" ] && [ -f "$D/agent-blocks" ] \
           && grep -qxF "$bid" "$D/agent-blocks" 2>/dev/null; then
           h=$(cat "$D/harness" 2>/dev/null || printf 'codex')
           printf '{"foreground":{"pid":4242,"name":"%s","path":"/usr/bin/%s","argv0":"%s","cwd":"/tmp"},"ancestors":[{"pid":99,"name":"bash"}],"last_exit":null}\n' "$h" "$h" "$h"
         else
           printf '{"foreground":{"pid":%s,"name":"zsh","path":"/bin/zsh","argv0":"-zsh","cwd":"/tmp"},"ancestors":[],"last_exit":null}\n' "${FM_REX_FAKE_DEAD_PID:-99999999}"
+        fi ;;
+      input_mode)
+        # The tty modes a shell reports: echo stays on while a login shell runs
+        # its startup files and goes off once its line editor reads input.
+        # fake/shell-ready-after holds the number of reads that still answer
+        # echo=true (a slow shell start); without it the shell is ready at once.
+        # fake/input-mode-broken makes the method unreadable on a live block.
+        [ ! -f "$D/input-mode-broken" ] || exit 1
+        n=$(cat "$D/input-mode-reads/$u" 2>/dev/null || printf 0)
+        mkdir -p "$D/input-mode-reads"; printf '%s' $((n + 1)) >"$D/input-mode-reads/$u"
+        if [ "$n" -lt "$(cat "$D/shell-ready-after" 2>/dev/null || printf 0)" ]; then
+          printf '{"echo":true,"canonical":true,"signals":true}\n'
+        else
+          printf '{"echo":false,"canonical":false,"signals":true}\n'
         fi ;;
       program_status)
         if [ -f "$D/status/$u.json" ]; then cat "$D/status/$u.json"; else printf '{"records":[]}\n'; fi ;;
@@ -229,6 +249,7 @@ case "$cmd:$sub" in
     has_block "$sid" "$bid" || notfound "block"
     [ -n "$p0" ] || exit 2
     printf '%s\n' "$p0" >>"$D/sent"
+    [ ! -f "$D/send-fail" ] || exit 1
     [ ! -f "$D/agent-on-send" ] || printf '%s\n' "$bid" >> "$D/agent-blocks" ;;
   send-key:)
     has_block "$sid" "$bid" || notfound "block"

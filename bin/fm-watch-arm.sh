@@ -275,10 +275,22 @@ cycle_signal_name() {
 
 cycle_log_append() {
   local exit_code=$1 signal=$2 reason=$3 successor=$4 ended_at beacon_age lock_after size tmp raw i
+  local c_watcher c_origin c_exit c_signal c_reason c_before c_after c_successor
   [ "$cycle_active" -eq 1 ] || return 0
   ended_at=$(date +%s)
   beacon_age=$(fm_path_age "$BEAT")
   lock_after=$(lock_snapshot)
+  # One substitution per command, never several in one printf: bash 5.2 holds a
+  # TERM that lands in one until it parses the next, and the trap then fails to
+  # parse, so the arm's exit never runs (FLEET-437).
+  c_watcher=$(cycle_clean_field "$cycle_watcher_pid")
+  c_origin=$(cycle_clean_field "$cycle_origin")
+  c_exit=$(cycle_clean_field "$exit_code")
+  c_signal=$(cycle_clean_field "$signal")
+  c_reason=$(cycle_clean_field "$reason")
+  c_before=$(cycle_clean_field "$cycle_lock_before")
+  c_after=$(cycle_clean_field "$lock_after")
+  c_successor=$(cycle_clean_field "$successor")
 
   i=0
   while ! fm_lock_try_acquire "$CYCLE_LOG_LOCK"; do
@@ -287,18 +299,8 @@ cycle_log_append() {
     i=$((i + 1))
   done
   printf 'arm_pid=%s\twatcher_pid=%s\torigin=%s\tstarted_at=%s\tended_at=%s\texit_code=%s\tsignal=%s\treason=%s\tbeacon_age=%s\tlock_before=%s\tlock_after=%s\tsuccessor=%s\n' \
-    "$ARM_PID" \
-    "$(cycle_clean_field "$cycle_watcher_pid")" \
-    "$(cycle_clean_field "$cycle_origin")" \
-    "$cycle_started_at" \
-    "$ended_at" \
-    "$(cycle_clean_field "$exit_code")" \
-    "$(cycle_clean_field "$signal")" \
-    "$(cycle_clean_field "$reason")" \
-    "$beacon_age" \
-    "$(cycle_clean_field "$cycle_lock_before")" \
-    "$(cycle_clean_field "$lock_after")" \
-    "$(cycle_clean_field "$successor")" >> "$CYCLE_LOG" 2>/dev/null || true
+    "$ARM_PID" "$c_watcher" "$c_origin" "$cycle_started_at" "$ended_at" "$c_exit" \
+    "$c_signal" "$c_reason" "$beacon_age" "$c_before" "$c_after" "$c_successor" >> "$CYCLE_LOG" 2>/dev/null || true
 
   size=$(wc -c < "$CYCLE_LOG" 2>/dev/null | tr -d '[:space:]')
   case "$size" in
@@ -540,16 +542,44 @@ attach_and_wait() {
   done
 }
 
-# shellcheck disable=SC2329 # Invoked indirectly by the signal traps below.
+# Stop signals. HUP and TERM use bash's own fatal-signal path: bash runs the
+# EXIT trap and then ends the arm with that signal (status 129 or 143 to the
+# caller). A HUP or TERM trap's text can fail to parse under bash 5.2 and leave
+# the arm running; watcher_stop_signals in bin/fm-watch.sh owns the reason.
+# Every intentional exit goes through exit() below, so on_arm_exit does the
+# stop work only when a signal ended the arm. That path cannot tell HUP from
+# TERM, so its ledger row records exit_code=unknown signal=HUP-or-TERM. INT
+# keeps its trap.
+ARM_EXIT_INTENDED=0
+# shellcheck disable=SC2329 # Shadows the exit builtin for every exit below.
+exit() {
+  ARM_EXIT_INTENDED=1
+  builtin exit "$@"
+}
+
+# shellcheck disable=SC2329 # Run through ARM_STOP_WORK.
+attached_stop_work() {  # <exit-code> <signal>
+  cycle_log_append "$1" "$2" arm-interrupted none
+}
+ARM_STOP_WORK=attached_stop_work
+
+# shellcheck disable=SC2329 # Invoked by the EXIT trap.
+on_arm_exit() {
+  [ "$ARM_EXIT_INTENDED" -eq 0 ] || return 0
+  trap - HUP TERM INT
+  "$ARM_STOP_WORK" unknown HUP-or-TERM
+}
+
+# shellcheck disable=SC2329 # Invoked by the INT trap below.
 handle_attached_signal() {
   local signal=$1 rc=$2
   trap - HUP TERM INT
-  cycle_log_append "$rc" "$signal" arm-interrupted none
+  attached_stop_work "$rc" "$signal"
   exit "$rc"
 }
 
-trap 'handle_attached_signal HUP 129' HUP
-trap 'handle_attached_signal TERM 143' TERM
+trap on_arm_exit EXIT
+trap - HUP TERM
 trap 'handle_attached_signal INT 130' INT
 
 watch_output_has_wake() {
@@ -776,20 +806,24 @@ term_child_at_safe_point() {
   wait "$child" 2>/dev/null
 }
 
-# shellcheck disable=SC2329 # Invoked indirectly by the signal traps below.
-handle_arm_signal() {
-  local signal=$1 rc=$2
-  trap - HUP TERM INT
+# shellcheck disable=SC2329 # Run through ARM_STOP_WORK.
+arm_stop_work() {  # <exit-code> <signal>
   if [ -n "$child" ] && fm_pid_alive "$child"; then
     term_child_at_safe_point
   fi
-  cycle_log_append "$rc" "$signal" arm-interrupted none
+  cycle_log_append "$1" "$2" arm-interrupted none
   cleanup_child
+}
+ARM_STOP_WORK=arm_stop_work
+
+# shellcheck disable=SC2329 # Invoked by the INT trap below.
+handle_arm_signal() {
+  local signal=$1 rc=$2
+  trap - HUP TERM INT
+  arm_stop_work "$rc" "$signal"
   exit "$rc"
 }
 
-trap 'handle_arm_signal HUP 129' HUP
-trap 'handle_arm_signal TERM 143' TERM
 trap 'handle_arm_signal INT 130' INT
 
 child_out=$(mktemp "$STATE/.watch-arm-output.XXXXXX") || {
@@ -931,7 +965,7 @@ else
   wait "$child" 2>/dev/null
   rc=$?
 fi
-trap - HUP TERM INT
+trap - EXIT HUP TERM INT
 # Startup can fail while the safe-point wait is still joining the child.
 # Read its final output only after that join, before cleanup removes the file.
 print_watch_output "$child_out"

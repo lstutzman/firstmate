@@ -74,6 +74,23 @@ TERM_PROGRAM=rex REX_BLOCK="$MAIN_BLOCK" fm_backend_rex_create_task fm-test-alph
   && fail "a duplicate task label in the session must be refused"
 pass "real rex: a Rex-hosted launcher gets a focus-safe 200x50 tab in its own session; duplicates are refused"
 
+# --- live contract: input_mode and the block's process root ----------------
+# Spawn types into a new tab only once its shell reads input, and records the
+# block's pty child as the worker's process-family root. Both rest on these
+# Rex response shapes, so a changed shape fails here instead of degrading.
+
+MODE=$(fm_backend_rex_block_call "$T" input_mode) || fail "the input_mode block method must answer"
+[ "$(printf '%s' "$MODE" | jq -r '.echo | type')" = boolean ] || fail "input_mode must report a boolean echo, got $MODE"
+shell_reads_input() { fm_backend_rex_shell_ready "$T"; }
+wait_for 150 shell_reads_input \
+  || fail "a fresh shell's input_mode must reach echo=false, got $(fm_backend_rex_block_call "$T" input_mode)"
+PROC=$(fm_backend_rex_block_call "$T" process) || fail "the process block method must answer"
+CHILD=$(printf '%s' "$PROC" | jq -r '.child.pid | if type == "number" then tostring else empty end')
+[ -n "$CHILD" ] || fail "process must report a numeric child.pid, got $PROC"
+[ "$(fm_backend_rex_process_root "$T")" = "$CHILD" ] || fail "process_root must return the block's child.pid $CHILD"
+[ "$(python3 -c 'import os, sys; print(os.getsid(int(sys.argv[1])))' "$CHILD")" = "$CHILD" ] || fail "the block's child $CHILD must lead its own session"
+pass "real rex: input_mode reports a boolean echo that goes false at a fresh shell's prompt; process reports a session-leading child.pid"
+
 # --- input, capture, viewport ------------------------------------------------
 
 shell_ready() { [ "$(fm_backend_rex_agent_state "$T")" = dead ]; }

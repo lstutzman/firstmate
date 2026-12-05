@@ -710,7 +710,7 @@ sync_pause_markers_from_signal() {  # <state> <signal files>
   local state=$1 paths=$2 f last task win
   local -a files
   read -r -a files <<<"$paths"
-  for f in "${files[@]}"; do
+  for f in ${files[@]+"${files[@]}"}; do
     case "$f" in *.status) ;; *) continue ;; esac
     [ -e "$f" ] || continue
     last=$(status_wait_line "$f")
@@ -983,12 +983,16 @@ escalate_freeze() {  # <buf> <submitted-message> <request-id>
 # such as one left behind by a cleared buffer), 1 while it is still pending
 # or was just refused (unfrozen, so the next flush rebuilds every item).
 escalate_flush_frozen() {  # <state> <buf>
-  local state=$1 buf=$2 n id items
+  local state=$1 buf=$2 n id items frozen_since recorded_since
   n=$(( $(wc -l < "$buf.frozen") - 2 ))
   id=$(sed -n '2s/^id=//p' "$buf.frozen")
   items=$(mktemp "$state/.subsuper-frozen.XXXXXX" 2>/dev/null) || return 1
   tail -n +3 "$buf.frozen" > "$items"
-  if [ "$(head -n 1 "$buf.frozen")" != "since=$(cat "$buf.since" 2>/dev/null)" ] || [ -z "$id" ] \
+  # One substitution per command: bash 5.2 holds a TERM that lands in one until
+  # it parses the next, and the daemon's TERM trap then fails to parse.
+  frozen_since=$(head -n 1 "$buf.frozen")
+  recorded_since=$(cat "$buf.since" 2>/dev/null)
+  if [ "$frozen_since" != "since=$recorded_since" ] || [ -z "$id" ] \
     || [ ! -f "$buf.frozen-msg" ] || ! head -n "$n" "$buf" | cmp -s - "$items"; then
     rm -f "$items" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since"
     return 0
@@ -1112,11 +1116,14 @@ inject_wedge_alarm() {  # <state> <age-seconds>
 }
 
 _oldest_line_age() {  # <buf> -> seconds since the oldest buffered item first arrived (sidecar epoch)
-  local f=$1 since
+  local f=$1 since now recorded
   [ -s "$f" ] || { echo 999999; return; }
   since="${f}.since"
   if [ -r "$since" ]; then
-    echo $(( $(_now) - $(cat "$since" 2>/dev/null || echo 0) ))
+    # One substitution per command, as in escalate_flush_frozen.
+    now=$(_now)
+    recorded=$(cat "$since" 2>/dev/null || echo 0)
+    echo $(( now - recorded ))
   else
     echo 999999
   fi
@@ -1625,7 +1632,7 @@ should_force_self() {  # <reason>
   [ -n "$skip" ] || return 1
   local -a prefixes
   IFS='|' read -ra prefixes <<<"$skip"
-  for prefix in "${prefixes[@]}"; do
+  for prefix in ${prefixes[@]+"${prefixes[@]}"}; do
     [ -n "$prefix" ] || continue
     [ "$reason" != "${reason#"$prefix"}" ] && return 0
   done
@@ -2010,7 +2017,8 @@ fm_super_main() {
   # --- shutdown: flush buffered escalations, reap child, release lock -------
   local WATCHER_PID="" CUR_TMP=""
   cleanup() {
-    trap - TERM INT
+    local rc=${1:-$?}
+    trap - EXIT TERM INT
     wedge_alarm_stop_active_notifier
     escalate_flush "$STATE" 2>/dev/null || true
     if [ -n "${WATCHER_PID:-}" ]; then
@@ -2023,9 +2031,15 @@ fm_super_main() {
     fm_lock_release "$LOCK" 2>/dev/null || true
     rm -f "$PIDFILE" 2>/dev/null || true
     log "daemon shutting down"
-    exit 0
+    exit "$rc"
   }
-  trap cleanup TERM INT
+  # TERM uses bash's own fatal-signal path, which runs cleanup through the EXIT
+  # trap and then ends the daemon with TERM (status 143); a TERM trap's text can
+  # fail to parse under bash 5.2 (watcher_stop_signals in bin/fm-watch.sh owns
+  # the reason). INT keeps its trap and still exits 0.
+  trap cleanup EXIT
+  trap 'cleanup 0' INT
+  trap - TERM
 
   # --- crash-loop guard -----------------------------------------------------
   local crash_times=() backoff_secs=$CRASH_NORMAL_SLEEP
@@ -2037,7 +2051,7 @@ fm_super_main() {
       [ -n "$t" ] && [ $((now - t)) -lt "$CRASH_WINDOW" ] && keep+=("$t")
     done
     keep+=("$now")
-    crash_times=("${keep[@]}")
+    crash_times=(${keep[@]+"${keep[@]}"})
     if [ "${#crash_times[@]}" -gt "$CRASH_THRESHOLD" ]; then
       log "ERROR: watcher crashed ${#crash_times[@]} times within ${CRASH_WINDOW}s; backing off ${CRASH_BACKOFF}s"
       crash_times=()

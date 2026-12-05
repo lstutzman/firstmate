@@ -421,15 +421,15 @@ consumer_problem() {
   [[ "$line" =~ $REGISTRY_LINE_RE ]] || return 0
   id=${BASH_REMATCH[1]}
   IFS=', ' read -ra offices <<<"$(line_field "$line" consumer || true)"
-  for c in "${offices[@]}"; do [ "$c" = main ] && main_reads=main; done
-  for c in "${offices[@]}"; do
+  for c in ${offices[@]+"${offices[@]}"}; do [ "$c" = main ] && main_reads=main; done
+  for c in ${offices[@]+"${offices[@]}"}; do
     [ "$c" = main ] && continue
     problem=$(office_read_problem "$id" "$c" consumer "$main_reads")
     [ -z "$problem" ] || { printf '%s\n' "$problem"; return; }
   done
   offices=()
   IFS=', ' read -ra offices <<<"$(line_field "$line" start-home || true)"
-  for c in "${offices[@]}"; do
+  for c in ${offices[@]+"${offices[@]}"}; do
     problem=$(office_read_problem "$id" "$c" start-home)
     [ -z "$problem" ] || { printf '%s\n' "$problem"; return; }
   done
@@ -440,7 +440,7 @@ start_homes() {
   local c office
   local -a offices=()
   IFS=', ' read -ra offices <<<"$(line_field "$OFFICER_LINE" start-home || true)"
-  for c in "${offices[@]}"; do
+  for c in ${offices[@]+"${offices[@]}"}; do
     [ -z "$(office_read_problem "$OFFICER_ID" "$c" start-home)" ] || continue
     office=$(REGISTRY="$DATA/offices.md" registry_lines | grep -E "^- $c - " | head -n 1)
     secondmate_registry_line_for_id "$DATA/secondmates.md" "$c" || continue
