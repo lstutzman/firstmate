@@ -459,6 +459,10 @@ test_turnend_guard_agy_supersession() {
 # state/release-arm appears (consuming it), and an agentapi that records each
 # send and, on the first, holds the send open until state/send-ack exists so a
 # handling turn's Stop hook can run while the wake is still being delivered.
+# The second send is held until state/second-go exists, after the rewaker has
+# already released its pidfile, so the case pins the real ordering: a released
+# pidfile does not mean the wake has landed. The session waits on the send
+# itself, never on the pidfile alone.
 write_async_fixtures() {  # <dir>
   local dir=$1
   cp "$ROOT/bin/fm-agy-rewake.sh" "$dir/bin/fm-agy-rewake.sh"
@@ -481,11 +485,16 @@ SH
 [ "\$ANTIGRAVITY_LS_ADDRESS" = localhost:1 ] && [ "\$ANTIGRAVITY_CSRF_TOKEN" = tok ] || exit 1
 first=0
 [ -s "$dir/state/sent" ] || first=1
-printf '%s\n' "\$*" >> "$dir/state/sent"
 if [ "\$first" -eq 1 ]; then
+  printf '%s\n' "\$*" >> "$dir/state/sent"
   : > "$dir/state/sending"
   i=0
   while [ ! -e "$dir/state/send-ack" ] && [ "\$i" -lt 50 ]; do sleep 0.2; i=\$((i + 1)); done
+else
+  : > "$dir/state/second-sending"
+  i=0
+  while [ ! -e "$dir/state/second-go" ] && [ "\$i" -lt 50 ]; do sleep 0.2; i=\$((i + 1)); done
+  printf '%s\n' "\$*" >> "$dir/state/sent"
 fi
 SH
   chmod +x "$dir/fake-agentapi"
@@ -509,7 +518,10 @@ ASYNC_CHILD_CMD='
   : > "$FM_HOME/state/send-ack"
   : > "$FM_HOME/state/release-arm"
   i=0
-  while [ "$(wc -l < "$FM_HOME/state/sent" 2>/dev/null || echo 0)" -lt 2 ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+  while [ ! -e "$FM_HOME/state/second-sending" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+  : > "$FM_HOME/state/second-go"
+  i=0
+  while [ "$(grep -c "agentapi send-message .*c-async firstmate watcher wake" "$FM_HOME/state/sent" 2>/dev/null)" != 2 ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
   i=0
   while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
 '
