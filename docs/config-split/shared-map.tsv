@@ -45,6 +45,11 @@ h2	supervision.md	Supervision host
 h2	supervision.md	Codex native Stop park
 h2	supervision.md	Warm-cache compaction
 h2	supervision.md	Waiting worker spends no turns
+h2	supervision.md	Freshness gate
+h2	supervision.md	Orphan terminal alarms
+h2	supervision.md	Codex done head latch
+h2	supervision.md	Process-event publish once
+h2	supervision.md	Status-then-work brief opening
 h2	supervision.md	Steering-inbox busy time bound
 h2	away-and-alarms.md	Away-mode supervisor backend
 h2	away-and-alarms.md	Away-mode wedge alarm channels
@@ -58,6 +63,7 @@ h2	away-and-alarms.md	Validating-run deferral
 h2	away-and-alarms.md	Pause ceiling
 h2	away-and-alarms.md	Superseded declared-wait wake
 h2	away-and-alarms.md	Silent paused rechecks
+h2	away-and-alarms.md	Finished-and-parked stale alarm bound
 h2	dispatch.md	Crew dispatch profiles
 h2	dispatch.md	Typed dispatch resolution
 h2	capacity.md	Lane capacity
@@ -78,6 +84,8 @@ h2	projects-and-forges.md	PR text selection
 h2	projects-and-forges.md	GitHub Enterprise hosts
 h2	projects-and-forges.md	External review tool
 h2	prs-and-pipeline.md	Explicit PR follows
+h2	prs-and-pipeline.md	Issue replies
+h2	prs-and-pipeline.md	Shell history ignorespace
 h2	prs-and-pipeline.md	PR health monitor
 h2	prs-and-pipeline.md	Answer words
 h2	prs-and-pipeline.md	PR hold settlement
