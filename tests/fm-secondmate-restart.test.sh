@@ -789,8 +789,20 @@ test_relaunches_do_not_block_persist_polling() {
 }
 
 # --- T13: a worker that cannot publish its result cannot hang the pass -------
+# True once the parent has made no new poll for 60 s (uses T13's locals).
+t13_poll_stalled() {
+  local now
+  now=$(wc -c < "$dir/fake/polls")
+  if [ "$now" != "$polls_seen" ]; then
+    polls_seen=$now
+    stall_since=$SECONDS
+    return 1
+  fi
+  [ $(( SECONDS - stall_since )) -ge 60 ]
+}
+
 test_unpublished_worker_result_is_accounted_for() {
-  local dir out rc_file driver i result_dir polls_at_end
+  local dir out rc_file driver i result_dir polls_at_end polls_seen stall_since stalled
   dir=$(new_case worker-result)
   setup_remote_case "$dir" sm1 held-relaunch
   export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm1.status"
@@ -813,13 +825,21 @@ test_unpublished_worker_result_is_accounted_for() {
   # The worker is held, so the parent cannot finish yet. Release it, wait for the
   # fake to report it ended, then give the parent 1000 of its own polls to reap
   # the dead worker. That counts the parent's progress, never a clock: a slow
-  # machine slows the parent and this wait together.
+  # machine slows the parent and this wait together. A parent that stops polling
+  # altogether (blocked in a call) is hung too: 60 s with no new poll ends both
+  # waits, a stall no descheduled runner reaches while the parent is alive.
   : > "$dir/fake/release-relaunch"
+  polls_seen=$(wc -c < "$dir/fake/polls")
+  stall_since=$SECONDS
+  stalled=0
   while [ ! -e "$dir/fake/remote-relaunch-end" ] && kill -0 "$driver" 2>/dev/null; do
+    t13_poll_stalled && { stalled=1; break; }
     /bin/sleep 0.01
   done
   polls_at_end=$(wc -c < "$dir/fake/polls")
-  while kill -0 "$driver" 2>/dev/null && [ "$(( $(wc -c < "$dir/fake/polls") - polls_at_end ))" -lt 1000 ]; do
+  while [ "$stalled" = 0 ] && kill -0 "$driver" 2>/dev/null \
+    && [ "$(( $(wc -c < "$dir/fake/polls") - polls_at_end ))" -lt 1000 ]; do
+    t13_poll_stalled && break
     /bin/sleep 0.01
   done
   if kill -0 "$driver" 2>/dev/null; then
