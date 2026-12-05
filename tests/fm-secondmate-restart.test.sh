@@ -131,7 +131,7 @@ SH
 #!/usr/bin/env bash
 case "${1:-}" in
   ''|*[!0-9]*) ;;
-  *) /bin/sleep 0.01 ;;
+  *) [ -z "${FM_FAKE_DIR:-}" ] || printf . >> "$FM_FAKE_DIR/polls"; /bin/sleep 0.01 ;;
 esac
 exit 0
 SH
@@ -499,6 +499,12 @@ case "${rargs[1]:-}" in
         /bin/sleep 2
         : > "$FM_FAKE_DIR/remote-relaunch-end"
         ;;
+      held-relaunch)
+        # Ends when the test says so, never on a clock; a vanished fake dir ends it too.
+        : > "$FM_FAKE_DIR/remote-relaunch-start"
+        until [ -e "$FM_FAKE_DIR/release-relaunch" ] || [ ! -d "$FM_FAKE_DIR" ]; do /bin/sleep 0.01; done
+        [ ! -d "$FM_FAKE_DIR" ] || : > "$FM_FAKE_DIR/remote-relaunch-end"
+        ;;
     esac
     printf 'relaunched %s harness=%s from=claude model=%s effort=%s backend=herdr endpoint=fm-remote:2ndmate-%s worktree=/srv/fm\n' \
       "${rargs[2]}" "${rargs[3]}" "${rargs[4]}" "${rargs[5]}" "${rargs[2]}"
@@ -784,13 +790,14 @@ test_relaunches_do_not_block_persist_polling() {
 
 # --- T13: a worker that cannot publish its result cannot hang the pass -------
 test_unpublished_worker_result_is_accounted_for() {
-  local dir out rc_file driver i result_dir
+  local dir out rc_file driver i result_dir polls_at_end
   dir=$(new_case worker-result)
-  setup_remote_case "$dir" sm1 slow-relaunch
+  setup_remote_case "$dir" sm1 held-relaunch
   export FM_FAKE_ANSWER_STATUS="$dir/home/state/sm1.status"
   out="$dir/restart.out"
   rc_file="$dir/restart.rc"
 
+  : > "$dir/fake/polls"
   ( run_restart "$dir" sm1 > "$out" 2>&1; printf '%s\n' "$?" > "$rc_file" ) &
   driver=$!
   result_dir=
@@ -803,10 +810,17 @@ test_unpublished_worker_result_is_accounted_for() {
   done
   [ -n "$result_dir" ] || { kill "$driver" 2>/dev/null || true; fail "restart result directory never appeared"; }
   rm -rf -- "$result_dir"
-  i=0
-  while kill -0 "$driver" 2>/dev/null && [ "$i" -lt 400 ]; do
+  # The worker is held, so the parent cannot finish yet. Release it, wait for the
+  # fake to report it ended, then give the parent 1000 of its own polls to reap
+  # the dead worker. That counts the parent's progress, never a clock: a slow
+  # machine slows the parent and this wait together.
+  : > "$dir/fake/release-relaunch"
+  while [ ! -e "$dir/fake/remote-relaunch-end" ] && kill -0 "$driver" 2>/dev/null; do
     /bin/sleep 0.01
-    i=$((i + 1))
+  done
+  polls_at_end=$(wc -c < "$dir/fake/polls")
+  while kill -0 "$driver" 2>/dev/null && [ "$(( $(wc -c < "$dir/fake/polls") - polls_at_end ))" -lt 1000 ]; do
+    /bin/sleep 0.01
   done
   if kill -0 "$driver" 2>/dev/null; then
     kill "$driver" 2>/dev/null || true
