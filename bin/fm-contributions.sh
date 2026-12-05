@@ -287,7 +287,7 @@ read_saved() {
       continue
     fi
     case "$oversized" in
-      *$'\n'"$file"$'\n'*) ERRORS=$((ERRORS + 1)); continue ;;
+      *$'\n'"$file"$'\n'*) ERRORS=$((ERRORS + 1)); rejected+=("$task"); continue ;;
     esac
     files+=("$file"); tasks+=("$task")
   done
