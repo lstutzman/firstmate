@@ -31,11 +31,11 @@ base=${2:-}
 
 # Cap on the summed duration hints of a narrow selection. It equals the
 # portable serial shard packing target (PORTABLE_SERIAL_MAX_WEIGHT_MS in
-# bin/fm-test-run.sh, 23 minutes of script time), which keeps a shard's worth
+# bin/fm-test-run.sh, 21 minutes of script time), which keeps a shard's worth
 # of work inside the runner's 30-minute job with room for setup. The estimate
 # is a serial sum, so concurrent admission only makes the real run faster.
 # Keep it equal to that constant (docs/fm-test-portable-shards.md).
-CHANGED_MAX_EST_MS=1400000
+CHANGED_MAX_EST_MS=1260000
 # Weight of a script with no hint, as in bin/fm-test-run.sh.
 UNHINTED_MS=45000
 

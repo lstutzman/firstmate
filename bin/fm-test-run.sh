@@ -95,6 +95,13 @@
 #   FM_TEST_SLOWEST rank=<k> script=<path> duration_ms=<n>
 #   FM_TEST_BUDGET max_wall_ms=<n> duration_ms=<n>   (only with --max-wall-ms)
 #
+# Progress journal (only when FM_TEST_PROGRESS_FILE names a file):
+#   begin<TAB><epoch><TAB><script> and end<TAB><epoch><TAB><script>
+#   One line is appended as each script starts and as its result is recorded, so
+#   a run killed from outside (a CI job cancelled at its time limit) still
+#   leaves the script it was running as a begin line with no end line.
+#   bin/fm-ci-hang-watch.sh report reads it. Unset, the runner writes nothing.
+#
 # Placement refusal:
 #   A task worker is assigned an isolated worktree, and that placement is
 #   checked only when its task starts. When FM_TASK_ID marks such a worker and
@@ -200,7 +207,7 @@ CHANGED_DEFAULT_TIMEOUT_SECS=1500
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
-PORTABLE_SERIAL_SHARDS=19
+PORTABLE_SERIAL_SHARDS=21
 
 # How many duration-balanced shards the proven-isolated set splits into.
 PORTABLE_PARALLEL_SHARDS=3
@@ -214,7 +221,7 @@ PORTABLE_SERIAL_DEFAULT_WEIGHT_MS=45000
 # this target unless that shard holds exactly one script (an indivisible suite
 # whose own hint is the lower bound on any split). Refresh hints or add shards
 # rather than raising the job timeout.
-PORTABLE_SERIAL_MAX_WEIGHT_MS=1400000
+PORTABLE_SERIAL_MAX_WEIGHT_MS=1260000
 
 # Committed CI duration hints. docs/fm-test-portable-shards.md owns the
 # measurement provenance.
@@ -2436,6 +2443,13 @@ family_bump() {
   mv "$tmp" "$FAMILIES_TSV"
 }
 
+# Append a begin or end line to the optional progress journal. Best effort: a
+# journal that cannot be written never fails or slows the run.
+progress_note() {  # <begin|end> <script>
+  [ -n "${FM_TEST_PROGRESS_FILE:-}" ] || return 0
+  printf '%s\t%s\t%s\n' "$1" "$(date +%s)" "$2" >>"$FM_TEST_PROGRESS_FILE" 2>/dev/null || true
+}
+
 record_script_result() {
   local script=$1 rc=$2 duration=$3 out=$4 end_iso=$5
   local base family expected gate_skip gate_reason fail_delta
@@ -2461,6 +2475,7 @@ record_script_result() {
 
   printf 'FM_TEST_END %s %s exit=%s duration_ms=%s gate_skip=%s\n' \
     "$end_iso" "$script" "$rc" "$duration" "$gate_skip"
+  progress_note end "$script"
 
   fail_delta=0
   if [ "$rc" -ne 0 ]; then
@@ -2529,6 +2544,7 @@ run_one_serial() {
 
   printf 'FM_TEST_BEGIN %s %s family=%s expected_gate_skip=%s\n' \
     "$begin_iso" "$script" "$family" "$expected"
+  progress_note begin "$script"
 
   set +e
   # Stream live output while retaining a copy for gate-skip detection.
@@ -2645,6 +2661,7 @@ else
     expected=$(expected_gate_skip_for_family "$family")
     printf 'FM_TEST_BEGIN %s %s family=%s expected_gate_skip=%s\n' \
       "$(now_iso)" "$script" "$family" "$expected"
+    progress_note begin "$script"
     (
       trap - EXIT HUP INT TERM
       set +e

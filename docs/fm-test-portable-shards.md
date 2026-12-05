@@ -12,7 +12,7 @@ Local timings are not interchangeable with CI timings: platform and machine load
 
 `tests/fm-test-ci-timings.tsv` is the committed table the packer reads; the 2026-11-25 upstream sync moved the hints there from heredocs in `bin/fm-test-run.sh`.
 It keeps this fork's own measured value for every script the fork measured, and upstream's value only for scripts the fork never measured (mostly real-Herdr members the portable lanes do not run).
-The fork's measured durations are higher than upstream's for most shared scripts (for example `tests/fm-test-run.test.sh` 536229 ms against 328204 ms), so upstream's 15-minute packing target was not adopted and the budget stays 1400000 ms.
+The fork's measured durations are higher than upstream's for most shared scripts (for example `tests/fm-test-run.test.sh` 536229 ms against 328204 ms), so upstream's 15-minute packing target was not adopted; the budget is 1260000 ms (see the 2026-12-05 refresh below).
 Failed or cancelled scripts are ignored, so a timeout does not become a packing weight.
 Upstream split `tests/fm-captain-hold-lifecycle.test.sh` into itself and `tests/fm-captain-hold-teardown.test.sh`, and `tests/fm-watch-triage.test.sh` into itself and `tests/fm-watch-triage-busy.test.sh`.
 The four split-member rows are the fork's measured parent duration divided in upstream's split proportions, pending a refresh from green CI.
@@ -20,6 +20,14 @@ The 2026-12-04 upstream sync adopted upstream's median hints (main CI runs 47097
 `tests/fm-mail-check.test.sh` carries upstream's 24500 ms, its measured sample plus the budget timeouts its new `.env` cases wait out, pending a refresh from green CI.
 Every other value stays this fork's own measurement.
 
+The portable serial hint table was refreshed again on 2026-12-05 from twelve green runs on `lstutzman/firstmate` (47447627249, 47447581652, 47377862941, 47365347512, 47348165805, 47342596512, 47337375723, 47336954670, 47333406709, 47326824250, 47323975759, 47265184673), covering all 387 serial members.
+It holds the slowest successful `duration_ms` per script from those runs' `fm-test-timing-portable-serial-*` artifacts, and it replaces the split-file, `tests/fm-mail-check.test.sh` and unhinted rows that were still estimates.
+The previous hints modeled every one of the nineteen shards at 1127 s, but the same twelve runs summed the real script time of the slowest shard to 1285 to 1557 s, so the slowest shard ran 2.5 to 7 minutes above its model, and "Behavior portable serial 14" was cancelled at the 30-minute job limit in run 47379136824 (PR 437).
+Job time is script time plus about 30 s of setup (measured on run 47447627249: 22 to 36 s over 19 jobs).
+The lane moved from nineteen to twenty-one shards and the packing budget from 1400000 to 1260000 ms: re-packing the refreshed hints models the slowest shard at 1212 s (20.2 minutes), so every shard keeps at least 9 minutes of margin under the 30-minute limit, and the budget keeps that margin at 8 minutes or more even when a hint grows.
+A twenty-second shard would gain only 49 s, because `tests/fm-watch-triage.test.sh` (1161 s) sets the floor.
+`bin/fm-ci-select.sh` copies the budget as `CHANGED_MAX_EST_MS`, so a narrow pull request selection is capped at the same 21 minutes of script time.
+Replaying each run's real durations against the 21-shard packing puts the slowest shard at 1207 s in the worst run and 1118 s at the median across runs; those figures share their samples with the hints, so they show the packing, not an out-of-sample forecast.
 The portable serial hint table was refreshed on 2026-11-11 from eight green Ubuntu CI runs on `lstutzman/firstmate` (43033498585, 43035551247, 43040775586, 43048626902, 43054650715, 43060395564, 43065245021, 43071495585), covering all 349 serial members.
 It holds the slowest successful `duration_ms` per script from those runs' `fm-test-timing-portable-serial-*` artifacts, with no local or provisional exception.
 Six members joined the lane during that window and have fewer samples: two for `tests/fm-claude-tool-exclude-live.test.sh`, `tests/fm-lavish-url.test.sh`, `tests/fm-remote-herdr-identity.test.sh`, `tests/fm-stow-guard.test.sh`, and `tests/fm-supervision-host-herdr-live-e2e.test.sh`, and seven for `tests/fm-secret-scan.test.sh`.
@@ -87,13 +95,13 @@ Membership is derived rather than enumerated, so a newly added test lands here b
 `portable-serial-<k>of<n>` splits the remainder across `n` separate CI runners.
 Each shard is still strictly serial in itself, and separate runners mean no two of these stateful scripts ever share a machine, so the split needs no concurrency isolation proof.
 
-`bin/fm-test-run.sh` owns `n` (currently 19) and refuses any lane whose `of<n>` disagrees with it.
+`bin/fm-test-run.sh` owns `n` (currently 21) and refuses any lane whose `of<n>` disagrees with it.
 `.github/workflows/ci.yml` derives the same `n` from `strategy.job-total` rather than a literal, so changing the shard count in either file without the other fails the lane loudly instead of leaving part of the required suite unrun.
 
 Assignment is longest-processing-time bin packing over the committed duration hints.
 A script with no hint gets the conservative `PORTABLE_SERIAL_DEFAULT_WEIGHT_MS` default.
 Hints only affect balance: the coverage guard keeps the partition complete and disjoint whatever they say, so a stale hint costs a slower shard rather than lost coverage.
-The packing target is 1400000 ms (`serial_budget_ms=1400000`).
+The packing target is 1260000 ms (`serial_budget_ms=1260000`), which leaves at least 8 minutes of the 30-minute job limit after setup.
 `bin/fm-ci-select.sh` copies it as `CHANGED_MAX_EST_MS`, the cap above which a pull request's narrow selection falls back to the full suite, so change both together.
 `--check-coverage` refuses a modeled multi-script shard above that target; an indivisible suite may occupy a shard alone when its own hint is already above it.
 `bin/fm-test-run.sh --check-coverage` reports the unmeasured share as `serial_unhinted=` and refuses past `PORTABLE_SERIAL_MAX_UNHINTED_PERCENT`.
@@ -115,6 +123,17 @@ Portable shards, each portable serial shard, and the Herdr lane upload runner-ge
 `bin/fm-test-run.sh --aggregate-json` creates the combined summary artifact.
 The timing-aggregate job then runs `bin/fm-ci-budget-warn.sh`, which emits a GitHub warning annotation (never a failure) when any lane or lint partition's measured command time is at or above 20 minutes.
 `.github/workflows/ci.yml` owns the exact artifact names and aggregation wiring.
+
+## Cancelled and hung jobs
+
+A job cancelled at its time limit has no verdict, and its log ends at the last line the run printed.
+The portable parallel shards, the portable serial shards and the test coverage guard therefore start `bin/fm-ci-hang-watch.sh` before the test step and run its `report` command in an `if: always()` step that only does anything when the job did not succeed.
+`bin/fm-test-run.sh` appends a begin line when a script starts and an end line when its result is recorded to the file named by `FM_TEST_PROGRESS_FILE`, so a killed run leaves the script it was running as a begin line with no end line.
+The watcher, detached from the step that started it, rewrites a process-tree sample every 20 seconds, because the report step runs after the cancelled step and everything it started are gone.
+The report prints `FM_CI_RUNNING script=<path> elapsed_s=<n>` for every script that began and did not end, then the last process-tree sample and its age.
+A coverage-guard job that hangs after printing `FM_TEST_COVERAGE ok` has no running script, so its report is the process tree alone.
+The header of `bin/fm-ci-hang-watch.sh` owns the commands; `tests/fm-ci-hang-watch.test.sh` proves them against a runner killed mid-script.
+A report is at most one sample old, so it shows what was alive within the last 20 seconds, not the instant of cancellation.
 
 ## Lint partitions and end-to-end latency
 
@@ -141,7 +160,7 @@ A cached memory-fallback pass is still the weaker no-source check, so a hit says
 
 The longer-term performance objective remains a complete green run under fifteen minutes including start delay, but the watch-triage members (now four files after upstream's busy-pane split) still sum to about 37 minutes of median CI test time (2026-11-11 refresh), and the largest single member sets the floor of any serial split.
 The immediate packing target is the runner's modeled script budget, not a claim that more shards alone can make an indivisible script faster.
-The layout uses thirty long-lived Linux jobs (nineteen serial, three parallel, Herdr, seven lint), plus short checks and macOS; insufficient shared account capacity can erase the packing gain.
+The layout uses thirty-two long-lived Linux jobs (twenty-one serial, three parallel, Herdr, seven lint), plus short checks and macOS; insufficient shared account capacity can erase the packing gain.
 Compare complete before/after runs, preserve cancelled and partial-run evidence, and measure a representative normal-run sample before claiming a P95 improvement.
 The workflow retains per-PR supersession and keeps only the newest of close main pushes' runs, without changing the compliance workflow's event semantics.
 

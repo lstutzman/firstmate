@@ -115,7 +115,7 @@ for want in fm-officer-friction.test.sh fm-velocity-taps.test.sh fm-captain-hold
   esac
 done
 case "$officer_out" in
-  full=false*"changed selection: "*" scripts, estimated "*"ms of the 1400000ms cap"*)
+  full=false*"changed selection: "*" scripts, estimated "*"ms of the 1260000ms cap"*)
     pass "an officer program change stays a narrow run and names the cap" ;;
   *) fail "officer program: $officer_out" ;;
 esac
@@ -125,7 +125,7 @@ esac
 # over 30 minutes). bin/fm-wake-lib.sh is named by dozens of suites.
 out=$(change_and_select bin/fm-wake-lib.sh)
 case "$out" in
-  full=true*"estimated at "*"ms, over the 1400000ms cap for one runner"*)
+  full=true*"estimated at "*"ms, over the 1260000ms cap for one runner"*)
     pass "a selection over the duration cap runs the full suite and names the cap" ;;
   *) fail "over cap: $out" ;;
 esac
