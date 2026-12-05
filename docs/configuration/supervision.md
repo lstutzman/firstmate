@@ -374,6 +374,16 @@ A compacted primary still picks up pending wakes and decisions from disk, becaus
 This feature does not set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` or any other autocompact setting.
 `bin/fm-warm-compact-lib.sh` owns the guards, with coverage in [`tests/fm-warm-compact.test.sh`](../../tests/fm-warm-compact.test.sh) and the opt-in live guard [`tests/fm-warm-compact-herdr-live-e2e.test.sh`](../../tests/fm-warm-compact-herdr-live-e2e.test.sh).
 
+## Freshness gate (config/fm-ask-freshness)
+
+The captain-ask freshness gate is opt-in and off by default: a home with no `config/fm-ask-freshness` file behaves exactly as a home on main, and no triage-row freshness check runs.
+Create the empty, home-local, gitignored `config/fm-ask-freshness` file to enable the gate for that home.
+The file's presence turns the gate on; its content is not interpreted.
+`FM_CONFIG_OVERRIDE` overrides where the file is read, as for every other `config/` choice.
+While the gate is on, the AGENTS.md section 7 line applies and the script checks a triage report before a row from it becomes a captain ask.
+The script's own header and `--help` own its CLI, exit codes, and the checked table format.
+
+
 ## Idle worker compaction (config/idle-worker-compact)
 
 The watcher has an idle Claude ship or scout worker compacted shortly before its one-hour prompt cache lapses.
@@ -449,6 +459,43 @@ Retiring a second mate runs the same removal for the retired home (`bin/fm-teard
 The optional local, gitignored `config/wait-no-turns` presence flag opts this home into keeping a waiting worker from spending turns until it is answered.
 With it present, ship and scout briefs gain the `# Waiting` section and the foreground no-mistakes drive text, every brief's inbox section keeps the natural-checkpoint check and adds that a waiting worker does not poll or list its inbox because a waiting instruction rings, a pending-reply recovery waits while that mate is actually waiting, meaning its latest status event is a declared pause, a captain hold or an open keyed decision (and escalates once, as a held decision, after `FM_PENDING_REPLY_HOLD_ESCALATE_SECS` of that wait), while a mate that carries open decisions but has reported later work is still reposted once, and a fire-and-forget steer whose doorbell did not land gets one later ring.
 With the file absent, generated briefs omit the waiting section and the no-poll inbox line, the drive text backgrounds the call, recovery sends even while the mate is waiting, and a fire-and-forget steer is not owed a retry ring.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Orphan terminal alarms (config/orphan-terminal-alarms)
+
+The optional local, gitignored `config/orphan-terminal-alarms` presence flag opts this home into silencing stall alarms for leftover terminal windows of retired tasks.
+It is off by default: with the file absent, every blocked or question push edge on a mapped window raises a stall exactly as before.
+With it present, the watcher's native push path checks that a surviving task record owns the edge's endpoint; an edge for an endpoint no record owns is only logged to the triage log and committed, with no stall, queued wake, or pane check.
+A live task's window still alarms.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
+
+## Codex done head latch (config/done-head-latch)
+
+The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex ship reach the named-head done gate.
+It is off by default: with the file absent, a Codex pane, which is unverified by design, keeps reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
+With it present, when the pane verdict is `unknown codex-unverified` and the worker's current status line is a ship `done:`, the reading runs the same named-head gate an idle pane runs: an accepted claim reads done from the status log, names the unverified pane, and latches a local-only lane's landing head, while a refused claim stays unknown and carries the refusal reason.
+Because the Codex pane cannot show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
+A dirty tree or a newer status line keeps the pane reading unknown with the reason `work resumed after done`, runs no gate, and latches nothing.
+The residual: a worker that is only thinking, without touching files or writing a status line, is indistinguishable from a finished one.
+Every other line, an unreadable endpoint, and every other harness are unchanged.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
+
+## Process-event publish once (config/procevent-publish-once)
+
+The optional local, gitignored `config/procevent-publish-once` presence flag opts this home into publishing a queued process-event result once.
+It is off by default: with the file absent, `bin/fm-procevent.sh reconcile` republishes every captured result without a handled acknowledgement on every call, as before.
+With it present, `reconcile` checks under the wake-queue lock for a `check` row with the same source, sequence, and payload and appends only when none is queued, so a duplicate never reopens the watcher-down recovery marker and a row that is gone is published again until the handled acknowledgement arrives.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
+
+## Status-then-work brief opening (config/brief-status-first)
+
+The optional local, gitignored `config/brief-status-first` presence flag opts this home into a status-then-work opening in generated crewmate and scout briefs.
+It is off by default: with the file absent, generated briefs are unchanged.
+With it present, a ship or scout brief gains a second line telling the worker to append its `working:` status line and begin the first unit of work in the same turn, so an opening turn that ends after an announcement is a stall, not a finish.
+The ship Setup step that creates the branch then reads "Create your branch" instead of "First action: create your branch", so the opening line is the brief's only "first action".
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Steering-inbox busy time bound (config/task-inbox-busy-bound)

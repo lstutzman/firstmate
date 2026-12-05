@@ -20,7 +20,7 @@ Selecting or discovering any other supervisor backend, including `hc`, `zellij`,
 
 ## Away-mode wedge alarm channels (config/wedge-alarm)
 
-When away-mode injection wedges past `FM_MAX_DEFER_SECS`, the sub-supervisor raises a loud, rate-limited alarm.
+When away-mode injection wedges past `FM_MAX_DEFER_SECS`, the sub-supervisor raises a rate-limited alarm.
 Beyond the durable `state/.subsuper-inject-wedged` marker and the tmux status-line flash, it attempts a configured backend-independent active alert that can reach the captain even when every pane and its backend status-line is unreadable.
 
 ### Channels and overrides
@@ -28,11 +28,11 @@ Beyond the durable `state/.subsuper-inject-wedged` marker and the tmux status-li
 `config/wedge-alarm` (local, gitignored) lists channel directives, one per non-empty, non-comment line; every listed non-`off` channel fires, best-effort.
 `FM_WEDGE_ALARM_CHANNEL` overrides the file with a single directive.
 
-Directives are `off` (a position-independent kill switch that disables every active alert), `auto`/`default`, `osascript` (macOS Notification Center banner), `herdr` (herdr UI notification), and `command:<cmd>` (run `<cmd>` via `sh -c`, summary on `$1` and stdin).
-An absent file means `auto`, i.e. default-on on macOS: the alarm exists precisely so a wedged away-mode primary is never silent, and it fires at most once per max-defer window after a genuine wedge.
+Channel directives are `off` (a position-independent kill switch that disables every active alert), `auto`/`default`, `osascript` (macOS Notification Center banner), `herdr` (herdr UI notification), and `command:<cmd>` (run `<cmd>` via `sh -c`, summary on `$1` and stdin).
+An absent file means `auto`, i.e. default-on on macOS: the alarm exists so a wedged away-mode primary stays visible, and it fires at most once per max-defer window after a genuine wedge.
 
 A missing or failing channel logs and falls through to the next, never crashing the daemon.
-See [`wedge-alarm.md`](../wedge-alarm.md) for the current channel reference, [`verification/supervision.md`](../verification/supervision.md#wedge-alarm-channels) for active evidence, and [`examples/wedge-alarm`](../examples/wedge-alarm) for a copyable config.
+See [`wedge-alarm.md`](../wedge-alarm.md) for the channel and sound-preference reference, [`verification/supervision.md`](../verification/supervision.md#wedge-alarm-channels) for active evidence, and [`examples/wedge-alarm`](../examples/wedge-alarm) for a copyable config.
 
 ## Lee-step host (config/lee-step-host)
 
@@ -312,3 +312,19 @@ Teardown removes the task's `state/.paused-overdue-<task>` record.
 With the flag absent no pause is ever overdue, no such decision opens, and declared waits keep the unchanged `FM_PAUSE_RESURFACE_SECS` recheck cadence.
 The flag is a home-local supervision preference and is not inherited by secondmate homes.
 `bin/fm-classify-lib.sh`'s `status_pause_is_overdue` owns the thresholds, and `bin/fm-watch.sh`'s `pause_overdue_reconcile` and `bin/fm-supervise-daemon.sh`'s `reconcile_overdue_pause` own when the decision closes.
+
+## Finished-and-parked stale alarm bound (config/finished-parked-stale-bound)
+
+The optional local, gitignored `config/finished-parked-stale-bound` presence flag opts this home into a bound on the stuck-worker alarm for a lane that is finished and parked.
+It is off by default: with the file absent, every redraw of a finished lane's idle pane is a new pane hash and re-alarms the same finished record, exactly as before.
+With it present, `bin/fm-watch.sh` alarms once per finished record and logs each later redraw of that same record to the triage log as parked.
+The bound applies only when all of these hold, and the triage log names whichever signal refused it:
+
+- the worker's own latest status record is a `done:` verdict, or a `failed:` one that the status log alone confirms, and `bin/fm-crew-state.sh` agrees;
+- the busy-state verdict (`bin/fm-busy-lib.sh`) is an exact idle;
+- the status log holds no open decision or blocker;
+- the pane shows no blocking background-work dialog.
+
+Any new status append starts a record over, and a turn the worker runs afterwards, seen busy or recorded by the harness's own busy-state events, gets its own alarm.
+The flag is a home-local preference and is not inherited by secondmate homes.
+

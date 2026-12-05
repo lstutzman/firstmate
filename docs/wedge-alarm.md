@@ -1,7 +1,7 @@
 # Away-mode injection wedge alarm
 
 The away-mode sub-supervisor (`bin/fm-supervise-daemon.sh`) buffers escalations and injects them into Firstmate's own supervisor endpoint.
-When injection cannot confirm a submit past `FM_MAX_DEFER_SECS`, `inject_wedge_alarm` raises a loud, rate-limited alarm so the stall never stays invisible.
+When injection cannot confirm a submit past `FM_MAX_DEFER_SECS`, `inject_wedge_alarm` raises a rate-limited alarm so the stall never stays invisible.
 The active alert is pane-independent because a tmux status-line flash has no cross-backend equivalent and cannot reach an unattended captain reliably.
 The durable marker and tmux flash remain as additional signals.
 The watcher backstop (`bin/fm-watch-backstop.sh`) reuses the same channels: when supervision is down and it cannot ring the session, it raises one alert per stale episode after `FM_WATCH_BACKSTOP_ALERT_AFTER` undeliverable polls (default 2; 0 disables), titled `firstmate: supervision DOWN`, and records it in `state/.watch-backstop-alert` once a channel delivers it; an alert that no channel delivered (log-only or failed) is retried on the next poll.
@@ -17,12 +17,16 @@ It lists channel directives, one per non-empty, non-comment line, and every list
 - `auto` or `default` resolves to `osascript` on macOS.
   Other platforms have no built-in OS channel, so configure `command:` when a durable marker alone is insufficient; on Linux an absent config means both the daemon alarm and the backstop alert only log.
 - `osascript` posts a macOS Notification Center banner outside the terminal pane.
+- `sound:off` silences the built-in macOS banner, including `auto`; without it the banner keeps `Basso`, the unchanged default.
+  A `config/wedge-alarm` or `FM_WEDGE_ALARM_CHANNEL` holding only `sound:off` retains `auto`; `sound:off` does not affect custom commands or other channels.
 - `herdr` calls `herdr notification show` outside the supervised pane.
 - `rex` writes a blocked `id=fm-wedge` program-status record plus a desktop notification on Firstmate's own Rex pane, and removes the record after the next delivered digest; it needs a Rex supervisor pane, and `auto` never selects it.
 - `command:<cmd>` runs `<cmd>` through `sh -c` with the alarm summary as `$1` and on stdin, allowing delivery to a phone or pager service.
 
 An absent `config/wedge-alarm` behaves as `auto`, which is default-on on macOS.
 This is deliberate because the alarm fires only after a genuine max-defer wedge and is rate-limited to at most once per max-defer window.
+
+Append the preference without opening an editor with `printf '\nsound:off\n' >> "${FM_CONFIG_OVERRIDE:-${FM_HOME:-.}/config}/wedge-alarm"`; delete that line to restore sound.
 
 Each channel is best-effort.
 A missing binary or non-zero exit logs a warning and continues to the next channel without crashing the daemon loop.
