@@ -98,7 +98,7 @@ for home in "$HOMES_ROOT"/*/ "${FM_HOME:-}"; do
 done
 
 holders=""
-for h in "${homes[@]}"; do
+for h in ${homes[@]+"${homes[@]}"}; do
   fm_session_lock_inspect "$h/state" 2>/dev/null || continue
   [ "$FM_LOCK_INSPECT_STATE" = held ] && holders="$holders,$FM_LOCK_INSPECT_PID"
 done
@@ -133,7 +133,7 @@ if command -v herdr >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && . "$SCRI
   for sess in $(herdr_timed herdr session list --json 2>/dev/null | jq -r '.sessions[]? | select(.running == true) | .name' 2>/dev/null); do
     case "$sessions" in *" $sess "*) ;; *) sessions="$sessions$sess " ;; esac
   done
-  for h in "${homes[@]}"; do
+  for h in ${homes[@]+"${homes[@]}"}; do
     for meta in "$h"/state/*.meta; do
       [ -f "$meta" ] || continue
       grep -qx 'backend=herdr' "$meta" 2>/dev/null || continue

@@ -955,7 +955,7 @@ signal_turnend_panes_churned() {  # <file> ...
     [ "$count" -eq 1 ] || return 1
     signal_indexes+=("$task_index")
   done
-  for task_index in "${signal_indexes[@]}"; do
+  for task_index in ${signal_indexes[@]+"${signal_indexes[@]}"}; do
     [ "${snapshot_kinds[$task_index]}" != secondmate ] || return 1
   done
   for ((i = 0; i < ${#signal_tasks[@]}; i++)); do
@@ -999,7 +999,7 @@ signal_turnend_panes_churned() {  # <file> ...
   # Enforce the deferral bound BEFORE any .stale- state is touched, so a wake that
   # surfaces here leaves the staleness backbone's own classification alone.
   now_s=$(date +%s)
-  for key in "${churned_keys[@]}"; do
+  for key in ${churned_keys[@]+"${churned_keys[@]}"}; do
     marker="$STATE/.churn-since-$key"
     if [ ! -e "$marker" ]; then
       [ ! -L "$marker" ] || return 1
@@ -1029,7 +1029,7 @@ signal_turnend_panes_churned() {  # <file> ...
     done
     return 1
   done
-  for key in "${churned_keys[@]}"; do
+  for key in ${churned_keys[@]+"${churned_keys[@]}"}; do
     if ! rm -f "$STATE/.stale-$key" || ! wedge_episode_end "$key"; then
       for created in "${created_keys[@]+"${created_keys[@]}"}"; do
         rm -f "$STATE/.churn-since-$created"

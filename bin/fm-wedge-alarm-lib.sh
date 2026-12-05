@@ -266,10 +266,10 @@ wedge_alarm_notify() {  # <summary> <marker> [title]
     [ -n "$ch" ] || continue
     channels+=("$ch")
   done < <(wedge_alarm_configured_channels)
-  for ch in "${channels[@]}"; do
+  for ch in ${channels[@]+"${channels[@]}"}; do
     [ "$ch" = off ] && return 0
   done
-  for ch in "${channels[@]}"; do
+  for ch in ${channels[@]+"${channels[@]}"}; do
     case "$ch" in auto|default) ch=$(wedge_alarm_platform_default) ;; esac
     case "$ch" in
       '') log "wedge alarm: no OS-level alert channel on $(uname); durable marker $marker is the only signal - set config/wedge-alarm (e.g. a command: directive)" ;;
