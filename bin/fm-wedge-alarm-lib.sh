@@ -276,11 +276,11 @@ wedge_alarm_notify() {  # <summary> <marker> [title]
     [ -n "$ch" ] || continue
     channels+=("$ch")
   done < <(wedge_alarm_configured_channels)
-  for ch in "${channels[@]}"; do
+  for ch in ${channels[@]+"${channels[@]}"}; do
     [ "$ch" = off ] && return 0
     [ "$ch" = sound:off ] && WEDGE_ALARM_SOUND=off
   done
-  for ch in "${channels[@]}"; do
+  for ch in ${channels[@]+"${channels[@]}"}; do
     case "$ch" in auto|default) ch=$(wedge_alarm_platform_default) ;; esac
     case "$ch" in
       sound:off) ;;

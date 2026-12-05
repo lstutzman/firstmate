@@ -2231,7 +2231,7 @@ fm_treehouse_slot_lease() {  # <project-dir> <worktree> <holder>
   pool_root=$(fm_treehouse_slot_root "$slot")
   [ -z "$pool_root" ] || root=(--root "$pool_root")
   FM_TREEHOUSE_SLOT_LEASE_ERROR=$( (CDPATH='' cd -- "$project" &&
-    treehouse lease "$(basename "$(dirname "$slot")")" --lease-holder "$holder" "${root[@]}") 2>&1 >/dev/null) ||
+    treehouse lease "$(basename "$(dirname "$slot")")" --lease-holder "$holder" ${root[@]+"${root[@]}"}) 2>&1 >/dev/null) ||
     return 1
   FM_TREEHOUSE_SLOT_LEASE_ERROR=
 }
@@ -2264,7 +2264,7 @@ fm_treehouse_lease_recorded_slots() {  # <project-dir> <task-record>...
       fi
       root=()
       [ -z "$pool_root" ] || root=(--root "$pool_root")
-      if ! status=$( (CDPATH='' cd -- "$project" && treehouse status --json "${root[@]}") 2>/dev/null) ||
+      if ! status=$( (CDPATH='' cd -- "$project" && treehouse status --json ${root[@]+"${root[@]}"}) 2>/dev/null) ||
         ! leased=$(printf '%s' "$status" | jq -r '.[]? | select(.status == "leased") | .path' 2>/dev/null); then
         FM_TREEHOUSE_SLOT_LEASE_ERROR="treehouse status --json for $project could not be read"
         return 1
@@ -3501,13 +3501,13 @@ fm_wake_status_append_self_announced() {  # <state> <status-file> <line>...
     pre_size=$(_fm_status_file_size "$file") || pre_size=''
     pre_ident=$(_fm_open_decisions_file_ident "$file") || pre_ident=''
   fi
-  printf '%s\n' "${stamped[@]}" >> "$file" || return 2
+  printf '%s\n' ${stamped[@]+"${stamped[@]}"} >> "$file" || return 2
   case "$pre_size" in ''|*[!0-9]*) return 1 ;; esac
   post_size=$(_fm_status_file_size "$file") || return 1
   post_ident=$(_fm_open_decisions_file_ident "$file") || return 1
   case "$post_size" in ''|*[!0-9]*) return 1 ;; esac
   [ -n "$pre_ident" ] && [ "$post_ident" = "$pre_ident" ] || return 1
-  for line in "${stamped[@]}"; do appended=$((appended + ${#line} + 1)); done
+  for line in ${stamped[@]+"${stamped[@]}"}; do appended=$((appended + ${#line} + 1)); done
   [ "$post_size" -eq $((pre_size + appended)) ] || return 1
   status_home_appends_record "$file" "$pre_size" "$post_size" || return 1
   classified=$(fm_wake_signal_seen_size "$state" "$file")

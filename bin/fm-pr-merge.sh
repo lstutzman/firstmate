@@ -628,8 +628,8 @@ stack_validate_request() {
       return 1
       ;;
   esac
-  STACK_IDS=("$ID" "${STACK_IDS[@]}")
-  STACK_URLS=("$URL" "${STACK_URLS[@]}")
+  STACK_IDS=("$ID" ${STACK_IDS[@]+"${STACK_IDS[@]}"})
+  STACK_URLS=("$URL" ${STACK_URLS[@]+"${STACK_URLS[@]}"})
   i=1
   while [ "$i" -lt "${#STACK_IDS[@]}" ]; do
     member_id=${STACK_IDS[$i]}
