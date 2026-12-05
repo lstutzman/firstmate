@@ -1704,8 +1704,8 @@ apply_pending_retained_artifact() {  # <task-id>
         RETAINED_CLOSE_ARGS=(--note "$label ${args[1]}")
         return 0
       fi
-      fm_backlog_row_artifact_supported "$id" "${args[@]}" || return 0
-      fm_backlog_mutate "$DATA" update "$id" "${args[@]}" \
+      fm_backlog_row_artifact_supported "$id" ${args[@]+"${args[@]}"} || return 0
+      fm_backlog_mutate "$DATA" update "$id" ${args[@]+"${args[@]}"} \
         || { report_retained_artifact_failure "$id" "$marker"; return 1; }
       ;;
   esac

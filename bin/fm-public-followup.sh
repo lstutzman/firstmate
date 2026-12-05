@@ -1514,7 +1514,7 @@ cmd_rechain() {
   jq -e 'type == "object" and (.request_id | type == "string")' "$ctx_file" >/dev/null 2>&1 \
     || die "decoded request context for '$from' is not usable" 1
 
-  keys_json=$(printf '%s\n' "${deliverable_keys[@]}" | jq -R . | jq -s -c .)
+  keys_json=$(printf '%s\n' ${deliverable_keys[@]+"${deliverable_keys[@]}"} | jq -R . | jq -s -c .)
   project=
   if src_payload=$(obligation_json "$from") && [ -n "$src_payload" ]; then
     project=$(pf_field "$src_payload" '.public_followup.expected_final.project')

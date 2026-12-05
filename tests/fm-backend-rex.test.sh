@@ -1184,6 +1184,67 @@ test_nm_run_progress_reads_captured_status() {
   pass "rex: validation progress reads captured no-mistakes status by column name"
 }
 
+# --- shell readiness ---------------------------------------------------------
+
+# A new tab's login shell can spend a long time in its startup files, and input
+# typed meanwhile only queues behind them. The wait is driven by the block's
+# `input_mode` read (echo goes off when the shell's line editor reads input),
+# never a fixed sleep: the fake answers echo=true for the first three reads.
+test_wait_shell_ready_follows_input_mode() {
+  local dir out sid bid reads rc
+  dir=$(new_case shell-ready)
+  out=$(rex_env "$dir" 'fm_backend_rex_create_task fm-alpha /tmp')
+  read -r sid _ bid <<<"$out"
+  printf '3' >"$dir/fake/shell-ready-after"
+  rex_env "$dir" "fm_backend_rex_wait_shell_ready '${sid#session:}:${bid#block:}' fm-alpha" \
+    || fail "a shell that becomes ready must end the wait successfully"
+  reads=$(grep -c 'block call -s .* -b .* input_mode' "$dir/fake/log" || true)
+  assert_equals 4 "$reads" "the wait must read input_mode until echo goes off, and stop there"
+  pass "fm_backend_rex_wait_shell_ready: waits on the shell's input mode, not a fixed delay"
+
+  # A shell that never reaches a line editor is refused at the backstop.
+  printf '1000000' >"$dir/fake/shell-ready-after"
+  out=$(rex_env "$dir" "FM_BACKEND_REX_SHELL_READY_SECS=1" "fm_backend_rex_wait_shell_ready '${sid#session:}:${bid#block:}' fm-alpha" 2>&1) && rc=0 || rc=$?
+  assert_equals 1 "$rc" "a shell that never reads input must be refused at the backstop"
+  assert_contains "$out" "did not start reading input within 1s" "the refusal must name the cause"
+  pass "fm_backend_rex_wait_shell_ready: a shell that never reads input is refused at the backstop"
+
+  # A block that vanishes while waiting is a refusal, not a hang.
+  rex_env "$dir" "fm_backend_rex_cli block close -s '$sid' '$bid'" >/dev/null
+  out=$(rex_env "$dir" "fm_backend_rex_wait_shell_ready '${sid#session:}:${bid#block:}' fm-alpha" 2>&1) && rc=0 || rc=$?
+  assert_equals 1 "$rc" "a block that disappeared must end the wait"
+  assert_contains "$out" "disappeared while waiting" "the refusal must say the block went away"
+  pass "fm_backend_rex_wait_shell_ready: a vanished block ends the wait"
+
+  # A server that cannot answer the question degrades to typing at once.
+  dir=$(new_case shell-ready-broken)
+  out=$(rex_env "$dir" 'fm_backend_rex_create_task fm-alpha /tmp')
+  read -r sid _ bid <<<"$out"
+  : >"$dir/fake/input-mode-broken"
+  out=$(rex_env "$dir" "fm_backend_rex_wait_shell_ready '${sid#session:}:${bid#block:}' fm-alpha" 2>&1) && rc=0 || rc=$?
+  assert_equals 0 "$rc" "an unreadable input mode must not refuse the spawn"
+  assert_contains "$out" "without a readiness check" "the degraded path must warn"
+  pass "fm_backend_rex_wait_shell_ready: an unanswerable readiness read degrades with a warning"
+}
+
+# The block's process boundary: the pty child leads the block's session, so its
+# pid is what spawn records for cleanup to stop exactly that family.
+test_process_root_reads_the_pty_child() {
+  local dir out sid bid
+  dir=$(new_case process-root)
+  out=$(rex_env "$dir" 'fm_backend_rex_create_task fm-alpha /tmp')
+  read -r sid _ bid <<<"$out"
+  write_process "$dir" "$bid" "{\"child\":{\"pid\":4321,\"name\":\"login\"},\"foreground\":{\"pid\":4400,\"name\":\"zsh\",\"cwd\":\"/w\"},\"ancestors\":[],\"last_exit\":null}"
+  out=$(rex_env "$dir" "fm_backend_rex_process_root '${sid#session:}:${bid#block:}'")
+  assert_equals 4321 "$out" "the process root must be the pty child, not the foreground process"
+  write_process "$dir" "$bid" "{\"foreground\":{\"pid\":4400,\"name\":\"zsh\"},\"ancestors\":[],\"last_exit\":null}"
+  out=$(rex_env "$dir" "fm_backend_rex_process_root '${sid#session:}:${bid#block:}'")
+  assert_equals "" "$out" "a process view with no child must name no root"
+  out=$(rex_env "$dir" "fm_backend_rex_process_root '${sid#session:}:00000000-0000-0000-0000-000000000000'")
+  assert_equals "" "$out" "a missing block must name no root"
+  pass "fm_backend_rex_process_root: the pty child's pid, empty when unnamed"
+}
+
 test_bin_prefers_rex_bin_dir
 test_rex_spawn_refuses_unproven_remote_endpoint
 test_version_check_gates_api_revision
@@ -1203,6 +1264,8 @@ test_agent_state_from_process_view
 test_agent_state_sees_a_harness_below_a_shell_foreground
 test_native_busy_trusts_live_owner_only
 test_current_path_follows_foreground
+test_wait_shell_ready_follows_input_mode
+test_process_root_reads_the_pty_child
 test_send_literal_and_keys
 test_kill_closes_and_retires_per_home_session
 test_kill_never_retires_a_foreign_session

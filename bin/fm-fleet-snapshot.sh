@@ -853,13 +853,13 @@ prefetch_task_current_states() {
     active=$((active + 1))
     index=$((index + 1))
     if [ "$active" -ge "$FM_SNAPSHOT_LOCAL_READ_CONCURRENCY" ]; then
-      snapshot_wait_current_reads "${pids[@]}" || rc=1
+      snapshot_wait_current_reads ${pids[@]+"${pids[@]}"} || rc=1
       pids=()
       active=0
     fi
   done
   if [ "$active" -gt 0 ]; then
-    snapshot_wait_current_reads "${pids[@]}" || rc=1
+    snapshot_wait_current_reads ${pids[@]+"${pids[@]}"} || rc=1
   fi
   if [ "$rc" -ne 0 ]; then
     snapshot_task_cleanup
@@ -1084,7 +1084,7 @@ task_json_lines() {
     row_files[index]="$SNAPSHOT_TASK_DIR/$(basename "${SNAPSHOT_TASK_METAS[index]}" .meta).row"
     index=$((index + 1))
   done
-  jq -s 'sort_by(.id)' "${row_files[@]}"
+  jq -s 'sort_by(.id)' ${row_files[@]+"${row_files[@]}"}
 }
 
 # Main-home current-inventory validity: same orphan / unstructured-current checks
