@@ -84,6 +84,9 @@ Where that cursor-anchored read is `unknown`, as for a harness that parks its cu
 
 The `process` block method reports the foreground process with its cwd, its ancestors, and the last exit.
 Spawn's worktree discovery reads the foreground cwd, which follows the nested subshell `treehouse get` opens.
+A new tab's login shell can spend a long time in its startup files, and input typed meanwhile only queues behind them, so spawn types `treehouse get` only after the shell is reading input.
+The signal is the `input_mode` block method: the terminal keeps echo on while startup files run, and a line-editing shell turns it off when it reaches its prompt.
+`FM_BACKEND_REX_SHELL_READY_SECS` (default 180) only backstops a shell that never reaches a line editor, such as plain `sh`, which spawn then refuses; a Rex build that cannot answer the question degrades to typing at once with a warning.
 Agent state is recovery-grade: a verified harness anywhere in the foreground process or its ancestors, or among a shell foreground's live descendants, reads `alive`, a shell foreground with no harness above or below it reads `dead`, an exited terminal child reads `dead`, anything else reads `ambiguous`, a structured not-found reads `missing`, and an unreachable server reads `unreadable`.
 The descendant check exists because a login shell that starts the harness through a wrapper in its own process group, such as a fish function or a shell shim, stays the reported foreground process while the harness runs below it.
 Passive reads never start a server.
@@ -110,6 +113,8 @@ Task tabs in a second Rex session stay on polling, because one reader covers one
 
 ## Cleanup and the absence proof
 
+A spawn that ends before its launch is delivered, with no task record, closes the tab it opened, so a retry never meets a bare shell holding the task's label.
+Spawn records the block's terminal child (the process Rex starts on the block's pty, which leads the block's session) as the worker's process-family root, and teardown stops exactly that session's family; see [`bin/fm-proc-family.py`](../bin/fm-proc-family.py).
 Cleanup closes only the task's block, which closes its tab, and then proves it gone: only an exact not-found after the close counts, so a close that failed or left the block alive keeps the task's records.
 An already-gone block counts as closed.
 A per-home session left with no tabs is then killed, but only the exact recorded session carrying this home's label, never the launcher session, and never when its view cannot be read.
@@ -199,6 +204,7 @@ These asks to Superlogical are deliberately unfiled, pending a later decision; e
 tests/fm-backend-rex.test.sh
 tests/fm-backend-rex-smoke.test.sh
 tests/fm-backend-rex-eventwait-smoke.test.sh
+tests/fm-spawn-rex-lifecycle.test.sh
 FM_REX_COMPOSER_LIVE=1 tests/fm-backend-rex-composer-live-e2e.test.sh
 ```
 
