@@ -211,6 +211,56 @@ test_attached_arm_reports_the_delivered_wake() {
   pass "watch-arm: an attached arm reports the wake its cycle delivered instead of a false failure"
 }
 
+# Bash 5.2 holds a TERM that lands inside a command substitution until it next
+# parses one. A second substitution in the same command then parses inside the
+# trap, which fails ("unexpected EOF while looking for matching `)'"): the
+# trap's exit never runs and the arm carries on as if it had not been stopped
+# (FLEET-437). The arm's cycle-log append once held eight substitutions in one
+# printf. A stub cut, which only the arm's ledger-field cleaner calls, sends the
+# TERM from inside the first cleaner substitution that runs in the arm's own
+# shell, so the delivery point is fixed by the arm's call instead of by timing.
+# Under bash 5.2 this fails without the fix; on a later bash it still pins that
+# a TERM landing there stops the arm.
+test_term_inside_the_cycle_log_append_still_stops_the_arm() {
+  local dir state fakebin out armout status real_cut
+  dir=$(make_case term-in-cycle-log)
+  state="$dir/state"
+  fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  armout="$dir/arm.out"
+  real_cut=$(command -v cut) || fail "term in cycle log: cut is not installed"
+  cat > "$fakebin/cut" <<SH
+#!/usr/bin/env bash
+if [ -s "$dir/term-target" ] && [ ! -e "$dir/term-sent" ]; then
+  IFS= read -r target < "$dir/term-target" || true
+  parent=\$(ps -o ppid= -p "\$PPID" 2>/dev/null | tr -d ' ')
+  if [ "\$parent" = "\$target" ]; then
+    : > "$dir/term-sent"
+    kill -TERM "\$target"
+  fi
+fi
+exec "$real_cut" "\$@"
+SH
+  chmod +x "$fakebin/cut"
+  start_seed_watcher "$state" "$fakebin" "$out"
+  # The arm's stderr is where bash reports a trap that failed to parse.
+  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_ARM_ATTACH_POLL=0.1 \
+    FM_ARM_CONFIRM_TIMEOUT=1 "$WATCH_ARM" > "$armout" 2> "$dir/arm.err" &
+  ARM_PID=$!
+  wait_for_file_text "$armout" "watcher: attached pid=$SEED_PID" 80 \
+    || fail "term in cycle log: the arm did not attach to the live watcher: $(cat "$armout")"
+  printf '%s\n' "$ARM_PID" > "$dir/term-target"
+
+  printf 'done: fixture finished\n' > "$state/demo.status"
+  wait_for_exit "$SEED_PID" 120
+  wait_for_exit "$ARM_PID" 120
+  status=$?
+  [ -e "$dir/term-sent" ] || fail "term in cycle log: the arm closed before the ledger append ran, so the check proved nothing"
+  assert_not_contains "$(cat "$dir/arm.err")" 'unexpected EOF' "the arm's TERM trap failed to parse"
+  expect_code 143 "$status" "a TERM that lands inside the cycle-log append must stop the arm with 143"
+  pass "watch-arm: a TERM landing inside the cycle-log append still stops the arm with 143"
+}
+
 test_attached_arm_reports_the_delivered_wake_after_drain() {
   local dir state fakebin out armout status
   dir=$(make_case attached-drained-wake)
@@ -2090,6 +2140,7 @@ test_append_wakes_handling_successor before-ack malformed
 test_append_wakes_handling_successor after-ack missing identical
 test_append_wakes_handling_successor after-ack malformed identical
 test_attached_arm_reports_the_delivered_wake
+test_term_inside_the_cycle_log_append_still_stops_the_arm
 test_attached_arm_reports_the_delivered_wake_after_drain
 test_arm_refuses_an_unusable_launch_confirm_window
 test_arm_refuses_a_disposable_validation_checkout

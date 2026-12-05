@@ -275,10 +275,22 @@ cycle_signal_name() {
 
 cycle_log_append() {
   local exit_code=$1 signal=$2 reason=$3 successor=$4 ended_at beacon_age lock_after size tmp raw i
+  local c_watcher c_origin c_exit c_signal c_reason c_before c_after c_successor
   [ "$cycle_active" -eq 1 ] || return 0
   ended_at=$(date +%s)
   beacon_age=$(fm_path_age "$BEAT")
   lock_after=$(lock_snapshot)
+  # One substitution per command, never several in one printf: bash 5.2 holds a
+  # TERM that lands in one until it parses the next, and the trap then fails to
+  # parse, so the arm's exit never runs (FLEET-437).
+  c_watcher=$(cycle_clean_field "$cycle_watcher_pid")
+  c_origin=$(cycle_clean_field "$cycle_origin")
+  c_exit=$(cycle_clean_field "$exit_code")
+  c_signal=$(cycle_clean_field "$signal")
+  c_reason=$(cycle_clean_field "$reason")
+  c_before=$(cycle_clean_field "$cycle_lock_before")
+  c_after=$(cycle_clean_field "$lock_after")
+  c_successor=$(cycle_clean_field "$successor")
 
   i=0
   while ! fm_lock_try_acquire "$CYCLE_LOG_LOCK"; do
@@ -287,18 +299,8 @@ cycle_log_append() {
     i=$((i + 1))
   done
   printf 'arm_pid=%s\twatcher_pid=%s\torigin=%s\tstarted_at=%s\tended_at=%s\texit_code=%s\tsignal=%s\treason=%s\tbeacon_age=%s\tlock_before=%s\tlock_after=%s\tsuccessor=%s\n' \
-    "$ARM_PID" \
-    "$(cycle_clean_field "$cycle_watcher_pid")" \
-    "$(cycle_clean_field "$cycle_origin")" \
-    "$cycle_started_at" \
-    "$ended_at" \
-    "$(cycle_clean_field "$exit_code")" \
-    "$(cycle_clean_field "$signal")" \
-    "$(cycle_clean_field "$reason")" \
-    "$beacon_age" \
-    "$(cycle_clean_field "$cycle_lock_before")" \
-    "$(cycle_clean_field "$lock_after")" \
-    "$(cycle_clean_field "$successor")" >> "$CYCLE_LOG" 2>/dev/null || true
+    "$ARM_PID" "$c_watcher" "$c_origin" "$cycle_started_at" "$ended_at" "$c_exit" \
+    "$c_signal" "$c_reason" "$beacon_age" "$c_before" "$c_after" "$c_successor" >> "$CYCLE_LOG" 2>/dev/null || true
 
   size=$(wc -c < "$CYCLE_LOG" 2>/dev/null | tr -d '[:space:]')
   case "$size" in

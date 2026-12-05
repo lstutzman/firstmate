@@ -983,12 +983,16 @@ escalate_freeze() {  # <buf> <submitted-message> <request-id>
 # such as one left behind by a cleared buffer), 1 while it is still pending
 # or was just refused (unfrozen, so the next flush rebuilds every item).
 escalate_flush_frozen() {  # <state> <buf>
-  local state=$1 buf=$2 n id items
+  local state=$1 buf=$2 n id items frozen_since recorded_since
   n=$(( $(wc -l < "$buf.frozen") - 2 ))
   id=$(sed -n '2s/^id=//p' "$buf.frozen")
   items=$(mktemp "$state/.subsuper-frozen.XXXXXX" 2>/dev/null) || return 1
   tail -n +3 "$buf.frozen" > "$items"
-  if [ "$(head -n 1 "$buf.frozen")" != "since=$(cat "$buf.since" 2>/dev/null)" ] || [ -z "$id" ] \
+  # One substitution per command: bash 5.2 holds a TERM that lands in one until
+  # it parses the next, and the daemon's TERM trap then fails to parse.
+  frozen_since=$(head -n 1 "$buf.frozen")
+  recorded_since=$(cat "$buf.since" 2>/dev/null)
+  if [ "$frozen_since" != "since=$recorded_since" ] || [ -z "$id" ] \
     || [ ! -f "$buf.frozen-msg" ] || ! head -n "$n" "$buf" | cmp -s - "$items"; then
     rm -f "$items" "$buf.frozen" "$buf.frozen-msg" "$buf.next-since"
     return 0
@@ -1112,11 +1116,14 @@ inject_wedge_alarm() {  # <state> <age-seconds>
 }
 
 _oldest_line_age() {  # <buf> -> seconds since the oldest buffered item first arrived (sidecar epoch)
-  local f=$1 since
+  local f=$1 since now recorded
   [ -s "$f" ] || { echo 999999; return; }
   since="${f}.since"
   if [ -r "$since" ]; then
-    echo $(( $(_now) - $(cat "$since" 2>/dev/null || echo 0) ))
+    # One substitution per command, as in escalate_flush_frozen.
+    now=$(_now)
+    recorded=$(cat "$since" 2>/dev/null || echo 0)
+    echo $(( now - recorded ))
   else
     echo 999999
   fi
