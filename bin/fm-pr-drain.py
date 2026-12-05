@@ -17,11 +17,9 @@ config/pr-drain-projects: ...)` however many PRs it has, and so does every proje
 a ready (non-draft) open PR that is not a promotion PR (head branch `staging`) and, where a local task record shows it, not
 waiting for the captain's merge word; a PR held for a release day (Wednesday) or another home's wait is left out when its
 holding home labels it `held`.
-One function, tally, counts for state and open, so the two read the same PRs. It counts each landing unit once: a
-landing pile (a ready PR whose head branch starts `landing/pile-`) and the member PRs its body names (`Member: PR n` or
-`Members in order: PR n ... and PR m ...`, read only up to the end of that sentence) are one unit, counted as the pile,
-because the pile is the PR that takes the CI slot (one exact-head gate on its merged tree) and its members wait unmerged
-in it. A draft pile folds nothing.
+One function, tally, counts for state and open, so the two read the same PRs. A landing pile (a PR whose head branch
+starts `landing/pile-`) is a landing vehicle, not work, so it is never counted, whatever its body says and whether or not
+it is a draft; the member PRs it carries stay open and count on their own as ordinary PRs.
 state prints one line and exits 0:
   on <owner/repo> <open>       in drain
   off <owner/repo> <open>      not in drain
@@ -36,7 +34,7 @@ switch the drain off for PropertyCompass2 now and amend the rule by PR so only t
 pr-drain-off (unreadable, or a project named twice) is named in the line and ignored; a malformed pr-drain-projects makes
 the state unknown. gate, open and the CI-slot count are unchanged.
 open prints one line, the CI-slot count (P: the eligible count state reads, so drafts, promotion PRs, PRs waiting for the
-captain and PRs labelled `held` are left out, and a pile counts once) that bin/fm-fleet-alarm.py compares with a project's
+captain, PRs labelled `held` and landing piles are left out) that bin/fm-fleet-alarm.py compares with a project's
 CI slots (config/ci-slots; bin/fm-project-capacity-lib.sh owns it), from one `gh pr list` read:
   open <owner/repo> <n>        the repository has n eligible open PRs
   unknown <owner/repo> <why>   GitHub could not be read
@@ -80,13 +78,9 @@ PROMOTION_HEAD = 'staging'
 # hold ends: the PR uses no CI slot, so it leaves the slot counts.
 HELD_LABEL = 'held'
 # A landing pile (Slarti's merge train: several member PRs merged onto one branch, gated once on its merged tree) is a PR
-# whose head branch starts with PILE_HEAD and whose body names its members in one clause: `Member: PR 6239 ...`,
-# `One member: PR 6239 ...` or `Members in order: PR 6268 ... and PR 6271 ...` (any letter case, the colon required),
-# ending at the first sentence end. Only that clause is read, so the pile it is laid on (`after PR 6276`) and prose such
-# as `the member carries ...` are never taken for members.
+# whose head branch starts with PILE_HEAD. It is a landing vehicle, not work, so tally leaves it out; its members stay open
+# and count on their own. Piles are told by head branch only, never by title or body wording.
 PILE_HEAD = 'landing/pile-'
-MEMBERS = re.compile(r'\bMembers?(?: in order)?\s*:\s*(.*?)(?:\.(?:\s|$)|\n\s*\n|$)', re.S | re.I)
-MEMBER_REF = re.compile(r'(?:\bPR\s+#?|#|/pull/)(\d+)')
 EXEMPT = ('cve', 'security', 'sdlc-fix', 'brittle-test', 'gate-speed', 'lee-explicit')
 LANDING = ('restack', 'red-gate-fix', 'returned-pr-fix', 'review')
 # Not a drain exemption (fleet rules v39: the drain still holds an outage fix's PR), but still a recognised declaration:
@@ -144,29 +138,14 @@ def open_prs(project):
         return f'unknown {repo} GitHub unreadable: {error}'.replace('\n', ' ')
 
 
-def fold_piles(prs):
-    """The prs without the members a ready landing pile in the list carries. A pile and its members are one landing unit,
-    counted once as the pile: the pile is the PR that takes the CI slot (one exact-head gate on its merged tree), and its
-    members wait in it unmerged. A draft pile folds nothing, a pile is never folded into another pile, and a number the
-    list does not hold is ignored."""
-    piles = [pr for pr in prs if pr['head'].startswith(PILE_HEAD)]
-    carried = set()
-    for pile in piles:
-        if not pile['isDraft'] and not pile['promotion']:
-            clause = MEMBERS.search(pile['body'])
-            carried |= {int(n) for n in MEMBER_REF.findall(clause.group(1))} if clause else set()
-    carried -= {pile['number'] for pile in piles}
-    kept = [pr for pr in prs if pr['number'] not in carried]
-    return kept, len(prs) - len(kept)
-
-
 def tally(project, prs):
-    """The one count behind `state` and `open`. Returns a dict: `units`, the eligible landing units (ready, not a
-    promotion PR, not labelled held, not waiting for the captain, a pile and its members as the pile alone), and the
-    counts left out of it: `drafts`, `promotion`, `held` (waiting for the captain, by a task record), `labelled`
-    (labelled held, no record showing them waiting for the captain) and `folded` (members a pile carries). `held` and
-    `labelled` PRs use no CI slot, so `units` is the CI-slot count (state and open)."""
-    prs, folded = fold_piles(prs)
+    """The one count behind `state` and `open`. Returns a dict: `units`, the eligible PRs (ready, not a promotion PR, not a
+    landing pile, not labelled held, not waiting for the captain), and the counts left out of it: `drafts`, `promotion`,
+    `piles` (ready landing piles), `held` (waiting for the captain, by a task record) and `labelled` (labelled held, no
+    record showing them waiting for the captain). `held` and `labelled` PRs use no CI slot, so `units` is the CI-slot
+    count (state and open)."""
+    piles = [pr for pr in prs if pr['head'].startswith(PILE_HEAD)]
+    prs = [pr for pr in prs if not pr['head'].startswith(PILE_HEAD)]
     ready = [pr for pr in prs if not pr['isDraft'] and not pr['promotion']]
     urls = [pr['url'] for pr in ready]
     recorded = held_urls(project, urls) if urls else set()
@@ -175,7 +154,7 @@ def tally(project, prs):
     labelled = sum(1 for pr in ready if pr['labelHeld'] and pr['url'] not in held)
     return {'units': units, 'drafts': sum(1 for pr in prs if pr['isDraft']),
             'held': len(held), 'promotion': sum(1 for pr in prs if pr['promotion'] and not pr['isDraft']),
-            'labelled': labelled, 'folded': folded}
+            'labelled': labelled, 'piles': sum(1 for pr in piles if not pr['isDraft'])}
 
 
 def open_count(project):
