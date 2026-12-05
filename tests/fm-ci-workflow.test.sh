@@ -1086,7 +1086,71 @@ RUBY
   pass "select outputs, stock macOS Bash step conditions and changed-lane guards stay wired"
 }
 
+# A lane cancelled at its limit must name the script it was running and keep
+# its process tree (bin/fm-ci-hang-watch.sh). In each watched job the start
+# step must run whenever the runner step does and come before it, and the
+# report step must come after it and run exactly when the job did not succeed,
+# cancellation included. Both step scripts are then executed as the runner
+# would run them: the start step must hand fm-test-run.sh its journal path
+# through GITHUB_ENV, and the report step must read that same directory.
+test_hang_watcher_is_wired_into_each_watched_job() {
+  local body plan job start report env_file temp journal out
+  body=$(cat <<'RUBY'
+doc = YAML.load_file(ARGV[0])
+jobs = doc.fetch("jobs")
+base = simulated_context(doc.fetch("name"), ["event=push"])
+%w[test-coverage tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-parallel-3 tests-portable-serial].each do |id|
+  steps = jobs.fetch(id).fetch("steps")
+  find = lambda do |what, &match|
+    hits = steps.each_index.select { |i| match.(steps[i]["run"].to_s) }
+    raise "#{id} needs exactly one #{what} step, found #{hits.length}" unless hits.length == 1
+    hits.first
+  end
+  runner = find.("fm-test-run.sh") { |r| r.include?("bin/fm-test-run.sh") }
+  start = find.("hang-watch start") { |r| Shellwords.split(r).first(2) == ["bin/fm-ci-hang-watch.sh", "start"] }
+  report = find.("hang-watch report") { |r| Shellwords.split(r).first(2) == ["bin/fm-ci-hang-watch.sh", "report"] }
+  raise "#{id}: the hang watcher must start before the runner step" unless start < runner
+  raise "#{id}: the report step must follow the runner step" unless report > runner
+  %w[true false].product(%w[success failure cancelled]).each do |full, status|
+    ctx = base.merge("needs.select.outputs.full" => full, "needs.status" => status, "job.status" => status)
+    runs = ->(i) { Expression.condition(steps[i]["if"], ctx.merge("needs.status" => "success", "job.status" => "success")) }
+    raise "#{id}: the hang watcher must start whenever the runner step runs (full=#{full})" unless runs.(start) == runs.(runner)
+    want = runs.(runner) && status != "success"
+    got = Expression.condition(steps[report]["if"], ctx)
+    raise "#{id}: the report step must run only when the job did not succeed (full=#{full} job=#{status}: got #{got})" unless got == want
+  end
+  puts [id, steps[start]["run"], steps[report]["run"]].map(&:strip).join("\t")
+end
+RUBY
+)
+  plan=$(ruby -ryaml -rshellwords -e "$EXPRESSION_RUBY" -e "$CONTEXT_RUBY" -e "$body" "$CI_WORKFLOW") \
+    || fail "hang watcher wiring"
+  [ "$(printf '%s\n' "$plan" | grep -c .)" = 5 ] || fail "expected five watched jobs, got: $plan"
+  while IFS=$'\t' read -r job start report; do
+    temp="$TMP_ROOT/hang-$job"
+    env_file="$temp/github-env"
+    mkdir -p "$temp" || fail "could not create $temp"
+    : >"$env_file"
+    (cd "$ROOT" && RUNNER_TEMP="$temp" GITHUB_ENV="$env_file" bash -ec "$start") \
+      || fail "$job: the start step failed"
+    # shellcheck disable=SC2016  # $1 expands in the inner shell
+    timeout 10 bash -c 'until [ -s "$1" ]; do sleep 0.1; done' _ "$temp/fm-hang/watch.pid" \
+      || fail "$job: the hang watcher never recorded its pid"
+    journal=$(sed -n 's/^FM_TEST_PROGRESS_FILE=//p' "$env_file")
+    [ -n "$journal" ] && [ -f "$journal" ] \
+      || { (cd "$ROOT" && RUNNER_TEMP="$temp" bash -ec "$report") >/dev/null 2>&1
+           fail "$job: the start step must export FM_TEST_PROGRESS_FILE through GITHUB_ENV, got: $(cat "$env_file")"; }
+    printf 'begin\t%s\ttests/hang-probe.test.sh\n' "$(date +%s)" >>"$journal"
+    out=$(cd "$ROOT" && RUNNER_TEMP="$temp" bash -ec "$report" 2>&1) \
+      || fail "$job: the report step failed"
+    printf '%s\n' "$out" | grep -q '^FM_CI_RUNNING script=tests/hang-probe.test.sh ' \
+      || fail "$job: the report step must read the journal the start step exported"$'\n'"$out"
+  done <<<"$plan"
+  pass "each watched job starts the hang watcher before its runner and reports when it does not succeed"
+}
+
 test_required_checks_list_matches_workflow_contexts
+test_hang_watcher_is_wired_into_each_watched_job
 test_changed_selection_wiring
 test_ci_matrices_match_executable_partitions
 test_ci_keeps_the_timecap_safeguards
