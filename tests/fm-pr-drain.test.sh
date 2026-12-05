@@ -415,56 +415,49 @@ PY2
 }
 
 # A project's open PRs for the pile tests: plain ready 1-2, draft 3, promotion 4, labelled held 5, then the pile 6 that
-# carries ready members 7-9 in the way Slarti's piles name them (a `Members in order:` clause; the pile it is laid on is
-# named outside that clause and must not be taken for a member).
-pile_prs() {  # <pile-draft: 0|1> [<members-clause>]
-  python3 -I - "$GHDATA" "$1" "${2-}" <<'PY2'
+# carries ready members 7-9. The pile body is whatever the caller passes, so the count is shown not to depend on it.
+pile_prs() {  # <pile-draft: 0|1> [<pile-body>] [<pile-title>]
+  python3 -I - "$GHDATA" "$1" "${2-}" "${3-}" <<'PY2'
 import json, sys
-draft, clause = sys.argv[2] == '1', sys.argv[3]
-body = ('Linear: PC-1\n\nLanding pile x, a NESTED pile laid on the top of pile w (PR 5), so it lands right after PR 5. '
-        + (clause or 'Members in order: PR 7 at abc (one: `A.test.tsx`) and PR 8 at def (two), and PR 9 at 012 (three).')
-        + ' Both merge clean; see PR 1.\n\n## Testing\n- PR 2 passed.')
-def pr(n, head='fm/b%d', labels=(), isDraft=False, body=''):
+draft, body, title = sys.argv[2] == '1', sys.argv[3], sys.argv[4]
+def pr(n, head='fm/b%d', labels=(), isDraft=False, body='', title=''):
     return {'number': n, 'createdAt': '2026-11-01T00:00:00Z', 'isDraft': isDraft, 'url': f'https://github.com/o/r/pull/{n}',
-            'headRefName': head % n if '%d' in head else head, 'labels': [{'name': x} for x in labels], 'body': body}
+            'headRefName': head % n if '%d' in head else head, 'labels': [{'name': x} for x in labels], 'body': body, 'title': title}
 json.dump([pr(1), pr(2), pr(3, isDraft=True), pr(4, head='staging'), pr(5, labels=['held']),
-           pr(6, head='landing/pile-x', isDraft=draft, body=body), pr(7), pr(8), pr(9)], open(sys.argv[1] + '/open.json', 'w'))
+           pr(6, head='landing/pile-x', isDraft=draft, body=body, title=title), pr(7), pr(8), pr(9)], open(sys.argv[1] + '/open.json', 'w'))
 PY2
 }
 
-test_a_pile_and_its_members_count_once_in_every_subcommand() {
+test_a_pile_is_left_out_and_its_members_count_in_every_subcommand() {
   printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
   rm -f "$GATE_HOME"/state/held-*.meta
   printf '[]' > "$GHDATA/closed.json"
-  pile_prs 0
-  # Counted once each: plain 1 and 2 and the pile 6 (members 7-9 folded into it). Left out: draft 3, promotion 4.
-  assert_equals "open o/r 3" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "open counted the pile's members or a PR twice"
-  assert_equals "off o/r 3" "$(state_r)" "state counted the pile's members or a PR twice"
+  # The current Slarti body format, which names its members as `Pile cx611: PR 7 (...)`, and no `Member:` clause.
+  pile_prs 0 'Pile cx611: PR 7 (one), PR 8 (two) and PR 9 (three). Linear: PC-1' 'Pile cx611'
+  # Counted: plain 1 and 2 and members 7-9. Left out: the pile 6, draft 3, promotion 4, labelled held 5.
+  assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "open counted the pile, or dropped a member"
+  assert_equals "off o/r 5" "$(state_r)" "state counted the pile, or dropped a member"
   # A recorded captain hold on plain PR 2 leaves the slot count.
   fm_write_meta "$GATE_HOME/state/held-2.meta" "project=$PROJECT" "kind=ship" "yolo=off" "pr=https://github.com/o/r/pull/2"
-  assert_equals "open o/r 2" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "open counted a PR recorded as waiting for the captain"
-  assert_equals "off o/r 2" "$(state_r)" "state counted a PR recorded as waiting for the captain"
+  assert_equals "open o/r 4" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "open counted a PR recorded as waiting for the captain"
+  assert_equals "off o/r 4" "$(state_r)" "state counted a PR recorded as waiting for the captain"
   rm -f "$GATE_HOME/state/held-2.meta"
-  pass "a landing pile with three members counts once in open and state, and the two agree on a mixed list"
+  pass "a landing pile is left out of open and state, its members count, and the two agree on a mixed list"
 }
 
-test_a_pile_folds_only_the_members_it_names() {
+test_a_pile_is_left_out_whatever_its_body_title_or_draft_state() {
   printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
   printf '[]' > "$GHDATA/closed.json"
-  pile_prs 1
-  # The draft pile is no landing unit and no slot user: 1, 2 and the three members stand alone.
-  assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "a draft pile folded its members"
-  pile_prs 0 'No member list here.'
-  assert_equals "open o/r 6" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "a pile that names no members folded PRs it only mentions"
-  pile_prs 0 'Member: PR 7 at abc (one).'
-  assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "the PRs a pile mentions outside its member clause were folded, or a named one was not"
-  pile_prs 0 'Members in order: PR 7 and PR 6 and PR 99.'
-  assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "a pile folded itself or a PR the list does not hold"
-  pile_prs 0 'One member: PR 7 at abc (PC-1).'
-  assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "a 'One member:' pile did not fold its member, so the pile counted twice"
-  pile_prs 0 'The member carries its own item review, and each member carries PR 7.'
-  assert_equals "open o/r 6" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "lower-case prose without a colon was read as a member clause"
-  pass "a pile folds only the ready members its own member clause names; a draft pile or one with no clause folds nothing"
+  pile_prs 0 'Solo pile cx614 on staging 527839393c: PR 7658 (one).' 'Solo pile cx614'
+  assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "a solo pile in the current body format was counted"
+  pile_prs 0 'Members in order: PR 7 and PR 8 and PR 9.' 'A plain title'
+  assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "a pile with a Members clause folded members or was counted"
+  pile_prs 0 '' ''
+  assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "a pile with an empty body was counted"
+  # A draft pile is out of the count too, and its members still stand alone.
+  pile_prs 1 'Pile cx611: PR 7 (one), PR 8 (two) and PR 9 (three).' 'Pile cx611'
+  assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "a draft pile was counted, or folded its members"
+  pass "a pile is left out by head branch alone, ready or draft, and its members always count"
 }
 
 test_config_pr_drain_off_switches_only_the_drain_off() {
@@ -578,8 +571,8 @@ fm_test_run \
   test_gate_never_holds_a_pr_opening \
   test_label_held_prs_leave_the_slot_count \
   test_a_recorded_hold_uses_no_slot \
-  test_a_pile_and_its_members_count_once_in_every_subcommand \
-  test_a_pile_folds_only_the_members_it_names \
+  test_a_pile_is_left_out_and_its_members_count_in_every_subcommand \
+  test_a_pile_is_left_out_whatever_its_body_title_or_draft_state \
   test_config_pr_drain_off_switches_only_the_drain_off \
   test_brief_carries_the_ci_slots_gate_only_when_slots_are_declared \
   test_slots_classes_are_the_urgent_and_landing_ones \
