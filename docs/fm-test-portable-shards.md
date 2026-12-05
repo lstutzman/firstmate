@@ -61,6 +61,8 @@ The coverage-guard test owns modeled real-hint headroom under that budget.
 Do not discount a local speedup from CI packing weights; refresh from CI artifacts instead.
 `tests/fm-backend-t3code.test.sh` and `tests/fm-t3-mcp.test.sh` run in the portable parallel lanes, so their hints sit in `tests/fm-test-ci-timings.tsv` and follow the 2026-11-07 parallel refresh above: every case id the backend suite spawns carries a per-run suffix and its cleanup removes only the `$TMPDIR/fm-<id>` directories that run created, and both suites passed running concurrently with each other and beside another parallel suite (see [`fm-test-isolation-proof.md`](fm-test-isolation-proof.md)).
 
+The new `tests/fm-ask-freshness.test.sh` serial hint is provisionally 1000 ms, above the slowest of five successful local macOS arm64 `bin/fm-test-run.sh` samples (613-635 ms) on 2026-11-13, until the next CI refresh replaces it with an Ubuntu timing-artifact median.
+
 ## Parallel lanes
 
 The three parallel lanes use longest-processing-time assignment over those hints.

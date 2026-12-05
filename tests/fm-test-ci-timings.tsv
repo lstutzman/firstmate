@@ -24,6 +24,7 @@ tests/fm-agy-primary.test.sh	103615
 tests/fm-agy-signals-live-e2e.test.sh	778
 tests/fm-approval-failover.test.sh	16335
 tests/fm-arm-pretool-check.test.sh	34520
+tests/fm-ask-freshness.test.sh	1000
 tests/fm-ask-user-authority.test.sh	999
 tests/fm-assertions.test.sh	631
 tests/fm-atomic-mkdir.test.sh	78006
