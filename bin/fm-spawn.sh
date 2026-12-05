@@ -6847,9 +6847,9 @@ agy)
   ;;
 esac
 
-# Per-task temp root: /tmp/fm-<id>/ with Go's build temp nested at gotmp/. Go won't
+# Per-task temp root: $TMPDIR/fm-<id>/ with Go's build temp nested at gotmp/. Go won't
 # create GOTMPDIR, so mkdir before it is used; fm-teardown removes the whole root.
-# Nested (not a bare /tmp/fm-<id>/gotmp) so other per-task temp can live alongside
+# Nested (not a bare $TMPDIR/fm-<id>/gotmp) so other per-task temp can live alongside
 # later, and teardown cleans one deterministic path. GOTMPDIR (not TMPDIR) is the
 # targeted knob: TMPDIR is too broad (affects every program's temp, not just Go's).
 # The root is private (0700) because its path is predictable under a shared
@@ -6857,11 +6857,35 @@ esac
 # this user and writable by nobody else, then tightened, so no other local user
 # can plant or swap a file in it. The staged launch command lives in a sibling
 # directory namespaced by home identity, not in this shared per-id root.
-TASK_TMP="/tmp/fm-$ID"
+# Staging honors TMPDIR (default /tmp) so a full or quota-limited /tmp does not
+# stop every spawn. The launch directory is the sibling of the task temp root,
+# so fm-teardown finds both from the recorded tasktmp=. A relaunch reuses that
+# recorded path, so a task spawned before this change (or under another TMPDIR)
+# keeps one location.
+SPAWN_TMP_BASE=${TMPDIR:-/tmp}
+case "$SPAWN_TMP_BASE" in
+  /*) ;;
+  *) echo "error: TMPDIR is '$SPAWN_TMP_BASE', not an absolute directory; fm-spawn stages the task temp root and launch directory under it (unset TMPDIR to use /tmp)" >&2; exit 1 ;;
+esac
+SPAWN_TMP_BASE=${SPAWN_TMP_BASE%/}
+TASK_TMP="$SPAWN_TMP_BASE/fm-$ID"
+if [ "$RELAUNCH" -eq 1 ] && [ -n "${RELAUNCH_META:-}" ]; then
+  RELAUNCH_TASK_TMP=$(grep '^tasktmp=' "$RELAUNCH_META" 2>/dev/null | head -n 1 | cut -d= -f2- || true)
+  case "$RELAUNCH_TASK_TMP" in
+    /*) TASK_TMP=$RELAUNCH_TASK_TMP; SPAWN_TMP_BASE=$(dirname "$TASK_TMP") ;;
+  esac
+fi
+spawn_stage_unavailable() { # <what> <dir>
+  echo "error: could not create the $1 $2 (TMPDIR=${TMPDIR:-<unset>}, staging under $SPAWN_TMP_BASE); the volume may be full or unwritable; free space there or point TMPDIR at a writable directory with room, then retry" >&2
+  exit 1
+}
 spawn_claim_task_tmp() {
   if (umask 077 && fm_atomic_mkdir "$TASK_TMP") 2>/dev/null; then
     [ "$HARNESS" != polytoken ] || SPAWN_TASK_TMP_CREATED=1
   else
+    if [ ! -e "$TASK_TMP" ] && [ ! -L "$TASK_TMP" ]; then
+      spawn_stage_unavailable "task temp root" "$TASK_TMP"
+    fi
     if [ -L "$TASK_TMP" ] || [ ! -d "$TASK_TMP" ] || [ ! -O "$TASK_TMP" ] ||
       [ -n "$(find "$TASK_TMP" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ] ||
       ! chmod 700 "$TASK_TMP"; then
@@ -6871,7 +6895,7 @@ spawn_claim_task_tmp() {
   fi
 }
 spawn_claim_task_tmp
-mkdir -p "$TASK_TMP/gotmp"
+mkdir -p "$TASK_TMP/gotmp" 2>/dev/null || spawn_stage_unavailable "task temp directory" "$TASK_TMP/gotmp"
 
 # Per-harness turn-end hook where enabled: a file that touches
 # state/<id>.turn-ended when the agent finishes a turn. Worktree-resident hooks
@@ -8458,7 +8482,7 @@ fi
 case "$SPAWN_GEN" in
   *[!A-Za-z0-9.]*|'') echo "error: spawn incarnation token is not a usable launch-file nonce" >&2; exit 1 ;;
 esac
-LAUNCH_DIR="/tmp/fm-$ID+$LAUNCH_HOME_TOKEN"
+LAUNCH_DIR="$SPAWN_TMP_BASE/fm-$ID+$LAUNCH_HOME_TOKEN"
 # Pane-scoped override: git in this worker reads our commit-msg strip without
 # rewriting the project's core.hooksPath. GIT_CONFIG_* takes precedence over
 # config files and is inherited by child git processes. When the home opts in
@@ -8732,6 +8756,9 @@ if [ "$BACKEND" = t3code ]; then
   T3CODE_HOME_ENV=0
 else
   if ! (umask 077 && mkdir "$LAUNCH_DIR") 2>/dev/null; then
+    if [ ! -e "$LAUNCH_DIR" ] && [ ! -L "$LAUNCH_DIR" ]; then
+      spawn_stage_unavailable "task launch directory" "$LAUNCH_DIR"
+    fi
     if [ -L "$LAUNCH_DIR" ] || [ ! -d "$LAUNCH_DIR" ] || [ ! -O "$LAUNCH_DIR" ] ||
       [ -n "$(find "$LAUNCH_DIR" -prune \( -perm -g=w -o -perm -o=w \) -print 2>/dev/null)" ] ||
       ! chmod 700 "$LAUNCH_DIR"; then
@@ -8753,7 +8780,7 @@ else
   if ! (umask 077 && printf '%s\n' "$LAUNCH" >"$LAUNCH_STAGE" &&
     chmod 0600 "$LAUNCH_STAGE" && mv -f "$LAUNCH_STAGE" "$LAUNCH_FILE"); then
     rm -f "$LAUNCH_STAGE"
-    echo "error: could not stage the launch command at $LAUNCH_FILE" >&2
+    echo "error: could not stage the launch command at $LAUNCH_FILE (TMPDIR=${TMPDIR:-<unset>}; the volume may be full or unwritable; free space there or point TMPDIR at a writable directory with room, then retry)" >&2
     exit 1
   fi
   SPAWN_STAGED_LAUNCH_FILE=$LAUNCH_FILE

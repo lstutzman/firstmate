@@ -155,6 +155,31 @@ for SKIPPED in wedged-two wedged-three; do
 done
 pass "after the first bound hit the sweep continues and names every remaining item without paying the bound again"
 
+# The spawn's pre-dispatch read goes through this same row read. When TMPDIR is
+# unusable the timeout library cannot stage its status file, and the error the
+# operator sees must name TMPDIR rather than blame the backend's read bound.
+if command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1; then
+  TMPDIR_ERROR=$(PATH="$UNIT_FAKEBIN:$BASE_PATH" FM_BACKLOG_ROW_TIMEOUT_SECS="$BOUND_SECS" \
+    TMPDIR="$UNIT/missing-tmpdir" bash -c '
+      set -u
+      . "$1/bin/fm-tasks-axi-lib.sh"
+      . "$1/bin/fm-backlog-transition-lib.sh"
+      fm_backlog_row_probe "$2" tmpdir-item && printf "unexpected-success\n"
+      printf "%s\n" "$FM_BACKLOG_ROW_ERROR"
+    ' _ "$ROOT" "$UNIT/data" 2>&1)
+  case "$TMPDIR_ERROR" in
+    *unexpected-success*) fail "a read with an unusable TMPDIR must not succeed: $TMPDIR_ERROR" ;;
+  esac
+  case "$TMPDIR_ERROR" in
+    *"$UNIT/missing-tmpdir"*"set TMPDIR to a writable absolute directory"*) ;;
+    *) fail "an unusable TMPDIR must be named in the row-read error, got: $TMPDIR_ERROR" ;;
+  esac
+  case "$TMPDIR_ERROR" in
+    *"backlog read bound"*) fail "an unusable TMPDIR was reported as a backend timeout: $TMPDIR_ERROR" ;;
+  esac
+  pass "a row read that cannot stage its temp file names TMPDIR instead of the read bound"
+fi
+
 # A padded zero is still zero, and `timeout 0` / `alarm 0` disable the deadline
 # outright, so a bound that only rejects the literal 0 silently restores the
 # unbounded read this whole change exists to prevent.

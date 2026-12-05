@@ -377,6 +377,27 @@ test_refuses_rather_than_running_unbounded() {
   pass "fm_exec_timed refuses instead of running unbounded when no mechanism exists"
 }
 
+# An unusable TMPDIR must not read as a command that timed out. The status stays
+# 124 (callers already treat that as "the bound refused"), the command must not
+# run, and stderr names the directory and TMPDIR. A missing directory, not mode
+# 555, so the case still fails as root.
+test_run_external_names_an_unusable_tmpdir() {
+  local dir timeout_path out rc=0
+  timeout_path=$(command -v timeout || command -v gtimeout) \
+    || { pass "fm_run_external_timeout TMPDIR diagnostic skipped: no timeout executable"; return; }
+  dir="$TMP_ROOT/unusable-tmpdir"
+  mkdir -p "$dir"
+  out=$(
+    . "$ROOT/bin/fm-timeout-lib.sh"
+    TMPDIR="$dir/missing" fm_run_external_timeout "$timeout_path" 5 bash -c ': > "$1"' _ "$dir/ran" 2>&1
+  ) || rc=$?
+  [ "$rc" -eq 124 ] || fail "an unusable TMPDIR changed the bound status (rc=$rc)"
+  [ ! -e "$dir/ran" ] || fail "the command ran although its status file could not be created"
+  assert_contains "$out" "$dir/missing" "the diagnostic did not name the directory it tried"
+  assert_contains "$out" "set TMPDIR to a writable absolute directory" "the diagnostic did not say how to fix TMPDIR"
+  pass "fm_run_external_timeout names an unusable TMPDIR instead of reporting only a timeout"
+}
+
 test_rejects_malformed_bounds_before_running_anything() {
   local dir out rc
   dir="$TMP_ROOT/malformed"
@@ -1036,3 +1057,4 @@ test_refuses_rather_than_running_unbounded
 test_rejects_malformed_bounds_before_running_anything
 test_gnu_timeout_kills_a_term_ignoring_command_after_the_grace
 test_timed_out_names_exactly_the_bound_statuses
+test_run_external_names_an_unusable_tmpdir

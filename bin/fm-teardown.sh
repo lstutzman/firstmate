@@ -1342,7 +1342,7 @@ PR_URL=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
 # The local-jev call receipt fm-spawn.sh recorded this task's dispatch against.
 DISPATCH_RECEIPT=$(fm_meta_get "$META" dispatch_receipt)
 # tasktmp is recorded by fm-spawn for tasks that set up a per-task temp root
-# (/tmp/fm-<id>/); absent for tasks spawned before that change, so tolerate empty.
+# ($TMPDIR/fm-<id>/, /tmp before TMPDIR support); absent for tasks spawned before that change, so tolerate empty.
 TASK_TMP=$(grep '^tasktmp=' "$META" | cut -d= -f2- || true)
 BUSY_GEN=$(fm_meta_get "$META" busy_gen)
 if [ -z "$BUSY_GEN" ]; then
@@ -4487,7 +4487,7 @@ fi
 remove_grok_turnend_auth "$STATE" "$ID" || exit 1
 remove_kimi_turnend_auth "$STATE" "$ID" || exit 1
 fm_backend_clear_transition "$BACKEND" "$STATE" "$T" || true
-# Remove the per-task temp root (/tmp/fm-<id>/, incl. its gotmp/) recorded by spawn.
+# Remove the per-task temp root (tasktmp=, incl. its gotmp/) recorded by spawn.
 # Read before the state-file rm below; empty (pre-fix tasks without tasktmp=) is a no-op.
 [ -n "$TASK_TMP" ] && rm -rf "$TASK_TMP"
 # Retire only this Firstmate home's launch namespace. Its never-reused per-spawn
@@ -4509,7 +4509,13 @@ teardown_launch_home_token() {
 }
 LAUNCH_HOME_TOKEN=$(teardown_launch_home_token "$FM_HOME") || LAUNCH_HOME_TOKEN=
 if [ -n "$LAUNCH_HOME_TOKEN" ]; then
+  # The launch directory sits beside the recorded task temp root (spawn stages
+  # both under TMPDIR); tasks spawned before TMPDIR support, or without a
+  # tasktmp=, used /tmp.
   rm -rf "/tmp/fm-$ID+$LAUNCH_HOME_TOKEN"
+  case "$TASK_TMP" in
+    /*) rm -rf "$(dirname "$TASK_TMP")/fm-$ID+$LAUNCH_HOME_TOKEN" ;;
+  esac
 fi
 remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
 # A nested remote retirement keeps this state directory inside the home that
