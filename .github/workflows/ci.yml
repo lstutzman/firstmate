@@ -258,8 +258,15 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
+      # A hang after the last useful line leaves no verdict: the report step
+      # prints the process tree the watcher last sampled (bin/fm-ci-hang-watch.sh).
+      - name: Start hang watcher
+        run: bin/fm-ci-hang-watch.sh start "$RUNNER_TEMP/fm-hang" >> "$GITHUB_ENV"
       - name: Prove complete regression partition
         run: bin/fm-test-run.sh --check-coverage
+      - name: Report what was running
+        if: ${{ always() && job.status != 'success' }}
+        run: bin/fm-ci-hang-watch.sh report "$RUNNER_TEMP/fm-hang"
 
   # Three duration-balanced portable parallel shards of the Phase 2 proven-isolated
   # set only. Composition owner: bin/fm-test-run.sh (docs/fm-test-portable-shards.md).
@@ -313,6 +320,11 @@ jobs:
           set -eu
           npm install -g tasks-axi
           tasks-axi --version
+      # A cancelled job leaves no verdict, so these two steps record which
+      # script was running and the process tree (bin/fm-ci-hang-watch.sh).
+      - name: Start hang watcher
+        if: ${{ needs.select.outputs.full == 'true' }}
+        run: bin/fm-ci-hang-watch.sh start "$RUNNER_TEMP/fm-hang" >> "$GITHUB_ENV"
       - name: Run portable parallel shard 1
         if: ${{ needs.select.outputs.full == 'true' }}
         run: |
@@ -320,6 +332,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fm-test"
           bin/fm-test-run.sh --lane portable-parallel-1 --jobs 2 \
             --json "$RUNNER_TEMP/fm-test/fm-test-timing-portable-parallel-1.json"
+      - name: Report what was running
+        if: ${{ always() && needs.select.outputs.full == 'true' && job.status != 'success' }}
+        run: bin/fm-ci-hang-watch.sh report "$RUNNER_TEMP/fm-hang"
       - name: Upload shard 1 timing artifact
         if: ${{ always() && needs.select.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
@@ -375,6 +390,11 @@ jobs:
           set -eu
           npm install -g tasks-axi
           tasks-axi --version
+      # A cancelled job leaves no verdict, so these two steps record which
+      # script was running and the process tree (bin/fm-ci-hang-watch.sh).
+      - name: Start hang watcher
+        if: ${{ needs.select.outputs.full == 'true' }}
+        run: bin/fm-ci-hang-watch.sh start "$RUNNER_TEMP/fm-hang" >> "$GITHUB_ENV"
       - name: Run portable parallel shard 2
         if: ${{ needs.select.outputs.full == 'true' }}
         run: |
@@ -382,6 +402,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fm-test"
           bin/fm-test-run.sh --lane portable-parallel-2 --jobs 2 \
             --json "$RUNNER_TEMP/fm-test/fm-test-timing-portable-parallel-2.json"
+      - name: Report what was running
+        if: ${{ always() && needs.select.outputs.full == 'true' && job.status != 'success' }}
+        run: bin/fm-ci-hang-watch.sh report "$RUNNER_TEMP/fm-hang"
       - name: Upload shard 2 timing artifact
         if: ${{ always() && needs.select.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
@@ -429,6 +452,11 @@ jobs:
           set -eu
           npm install -g tasks-axi
           tasks-axi --version
+      # A cancelled job leaves no verdict, so these two steps record which
+      # script was running and the process tree (bin/fm-ci-hang-watch.sh).
+      - name: Start hang watcher
+        if: ${{ needs.select.outputs.full == 'true' }}
+        run: bin/fm-ci-hang-watch.sh start "$RUNNER_TEMP/fm-hang" >> "$GITHUB_ENV"
       - name: Run portable parallel shard 3
         if: ${{ needs.select.outputs.full == 'true' }}
         run: |
@@ -437,6 +465,9 @@ jobs:
           bin/fm-test-run.sh --lane portable-parallel-3 --jobs 2 \
             --fail-on-gate-skip 'Pi extension typecheck prerequisite not found' \
             --json "$RUNNER_TEMP/fm-test/fm-test-timing-portable-parallel-3.json"
+      - name: Report what was running
+        if: ${{ always() && needs.select.outputs.full == 'true' && job.status != 'success' }}
+        run: bin/fm-ci-hang-watch.sh report "$RUNNER_TEMP/fm-hang"
       - name: Upload shard 3 timing artifact
         if: ${{ always() && needs.select.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
@@ -462,7 +493,7 @@ jobs:
       # Every shard reports so one failure never hides another shard's result.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
     steps:
       - uses: actions/checkout@v6
         if: ${{ needs.select.outputs.full == 'true' }}
@@ -521,6 +552,11 @@ jobs:
           set -eu
           npm install -g @earendil-works/pi-coding-agent
           npm ls -g --depth 0 @earendil-works/pi-coding-agent
+      # A cancelled job leaves no verdict, so these two steps record which
+      # script was running and the process tree (bin/fm-ci-hang-watch.sh).
+      - name: Start hang watcher
+        if: ${{ needs.select.outputs.full == 'true' }}
+        run: bin/fm-ci-hang-watch.sh start "$RUNNER_TEMP/fm-hang" >> "$GITHUB_ENV"
       - name: Run portable serial shard ${{ matrix.shard }}
         if: ${{ needs.select.outputs.full == 'true' }}
         env:
@@ -535,6 +571,9 @@ jobs:
           bin/fm-test-run.sh --lane "$FM_SERIAL_LANE" \
             --fail-on-gate-skip 'Pi extension typecheck prerequisite not found' \
             --json "$RUNNER_TEMP/fm-test/fm-test-timing-portable-serial-${FM_SERIAL_SHARD}.json"
+      - name: Report what was running
+        if: ${{ always() && needs.select.outputs.full == 'true' && job.status != 'success' }}
+        run: bin/fm-ci-hang-watch.sh report "$RUNNER_TEMP/fm-hang"
       - name: Upload portable serial shard ${{ matrix.shard }} timing artifact
         if: ${{ always() && needs.select.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
