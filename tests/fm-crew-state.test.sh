@@ -3886,12 +3886,22 @@ cat > /dev/null
 exit "${FM_FAKE_SSH_RC:-0}"
 SH
   chmod +x "$d/fakebin/fake-ssh"
+  # fm-on.sh accepts only a command that is a tracked executable in ITS
+  # checkout's bin/ (git ls-files). Route it at a fixture checkout holding a
+  # tracked stub, so these cases never depend on the tree under test being a git
+  # checkout (a git-less scratch copy on a fleet host failed them, FLEET-482).
+  mkdir -p "$d/root/bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$d/root/bin/fm-remote-secondmate-control.sh"
+  chmod +x "$d/root/bin/fm-remote-secondmate-control.sh"
+  git -C "$d/root" init -q -b main
+  git -C "$d/root" add bin/fm-remote-secondmate-control.sh
+  git -C "$d/root" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qm stub
   printf '%s\n' "$d"
 }
 
 run_remote_crew_state() {  # <case-dir> <id>
   PATH="$1/fakebin:$PATH" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" \
-    FM_SSH_BIN="$1/fakebin/fake-ssh" "$CREW_STATE" "$2"
+    FM_ROOT_OVERRIDE="$1/root" FM_SSH_BIN="$1/fakebin/fake-ssh" "$CREW_STATE" "$2"
 }
 
 test_remote_alive_with_log_uses_status_log() {

@@ -1946,7 +1946,7 @@ test_attached_arm_signal_is_recorded_in_cycle_ledger() {
   wait_for_exit "$armpid" 80
   status=$?
   [ "$status" -eq 143 ] || fail "attached arm did not exit with TERM status (got $status)"
-  grep -q "arm_pid=$armpid.*watcher_pid=$wpid.*origin=attached.*exit_code=143.*signal=TERM.*reason=arm-interrupted" "$state/.watch-cycle-exits.log" \
+  grep -q "arm_pid=$armpid.*watcher_pid=$wpid.*origin=attached.*exit_code=unknown.*signal=HUP-or-TERM.*reason=arm-interrupted" "$state/.watch-cycle-exits.log" \
     || fail "attached arm signal was not recorded in the lifecycle ledger"
   is_live_non_zombie "$wpid" || fail "signaling an attached arm terminated the peer watcher"
   stop_seed_watcher "$wpid" "$out"

@@ -4432,8 +4432,97 @@ test_open_keyed_needs_decision_is_a_declared_wait() {
   pass "only an open keyed needs-decision that is the latest event counts as a declared wait"
 }
 
+# A real daemon, run from a bin/ whose fm-watch.sh is a fake that records its
+# pid and sleeps, against the fake tmux pane. Job control gives the daemon its
+# own process group, so INT is not ignored the way it is for a plain `&` job.
+start_stop_case_daemon() {  # <dir>; sets STOP_DAEMON_PID
+  local dir=$1 f real_sleep
+  real_sleep=$(command -v sleep)
+  mkdir -p "$dir/bin"
+  for f in "$ROOT"/bin/*; do ln -s "$f" "$dir/bin/${f##*/}"; done
+  rm -f "$dir/bin/fm-watch.sh"
+  cat > "$dir/bin/fm-watch.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$\$" > '$dir/watcher.pid'
+exec '$real_sleep' 600
+SH
+  chmod +x "$dir/bin/fm-watch.sh"
+  set -m
+  env -u TMUX_PANE -u HERDR_ENV -u HERDR_PANE_ID -u TERM_PROGRAM PATH="$dir/fakebin:$PATH" \
+    FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" FM_SUPERVISOR_BACKEND=tmux \
+    FM_SUPERVISOR_TARGET=@0 FM_HOUSEKEEPING_TICK=999999 \
+    "$dir/bin/fm-supervise-daemon.sh" > "$dir/daemon.out" 2> "$dir/daemon.err" &
+  STOP_DAEMON_PID=$!
+  set +m
+}
+
+stop_case_daemon_running() {  # <dir>
+  [ -s "$1/watcher.pid" ] && grep -F 'daemon starting' "$1/state/.supervise-daemon.log" >/dev/null 2>&1
+}
+
+wait_stop_case() {  # <limit> <command...>
+  local limit=$1 i=0
+  shift
+  while [ "$i" -lt "$limit" ]; do
+    "$@" && return 0
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+stop_case_pid_gone() {  # <pid>
+  ! kill -0 "$1" 2>/dev/null
+}
+
+assert_stop_case_cleaned_up() {  # <dir> <label>
+  local dir=$1 label=$2 watcher
+  watcher=$(cat "$dir/watcher.pid")
+  wait_stop_case 50 stop_case_pid_gone "$watcher" \
+    || { kill -KILL "$watcher" 2>/dev/null; fail "$label: a stopped daemon left its watcher running"; }
+  assert_absent "$dir/state/.supervise-daemon.pid" "$label: a stopped daemon left its pidfile"
+  assert_absent "$dir/state/.supervise-daemon.lock" "$label: a stopped daemon left its lock"
+  assert_grep 'daemon shutting down' "$dir/state/.supervise-daemon.log" "$label: a stopped daemon did not log its shutdown"
+  assert_no_grep 'unexpected EOF' "$dir/daemon.err" "$label: a stop trap failed to parse"
+}
+
+# Bash 5.2 can run a pending TERM trap inside the parse of a command
+# substitution and fail to parse the trap's text (watcher_stop_signals in
+# bin/fm-watch.sh), so the daemon must stop on TERM without one. The exported
+# sleep sends the TERM from the daemon's own next poll sleep.
+test_daemon_term_inside_a_substitution_parse_stops_and_cleans_up() {
+  local dir rc
+  dir=$(make_supercase daemon-term-in-parse)
+  fm_test_export_term_in_substitution "$dir/term-target"
+  start_stop_case_daemon "$dir"
+  unset -f sleep
+  wait_stop_case 150 stop_case_daemon_running "$dir" \
+    || { kill -KILL "$STOP_DAEMON_PID" 2>/dev/null; fail "daemon term: the daemon never started its watcher: $(cat "$dir/daemon.err")"; }
+  printf '%s\n' "$STOP_DAEMON_PID" > "$dir/term-target"
+  wait_for_exit "$STOP_DAEMON_PID" 100; rc=$?
+  [ -e "$dir/term-target.sent" ] || fail "daemon term: the TERM never fired, so the check proved nothing"
+  expect_code 143 "$rc" "daemon term: a TERMed daemon must end with 143"
+  assert_stop_case_cleaned_up "$dir" "daemon term"
+  pass "daemon: a TERM whose trap runs inside a command substitution's parse still stops the daemon and its cleanup"
+}
+
+test_daemon_int_stops_with_zero_and_cleans_up() {
+  local dir rc
+  dir=$(make_supercase daemon-int)
+  start_stop_case_daemon "$dir"
+  wait_stop_case 150 stop_case_daemon_running "$dir" \
+    || { kill -KILL "$STOP_DAEMON_PID" 2>/dev/null; fail "daemon int: the daemon never started its watcher: $(cat "$dir/daemon.err")"; }
+  kill -INT "$STOP_DAEMON_PID"
+  wait_for_exit "$STOP_DAEMON_PID" 100; rc=$?
+  expect_code 0 "$rc" "daemon int: an interrupted daemon must exit 0"
+  assert_stop_case_cleaned_up "$dir" "daemon int"
+  pass "daemon: INT stops the daemon with status 0 and runs its cleanup"
+}
+
 test_captain_held_rechecks_daily_not_every_four_hours
 test_ordinary_pause_keeps_the_four_hour_bound
+test_daemon_term_inside_a_substitution_parse_stops_and_cleans_up
+test_daemon_int_stops_with_zero_and_cleans_up
 test_open_keyed_decision_recheck_names_the_decision
 test_open_keyed_decision_rechecks_while_away
 test_captain_held_until_moves_the_recheck

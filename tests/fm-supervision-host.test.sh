@@ -175,6 +175,32 @@ SH
   pass "host: a TERM landing inside the main-session key lookup still stops the host with 143"
 }
 
+# Bash 5.2 can run a pending TERM trap inside the parse of any command
+# substitution, not only a second one in the same command, so the host's stop
+# must not depend on its TERM trap's text (watcher_stop_signals in
+# bin/fm-watch.sh). The exported sleep fires that TERM from the host's own next
+# sleep, so the case does not depend on where the host's substitutions are.
+
+test_term_whose_trap_runs_inside_a_substitution_parse_still_stops_the_host() {
+  local home pid watcher
+  home=$(make_home term-in-parse attended)
+  fm_test_export_term_in_substitution "$home/term-target"
+  start_host "$home"
+  unset -f sleep
+  wait_until 150 watcher_live "$home" || fail "term in parse: the host never started a watcher cycle"
+  pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+  [ -n "$pid" ] || fail "term in parse: no host record"
+  watcher=$(cat "$home/state/.watch.lock/pid")
+  printf '%s\n' "$pid" > "$home/term-target"
+  wait_until_deadline 60 host_exited "$home" || fail "term in parse: the host did not stop on TERM: $(cat "$home/host.out")"
+  [ -e "$home/term-target.sent" ] || fail "term in parse: the TERM never fired, so the check proved nothing"
+  expect_code 143 "$(cat "$home/host.rc")" "term in parse: a TERMed host must end with 143"
+  wait_until 100 sh -c '! kill -0 "$1" 2>/dev/null' _ "$watcher" || fail "term in parse: a stopped host left its watcher running"
+  assert_absent "$home/state/.supervision-host" "term in parse: a stopped host left its record"
+  stop_home_processes "$home"
+  pass "host: a TERM whose trap runs inside a command substitution's parse still stops the host and its cleanup"
+}
+
 
 # A wrapper may launch the engine in another time zone than the host's (one
 # observed wrapper exports a TZ the main session's hooks never see). The
@@ -998,6 +1024,7 @@ fm_test_run \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
   test_term_inside_the_main_session_key_lookup_still_stops_the_host \
+  test_term_whose_trap_runs_inside_a_substitution_parse_still_stops_the_host \
   test_engine_in_another_time_zone_handles_its_granted_rows \
   test_attended_captain_outcome_reaches_main_through_branch_outcomes \
   test_captain_leaving_mid_turn_keeps_its_captain_outcome_for_the_return \

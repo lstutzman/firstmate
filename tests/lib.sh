@@ -799,6 +799,34 @@ fm_fakebin() {
   printf '%s\n' "$fakebin"
 }
 
+# fm_test_export_term_in_substitution <target-file>
+# Export a `sleep` shell function to every bash started after this call. When
+# the shell calling it is the pid written in <target-file>, the first call
+# sends that shell TERM from inside one command substitution and then parses a
+# second, so its TERM trap runs inside that parse, the bash 5.2 hazard
+# described at watcher_stop_signals in bin/fm-watch.sh. Every call then runs
+# the real sleep by absolute path, so the function never calls itself. Start
+# the processes under test right after this call, then run `unset -f sleep`
+# so later processes get the real sleep. <target-file>.sent records the firing.
+fm_test_export_term_in_substitution() {
+  FM_TEST_TERM_TARGET=$1
+  FM_TEST_REAL_SLEEP=$(command -v sleep) || return 1
+  export FM_TEST_TERM_TARGET FM_TEST_REAL_SLEEP
+  # shellcheck disable=SC2329 # Exported to, and called by, the processes under test.
+  sleep() {
+    local self=${BASHPID:-$$} target='' _
+    if [ -s "$FM_TEST_TERM_TARGET" ] && [ ! -e "$FM_TEST_TERM_TARGET.sent" ]; then
+      IFS= read -r target < "$FM_TEST_TERM_TARGET" || true
+      if [ "$target" = "$self" ]; then
+        : > "$FM_TEST_TERM_TARGET.sent"
+        _=$(kill -TERM "$self")$(:)
+      fi
+    fi
+    "$FM_TEST_REAL_SLEEP" "$@"
+  }
+  export -f sleep
+}
+
 # fm_fake_gnu_stat <fakebin>
 # Drops a `stat` that answers GNU `-c FORMAT` on a BSD host. A fixture that fakes
 # a non-Darwin uname steers product mtime readers to GNU `stat -c`, which BSD
