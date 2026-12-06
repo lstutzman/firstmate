@@ -1497,11 +1497,15 @@ test_take_over_preserves_downtime_from_watcher_self_exit() {
   printf '#!/usr/bin/env bash\nif [ "$*" = "%s/.secondmate-liveness-tick" ] && [ -e "%s/fail-tick" ]; then exit 1; fi\nexec "%s" "$@"\n' \
     "$state" "$dir" "$real_touch" > "$fakebin/touch"
   chmod +x "$fakebin/touch"
+  # Queue and acknowledge the fixture wake before any watcher exists. A queued
+  # row beside an acknowledged marker is what a polling watcher surfaces as a
+  # recovery wake, so a watcher that polled between an append and its
+  # acknowledgement would exit 0 and make the owner arm exit 0 as well.
+  append_wake "$state" signal take-over "signal: fixture handled by main"
+  ack_wakes "$state" >/dev/null || fail "fixture: could not acknowledge wake"
   FM_SECONDMATE_LIVENESS_SECS=1 start_rearm_arm "$home" "$state" "$fakebin" "$dir/owner.out" "$$"
   owner=$ARM_PID
   watcher=$(cat "$state/.watch.lock/pid")
-  append_wake "$state" signal take-over "signal: fixture handled by main"
-  ack_wakes "$state" >/dev/null || fail "fixture: could not acknowledge wake"
   acknowledged=$(cat "$state/.watcher-down")
   real_rm=$(command -v rm)
   # Only the taking arm gets this shim. Release the real queue lock before
