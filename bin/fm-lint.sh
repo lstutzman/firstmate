@@ -160,13 +160,13 @@
 # memory limit rather than as a lint finding.
 #
 # If a source-following root exits with a memory failure, it is retried once
-# without --external-sources under the same memory limit and only the time
+# in the fallback forms below under the same memory limit and only the time
 # left in that root's original deadline; with under a second left, the
 # memory failure stands without a retry. A clean retry passes
-# with an explicit memory-fallback reason and warning; only the same
-# cross-file-dependent codes omitted in local no-source lint are excluded.
-# Other findings and failed retries still fail lint. The retry's diagnostics
-# replace the failed attempt's output; peak RSS is the maximum of both attempts.
+# with an explicit memory-fallback reason and warning; only SC2329 goes
+# unchecked. Other findings and failed retries still fail lint. The retry's
+# diagnostics replace the failed attempt's output; peak RSS is the maximum of
+# every run of the root.
 #
 # The retry is two runs of the root (fm_lint_fallback_forms): one without
 # --external-sources that excludes the cross-file codes, and one with
@@ -565,7 +565,7 @@ fm_lint_fallback_forms() {  # <path> <out> <err> <rss> <start-ms>
   esac
 }
 
-# Run one selected root, retry memory failures without source following, record
+# Run one selected root, retry memory failures in the fallback forms, record
 # its lifecycle in the roots log, and append the final diagnostics.
 fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
   local index=$1 path=$2 output_dir=$3 shard_index=$4
