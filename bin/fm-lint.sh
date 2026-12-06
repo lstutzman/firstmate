@@ -540,6 +540,15 @@ fm_lint_fallback_forms() {  # <path> <out> <err> <rss> <start-ms>
   fm_lint_exec_root "$path" "$out" "$err" "$rss" "$left" "${args1[@]}"
   rc1=$FM_LINT_LAST_RC
   reason1=$(fm_lint_classify_root "$rc1" "$err")
+  case "$reason1" in
+    ok|findings) ;;
+    *)
+      FM_LINT_FALLBACK_RSS=$(fm_lint_root_rss "$rss")
+      FM_LINT_FALLBACK_RC=$rc1
+      FM_LINT_FALLBACK_REASON=$reason1
+      return 0
+      ;;
+  esac
   left=$(( (start_ms + FM_LINT_INTERNAL_ROOT_SECS * 1000 - $(fm_lint_now_ms)) / 1000 ))
   [ "$left" -ge 1 ] || left=1
   fm_lint_exec_root "$path" "$out.src" "$err.src" "$rss.src" "$left" "${args2[@]}"
@@ -552,8 +561,7 @@ fm_lint_fallback_forms() {  # <path> <out> <err> <rss> <start-ms>
     ok:ok) FM_LINT_FALLBACK_RC=0; FM_LINT_FALLBACK_REASON=ok ;;
     ok:findings|findings:findings) FM_LINT_FALLBACK_RC=$rc2; FM_LINT_FALLBACK_REASON=findings ;;
     findings:ok) FM_LINT_FALLBACK_RC=$rc1; FM_LINT_FALLBACK_REASON=findings ;;
-    ok:*|findings:*) FM_LINT_FALLBACK_RC=$rc2; FM_LINT_FALLBACK_REASON=$reason2 ;;
-    *) FM_LINT_FALLBACK_RC=$rc1; FM_LINT_FALLBACK_REASON=$reason1 ;;
+    *) FM_LINT_FALLBACK_RC=$rc2; FM_LINT_FALLBACK_REASON=$reason2 ;;
   esac
 }
 

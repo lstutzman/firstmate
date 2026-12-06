@@ -2726,7 +2726,14 @@ if [ "${1:-}" = --version ]; then
   printf 'ShellCheck - shell script analysis tool\nversion: 0.11.0\n'
   exit 0
 fi
-case " $* " in *" --include="*) exit 0 ;; esac
+case " $* " in
+  *" --extended-analysis=false "*)
+    printf 'source-pass\n' >> "$FM_TEST_ATTEMPT_LOG"
+    sleep 60
+    exit 0
+    ;;
+  *" --include="*) exit 0 ;;
+esac
 for arg in "$@"; do
   if [ "$arg" = --external-sources ]; then
     printf 'follow\n' >> "$FM_TEST_ATTEMPT_LOG"
@@ -2742,7 +2749,9 @@ SH
   chmod +x "$fakebin/shellcheck"
 
   # A 3s first attempt leaves about 3s of the 6s deadline, so the retry is
-  # killed there; a fresh deadline would let the root run for about 9s.
+  # killed there; a fresh deadline would let the root run for about 9s. The
+  # fallback's source-following pass never starts after its first pass timed
+  # out, or the root would run past its one deadline.
   : > "$log"
   rc=0
   out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=1 \
@@ -2751,7 +2760,7 @@ SH
     "$LINT" --telemetry "$tmp/partial.tsv" "$fixture" 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "a fallback cut off by the root deadline unexpectedly passed"
   [ "$(cat "$log")" = "$(printf 'follow\nfallback')" ] \
-    || fail "the root did not retry once with its remaining time"$'\n'"$(cat "$log")"
+    || fail "the root did not retry once with its remaining time, or ran the source pass after a timeout"$'\n'"$(cat "$log")"
   assert_contains "$out" "fallback reason=timeout" \
     "the fallback was not stopped by the root's remaining deadline"$'\n'"$out"
   duration_ms=$(awk -F '\t' '$1 == "end" && $3 ~ /teardown\.sh$/ { print $8 }' "$tmp/partial.roots.tsv")
