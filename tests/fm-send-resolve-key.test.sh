@@ -342,7 +342,7 @@ test_routine_steer_never_closes() {
     || fail "a routine steer or later working line cleared an unanswered captain decision: $out"
   printf 'done: task complete\nnote: cleanup complete\n' >> "$home/state/t3.status"
   run_send "$fb" "$home" "$log" t3 --resolve-key schema "answer to a stale decision" > "$dir/terminal.out" 2> "$dir/terminal.err"; rc=$?
-  expect_code 1 "$rc" "an answer to a terminally superseded decision must refuse"
+  expect_code 4 "$rc" "an answer to a terminally superseded decision must refuse (exit 4, nothing sent)"
   [ ! -e "$(fm_inbox_record "$home/state/t3.inbox" 002)" ] || fail "a stale decision answer was delivered"
   pass "fm-send preserves decisions through routine work and refuses superseded terminal decisions"
 }
@@ -359,7 +359,7 @@ test_not_open_key_refuses_before_send() {
   env PATH="$fb:$PATH" \
     FM_ROOT_OVERRIDE="$home" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
     "$SEND" t4 --resolve-key mistyped "the answer" >/dev/null 2>"$err"; rc=$?
-  [ "$rc" -ne 0 ] || fail "a not-open key should refuse"
+  [ "$rc" -eq 4 ] || fail "a not-open key should refuse with exit 4 (nothing sent), got $rc"
   assert_contains "$(cat "$err")" "--resolve-key 'mistyped'" "the refusal should name the bad key"
   assert_contains "$(cat "$err")" "nothing was sent" "the refusal should state nothing was sent"
   assert_contains "$(cat "$err")" "open on t4: real-key" \
@@ -1328,7 +1328,36 @@ test_refusal_keyed_resend_keeps_the_accepted_keys() {
   pass "fm-send --resolve-key: a refused key's keyed resend keeps every accepted key in order"
 }
 
+# A key that only a paused: line carries names a wait, not a decision. The
+# steer must still be delivered (once, as ordinary steering) and nothing closed.
+test_paused_key_delivers_as_plain_steer() {
+  local dir fb log home err rc before
+  dir="$TMP_ROOT/paused-key"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"; err="$dir/send.err"
+  home=$(setup_home paused-key)
+  fm_write_meta "$home/state/t12.meta" "window=sess:fm-t12" "kind=ship"
+  printf 'needs-decision [key=real-key]: choose\npaused [key=gate-wait] [wait=job]: no-mistakes run live\n' \
+    > "$home/state/t12.status"
+  before=$(cat "$home/state/t12.status")
+
+  : > "$log"
+  env PATH="$fb:$PATH" \
+    FM_ROOT_OVERRIDE="$home" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    "$SEND" t12 --resolve-key gate-wait "go on with the retry" >/dev/null 2>"$err"; rc=$?
+  expect_code 0 "$rc" "a key carried by a paused line must deliver, not refuse"
+  assert_contains "$(cat "$err")" "paused wait" "the note should say the key is a wait, not a decision"
+  grep -qF 'go on with the retry' "$(fm_inbox_record "$home/state/t12.inbox" 001)" \
+    || fail "the steer was not delivered to the inbox"
+  [ ! -e "$(fm_inbox_record "$home/state/t12.inbox" 002)" ] || fail "more than one message was delivered"
+  [ "$(cat "$home/state/t12.status")" = "$before" ] \
+    || fail "a paused-key steer changed the status log: $(cat "$home/state/t12.status")"
+  drain_out "$home" | grep -F '[key=real-key]' >/dev/null \
+    || fail "the open decision was closed by a paused-key steer"
+  pass "fm-send --resolve-key: a paused line's key delivers as plain steering and closes nothing"
+}
+
 test_answer_send_closes_open_decision
+test_paused_key_delivers_as_plain_steer
 test_pointer_answer_send_closes_open_decision
 test_answer_close_is_self_announced
 test_separate_resolve_key_answers_do_not_rewake

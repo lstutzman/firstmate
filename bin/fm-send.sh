@@ -195,7 +195,12 @@
 # nothing open, because a key transferred to a captain-held task is answerable
 # through that other ledger alone; the status log's own emptiness is stated as
 # the emptiness of that FILE, never as a claim about the task. The plain resend
-# delivers the message without closing any decision. After a delivered close it
+# delivers the message without closing any decision. A key that only a paused:
+# line carries is a wait, not a decision: it is not refused. fm-send prints a
+# note, delivers the message as ordinary steering and closes nothing for it.
+# Exit 4 means refused with nothing sent (a --resolve-key nothing owns); exit 1
+# stays every other usage error and exit 3 an unconfirmed delivery, so a wrapper
+# can tell a refusal from a transport failure. After a delivered close it
 # also re-folds and fails loudly if the named key is still open. A closed
 # pending-reply-* key also settles its delivered escalated record
 # (fm_pending_reply_settle_closed_escalation). On the inbox plane
@@ -829,6 +834,19 @@ if [ -n "$FIRE_AND_FORGET_ID" ]; then
     }
 fi
 
+# 0 when a paused: line in <status-file> carries [key=<key>]: the key names a
+# wait, which --resolve-key has nothing to close.
+fm_send_key_is_paused_wait() { # <status-file> <key>
+  local line pk
+  [ -f "$1" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    status_is_paused "$line" || continue
+    pk=$(_fm_decision_key "$line" '') || continue
+    [ "$pk" = "$2" ] && return 0
+  done <"$1"
+  return 1
+}
+
 if [ -n "$RESOLVE_KEYS" ]; then
   if [ -z "$TARGET_SELECTOR" ] || [ -z "$TARGET_META" ]; then
     echo "error: --resolve-key needs a task selector resolved through this home's metadata; an explicit backend target has no decision ledger here" >&2
@@ -855,6 +873,8 @@ if [ -n "$RESOLVE_KEYS" ]; then
   resolve_open_set=$(status_open_decisions "$RESOLVE_STATUS_FILE")
   resolve_resend_args=
   resolve_refused_keys=
+  resolve_wait_keys=
+  resolve_kept_keys=
   for k in $RESOLVE_KEYS; do
     case "$resolve_open_set" in
     "$k"$'\t'* | *$'\n'"$k"$'\t'*)
@@ -869,6 +889,13 @@ if [ -n "$RESOLVE_KEYS" ]; then
     if resolved_hold_id=$(fm_send_hold_resolved_id "$RESOLVE_TASK_ID" "$k"); then
       RESOLVE_HOLD_KEYS="${RESOLVE_HOLD_KEYS}${RESOLVE_HOLD_KEYS:+ }$resolved_hold_id"
       resolve_resend_args="$resolve_resend_args --resolve-key $k"
+      continue
+    fi
+    # A key that only a paused: line carries names a wait, not a decision:
+    # nothing to close, but the steer is still wanted. Deliver it as ordinary
+    # steering rather than dropping it.
+    if fm_send_key_is_paused_wait "$RESOLVE_STATUS_FILE" "$k"; then
+      resolve_wait_keys="${resolve_wait_keys}${resolve_wait_keys:+ }$k"
       continue
     fi
     resolve_refused_keys="${resolve_refused_keys}${resolve_refused_keys:+ }$k"
@@ -903,7 +930,17 @@ if [ -n "$RESOLVE_KEYS" ]; then
       printf '    %s %s %s   # deliver without closing anything\n' \
         "$resolve_resend_prefix" "$RESOLVE_TASK_ID" "$resolve_quoted_message"
     } >&2
-    exit 1
+    exit 4
+  fi
+  if [ -n "$resolve_wait_keys" ]; then
+    echo "note: --resolve-key '$resolve_wait_keys' names a paused wait in $RESOLVE_STATUS_FILE, not a decision; delivering the message as ordinary steering and closing nothing for it." >&2
+    for k in $RESOLVE_KEYS; do
+      case " $resolve_wait_keys " in
+      *" $k "*) ;;
+      *) resolve_kept_keys="${resolve_kept_keys}${resolve_kept_keys:+ }$k" ;;
+      esac
+    done
+    RESOLVE_KEYS=$resolve_kept_keys
   fi
   # The decision-answer partition (the header's "Answering a decision"
   # contract): a key that is an open needs-decision, or already a captain-held
