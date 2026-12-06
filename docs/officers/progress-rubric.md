@@ -27,7 +27,8 @@ The reserved classes below are fixed in `bin/fm-officer-linear.py`, so no line h
   It never lowers one, and it never changes anything else about the item.
 - It never re-prioritises an item a person touched: one that is assigned, or whose priority differs from what the progress lane last left it at.
   A priority a person changed before the officer first saw the item cannot be told apart from the filing officer's own, so that one is treated as the officer's.
-- The owner office is the Navigator for PropertyCompass2 work and the Quartermaster for the Fleet project, and the request goes to that office's home.
+- The owner office is the Quartermaster for a team FLEET item, with or without a project, and for the Fleet project; it is the Navigator for PropertyCompass2 work, including an item with no project.
+  The request goes to that office's home.
 - Within a class, the ranked list orders by the new priority.
 
 ## Where nothing is filed

@@ -66,7 +66,7 @@ shared officer contract's, docs/officers/contract.md) is triaged before its star
 docs/officers/progress-rubric.md: bin/fm-officer-linear.py's triage_issue raises its Linear priority from its score (severity
 weight x log2(1 + the Found line's count)), `--dry-run` then `--verify`, only with --writes linear, and never on an item that
 is assigned or whose priority a person changed since this lane last left it (triage-state.json). The request names the owning
-office (navigator for PropertyCompass2, quartermaster for the Fleet project) and goes to it, and the ranked list re-sorts on the
+office (quartermaster for a team FLEET item or the Fleet project, otherwise navigator) and goes to it, and the ranked list re-sorts on the
 new priority. An officer-filed item that asks for a reserved class is held for Lee as one keyed needs-decision
 (`progress-holds-<date>`) and is not started. Nothing else about which items start changes. The officer files no Linear
 items of its own: it finds no work, it only starts the work other officers and Lee filed.
@@ -1870,7 +1870,7 @@ def triage_pass(doc, facts, args):
             continue
         if record.get("error"):
             gaps.append("triage priority for %s not written: %s" % (row["linear_id"], record["error"]))
-        fleet = lib.is_fleet(row.get("project") or issue.get("project") or "")
+        fleet = row["linear_id"].startswith(lib.FLEET_TEAM + "-") or lib.is_fleet(row.get("project") or issue.get("project") or "")
         row.update(triage=record, owner_office=OWNER_OFFICES[fleet], priority=record["priority"])
         reserved = lib.reserved_class({"title": row["title"], "summary": issue.get("description") or "", "location": "", "evidence": {}})
         if reserved:
