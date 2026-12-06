@@ -149,7 +149,10 @@ sweep() {
   # Publish the dedupe rows; an unchanged record is left alone.
   if [ "${NEW_RECORD%$'\n'}" != "$OLD_RECORD" ]; then
     if [ -n "$NEW_RECORD" ]; then
-      printf '%s' "$NEW_RECORD" > "$RECORD.tmp.$$" && mv -f -- "$RECORD.tmp.$$" "$RECORD" || { rm -f -- "$RECORD.tmp.$$"; rc=1; }
+      if ! { printf '%s' "$NEW_RECORD" > "$RECORD.tmp.$$" && mv -f -- "$RECORD.tmp.$$" "$RECORD"; }; then
+        rm -f -- "$RECORD.tmp.$$"
+        rc=1
+      fi
     else
       rm -f -- "$RECORD"
     fi
