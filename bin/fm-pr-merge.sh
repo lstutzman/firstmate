@@ -227,7 +227,8 @@
 # a captain answer recorded through bin/fm-captain-hold.sh answer on task
 # <task-id>-admit-<pr-number>-<class>, held with the title
 # "Admit <pr-url>: <class>", and the refusal prints the exact hold and answer
-# commands. The answer is bound to that PR and to the classes it was given
+# commands. A closed call cannot be held again, so a re-raise takes the name
+# with -2 to -9 appended; the same title binds it to this PR and class. The answer is bound to that PR and to the classes it was given
 # for, never to a head: a later push that flags no new class keeps it, while a
 # different PR or a newly flagged class needs the captain's word again. The answer is the captain's words, not a yes bit: as with a
 # released captain hold, firstmate runs the merge only on a yes. A missing or
@@ -2064,13 +2065,19 @@ require_admission_answers() {  # <verified-head>
     fi
     rc=0
     call="$ID-admit-$PR_NUMBER-$class"
-    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-      "$SCRIPT_DIR/fm-captain-hold.sh" answered "$call" --title "Admit $URL: $class" || rc=$?
+    # A closed call cannot be held again, so a re-raise takes <call>-2 to <call>-9.
+    # Each is read under the same title, which names this PR and class.
+    for suffix in '' -2 -3 -4 -5 -6 -7 -8 -9; do
+      rc=0
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+        "$SCRIPT_DIR/fm-captain-hold.sh" answered "$call$suffix" --title "Admit $URL: $class" || rc=$?
+      [ "$rc" -eq 1 ] || break
+    done
     case "$rc" in
       0) ;;
       1) missing="$missing $class" ;;
       *)
-        echo "error: PR merge refused: whether the captain answered admission call $call could not be read" >&2
+        echo "error: PR merge refused: whether the captain answered admission call $call$suffix could not be read" >&2
         return 1
         ;;
     esac

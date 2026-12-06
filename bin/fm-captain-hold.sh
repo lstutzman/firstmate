@@ -1537,8 +1537,14 @@ command_hold() {
   if task_show "$id"; then
     show=$TASK_SHOW_OUTPUT
     state=$(show_field "$show" state)
-    [ "$state" != "done" ] \
-      || fail "task $id is already closed; a new captain call needs its own task"
+    if [ "$state" = "done" ]; then
+      case "$id" in
+        *-admit-*-*)
+          fail "task $id is already closed; re-raise an admission call as <task-id>-admit-<pr-number>-<class> with the first unused suffix from -2 up to -9: bin/fm-pr-merge.sh reads those names"
+          ;;
+      esac
+      fail "task $id is already closed; a new captain call needs its own task"
+    fi
     existing_hold_kind=$(show_field_value "$show" hold_kind)
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then

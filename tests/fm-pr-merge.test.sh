@@ -1472,6 +1472,64 @@ test_admission_answer_does_not_carry_to_another_pr() {
   pass "fm-pr-merge does not carry a captain's admission answer to a different PR"
 }
 
+test_admission_accepts_a_reraised_call_for_the_same_pr_and_class() {
+  local case_dir
+  case_dir=$(make_case admission-reraise)
+  add_gh_mocks "$case_dir" deadbeefcafefeed0000000000000000deadbeef
+  : > "$case_dir/gh-axi.log"
+  register_admission "$case_dir" 'code payments'
+  printf 'Yes, merge the billing change.\n' > "$case_dir/captain-words"
+  # The first call is raised, then closed without the captain's word (as an office does when main rules it is no captain call).
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-admit-9-payments \
+    --title "Admit https://github.com/example/repo/pull/9: payments" --reason "captain word needed" \
+    --repo project >/dev/null || fail "admission-reraise: could not hold the first call"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-tasks-axi.sh" "done" task-x1-admit-9-payments >/dev/null 2>&1 \
+    || fail "admission-reraise: could not close the first call without an answer"
+  # A closed call cannot be held again under its own name; the refusal names the supported re-raise suffixes.
+  if FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-admit-9-payments \
+    --title "Admit https://github.com/example/repo/pull/9: payments" --reason "again" \
+    --repo project >/dev/null 2> "$case_dir/rehold-err"; then
+    fail "admission-reraise: a closed call was held again under its own name"
+  fi
+  assert_grep 'first unused suffix from -2 up to -9' "$case_dir/rehold-err" \
+    "admission-reraise: the closed-call refusal did not name the supported re-raise suffixes"
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-reraise: a closed unanswered call admitted the class"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-admit-9-payments-2 \
+    --title "Admit https://github.com/example/repo/pull/9: payments" --reason "re-raised" \
+    --repo project >/dev/null || fail "admission-reraise: could not hold the re-raised call"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" answer task-x1-admit-9-payments-2 \
+    --decision-file "$case_dir/captain-words" >/dev/null || fail "admission-reraise: could not answer the re-raised call"
+  run_admission_merge "$case_dir"
+  expect_code 0 "$RC" "admission-reraise: the re-raised call's answer should admit the class"
+  assert_logged_gh_merge "$case_dir" 9 example/repo --squash
+  pass "fm-pr-merge accepts the answer on a re-raised admission call for the same PR and class"
+}
+
+test_admission_reraise_answer_does_not_carry_to_another_pr_or_class() {
+  local case_dir
+  case_dir=$(make_case admission-reraise-other)
+  add_gh_mocks "$case_dir" deadbeefcafefeed0000000000000000deadbeef
+  : > "$case_dir/gh-axi.log"
+  register_admission "$case_dir" 'code payments'
+  printf 'Yes.\n' > "$case_dir/captain-words"
+  # A -2 call for PR 9 but a different class, and a -2 call for another PR with this class.
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-admit-9-payments-2 \
+    --title "Admit https://github.com/example/repo/pull/9: legal-text" --reason r --repo project >/dev/null \
+    || fail "admission-reraise-other: could not hold the wrong-class call"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" answer task-x1-admit-9-payments-2 \
+    --decision-file "$case_dir/captain-words" >/dev/null || fail "admission-reraise-other: could not answer"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-admit-10-payments-2 \
+    --title "Admit https://github.com/example/repo/pull/10: payments" --reason r --repo project >/dev/null \
+    || fail "admission-reraise-other: could not hold PR 10's call"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" answer task-x1-admit-10-payments-2 \
+    --decision-file "$case_dir/captain-words" >/dev/null || fail "admission-reraise-other: could not answer PR 10"
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-reraise-other: an answer on another PR or class admitted the class"
+  assert_not_merged "$case_dir" admission-reraise-other
+  pass "fm-pr-merge does not accept a re-raised call's answer from another PR or class"
+}
+
 test_admission_merges_when_no_configured_class_is_flagged() {
   local case_dir
   case_dir=$(make_case admission-unflagged)
@@ -6783,6 +6841,8 @@ test_no_merger_field_keeps_every_home_merging
 test_malformed_merger_field_refuses
 test_admission_refuses_a_flagged_class_until_the_captain_answers
 test_admission_answer_does_not_carry_to_another_pr
+test_admission_accepts_a_reraised_call_for_the_same_pr_and_class
+test_admission_reraise_answer_does_not_carry_to_another_pr_or_class
 test_admission_routed_class_hands_off_instead_of_merging
 test_admission_refuses_a_route_it_cannot_honour
 test_non_office_homes_merge_as_before_with_a_stray_record
