@@ -689,16 +689,19 @@ EOF
 }
 
 # The CI slots check a ship worker runs just before it opens a new pull request,
-# for a project that declares CI slots (config/ci-slots); bin/fm-brief.sh decides
-# when a brief carries it. No cap on open PRs exists, so `gate` prints `open` today.
-fm_ci_slots_gate_rule() {  # <fm-root> <branch> <project-name>
-  local root=$1 branch=$2 name=$3 root_q branch_q name_q
+# for a project that declares CI slots (config/ci-slots), a task with a no-PR order
+# or a project with a PR freeze (config/pr-freeze); bin/fm-brief.sh decides when a
+# brief carries it. No cap on open PRs exists; `gate` holds only for a task no-PR
+# order or a freeze (bin/fm-pr-drain.py owns both), and receives the task id.
+fm_ci_slots_gate_rule() {  # <fm-root> <branch> <project-name> <task-id>
+  local root=$1 branch=$2 name=$3 task=${4:-} root_q branch_q name_q task_q
   printf -v root_q '%q' "$root/bin/fm-pr-drain.py"
   printf -v branch_q '%q' "$branch"
   printf -v name_q '%q' "$name"
+  printf -v task_q '%q' "$task"
   cat <<EOF
-CI slots check: just before you open a new pull request (in no-mistakes mode, before you run /no-mistakes, which opens one), run \`python3 $root_q gate . $name_q\` from your worktree.
-It measures no CI slots and always prints \`open\` today, because no cap on open PRs exists. The \`hold\` answer is kept for a future run-time slot count: if it ever prints \`hold\`, that overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (CI slots)\` and stop; firstmate opens the pull request when a place frees.
+CI slots check: just before you open a new pull request (in no-mistakes mode, before you run /no-mistakes, which opens one), run \`python3 $root_q gate . $name_q${task:+ $task_q}\` from your worktree.
+It measures no CI slots and no cap on open PRs exists; it prints \`hold <reason>\` only for a no-PR order on this task or a project PR freeze. If it prints \`hold\`, that overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (CI slots)\` and stop; firstmate opens the pull request when a place frees.
 When it prints \`open\`, \`unknown\` or \`none\`, open the pull request as the Definition of done says.
 If your branch already has an open pull request, skip this check and finish through the Definition of done, /no-mistakes included.
 EOF
