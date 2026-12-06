@@ -105,12 +105,26 @@ def own_item(line, task):
     return re.match(r"^- \[.\] %s( |$)" % re.escape(task), line) is not None
 
 
+def commit_messages(code_root):
+    """Every commit message reachable from any ref, read with one git call (empty when git fails)."""
+    log = subprocess.run(["git", "-C", code_root, "log", "--all", "--format=%B"], capture_output=True, text=True, errors="replace")
+    return log.stdout if log.returncode == 0 else ""
+
+
+def names_in(messages, tokens, name):
+    """True when name sits in a commit message with no letter, digit, underscore or hyphen on either side."""
+    if re.fullmatch(r"[\w-]+", name):
+        return name in tokens
+    return re.search(r"(^|[^\w-])%s($|[^\w-])" % re.escape(name), messages, re.M) is not None
+
+
 def follow_through(homes, code_root):
     """Markdown section: each report's recommendation and whether anything else names it."""
     backlog = []
     for home in homes:
         backlog += (read(os.path.join(home, "data", "backlog.md")) or "").splitlines()
     rows, adopted, skipped = [], 0, 0
+    messages = tokens = None
     for home in homes:
         data = os.path.join(home, "data")
         for task in sorted(os.listdir(data)) if os.path.isdir(data) else []:
@@ -126,9 +140,10 @@ def follow_through(homes, code_root):
             hit = any(re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(n), line) and not own_item(line, task)
                       for n in names for line in backlog)
             if not hit:
-                log = subprocess.run(["git", "-C", code_root, "log", "--all", "-E", "-n", "1", "--format=%h"]
-                                     + ["--grep=(^|[^[:alnum:]_-])" + re.escape(n) + "($|[^[:alnum:]_-])" for n in names], capture_output=True, text=True)
-                hit = bool(log.stdout.strip())
+                if messages is None:
+                    messages = commit_messages(code_root)
+                    tokens = set(re.findall(r"[\w-]+", messages))
+                hit = any(names_in(messages, tokens, n) for n in names)
             adopted += hit
             if not hit:
                 rows.append("- %s (%s): %s" % (task, os.path.basename(home), " ".join(rec.group(1).split())[:240]))
