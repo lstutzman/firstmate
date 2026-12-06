@@ -561,6 +561,28 @@ test_drain_applies_only_to_listed_projects() {
   pass "only a project listed in config/pr-drain-projects can be in drain; others read off with the reason, a malformed list reads unknown"
 }
 
+test_branch_cap_is_twice_the_pr_cap_and_branch_prs_counts_every_working_branch() {
+  local other="$TMP_ROOT/other-branches" threshold
+  threshold=$(python3 -I -c 'import importlib.util, sys
+spec = importlib.util.spec_from_file_location("d", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.THRESHOLD)' "$DRAIN")
+  assert_equals "$((threshold * 2))" "$("$DRAIN" branch-cap)" "the branch cap is not twice the PR cap"
+  # 3 ready, 2 drafts, 1 promotion PR (head staging) and 1 landing pile: the pile and the promotion PR are not working branches.
+  python3 -I - "$GHDATA" <<'PY2'
+import json, sys
+pr = lambda n, head, draft=False, labels=(): {'createdAt': '2026-11-01T00:00:00Z', 'isDraft': draft, 'url': f'https://github.com/o/r/pull/{n}',
+    'headRefName': head, 'labels': [{'name': name} for name in labels]}
+json.dump([pr(1, 'fm/a'), pr(2, 'fm/b', labels=['held']), pr(3, 'fm/c'), pr(4, 'fm/d', draft=True), pr(5, 'fm/e', draft=True),
+           pr(6, 'staging'), pr(7, 'landing/pile-x')], open(sys.argv[1] + '/open.json', 'w'))
+PY2
+  assert_equals "open o/r 5" "$("$DRAIN" branch-prs "$PROJECT")" "branch-prs did not count held PRs and drafts and leave out the promotion PR and the pile"
+  assert_equals "open o/r 2" "$("$DRAIN" open "$PROJECT")" "the CI-slot count changed"
+  assert_contains "$(FAKE_GH_FAIL=1 "$DRAIN" branch-prs "$PROJECT")" "unknown o/r GitHub unreadable: HTTP 502" "an unreadable GitHub was counted as zero"
+  fm_git_init_commit "$other"
+  git -C "$other" remote add origin "file://$TMP_ROOT/nowhere.git"
+  assert_equals "none" "$(FAKE_GH_FAIL=1 "$DRAIN" branch-prs "$other")" "a non-GitHub origin was queried"
+  pass "branch-cap is twice the PR cap; branch-prs counts held PRs and drafts, leaves out promotion PRs and piles, and says so when GitHub is unreadable"
+}
+
 fm_test_run \
   test_drain_starts_at_eight_and_ends_below_eight \
   test_drain_applies_only_to_listed_projects \
@@ -569,6 +591,7 @@ fm_test_run \
   test_open_count_reads_one_repository \
   test_open_leaves_drafts_out_of_the_count \
   test_gate_never_holds_a_pr_opening \
+  test_branch_cap_is_twice_the_pr_cap_and_branch_prs_counts_every_working_branch \
   test_label_held_prs_leave_the_slot_count \
   test_a_recorded_hold_uses_no_slot \
   test_a_pile_is_left_out_and_its_members_count_in_every_subcommand \

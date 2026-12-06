@@ -97,13 +97,30 @@
 # HELD_LABEL (bin/fm-pr-drain.py). A merged PR also counts until its task is cleaned up.
 # Remote homes count through their cached summaries (Remote homes, below).
 #
+# Branch cap: a project the drain applies to (config/pr-drain-projects, PropertyCompass2 in
+# practice) starts no new ship while its working branches are at or above twice the PR cap
+# (Lee, main chat, 2026-12-06T13:55:34Z: "Branches with no slot to create a PR exhibit the same issues that too
+# many open PRs does - too many changes away from staging head. Limit the number of working branches on PC2 to
+# 2X the available PR slots - ~16."). fm_project_branch_prs and fm_project_branch_records count three parts and sum them: the project
+# repository's open PRs (bin/fm-pr-drain.py branch-prs, which also owns the cap, branch-cap, as 2 x the PR cap
+# THRESHOLD, so the cap follows the PR cap), the parked branches (a task record with ready_branch= and no pr=),
+# and the ships in flight (a ship record with neither pr= nor ready_branch=), over the same local-homes walk as
+# occupancy above plus the remote homes' cached summaries (Remote homes, below). A task record with pr= is
+# already an open PR, so it is never counted a second time; a scout and a secondmate hold no branch.
+# bin/fm-spawn.sh owns the verdict and the exemptions: a relaunch, a scout, a secondmate, a ship spawned with
+# --landing-exempt, and every project the drain does not list are never held, and a held fresh ship exits 75
+# with its item still queued. A source that cannot be read (GitHub, the local task records, a remote home's
+# summary) never reads as zero: it is named on one warning line and the spawn goes ahead, like landing lag,
+# unless the parts that were read already reach the cap, since the real count is at least that high.
+# bin/fm-branch-cap.sh prints the same count on demand, and bin/fm-fleet-alarm.py announces it at the cap.
+#
 # CI slots: config/ci-slots in the spawning home's own config/ (inherited from
 # the primary by bin/fm-config-inherit-lib.sh, so every dispatching home reads
 # the same file) holds one `<project-name> <slots>` line per project, in the
 # same format as project-capacity, where <slots> (S) is the total concurrent
 # gate and admission slots across every host. They never hold a ship start
 # (Lee, 2026-11-21T20:15:32Z): bin/fm-spawn.sh reads neither S nor any
-# cap, and a ship builds to a finished branch whatever the queue. No cap on open
+# open-PR cap (only the branch cap above holds a ship), and a ship builds to a finished branch whatever the queue. No cap on open
 # PRs exists (Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the
 # number of slots or anything like that. We need to keep pressing."), so the worker's
 # pre-PR step, `bin/fm-pr-drain.py gate`, never holds. A PR waiting for the captain's merge word
@@ -119,7 +136,7 @@
 # project; fm-project-mode.sh --pr-drain-off reads it back.
 #
 # Remote homes: a remote secondmate's task records live on its own host and are
-# never walked. Its ships reach the CI-slot hold count and the landing-lag check through
+# never walked. Its ships reach the CI-slot hold count, the landing-lag check and the branch cap through
 # the ships[] list of the home summary bin/fm-fleet-snapshot.sh caches in the root
 # home's state/secondmate-summary-cache (one copy per registered remote home,
 # refreshed whenever the fleet snapshot runs). Only a copy at most
@@ -399,7 +416,7 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
 # The remote ships of one project, from the parent's cached home summaries.
 # Sets FM_REMOTE_SHIP_ROWS to one record per ship of <project-name>, its fields
 # joined by the unit separator in this order: label ("<id> on <mate>"), kind,
-# pr, pr_at, yolo, held (true or false). A remote home that lists the project
+# pr, pr_at, yolo, held, blocked, parked (the last three true or false). A remote home that lists the project
 # and has no current summary prints one warning line on stderr, once per
 # process. Never fails: an unreadable signal is a warning, not a refusal.
 FM_REMOTE_SHIP_MAX_AGE=${FM_REMOTE_SHIP_MAX_AGE:-7200}
@@ -465,7 +482,8 @@ $(jq -r --arg name "$name" --arg mate "$mate" '
   .ships[] | select(type == "object" and .project == $name
       and (.id | type) == "string" and (.id | test("^[A-Za-z0-9._-]+$")))
   | [(.id + " on " + $mate), (.kind // "ship"), ((.pr // "") | tostring), ((.pr_at // "") | tostring),
-     (.yolo // ""), ((.captain_held // false) | tostring), ((.blocked // false) | tostring)]
+     (.yolo // ""), ((.captain_held // false) | tostring), ((.blocked // false) | tostring),
+     ((.parked // false) | tostring)]
   | select(all(.[]; test("[[:cntrl:]]") | not))
   | join("\u001f")' "$file" 2>/dev/null)
 EOF
@@ -636,7 +654,7 @@ fm_project_landing_oldest() {  # <project-lock> <project-dir> <first-state> <own
   # (the summary says so) and whose task has yolo on; its pr_at is read like a local one.
   fm_remote_ship_rows "$(basename "$2")" "$now"
   for row in ${FM_REMOTE_SHIP_ROWS[@]+"${FM_REMOTE_SHIP_ROWS[@]}"}; do
-    IFS=$'\037' read -r label _ pr rpr_at yolo held blocked <<EOF
+    IFS=$'\037' read -r label _ pr rpr_at yolo held blocked _ <<EOF
 $row
 EOF
     [ -n "$pr" ] && [ "$yolo" = on ] && [ "$held" = false ] && [ "$blocked" = false ] || continue
@@ -655,4 +673,107 @@ EOF
   done
   FM_BACKLOG_ROW_SHOW_WEDGED=$wedged
   return 0
+}
+
+# The open-PR part of one project's branch cap, and the cap itself (the header's Branch cap). This is
+# the one network read, so bin/fm-spawn.sh runs it before it takes the shared project lock.
+# Sets FM_BRANCH_CAP, FM_BRANCH_OPEN (empty when unread), FM_BRANCH_REPO (owner/repo, when GitHub named
+# it) and FM_BRANCH_UNREAD, a "; "-separated list naming each source that could not be read and why.
+# Returns 1 only when the cap itself cannot be derived, with FM_BRANCH_UNREAD naming it.
+fm_project_branch_prs() {  # <project-dir>
+  local out word repo rest
+  FM_BRANCH_CAP=
+  FM_BRANCH_OPEN=
+  FM_BRANCH_REPO=
+  FM_BRANCH_UNREAD=
+  out=$(python3 "$FM_CAPACITY_LIB_DIR/fm-pr-drain.py" branch-cap 2>&1) || out=
+  case "$out" in
+    '' | *[!0-9]*)
+      FM_BRANCH_UNREAD="the PR cap (bin/fm-pr-drain.py branch-cap gave '${out:-nothing}')"
+      return 1
+      ;;
+  esac
+  FM_BRANCH_CAP=$out
+  out=$(python3 "$FM_CAPACITY_LIB_DIR/fm-pr-drain.py" branch-prs "$1" 2>/dev/null) || out=
+  read -r word repo rest <<EOF
+$out
+EOF
+  case "$word" in
+    open)
+      case "$rest" in
+        '' | *[!0-9]*) FM_BRANCH_UNREAD="open PRs (bin/fm-pr-drain.py branch-prs gave '$out')" ;;
+        *)
+          FM_BRANCH_OPEN=$rest
+          FM_BRANCH_REPO=$repo
+          ;;
+      esac
+      ;;
+    none) FM_BRANCH_OPEN=0 ;;
+    unknown)
+      FM_BRANCH_REPO=$repo
+      FM_BRANCH_UNREAD="open PRs of ${repo:-the project} (${rest:-unknown})"
+      ;;
+    *) FM_BRANCH_UNREAD="open PRs (bin/fm-pr-drain.py branch-prs gave '${out:-nothing}')" ;;
+  esac
+  return 0
+}
+
+# The other two parts of the branch cap and the sum, after fm_project_branch_prs. <project-lock>,
+# <project-dir>, <first-state> and <own-id> are fm_project_records' arguments, and bin/fm-spawn.sh
+# calls this under the shared project lock so two spawns never count the same ships. The task being
+# admitted is not counted: its own record is not yet published.
+# Sets FM_BRANCH_PARKED and FM_BRANCH_PARKED_IDS, FM_BRANCH_INFLIGHT and FM_BRANCH_INFLIGHT_IDS (the
+# ids; a record in another home is "<id> in <home>", a remote ship "<id> on <mate>"), FM_BRANCH_TOTAL
+# (the sum of the parts that were read, so a lower bound while FM_BRANCH_UNREAD names a source) and
+# adds the task records to FM_BRANCH_UNREAD when this machine's records cannot be read. A remote home
+# with no current summary warns on stderr by name (fm_remote_ship_rows) and is not counted. Always
+# returns 0: an unreadable source is a named gap, never a zero.
+fm_project_branch_records() {  # <project-lock> <project-dir> <first-state> <own-id>
+  local i=0 meta label row rkind rpr rparked
+  FM_BRANCH_PARKED=0
+  FM_BRANCH_PARKED_IDS=
+  FM_BRANCH_INFLIGHT=0
+  FM_BRANCH_INFLIGHT_IDS=
+  if fm_project_records "$1" "$2" "$3" "$4"; then
+    while [ "$i" -lt "${#FM_PROJECT_RECORDS[@]}" ]; do
+      meta=${FM_PROJECT_RECORDS[$i]}
+      label=${FM_PROJECT_RECORD_LABELS[$i]}
+      i=$((i + 1))
+      [ "$(fm_meta_get "$meta" kind)" = ship ] || continue
+      [ -z "$(fm_meta_get "$meta" pr)" ] || continue
+      if [ -n "$(fm_meta_get "$meta" ready_branch)" ]; then
+        FM_BRANCH_PARKED=$((FM_BRANCH_PARKED + 1))
+        FM_BRANCH_PARKED_IDS="${FM_BRANCH_PARKED_IDS:+$FM_BRANCH_PARKED_IDS, }$label"
+      else
+        FM_BRANCH_INFLIGHT=$((FM_BRANCH_INFLIGHT + 1))
+        FM_BRANCH_INFLIGHT_IDS="${FM_BRANCH_INFLIGHT_IDS:+$FM_BRANCH_INFLIGHT_IDS, }$label"
+      fi
+    done
+  else
+    FM_BRANCH_UNREAD="${FM_BRANCH_UNREAD:+$FM_BRANCH_UNREAD; }this machine's task records ($FM_PROJECT_CAPACITY_ERROR)"
+  fi
+  # Remote homes: a ship with no PR holds a branch there too; a parked one says so in its summary.
+  fm_remote_ship_rows "$(basename "$2")" "$(date +%s)"
+  for row in ${FM_REMOTE_SHIP_ROWS[@]+"${FM_REMOTE_SHIP_ROWS[@]}"}; do
+    IFS=$'\037' read -r label rkind rpr _ _ _ _ rparked <<EOF
+$row
+EOF
+    [ "$rkind" = ship ] && [ -z "$rpr" ] || continue
+    if [ "$rparked" = true ]; then
+      FM_BRANCH_PARKED=$((FM_BRANCH_PARKED + 1))
+      FM_BRANCH_PARKED_IDS="${FM_BRANCH_PARKED_IDS:+$FM_BRANCH_PARKED_IDS, }$label"
+    else
+      FM_BRANCH_INFLIGHT=$((FM_BRANCH_INFLIGHT + 1))
+      FM_BRANCH_INFLIGHT_IDS="${FM_BRANCH_INFLIGHT_IDS:+$FM_BRANCH_INFLIGHT_IDS, }$label"
+    fi
+  done
+  FM_BRANCH_TOTAL=$((${FM_BRANCH_OPEN:-0} + FM_BRANCH_PARKED + FM_BRANCH_INFLIGHT))
+  return 0
+}
+
+# Both reads in one call, for a caller that holds no lock (bin/fm-branch-cap.sh). Returns 1 only when
+# fm_project_branch_prs does.
+fm_project_branches() {  # <project-lock> <project-dir> <first-state> <own-id>
+  fm_project_branch_prs "$2" || return 1
+  fm_project_branch_records "$@"
 }

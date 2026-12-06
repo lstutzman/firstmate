@@ -127,6 +127,11 @@ CI slots: a clone whose project declares S in config/ci-slots (bin/fm-project-mo
 owns the file) has its open PR count P read with `bin/fm-pr-drain.py open` and announced the same way, a change only: the timer
 appends `working [key=ci-slots-over-<owner>-<repo>]` when P > S and a `resolved` line with that key when P <= S again, each
 naming P and S; check prints one line per change. A clone with no S, or whose slots or count cannot be read, is skipped quietly.
+Branch cap: a clone the PR drain lists (config/pr-drain-projects) has its working branches (open PRs, parked no-PR branches and
+ships in flight, across every home; bin/fm-branch-cap.sh and bin/fm-project-capacity-lib.sh own the count) compared with twice the
+PR cap (bin/fm-pr-drain.py branch-cap), announced the same way, a change only: the timer appends `working [key=branch-cap-<owner>-<repo>]`
+when the count reaches the cap and a `resolved` line with that key when it is under it again, each naming the count, its three parts
+and the cap; check prints one line per change. A count with an unread source below the cap keeps the previous state.
 """
 import csv
 from concurrent.futures import ThreadPoolExecutor
@@ -1081,7 +1086,18 @@ def collect(cfg):
             continue
         if declared.isdigit() and len(counted) == 3 and counted[0] == 'open' and counted[2].isdigit():
             slots[counted[1]] = (int(counted[2]), int(declared))
-    return findings, quota_info, not_collected, eased, (drain, unread, slots), orphan_scan(cfg['orphan_proc_hours'])
+    # Branch cap: a clone the drain lists is compared with twice the PR cap (bin/fm-branch-cap.sh prints
+    # the count and its parts); a clone it does not list, or whose count cannot be read, is skipped quietly.
+    branches = {}
+    for left, project in zip(range(len(clones), 0, -1), clones):
+        try:
+            words = read([BIN / 'fm-branch-cap.sh', project], left).strip().split()
+        except ValueError:
+            continue
+        if len(words) >= 6 and words[0] == 'branches' and re.fullmatch(r'\d+/\d+', words[2]):
+            total, cap = (int(part) for part in words[2].split('/'))
+            branches[words[1]] = (total, cap, ' '.join(words[3:6]), 'unread:' in words)
+    return findings, quota_info, not_collected, eased, (drain, unread, slots, branches), orphan_scan(cfg['orphan_proc_hours'])
 
 
 def queue_reports(queue, reported, unread):
@@ -1117,9 +1133,9 @@ def check(channel):
         timer_open = stored.get('timer_open', False)
         try:
             cfg = settings()
-            raw, quota_info, not_collected, eased, (drain, drain_unread, slots), orphans = collect(cfg)
+            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches), orphans = collect(cfg)
         except (ValueError, OSError) as error:
-            drain, drain_unread, slots, orphans = {}, [], {}, None
+            drain, drain_unread, slots, branches, orphans = {}, [], {}, {}, None
             cfg = {'persist_polls': 1}
             raw = {'config': f'Fleet alarm configuration invalid: {error}'}
             quota_info = ''
@@ -1236,6 +1252,18 @@ def check(channel):
                             f'CI slots over: {repo} has {open_prs} open PRs against {declared} CI slots; only exempt work and PR landing '
                             f'should start there until its open PRs are back to {declared} or fewer' if side == 'over' else
                             f'CI slots back within: {repo} has {open_prs} open PRs against {declared} CI slots; ordinary ship work may resume there'))
+        # Branch cap: announce only a change between at (working branches at or above twice the PR cap) and under.
+        # A count with an unread source below the cap is a lower bound, so it keeps the previous side.
+        branches_announced = dict(stored.get('branch_cap', {}).get(channel, {}))
+        for repo, (total, cap, parts, partial) in sorted(branches.items()):
+            side = 'at' if total >= cap else 'under'
+            if (side == 'under' and partial) or side == branches_announced.get(repo, 'under'):
+                continue
+            branches_announced[repo] = side
+            changes.append((f'branch-cap-{repo}', side == 'at',
+                            f'Branch cap reached: {repo} has {total} working branches against a cap of {cap} (2 x the PR cap; {parts}); '
+                            f'no new ship starts there until a PR lands or a branch is cleaned up' if side == 'at' else
+                            f'Branch cap clear: {repo} has {total} working branches against a cap of {cap} ({parts}); ordinary ship work may resume there'))
         queue_reported = dict(stored.get('queue', {}).get(channel, {}))
         unread = set(not_collected) | {key.split(':', 1)[1] for key in raw if key.startswith('mate-read:')}
         queue_changes = [] if 'mate-read' in raw or 'config' in raw else queue_reports(queue, queue_reported, unread)
@@ -1286,6 +1314,7 @@ def check(channel):
                        'suspect': {**stored.get('suspect', {}), channel: suspect},
                        'drain': {**stored.get('drain', {}), channel: announced},
                        'ci_slots': {**stored.get('ci_slots', {}), channel: slots_announced},
+                       'branch_cap': {**stored.get('branch_cap', {}), channel: branches_announced},
                        'queue': {**stored.get('queue', {}), channel: queue_reported},
                        'orphans': {**stored.get('orphans', {}), channel: announced_orphans}}, file)
             temporary = file.name

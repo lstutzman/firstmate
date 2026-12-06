@@ -4,6 +4,8 @@
 Usage: fm-pr-drain.py state <project-dir> [<project-name>]
        fm-pr-drain.py open <project-dir>
        fm-pr-drain.py gate <project-dir> [<project-name>]
+       fm-pr-drain.py branch-cap
+       fm-pr-drain.py branch-prs <project-dir>
        fm-pr-drain.py class <value>
        fm-pr-drain.py slots-class <value>
        fm-pr-drain.py evidence < <captain's-intent-text>
@@ -39,6 +41,15 @@ CI slots (config/ci-slots; bin/fm-project-capacity-lib.sh owns it), from one `gh
   open <owner/repo> <n>        the repository has n eligible open PRs
   unknown <owner/repo> <why>   GitHub could not be read
   none                         the clone's origin is not on github.com
+branch-cap prints the working-branch cap, 2 x the PR cap THRESHOLD (Lee, main chat, 2026-12-06T13:55:34Z: "Limit the number of
+working branches on PC2 to 2X the available PR slots - ~16"). branch-prs prints the first of the cap's three parts, from one
+`gh pr list` read: every open PR of the clone's repository that is a working branch, drafts and held PRs included, and
+promotion PRs and landing piles (landing vehicles, not work) left out:
+  open <owner/repo> <n>        the repository has n open PR branches
+  unknown <owner/repo> <why>   GitHub could not be read
+  none                         the clone's origin is not on github.com
+bin/fm-project-capacity-lib.sh (fm_project_branches) owns the other two parts and the sum; bin/fm-spawn.sh holds a fresh
+ship at the cap.
 gate is the worker's pre-PR check, run just before it opens a pull request (bin/fm-dod-lib.sh writes the step into
 a brief). It prints `open <owner/repo>`, or `none` off github.com, and never holds: no cap on open PRs exists, because
 the CI slots cap running gates, never open PRs (Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the
@@ -164,6 +175,20 @@ def open_count(project):
         return found
     repo, prs = found
     return f"open {repo} {len(tally(project, prs)['units'])}"
+
+
+def branch_cap():
+    """The working-branch cap: twice the PR cap, so it follows THRESHOLD and is never written down a second time."""
+    return 2 * THRESHOLD
+
+
+def branch_prs(project):
+    """The open-PR part of the branch cap, as one line like open: `open <owner/repo> <n>`."""
+    found = open_prs(project)
+    if isinstance(found, str):
+        return found
+    repo, prs = found
+    return f"open {repo} {sum(1 for pr in prs if not pr['promotion'] and not pr['head'].startswith(PILE_HEAD))}"
 
 
 def project_mode(flag, name):
@@ -292,6 +317,10 @@ if __name__ == '__main__':
         print(open_count(sys.argv[2]))
     elif len(sys.argv) in (3, 4) and sys.argv[1] == 'gate':
         print(gate(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else os.path.basename(os.path.abspath(sys.argv[2]))))
+    elif len(sys.argv) == 2 and sys.argv[1] == 'branch-cap':
+        print(branch_cap())
+    elif len(sys.argv) == 3 and sys.argv[1] == 'branch-prs':
+        print(branch_prs(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == 'slots-class':
         sys.exit(0 if sys.argv[2] in SLOTS_EXEMPT else 2)
     elif len(sys.argv) == 3 and sys.argv[1] == 'class':
