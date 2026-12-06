@@ -1880,6 +1880,7 @@ spec = [  # id, title, priority, assignee, project, description
     ('PC-205', 'Bug: key problem', 0, None, None, 'Finding: bad. Rotate the API key.\n' + found(1) + '\nsurgeon-fp:' + 'd' * 64),
     ('PC-206', 'Bug: medium seen thrice', 3, None, None, 'Finding: m.\nSeverity: medium.\n' + found(3) + '\nsurgeon-fp:' + 'e' * 64),
     ('PC-207', 'Bug: low seen thrice', 3, None, None, 'Finding: l.\nSeverity: low.\n' + found(3) + '\nsurgeon-fp:' + 'f' * 64),
+    ('FLEET-209', 'Bug: fleet item, no project', 3, None, None, 'Finding: f.\n' + found(1) + '\ncorpus-fp:' + '1' * 64),
     ('PC-208', 'Bug: long story', 3, None, None, 'Finding: the migration rewrites existing rows in the member table.' + '\n... (truncated, 9000 chars)'),
 ]
 issues, listed = {}, []
@@ -1907,11 +1908,11 @@ test_officer_filed_items_are_triaged() {
     'a medium finding found 3 times (score 4) is raised from Medium to High'
   assert_equals 'kept low 2' "$(jq -r '.start_requests[] | select(.linear_id=="PC-207") | .triage.action + " " + .triage.severity + " " + (.triage.score|floor|tostring)' "$file")" \
     'a low finding filed at Medium is scored as low (1 x log2 4 = 2), not medium'
-  assert_equals 'PC-201 PC-206 PC-202 PC-203 PC-207 PC-204' "$(jq -r '[.start_requests[] | .linear_id] | join(" ")' "$file")" \
+  assert_equals 'PC-201 PC-206 FLEET-209 PC-202 PC-203 PC-207 PC-204' "$(jq -r '[.start_requests[] | .linear_id] | join(" ")' "$file")" \
     'the ranked list orders by the triaged priority, and the reserved-class items are not among the starts'
-  assert_equals 'navigator navigator navigator quartermaster navigator null' "$(jq -r '[.start_requests[] | .owner_office] | map(. // "null") | join(" ")' "$file")" \
-    'the owner office is named: the Navigator for PropertyCompass2 work, the Quartermaster for the Fleet project'
-  assert_equals "$WORLD/navigator $WORLD/navigator $WORLD/navigator $WORLD/quartermaster $WORLD/navigator" "$(jq -r '[.start_requests[] | select(.owner_office) | .execute.env.FM_HOME] | join(" ")' "$file")" \
+  assert_equals 'navigator navigator quartermaster navigator quartermaster navigator null' "$(jq -r '[.start_requests[] | .owner_office] | map(. // "null") | join(" ")' "$file")" \
+    'the owner office is named: the Navigator for PropertyCompass2 work (project-less included), the Quartermaster for the Fleet project and any team FLEET item'
+  assert_equals "$WORLD/navigator $WORLD/navigator $WORLD/quartermaster $WORLD/navigator $WORLD/quartermaster $WORLD/navigator" "$(jq -r '[.start_requests[] | select(.owner_office) | .execute.env.FM_HOME] | join(" ")' "$file")" \
     'a triaged request goes to its owner office home'
   assert_equals "PC-205 progress-holds-$DATE PC-208 progress-holds-$DATE" "$(jq -r '[.asks_for_lee[] | .linear_id + " " + .ask_key] | sort | join(" ")' "$file")" \
     'a reserved class is held as one keyed needs-decision, also when the description was cut short'
@@ -1963,7 +1964,7 @@ test_triage_writes_need_linear_and_a_rubric() {
   assert_equals '0' "$(grep -c '^issue update' "$WORLD/calls")" 'a missing rubric makes no Linear write'
   assert_contains "$(jq -r '.coverage[]' "$file")" 'progress-rubric.md unreadable, so no triage priority is written' 'and names the gap'
   assert_not_contains "$(jq -r '.coverage[]' "$file")" 'nothing starts by itself' 'and does not claim that starts stopped'
-  assert_equals 'PC-201 PC-202 PC-203 PC-204 PC-206 PC-207' "$(jq -r '[.start_requests[] | .linear_id] | sort | join(" ")' "$file")" 'the same items still start'
+  assert_equals 'FLEET-209 PC-201 PC-202 PC-203 PC-204 PC-206 PC-207' "$(jq -r '[.start_requests[] | .linear_id] | sort | join(" ")' "$file")" 'the same items still start'
   assert_equals 'PC-205 PC-208' "$(jq -r '[.asks_for_lee[] | .linear_id] | sort | join(" ")' "$file")" 'the reserved class is still held'
   pass 'progress: triage writes need writes: linear and a readable rubric, and starts do not depend on them'
 }

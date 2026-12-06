@@ -1870,7 +1870,7 @@ def triage_pass(doc, facts, args):
             continue
         if record.get("error"):
             gaps.append("triage priority for %s not written: %s" % (row["linear_id"], record["error"]))
-        fleet = lib.is_fleet(row.get("project") or issue.get("project") or "")
+        fleet = row["linear_id"].startswith(lib.FLEET_TEAM + "-") or lib.is_fleet(row.get("project") or issue.get("project") or "")
         row.update(triage=record, owner_office=OWNER_OFFICES[fleet], priority=record["priority"])
         reserved = lib.reserved_class({"title": row["title"], "summary": issue.get("description") or "", "location": "", "evidence": {}})
         if reserved:
