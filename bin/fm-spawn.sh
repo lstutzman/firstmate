@@ -291,8 +291,8 @@
 #   the same way (`deferred:` line, exit 75, nothing created, item still queued) while
 #   its open PRs, parked no-PR branches and ships in flight, across every home,
 #   reach twice the PR cap (bin/fm-project-capacity-lib.sh fm_project_branches owns
-#   the count). A relaunch, a scout, a secondmate and a --landing-exempt ship are
-#   never held, and an unreadable source warns by name and launches.
+#   the count). A relaunch, a scout and a secondmate are never held, and an
+#   unreadable source warns by name and launches.
 #   PR drain (bin/fm-pr-drain.py owns the state and the accepted classes), CI
 #   slots (config/ci-slots) never hold a ship start, and no cap on open PRs
 #   exists: the worker's pre-PR check (bin/fm-pr-drain.py gate) never holds.
@@ -4711,10 +4711,10 @@ fi
 # Branch-cap read (bin/fm-project-capacity-lib.sh owns it; the admission is below, with
 # the landing-lag check): the one network read, so it runs before the shared project
 # lock like the drain checks above. Only a fresh ship for a project the PR drain lists
-# (config/pr-drain-projects) is judged; a relaunch, a scout, a secondmate and a
-# --landing-exempt ship never read it.
+# (config/pr-drain-projects) is judged; a relaunch, a scout and a secondmate never
+# read it.
 SPAWN_BRANCH_CAP_READ=0
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && [ "$LANDING_EXEMPT" -eq 0 ]; then
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
   SPAWN_BRANCH_LISTED=$(FM_HOME=$FM_HOME FM_CONFIG_OVERRIDE=$CONFIG "$FM_ROOT/bin/fm-project-mode.sh" --pr-drain-projects "$(basename "$PROJ_ABS")" 2>/dev/null) || {
     SPAWN_BRANCH_LISTED=
     echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: $CONFIG/pr-drain-projects is unreadable; launching task $ID anyway" >&2
@@ -4808,8 +4808,8 @@ fi
 # unreadable source launches): a fresh ship for a project the PR drain lists
 # (config/pr-drain-projects) is deferred, at the same point and with the same
 # exit as a landing-lag deferral, while its open PRs, parked branches and ships
-# in flight together reach twice the PR cap. A relaunch, a scout, a secondmate
-# and a --landing-exempt ship are never held. The task records are counted here,
+# in flight together reach twice the PR cap. A relaunch, a scout and a secondmate
+# are never held. The task records are counted here,
 # under the project lock; the GitHub read was made before the lock.
 if [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
   SPAWN_BRANCH_LOCK=${SPAWN_TREEHOUSE_PROJECT_LOCK:-}
@@ -4819,7 +4819,7 @@ if [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
   else
     fm_project_branch_records "$SPAWN_BRANCH_LOCK" "$PROJ_ABS" "$STATE" "$ID"
     if [ "$FM_BRANCH_TOTAL" -ge "$FM_BRANCH_CAP" ]; then
-      echo "deferred: project $(basename "$PROJ_ABS") has $FM_BRANCH_TOTAL working branches, at or above its cap of $FM_BRANCH_CAP (2 x the PR cap): ${FM_BRANCH_OPEN:-unread} open PRs, $FM_BRANCH_PARKED parked branches with no PR (${FM_BRANCH_PARKED_IDS:-none}) and $FM_BRANCH_INFLIGHT ships in flight (${FM_BRANCH_INFLIGHT_IDS:-none})${FM_BRANCH_UNREAD:+; not read: $FM_BRANCH_UNREAD}; task $ID was not launched and its backlog item stays queued - dispatch it again once a PR lands or a branch is cleaned up, or pass --landing-exempt for a fix or landing work" >&2
+      echo "deferred: project $(basename "$PROJ_ABS") has $FM_BRANCH_TOTAL working branches, at or above its cap of $FM_BRANCH_CAP (2 x the PR cap): ${FM_BRANCH_OPEN:-unread} open PRs, $FM_BRANCH_PARKED parked branches with no PR (${FM_BRANCH_PARKED_IDS:-none}) and $FM_BRANCH_INFLIGHT ships in flight (${FM_BRANCH_INFLIGHT_IDS:-none})${FM_BRANCH_UNREAD:+; not read: $FM_BRANCH_UNREAD}; task $ID was not launched and its backlog item stays queued - dispatch it again once a PR lands or a branch is cleaned up" >&2
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
     elif [ -n "$FM_BRANCH_UNREAD" ]; then
       echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: $FM_BRANCH_UNREAD; $FM_BRANCH_TOTAL of $FM_BRANCH_CAP working branches counted; launching task $ID anyway" >&2

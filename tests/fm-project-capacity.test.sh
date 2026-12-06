@@ -1737,14 +1737,14 @@ test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it() {
   rc=0
   out=$(spawn_ship "$case_dir" task-d "$case_dir/unused") || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "a ship at 16 of 16 working branches was not deferred: $out"
-  assert_contains "$out" "deferred: project project has 16 working branches, at or above its cap of 16 (2 x the PR cap): 9 open PRs, 3 parked branches with no PR (park1, park2, park3) and 4 ships in flight (live1, live2, live3, task-c); task task-d was not launched and its backlog item stays queued - dispatch it again once a PR lands or a branch is cleaned up, or pass --landing-exempt for a fix or landing work" \
+  assert_contains "$out" "deferred: project project has 16 working branches, at or above its cap of 16 (2 x the PR cap): 9 open PRs, 3 parked branches with no PR (park1, park2, park3) and 4 ships in flight (live1, live2, live3, task-c); task task-d was not launched and its backlog item stays queued - dispatch it again once a PR lands or a branch is cleaned up" \
     "the deferral did not name the count, the cap and the three parts"
   assert_nothing_created "$case_dir" "$home" task-d "$before" "$worktrees"
   pass "a ship spawn is admitted below twice the PR cap and deferred at it, naming open PRs, parked branches and ships in flight"
 }
 
-test_branch_cap_never_holds_a_relaunch_a_scout_an_exempt_ship_or_another_project() {
-  local case_dir home out rc=0 rl
+test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_project() {
+  local case_dir home out rc=0 rl before worktrees
   case_dir=$(make_case branch-cap-exempt task-c task-s task-x task-o)
   home="$case_dir/home"
   drain_gh "$case_dir" 9
@@ -1757,11 +1757,15 @@ test_branch_cap_never_holds_a_relaunch_a_scout_an_exempt_ship_or_another_project
   rc=0
   out=$(run_spawn "$case_dir" "$home" "$(new_worktree "$case_dir" task-s)" task-s "$case_dir/project" --scout) || rc=$?
   expect_code 0 "$rc" "a scout was held at the branch cap: $out"
+  # A --landing-exempt ship escapes landing lag, not the branch cap: it still adds a branch.
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
   rc=0
-  out=$(run_spawn "$case_dir" "$home" "$(new_worktree "$case_dir" task-x)" task-x "$case_dir/project" \
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-x "$case_dir/project" \
     --mode no-mistakes --yolo off --landing-exempt) || rc=$?
-  expect_code 0 "$rc" "a --landing-exempt ship was held at the branch cap: $out"
-  assert_contains "$out" "spawned task-x" "a --landing-exempt ship did not launch at the branch cap"
+  expect_code "$DEFER_EXIT" "$rc" "a --landing-exempt ship was not held at the branch cap: $out"
+  assert_contains "$out" "deferred: project project has 16 working branches" "a --landing-exempt ship was not deferred by the branch cap"
+  assert_nothing_created "$case_dir" "$home" task-x "$before" "$worktrees"
   # A project the drain does not list is never counted, whatever the other project holds.
   rc=0
   out=$(run_spawn "$case_dir" "$home" "$(new_worktree "$case_dir" task-o)" task-o "$case_dir/other-project" \
@@ -1784,7 +1788,7 @@ test_branch_cap_never_holds_a_relaunch_a_scout_an_exempt_ship_or_another_project
     PATH="$rl/fakebin:$case_dir/fakebin:$PATH" "$SPAWN" task-c --relaunch 2>&1) || rc=$?
   expect_code 0 "$rc" "a relaunch was held at the branch cap: $out"
   assert_contains "$out" "spawned task-c" "a relaunch did not launch at the branch cap"
-  pass "a scout, a --landing-exempt ship, a ship of an unlisted project and a relaunch are never held at the branch cap"
+  pass "a --landing-exempt ship is held at the branch cap, and a scout, a ship of an unlisted project and a relaunch are never held"
 }
 
 test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero() {
@@ -1932,7 +1936,7 @@ test_ready_branch_list_shows_parked_branches_only
 test_the_capacity_lib_reads_remote_ships_when_sourced_alone
 test_the_capacity_lib_says_so_when_its_dependencies_are_missing
 test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it
-test_branch_cap_never_holds_a_relaunch_a_scout_an_exempt_ship_or_another_project
+test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_project
 test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero
 test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read

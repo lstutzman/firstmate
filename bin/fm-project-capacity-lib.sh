@@ -107,8 +107,8 @@
 # and the ships in flight (a ship record with neither pr= nor ready_branch=), over the same local-homes walk as
 # occupancy above plus the remote homes' cached summaries (Remote homes, below). A task record with pr= is
 # already an open PR, so it is never counted a second time; a scout and a secondmate hold no branch.
-# bin/fm-spawn.sh owns the verdict and the exemptions: a relaunch, a scout, a secondmate, a ship spawned with
-# --landing-exempt, and every project the drain does not list are never held, and a held fresh ship exits 75
+# bin/fm-spawn.sh owns the verdict and the exemptions: a relaunch, a scout, a secondmate and every project the
+# drain does not list are never held (a --landing-exempt ship still adds a branch, so it is held), and a held fresh ship exits 75
 # with its item still queued. A source that cannot be read (GitHub, the local task records, a remote home's
 # summary) never reads as zero: it is named on one warning line and the spawn goes ahead, like landing lag,
 # unless the parts that were read already reach the cap, since the real count is at least that high.
