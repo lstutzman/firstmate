@@ -2343,7 +2343,9 @@ assert_contains "$(run_alarm check)" 'Branch cap clear: o/r has 15 working branc
 [ -z "$(run_alarm check)" ] || fail 'a second poll under the cap must be quiet'
 before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
 branch_state 'branches o/r 17/16 open=9 parked=3 in_flight=5'
-run_alarm timer >/dev/null
+out=$(run_alarm timer)
+printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | (length <= 200) and test("; branch cap o/r 17/16 \\(open=9 parked=3 in_flight=5\\)$")' >/dev/null \
+  || fail "the run result must carry the branch count, its parts and the cap on every poll: $out"
 run_alarm timer >/dev/null
 lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status")
 [ "$(printf '%s\n' "$lines" | wc -l)" -eq 1 ] || fail "the timer must write one branch-cap line: $lines"
@@ -2352,7 +2354,9 @@ case "$lines" in
   *) fail "the reached line must be a keyed working line naming the count and the cap: $lines" ;;
 esac
 branch_state 'branches o/r 3/16 open=1 parked=1 in_flight=1'
-run_alarm timer >/dev/null
+out=$(run_alarm timer)
+printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | test("; branch cap o/r 3/16 \\(open=1 parked=1 in_flight=1\\)$")' >/dev/null \
+  || fail "the run result must keep the branch count below the cap: $out"
 tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=branch-cap-o-r\]: Branch cap clear: o/r has 3 working branches against a cap of 16' \
   || fail 'the timer must resolve the branch-cap key with one clear line'
 rm "$BIN_FIX/fm-branch-cap.sh"

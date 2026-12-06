@@ -562,9 +562,14 @@ test_drain_applies_only_to_listed_projects() {
 }
 
 test_branch_cap_is_twice_the_pr_cap_and_branch_prs_counts_every_working_branch() {
-  local other="$TMP_ROOT/other-branches" threshold
-  threshold=$(python3 -I -c 'import importlib.util, sys
-spec = importlib.util.spec_from_file_location("d", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.THRESHOLD)' "$DRAIN")
+  local other="$TMP_ROOT/other-branches" threshold=0
+  # The PR cap is the smallest open count at which the drain reads on; the branch cap must be twice that, so it is derived and not written down again.
+  while :; do
+    open_prs "$threshold" 0
+    case "$(state_r)" in on*) break ;; esac
+    threshold=$((threshold + 1))
+    [ "$threshold" -le 64 ] || fail "the drain never read on, so the PR cap could not be found"
+  done
   assert_equals "$((threshold * 2))" "$("$DRAIN" branch-cap)" "the branch cap is not twice the PR cap"
   # 3 ready, 2 drafts, 1 promotion PR (head staging) and 1 landing pile: the pile and the promotion PR are not working branches.
   python3 -I - "$GHDATA" <<'PY2'

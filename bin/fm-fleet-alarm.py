@@ -132,6 +132,7 @@ ships in flight, across every home; bin/fm-branch-cap.sh and bin/fm-project-capa
 PR cap (bin/fm-pr-drain.py branch-cap), announced the same way, a change only: the timer appends `working [key=branch-cap-<owner>-<repo>]`
 when the count reaches the cap and a `resolved` line with that key when it is under it again, each naming the count, its three parts
 and the cap; check prints one line per change. A count with an unread source below the cap keeps the previous state.
+Every timer poll also puts each clone's count in the RUN-RESULT summary (`; branch cap <owner/repo> <n>/<cap> (open=.. parked=.. in_flight=..)`, `+` after n when a source was unread), so the cap is visible below it too.
 """
 import csv
 from concurrent.futures import ThreadPoolExecutor
@@ -1324,7 +1325,10 @@ def check(channel):
                      else quota_info.removeprefix(QUOTA_PREFIX) or 'quota not read')
             open_alerts = len(holding)
             unread = f"; PR drain unread: {', '.join(drain_unread)}"[:60] if drain_unread else ''
-            summary = ((f'{open_alerts} alert(s) open' if open_alerts else 'no alerts') + f'; {quota}')[:200 - len(unread)] + unread
+            # Every poll reports the branch count, so the cap is visible below it too: count/cap and the three parts, `+` for a partial count.
+            counted = ''.join(f"; branch cap {repo} {total}{'+' if partial else ''}/{cap} ({parts})"
+                              for repo, (total, cap, parts, partial) in sorted(branches.items()))[:100]
+            summary = ((f'{open_alerts} alert(s) open' if open_alerts else 'no alerts') + f'; {quota}')[:200 - len(counted) - len(unread)] + counted + unread
             print('RUN-RESULT ' + json.dumps({'summary': summary, 'counts': {'alerts': open_alerts}}))
 
 
