@@ -1603,20 +1603,20 @@ test_compact_returns_focus_from_a_plugin_band_before_typing() {
 }
 
 test_compact_clears_its_own_unsubmitted_line() {
-  local dir out rc line
-  dir=$(pending_case compact-stuck-line 0 '')
-  arm_busy_record "$dir" t1 idle
+  local case_dir out rc line
+  case_dir=$(pending_case compact-stuck-line 0 '')
+  arm_busy_record "$case_dir" t1 idle
   line=$(
     # shellcheck source=bin/fm-control-lib.sh
     . "$ROOT/bin/fm-control-lib.sh"
-    fm_control_compact_text "$dir/home/data" "$dir/home/state" t1 "$(sed -n 's/^branch=//p' "$dir/home/state/t1.meta")"
+    fm_control_compact_text "$case_dir/home/data" "$case_dir/home/state" t1 "$(sed -n 's/^branch=//p' "$case_dir/home/state/t1.meta")"
   )
-  claude_band_screen 0 "$line" > "$dir/fake/after-enter"
-  claude_band_screen 0 '' > "$dir/fake/after-cu"
-  out=$(run_control "$dir" t1 compact); rc=$?
+  claude_band_screen 0 "$line" > "$case_dir/fake/after-enter"
+  claude_band_screen 0 '' > "$case_dir/fake/after-cu"
+  out=$(run_control "$case_dir" t1 compact); rc=$?
   expect_code 1 "$rc" "a line that never submitted should be reported"$'\n'"$out"
   assert_contains "$out" "submit=unconfirmed" "the failure should say the submit was unconfirmed"
-  assert_contains "$(cat "$dir/fake/keys")" "C-u" "the verb's own unsubmitted line should be cleared"
+  assert_contains "$(cat "$case_dir/fake/keys")" "C-u" "the verb's own unsubmitted line should be cleared"
   pass "fm-control compact: a /compact line left in the composer is cleared, never left to wedge steers"
 }
 

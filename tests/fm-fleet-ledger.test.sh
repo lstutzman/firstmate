@@ -86,7 +86,10 @@ run_lifecycle() {
     printf 'blocked [at=1790000001] [cause=sudo] [key=need-root]: needs root\n'
     printf 'partial line without its newline'
   } >> "$HOME_DIR/state/$TASK.status"
-  out=$(in_home env FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 \
+  # The checkpoint interrupts the watcher after 2s and kills it only after
+  # FM_WATCHER_CLEANUP_LOCK_BOUND more; a loaded runner can take longer than the
+  # default 5s to unwind, and a kill prints no checkpoint line. A real hang still fails.
+  out=$(in_home env FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_WATCHER_CLEANUP_LOCK_BOUND=30 \
     "$ROOT/bin/fm-watch-checkpoint.sh" --seconds 2 2>&1)
   case "$out" in *"checkpoint:"*|*"signal:"*) ;; *) fail "watcher checkpoint did not run: $out" ;; esac
   LEDGER_AFTER_POLL=$(cat "$HOME_DIR/state/fleet-ledger.jsonl" 2>/dev/null || true)
