@@ -289,7 +289,8 @@
 #   refused on --scout and --secondmate spawns, which are never held for it.
 #   PR drain (bin/fm-pr-drain.py owns the state and the accepted classes), CI
 #   slots (config/ci-slots) never hold a ship start, and no cap on open PRs
-#   exists: the worker's pre-PR check (bin/fm-pr-drain.py gate) never holds.
+#   exists: the worker's pre-PR check (bin/fm-pr-drain.py gate) holds only for
+#   a task no-PR order (state/<task>.no-pr) or a PR freeze (config/pr-freeze).
 #   Office authority: in an office home (bin/fm-office-authority-lib.sh owns
 #   detection and the authority record) every spawn is refused when the home's
 #   office signals disagree or its published authority record is missing or
@@ -4883,8 +4884,10 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
       if [ -n "$SPAWN_SECURITY_UNEXEMPT" ]; then
         printf '\n# PR drain\nThis brief declares PR drain class %s, but its Linear item did not qualify at spawn, so its PR opening is not exempt from the drain.\n' "$(sed -n 's/^PR drain: \([^ ]*\)$/\1/p' "$SOURCE_BRIEF" | head -n 1)" &&
           fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "$(basename "$PROJ_ABS")" &&
-          if [ -n "$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-project-mode.sh" --ci-slots "$(basename "$PROJ_ABS")" 2>/dev/null)" ]; then
-            fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$(basename "$PROJ_ABS")" "$ID"
+          SPAWN_BRIEF_NO_PR=$(sed -n 's/^No PR: \(.*\)$/\1/p' "$SOURCE_BRIEF" | head -n 1) &&
+          if [ -n "$SPAWN_BRIEF_NO_PR" ] || [ -s "$CONFIG/pr-freeze" ] ||
+            [ -n "$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-project-mode.sh" --ci-slots "$(basename "$PROJ_ABS")" 2>/dev/null)" ]; then
+            fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$(basename "$PROJ_ABS")" "$ID" "$SPAWN_BRIEF_NO_PR"
           fi
       fi &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then

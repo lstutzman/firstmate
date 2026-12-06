@@ -693,16 +693,24 @@ EOF
 # or a project with a PR freeze (config/pr-freeze); bin/fm-brief.sh decides when a
 # brief carries it. No cap on open PRs exists; `gate` holds only for a task no-PR
 # order or a freeze (bin/fm-pr-drain.py owns both), and receives the task id.
-fm_ci_slots_gate_rule() {  # <fm-root> <branch> <project-name> <task-id>
-  local root=$1 branch=$2 name=$3 task=${4:-} root_q branch_q name_q task_q
+# A non-empty <no-pr> marks a task with a no-PR order, which is never released.
+fm_ci_slots_gate_rule() {  # <fm-root> <branch> <project-name> <task-id> [<no-pr>]
+  local root=$1 branch=$2 name=$3 task=${4:-} no_pr=${5:-} root_q branch_q name_q task_q
   printf -v root_q '%q' "$root/bin/fm-pr-drain.py"
   printf -v branch_q '%q' "$branch"
   printf -v name_q '%q' "$name"
   printf -v task_q '%q' "$task"
+  if [ -n "$no_pr" ]; then
+    cat <<EOF
+CI slots check: this task has a no-PR order. Instead of opening a pull request (in no-mistakes mode, instead of running /no-mistakes, which opens one), run \`python3 $root_q gate . $name_q${task:+ $task_q}\` from your worktree; it prints \`hold <reason>\`.
+Whatever it prints, open no pull request and do not run /no-mistakes: this overrides the rest of the Definition of done. Push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (no-PR order)\` and stop. Nobody opens a pull request for this task later.
+EOF
+    return
+  fi
   cat <<EOF
 CI slots check: just before you open a new pull request (in no-mistakes mode, before you run /no-mistakes, which opens one), run \`python3 $root_q gate . $name_q${task:+ $task_q}\` from your worktree.
-It measures no CI slots and no cap on open PRs exists; it prints \`hold <reason>\` only for a no-PR order on this task or a project PR freeze. If it prints \`hold\`, that overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (CI slots)\` and stop; firstmate opens the pull request when a place frees.
-When it prints \`open\`, \`unknown\` or \`none\`, open the pull request as the Definition of done says.
+It measures no CI slots and no cap on open PRs exists; it prints \`hold <reason>\` for a no-PR order on this task or a project PR freeze, and \`unknown <repo> <why>\` when a freeze cannot be read. If it prints \`hold\` or \`unknown\`, that overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (CI slots)\` and stop; firstmate opens the pull request once \`gate\` prints \`open\`.
+When it prints \`open\` or \`none\`, open the pull request as the Definition of done says.
 If your branch already has an open pull request, skip this check and finish through the Definition of done, /no-mistakes included.
 EOF
 }

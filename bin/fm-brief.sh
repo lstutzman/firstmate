@@ -1326,7 +1326,7 @@ if [ "$KIND" = ship ]; then
           { [ -n "$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-project-mode.sh" --ci-slots "$REPO" 2>/dev/null)" ] ||
             [ -s "$CONFIG/pr-freeze" ]; }; }; then
         CI_SLOTS_DOD="
-$(fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$REPO" "$ID")"
+$(fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$REPO" "$ID" "$NO_PR")"
       fi
       ;;
   esac

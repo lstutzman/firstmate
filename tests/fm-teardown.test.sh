@@ -857,6 +857,22 @@ test_teardown_removes_the_gate_grant() {
   pass "cleanup removes the task's gate grant and keeps its log"
 }
 
+test_teardown_removes_the_no_pr_order() {
+  local case_dir rc
+  case_dir=$(make_case no-pr-order)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "fix the thing"
+  add_fork_with_pushed_branch "$case_dir"
+  printf '%s\n' 'push-only brief' > "$case_dir/state/task-x1.no-pr"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2>&1
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "no-pr-order: teardown failed: $(cat "$case_dir/stdout")"
+  assert_absent "$case_dir/state/task-x1.no-pr" "cleanup left the task's no-PR order, which would hold a later task with the same id"
+  pass "cleanup removes the task's no-PR order"
+}
+
 # A worker launched with the grant keeps it after its PR registers (the record
 # is gone by then), so cleanup lists the edits from the carried file list, and
 # does it while the task branch still exists, after the work merged into the
@@ -7418,6 +7434,7 @@ test_teardown_closes_the_backlog_item_itself
 test_teardown_leaves_item_open_when_project_is_not_a_clone_root
 test_teardown_keeps_captain_hold_when_project_is_not_a_clone_root
 test_teardown_removes_the_gate_grant
+test_teardown_removes_the_no_pr_order
 test_teardown_logs_edits_made_after_the_pr_registered
 test_teardown_writes_the_dispatch_outcome_receipt
 test_teardown_closes_a_gerrit_task_with_its_change_url_as_a_note
