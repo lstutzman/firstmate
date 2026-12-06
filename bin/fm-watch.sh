@@ -4155,7 +4155,7 @@ case "$PROGRESS_SWEEP_TIMEOUT" in ''|*[!0-9]*|0) PROGRESS_SWEEP_TIMEOUT=20 ;; es
 progress_orphans_enqueue() {
   local out rc queued cls id reason line count=0
   PROGRESS_ORPHAN_REASON=
-  # Opt-in (config/progress-sweep, docs/configuration.md): without the presence
+  # Opt-in (config/progress-sweep, docs/configuration/supervision.md): without the presence
   # flag the heartbeat never runs the sweep and behaves exactly as before.
   [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/progress-sweep" ] || return 1
   [ -x "$SCRIPT_DIR/fm-progress-sweep.sh" ] || return 1
