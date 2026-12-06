@@ -1485,14 +1485,14 @@ test_admission_accepts_a_reraised_call_for_the_same_pr_and_class() {
     --repo project >/dev/null || fail "admission-reraise: could not hold the first call"
   FM_HOME="$case_dir/home" "$ROOT/bin/fm-tasks-axi.sh" "done" task-x1-admit-9-payments >/dev/null 2>&1 \
     || fail "admission-reraise: could not close the first call without an answer"
-  # A closed call cannot be held again under its own name; the refusal names the supported re-raise id.
+  # A closed call cannot be held again under its own name; the refusal names the supported re-raise suffixes.
   if FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-admit-9-payments \
     --title "Admit https://github.com/example/repo/pull/9: payments" --reason "again" \
     --repo project >/dev/null 2> "$case_dir/rehold-err"; then
     fail "admission-reraise: a closed call was held again under its own name"
   fi
-  assert_grep 'task-x1-admit-9-payments-2' "$case_dir/rehold-err" \
-    "admission-reraise: the closed-call refusal did not name the supported re-raise id"
+  assert_grep 'first unused suffix from -2 up to -9' "$case_dir/rehold-err" \
+    "admission-reraise: the closed-call refusal did not name the supported re-raise suffixes"
   run_admission_merge "$case_dir"
   [ "$RC" -ne 0 ] || fail "admission-reraise: a closed unanswered call admitted the class"
   FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-admit-9-payments-2 \

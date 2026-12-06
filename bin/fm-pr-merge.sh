@@ -2077,7 +2077,7 @@ require_admission_answers() {  # <verified-head>
       0) ;;
       1) missing="$missing $class" ;;
       *)
-        echo "error: PR merge refused: whether the captain answered admission call $call could not be read" >&2
+        echo "error: PR merge refused: whether the captain answered admission call $call$suffix could not be read" >&2
         return 1
         ;;
     esac

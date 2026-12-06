@@ -1540,9 +1540,7 @@ command_hold() {
     if [ "$state" = "done" ]; then
       case "$id" in
         *-admit-*-*)
-          base=$id
-          case "$id" in *-[0-9]) case "${id%-[0-9]}" in *-admit-*-[a-z]*) base=${id%-[0-9]} ;; esac ;; esac
-          fail "task $id is already closed; re-raise an admission call as $base-2 (then -3 up to -9): bin/fm-pr-merge.sh reads those names"
+          fail "task $id is already closed; re-raise an admission call as <task-id>-admit-<pr-number>-<class> with the first unused suffix from -2 up to -9: bin/fm-pr-merge.sh reads those names"
           ;;
       esac
       fail "task $id is already closed; a new captain call needs its own task"
