@@ -3,7 +3,8 @@
 # holder of a secondmate home hears about unread parent-route inbox messages
 # whatever pane the parent's endpoint record names, and an endpoint record that
 # is not the lock holder is reported. Fixtures only: a fake home, real processes
-# standing in for the lock holder and for a pane's shell, and no Herdr.
+# standing in for the lock holder and for a pane's shell, and a herdr stub
+# in place of a live Herdr.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -165,6 +166,57 @@ test_unknown_endpoint_or_lock_is_never_reported() {
   pass "no lock holder or no recorded process root is unknown, never diverged"
 }
 
+# A `herdr` stub on PATH that answers `pane process-info --pane <pane>` for the
+# pane in FAKE_HERDR_PANE with shell pid FAKE_HERDR_SHELL_PID, and fails any
+# other call or when FAKE_HERDR_SHELL_PID is unset.
+make_herdr_stub() {  # -> prints the stub's bin dir
+  local bin="$TMP_ROOT/herdr-bin"
+  mkdir -p "$bin"
+  cat > "$bin/herdr" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_HERDR_LOG"
+[ -n "${FAKE_HERDR_SHELL_PID:-}" ] || exit 1
+[ "$1 $2 $3 $4" = "pane process-info --pane $FAKE_HERDR_PANE" ] || exit 1
+printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":%s,"foreground_processes":[]}}}\n' \
+  "$FAKE_HERDR_PANE" "$FAKE_HERDR_SHELL_PID"
+SH
+  chmod +x "$bin/herdr"
+  printf '%s' "$bin"
+}
+
+record_adopted_meta() {  # <home> - an adopted record: Herdr ids, no proc_root
+  fm_write_meta "$1/state/parent-route/gil.meta" \
+    "window=fm-remote:wHJ:p2" "endpoint_task_id=gil" "kind=secondmate" "harness=claude" \
+    "herdr_session=fm-remote" "herdr_workspace_id=wHJ" "herdr_tab_id=wHJ:t1" "herdr_pane_id=wHJ:p2"
+}
+
+test_adopted_record_is_checked_through_the_live_herdr_pane() {
+  local home out bin
+  command -v jq >/dev/null 2>&1 || { pass "skip: jq not found"; return 0; }
+  home=$(make_home adopted)
+  bin=$(make_herdr_stub)
+  start_procs
+  hold_lock "$home"
+  record_adopted_meta "$home"
+  export FAKE_HERDR_LOG="$home/herdr.log" FAKE_HERDR_PANE=wHJ:p2
+  # The live pane's shell is another process: the record is not the lock holder.
+  out=$(FAKE_HERDR_SHELL_PID=$OTHER_PID PATH="$bin:$PATH" sweep "$home") \
+    || fail "adopted: sweep failed: $(cat "$home/sweep.err")"
+  assert_contains "$out" "parent-route endpoint gil is not the lock holder" "adopted: the divergence is reported from the live pane"
+  assert_contains "$out" "pane shell pid $OTHER_PID" "adopted: the report names the live pane's shell"
+  assert_contains "$out" "stop the recorded endpoint" "adopted: the report says the live spare must be stopped before adopt"
+  assert_contains "$(cat "$home/herdr.log")" "pane process-info --pane wHJ:p2 --session fm-remote" "adopted: the lookup asked the recorded session for the recorded pane"
+  # The live pane's shell is the holder's parent: the record is the lock holder.
+  rm -f "$home/state/.parent-route-inbox-check"
+  out=$(FAKE_HERDR_SHELL_PID=$$ PATH="$bin:$PATH" sweep "$home") || fail "adopted: bound sweep failed"
+  [ -z "$out" ] || fail "adopted: a live pane that contains the lock holder was reported: $out"
+  # The lookup fails: unknown, never reported.
+  out=$(FAKE_HERDR_SHELL_PID='' PATH="$bin:$PATH" sweep "$home") || fail "adopted: failed-lookup sweep failed"
+  [ -z "$out" ] || fail "adopted: a failed pane lookup was reported: $out"
+  cleanup_procs
+  pass "a record with no proc_root is checked through the live Herdr pane's shell"
+}
+
 test_watcher_sweep_turns_the_line_into_one_wake() {
   local home out
   home=$(make_home watch)
@@ -192,4 +244,5 @@ fm_test_run \
   test_endpoint_that_is_not_the_lock_holder_is_reported_once \
   test_endpoint_containing_the_lock_holder_is_not_reported \
   test_unknown_endpoint_or_lock_is_never_reported \
+  test_adopted_record_is_checked_through_the_live_herdr_pane \
   test_watcher_sweep_turns_the_line_into_one_wake

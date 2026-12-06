@@ -24,10 +24,12 @@
 #   diverged   the endpoint record's recorded process root (proc_root, the pane
 #              shell bin/fm-spawn.sh captured) is not an ancestor of the process
 #              that holds state/.lock, so the parent's doorbell goes to a pane
-#              the lock holder is not in. Wakes once per (recorded endpoint,
-#              lock holder). A record with no proc_root (after an adopt, or from
-#              before it was recorded), or a home whose lock is not held by a
-#              live harness, is unknown and never reported as diverged.
+#              the lock holder is not in. A record with no proc_root (after an
+#              adopt, or from before it was recorded) uses the recorded Herdr
+#              pane's shell pid, read live with `herdr pane process-info`.
+#              Wakes once per (recorded endpoint, lock holder). A record whose
+#              pane shell cannot be found either way, or a home whose lock is
+#              not held by a live harness, is unknown and never reported.
 # Read-only on the inbox and the endpoint record; its only write is the dedupe
 # record state/.parent-route-inbox-check, published after the lines are printed
 # so a failed publish can repeat a wake but never swallow one.
@@ -48,7 +50,7 @@ RECORD="$STATE/.parent-route-inbox-check"
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 
 usage() {
-  sed -n '2,32{s/^# \{0,1\}//;p;}' "$0"
+  sed -n '2,35{s/^# \{0,1\}//;p;}' "$0"
 }
 
 num_or() {  # <value> <default>
@@ -99,10 +101,26 @@ check_unread() {  # <id> <inbox-dir>
     "$id" "$count" "$oldest" "$FM_ROOT" "$dir"
 }
 
+# The shell pid of the recorded Herdr pane, read live from Herdr (the same
+# pane process-info fields the adopt command reads), or nothing.
+herdr_pane_shell_pid() {  # <meta-file>
+  local session pane info
+  session=$(fm_meta_get "$1" herdr_session)
+  pane=$(fm_meta_get "$1" herdr_pane_id)
+  [ -n "$session" ] && [ -n "$pane" ] || return 1
+  command -v jq >/dev/null 2>&1 || return 1
+  fm_backend_source herdr >/dev/null 2>&1 || return 1
+  info=$(fm_backend_herdr_cli "$session" pane process-info --pane "$pane" 2>/dev/null) || return 1
+  printf '%s' "$info" | jq -er --arg pane "$pane" '
+    select(.result.type == "pane_process_info" and .result.process_info.pane_id == $pane)
+    | .result.process_info.shell_pid | select(type == "number" and . > 1) | floor' 2>/dev/null
+}
+
 check_divergence() {  # <id> <meta-file>
   local id=$1 meta=$2 root target pid sig
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
   root=$(fm_meta_get "$meta" proc_root)
+  case "$root" in ''|*[!0-9]*) root=$(herdr_pane_shell_pid "$meta") || return 0 ;; esac
   case "$root" in ''|*[!0-9]*) return 0 ;; esac
   fm_session_lock_inspect "$STATE"
   [ "$FM_LOCK_INSPECT_STATE" = held ] || return 0
@@ -114,7 +132,7 @@ check_divergence() {  # <id> <meta-file>
   target=$(fm_meta_get "$meta" window)
   sig="${target:-unknown}|$root|$pid"
   due diverged "$id" "$sig" 0 || return 0
-  printf 'parent-route endpoint %s is not the lock holder: the record names %s (pane shell pid %s) but state/.lock is held by pid %s outside it, so the parent'"'"'s doorbell rings a pane that is not running this supervision; tell the parent to rebind the route (fm-remote-secondmate-control.sh adopt)\n' \
+  printf 'parent-route endpoint %s is not the lock holder: the record names %s (pane shell pid %s) but state/.lock is held by pid %s outside it, so the parent'"'"'s doorbell rings a pane that is not running this supervision; tell the parent to stop the recorded endpoint (adopt refuses while it is alive) and then rebind the route to the lock holder'"'"'s pane (fm-remote-secondmate-control.sh adopt)\n' \
     "$id" "${target:-an unrecorded endpoint}" "$root" "$pid"
 }
 
