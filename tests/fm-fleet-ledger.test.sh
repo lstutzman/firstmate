@@ -86,9 +86,14 @@ run_lifecycle() {
     printf 'blocked [at=1790000001] [cause=sudo] [key=need-root]: needs root\n'
     printf 'partial line without its newline'
   } >> "$HOME_DIR/state/$TASK.status"
+  # The watcher ends the checkpoint itself: it polls the status file, lingers
+  # FM_SIGNAL_GRACE, and prints "signal:" on exit 0. Success never depends on a
+  # clock, so a slow runner only makes the wait longer. The 600 s bound is the
+  # last-resort hang detector: the checkpoint interrupts a watcher that never
+  # wakes, prints "checkpoint:", and the case fails on that line.
   out=$(in_home env FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 \
-    "$ROOT/bin/fm-watch-checkpoint.sh" --seconds 2 2>&1)
-  case "$out" in *"checkpoint:"*|*"signal:"*) ;; *) fail "watcher checkpoint did not run: $out" ;; esac
+    "$ROOT/bin/fm-watch-checkpoint.sh" --seconds "${FM_LEDGER_TEST_HANG_BOUND:-600}" 2>&1)
+  case "$out" in *"signal:"*) ;; *) fail "watcher did not wake on the status lines: $out" ;; esac
   LEDGER_AFTER_POLL=$(cat "$HOME_DIR/state/fleet-ledger.jsonl" 2>/dev/null || true)
   printf ' finished\ndone: ready in branch\n' >> "$HOME_DIR/state/$TASK.status"
   printf 'landed\n' > "$WT_DIR/landed.txt"
