@@ -685,6 +685,42 @@ test_pr_based_dod_draft_check_uses_gh_axi() {
   pass "PR-based DoD draft check uses gh-axi"
 }
 
+# A scout promoted to a ship on a project with a PR freeze (config/pr-freeze) and no
+# CI slots carries the pre-PR check with its task id, so the freeze can hold its PR.
+test_promotion_on_a_frozen_project_carries_the_gate() {
+  local home id meta out status
+  home="$TMP_ROOT/promote-freeze-home"
+  for id in promote-frozen promote-unfrozen; do
+    meta="$home/state/$id.meta"
+    mkdir -p "$home/state" "$home/data/$id" "$home/config"
+    printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nproject=/tmp/proj\n' "$id" > "$meta"
+    cat > "$home/data/$id/brief.md" <<'EOF'
+# Task
+## Captain's intent
+Fix the hub bug.
+
+## Firstmate spec
+Reproduce it first.
+
+# Setup
+You are in a disposable git worktree of proj, at a detached HEAD on a clean copy of its base branch.
+EOF
+    if [ "$id" = promote-frozen ]; then
+      printf '%s\n' 'Release freeze' > "$home/config/pr-freeze"
+    else
+      rm -f "$home/config/pr-freeze"
+    fi
+    out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-promote.sh" "$id" --mode direct-PR --yolo off 2>&1)
+    status=$?
+    expect_code 0 "$status" "promoting $id should succeed"$'\n'"$out"
+  done
+  assert_grep "gate . proj promote-frozen" "$home/data/promote-frozen/ship-instructions.md" \
+    "a scout promoted on a frozen project got no pre-PR check with its task id"
+  assert_no_grep "CI slots check" "$home/data/promote-unfrozen/ship-instructions.md" \
+    "a scout promoted on a project with no slots or freeze got a pre-PR check"
+  pass "a promoted ship on a frozen project carries the pre-PR check with its task id"
+}
+
 # A scout spawned on a named base keeps that base through promotion: the ship
 # instructions start from it and the PR targets it; local-only cannot carry it.
 test_promotion_keeps_the_recorded_base_branch() {
@@ -755,6 +791,7 @@ test_standalone_local_only_needs_project_ref
 test_non_done_lines_are_not_gated
 test_fenced_and_indented_captain_lines_are_not_intent
 test_pr_based_dod_draft_check_uses_gh_axi
+test_promotion_on_a_frozen_project_carries_the_gate
 test_promotion_keeps_the_recorded_base_branch
 
 # The launch role is the generated text a worker receives. It must keep the
