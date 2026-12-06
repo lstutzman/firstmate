@@ -196,6 +196,12 @@
 #                          gate for 30 minutes with no answer; each line names
 #                          the task, the run, and for a gate who owes the
 #                          answer, once per run and state (bin/fm-nm-stall-check.sh)
+#   check: parent-route-inbox: <lines>
+#                          in a secondmate home, steering-inbox messages from
+#                          the parent sat unread past the threshold, or the
+#                          parent's endpoint record names a pane that is not
+#                          the lock holder; each line names the inbox and the
+#                          command to read it (bin/fm-parent-route-inbox-check.sh)
 #   check: record hygiene: <lines>
 #                          with config/record-hygiene present, the heartbeat's
 #                          background record-hygiene scan found a new set of
@@ -5018,6 +5024,16 @@ while :; do
       nm_stall_reason="check: nm-stall: $FM_CHECK_RESULT"
       fm_wake_append check nm-stall "$nm_stall_reason" || exit 1
     fi
+    # Surface unread parent-route inbox messages to this home's lock holder
+    # whatever pane the parent's endpoint record names, and report an endpoint
+    # that is not the lock holder (bin/fm-parent-route-inbox-check.sh owns the
+    # rules; it checks a seeded secondmate home only).
+    parent_route_reason=
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" run_check_capture "$SCRIPT_DIR/fm-parent-route-inbox-check.sh" sweep || exit 1
+    if [ -n "$FM_CHECK_RESULT" ]; then
+      parent_route_reason="check: parent-route-inbox: $FM_CHECK_RESULT"
+      fm_wake_append check parent-route-inbox "$parent_route_reason" || exit 1
+    fi
     # Close the Herdr workspace of each finished task whose agent has stopped,
     # parked ones included (bin/fm-herdr-session-cleanup.sh owns the rules). It
     # is silent on success and never wakes firstmate.
@@ -5242,6 +5258,7 @@ EOF
     [ -z "$nm_release_reason" ] || wake "$nm_release_reason"
     [ -z "$tree_park_reason" ] || wake "$tree_park_reason"
     [ -z "$nm_stall_reason" ] || wake "$nm_stall_reason"
+    [ -z "$parent_route_reason" ] || wake "$parent_route_reason"
     if [ -n "$contribution_check_output" ]; then
       wake "$contribution_check_output"
     fi
