@@ -12,7 +12,8 @@
 # local branch (changed-file mode, including the no-mistakes lint step) drops
 # --external-sources, keeps dataflow, and excludes SC1091, SC2034, SC2153,
 # and SC2329, the codes that need library context. CI checks those codes
-# on source-following attempts (see the memory fallback below). Explicit
+# on source-following attempts (see the memory fallback below; SC2329 is the
+# one code a fallback root still loses). Explicit
 # paths attempt --external-sources with the selected dataflow mode.
 # Tests stop source analysis at imported production modules because CI analyzes
 # every production shell separately as a canonical, source-aware root.
@@ -167,6 +168,22 @@
 # Other findings and failed retries still fail lint. The retry's diagnostics
 # replace the failed attempt's output; peak RSS is the maximum of both attempts.
 #
+# The retry is two runs of the root (fm_lint_fallback_forms): one without
+# --external-sources that excludes the cross-file codes, and one with
+# --external-sources and extended analysis off that includes only SC1091,
+# SC2034 and SC2153, so a fallback root keeps those three cross-file codes. The
+# code sets do not overlap. SC2329 needs dataflow (measured: it never fires with
+# extended analysis off), so a fallback root still loses it. Measured on
+# slartibartfast (FLEET-500, ShellCheck 0.11.0, one root per run), the full
+# source-following dataflow run peaks at over 16.7 GB for bin/fm-spawn.sh,
+# 15.8 GB for tests/fm-pending-reply.test.sh and 10.2 GB for
+# tests/fm-backend-herdr.test.sh, about 2.7 times their live heap, and the
+# pinned binary refuses the GC options (-c, -F, -M) that would shrink that. Those
+# three roots (HEAVY_ROOTS) therefore go straight to the fallback forms when a
+# memory bound (the cgroup cap or the bounded address-space limit) is active, so
+# no run spends a full attempt that the cap ends; every other root keeps the
+# full attempt first. An unbounded run keeps the full attempt for every root.
+#
 # Per-root evidence is incremental: workers append begin/end records (root,
 # mode, shard, start, end, duration, final exit status, reason, peak RSS when
 # measured, and whether the final attempt followed sources) to a roots log
@@ -207,6 +224,14 @@ REQUIRED_SHELLCHECK=0.11.0
 # Cross-file codes that need --external-sources. No-source checks (local
 # changed-file mode and memory fallback) cannot judge them.
 LOCAL_NOX_EXCLUDE=SC1091,SC2034,SC2153,SC2329
+# The memory fallback's second pass follows sources with dataflow off and
+# reports only these cross-file codes; SC2329 needs dataflow, so it is the one
+# code a fallback root still loses.
+FALLBACK_SOURCE_INCLUDE=SC1091,SC2034,SC2153
+# Roots whose source-following dataflow is measured above the per-root memory
+# cap (FLEET-500), so a bounded run lints them in the fallback forms at once.
+# FM_LINT_HEAVY_ROOTS replaces the list (space separated, root-relative).
+HEAVY_ROOTS=${FM_LINT_HEAVY_ROOTS-bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh}
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
@@ -482,6 +507,56 @@ fm_lint_cache_store() {  # <key> <path>
   return 0
 }
 
+# True when the root is on the heavy list and a memory bound (the cgroup cap or
+# the bounded address-space limit) is active, so a full attempt would only end
+# at that bound. An unbounded run keeps the full attempt.
+fm_lint_heavy_root() {  # <path>
+  local rel heavy
+  [ "${FM_LINT_INTERNAL_FOLLOW_SOURCES:-1}" -eq 1 ] && [ "${FM_LINT_INTERNAL_FAST:-0}" -ne 1 ] || return 1
+  [ -n "${FM_LINT_INTERNAL_CAP_MIB:-}" ] || [ "${FM_LINT_INTERNAL_BOUNDED:-none}" != none ] || return 1
+  rel=$(fm_lint_ratchet_relative "$1")
+  for heavy in $HEAVY_ROOTS; do
+    [ "$heavy" = "$rel" ] && return 0
+  done
+  return 1
+}
+
+# The memory fallback: two narrower runs of one root whose codes together are
+# everything the source-following run applies except SC2329. Pass one drops
+# --external-sources and excludes the cross-file codes; pass two follows sources
+# with dataflow off and includes only FALLBACK_SOURCE_INCLUDE, so the two code
+# sets do not overlap. Both spend what is left of the root's one deadline.
+# Leaves the final status in FM_LINT_FALLBACK_RC and FM_LINT_FALLBACK_REASON,
+# the larger peak RSS in FM_LINT_FALLBACK_RSS, and both runs' output in
+# <out> and <err>.
+fm_lint_fallback_forms() {  # <path> <out> <err> <rss> <start-ms>
+  local path=$1 out=$2 err=$3 rss=$4 start_ms=$5 arg left rc1 rc2 reason1 reason2
+  local -a args1=() args2=(--norc --external-sources --extended-analysis=false "--include=$FALLBACK_SOURCE_INCLUDE")
+  for arg in "${FM_LINT_WORKER_ARGS[@]}"; do
+    [ "$arg" = --external-sources ] || args1+=("$arg")
+  done
+  [ -z "$LOCAL_NOX_EXCLUDE" ] || args1+=("--exclude=$LOCAL_NOX_EXCLUDE")
+  left=$(( (start_ms + FM_LINT_INTERNAL_ROOT_SECS * 1000 - $(fm_lint_now_ms)) / 1000 ))
+  fm_lint_exec_root "$path" "$out" "$err" "$rss" "$left" "${args1[@]}"
+  rc1=$FM_LINT_LAST_RC
+  reason1=$(fm_lint_classify_root "$rc1" "$err")
+  left=$(( (start_ms + FM_LINT_INTERNAL_ROOT_SECS * 1000 - $(fm_lint_now_ms)) / 1000 ))
+  [ "$left" -ge 1 ] || left=1
+  fm_lint_exec_root "$path" "$out.src" "$err.src" "$rss.src" "$left" "${args2[@]}"
+  rc2=$FM_LINT_LAST_RC
+  reason2=$(fm_lint_classify_root "$rc2" "$err.src")
+  cat "$out.src" >> "$out"
+  cat "$err.src" >> "$err"
+  FM_LINT_FALLBACK_RSS=$(fm_lint_max_root_rss "$(fm_lint_root_rss "$rss")" "$(fm_lint_root_rss "$rss.src")")
+  case "$reason1:$reason2" in
+    ok:ok) FM_LINT_FALLBACK_RC=0; FM_LINT_FALLBACK_REASON=ok ;;
+    ok:findings|findings:findings) FM_LINT_FALLBACK_RC=$rc2; FM_LINT_FALLBACK_REASON=findings ;;
+    findings:ok) FM_LINT_FALLBACK_RC=$rc1; FM_LINT_FALLBACK_REASON=findings ;;
+    ok:*|findings:*) FM_LINT_FALLBACK_RC=$rc2; FM_LINT_FALLBACK_REASON=$reason2 ;;
+    *) FM_LINT_FALLBACK_RC=$rc1; FM_LINT_FALLBACK_REASON=$reason1 ;;
+  esac
+}
+
 # Run one selected root, retry memory failures without source following, record
 # its lifecycle in the roots log, and append the final diagnostics.
 fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
@@ -493,10 +568,9 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
   local fallback_err="$output_dir/root.$shard_index.$index.fallback.err"
   local fallback_rss="$output_dir/root.$shard_index.$index.fallback.rss"
   local start_ms end_ms duration_ms invocation_rc=0 reason rss_kib initial_rc initial_reason
-  local fallback_secs
+  local fallback_secs heavy=0
   local final_follow_sources=${FM_LINT_INTERNAL_FOLLOW_SOURCES:-1}
   local cache_key cache_state="" fallback_key hit_key
-  local -a fallback_args
   start_ms=$(fm_lint_now_ms)
   if [ -n "${FM_LINT_INTERNAL_ROOTS_LOG:-}" ]; then
     printf 'begin\t%s\t%s\t%s\t%s\t%s\n' \
@@ -521,8 +595,8 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
       [ -z "${FM_LINT_INTERNAL_CACHE_KEEP_DAYS:-}" ] || touch -c "$FM_LINT_INTERNAL_CACHE_DIR/$hit_key" 2>/dev/null || true
       if [ "$hit_key" = "$fallback_key" ]; then
         final_follow_sources=0
-        printf 'fm-lint: %s cached memory-fallback pass; cross-file codes excluded (%s)\n' \
-          "$path" "$LOCAL_NOX_EXCLUDE" >> "$output_dir/shard.$shard_index.out"
+        printf 'fm-lint: %s cached memory-fallback pass; cross-file code SC2329 not checked\n' \
+          "$path" >> "$output_dir/shard.$shard_index.out"
       fi
       end_ms=$(fm_lint_now_ms)
       if [ -n "${FM_LINT_INTERNAL_ROOTS_LOG:-}" ]; then
@@ -545,12 +619,22 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
         >> "$FM_LINT_INTERNAL_ROOTS_LOG"
     fi
   fi
-  fm_lint_exec_root "$path" "$root_out" "$root_err" "$rss_file" \
-    "$FM_LINT_INTERNAL_ROOT_SECS" "${FM_LINT_WORKER_ARGS[@]}"
-  invocation_rc=$FM_LINT_LAST_RC
-  reason=$(fm_lint_classify_root "$invocation_rc" "$root_err")
-  initial_rc=$invocation_rc
-  initial_reason=$reason
+  if fm_lint_heavy_root "$path"; then
+    # Measured above the cap (HEAVY_ROOTS): skip the full attempt a bounded run
+    # would only see end at the cap, and lint the fallback forms directly.
+    heavy=1
+    invocation_rc=0
+    reason=memory
+    initial_rc=0
+    initial_reason=known-heavy
+  else
+    fm_lint_exec_root "$path" "$root_out" "$root_err" "$rss_file" \
+      "$FM_LINT_INTERNAL_ROOT_SECS" "${FM_LINT_WORKER_ARGS[@]}"
+    invocation_rc=$FM_LINT_LAST_RC
+    reason=$(fm_lint_classify_root "$invocation_rc" "$root_err")
+    initial_rc=$invocation_rc
+    initial_reason=$reason
+  fi
   # The retry spends what is left of this root's one deadline rather than a
   # fresh one, so both attempts together still fit the budget CI sized its job
   # timeout around.
@@ -565,24 +649,23 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
     cat "$root_out" "$root_err" >> "$output_dir/shard.$shard_index.out"
   elif [ "$reason" = memory ] \
     && [ "${FM_LINT_INTERNAL_FOLLOW_SOURCES:-1}" -eq 1 ]; then
-    fallback_args=()
-    for arg in "${FM_LINT_WORKER_ARGS[@]}"; do
-      [ "$arg" = --external-sources ] || fallback_args+=("$arg")
-    done
-    [ -z "$LOCAL_NOX_EXCLUDE" ] || fallback_args+=("--exclude=$LOCAL_NOX_EXCLUDE")
-    fm_lint_exec_root "$path" "$fallback_out" "$fallback_err" "$fallback_rss" \
-      "$fallback_secs" "${fallback_args[@]}"
+    fm_lint_fallback_forms "$path" "$fallback_out" "$fallback_err" "$fallback_rss" "$start_ms"
     final_follow_sources=0
-    invocation_rc=$FM_LINT_LAST_RC
-    reason=$(fm_lint_classify_root "$invocation_rc" "$fallback_err")
-    rss_kib=$(fm_lint_max_root_rss \
-      "$(fm_lint_root_rss "$rss_file")" "$(fm_lint_root_rss "$fallback_rss")")
-    printf 'fm-lint: %s hit the memory ceiling with --external-sources (reason=%s rc=%s); retried without it' \
-      "$path" "$initial_reason" "$initial_rc" >> "$output_dir/shard.$shard_index.out"
+    invocation_rc=$FM_LINT_FALLBACK_RC
+    reason=$FM_LINT_FALLBACK_REASON
+    if [ "$heavy" -eq 1 ]; then
+      rss_kib=$FM_LINT_FALLBACK_RSS
+      printf 'fm-lint: %s is a known memory-heavy root; linted in its fallback forms without a full attempt' \
+        "$path" >> "$output_dir/shard.$shard_index.out"
+    else
+      rss_kib=$(fm_lint_max_root_rss "$(fm_lint_root_rss "$rss_file")" "$FM_LINT_FALLBACK_RSS")
+      printf 'fm-lint: %s hit the memory ceiling with --external-sources (reason=%s rc=%s); retried in its fallback forms' \
+        "$path" "$initial_reason" "$initial_rc" >> "$output_dir/shard.$shard_index.out"
+    fi
     if [ "$reason" = ok ]; then
       reason=memory-fallback
       invocation_rc=0
-      printf '; fallback passed with cross-file codes excluded (%s)\n' "$LOCAL_NOX_EXCLUDE" \
+      printf '; fallback passed, cross-file code SC2329 not checked\n' \
         >> "$output_dir/shard.$shard_index.out"
     else
       printf '; fallback reason=%s rc=%s\n' "$reason" "$invocation_rc" \
@@ -1569,7 +1652,8 @@ ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # smaller local machines. A root that exceeds its cap fails by name. The
 # resident cgroup cap (header) applies to every run, bounded or not.
 # Never disable, narrow, or redirect source-following to fit a root under
-# the cap. The roots sidecar records each root's peak RSS; roots peaking
+# the cap, except the measured HEAVY_ROOTS above, which take the two-pass
+# fallback without a first full attempt. The roots sidecar records each root's peak RSS; roots peaking
 # above about 3 GiB resident are reduction candidates,
 # bin/fm-pending-reply-lib.sh first (its separate dedup fix is PR 5753).
 ROOT_MEMORY_KIB=${FM_LINT_ROOT_MEMORY_KIB:-12582912}

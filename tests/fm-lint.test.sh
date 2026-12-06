@@ -2561,19 +2561,23 @@ if [ "${1:-}" = --version ]; then
   printf 'ShellCheck - shell script analysis tool\nversion: 0.11.0\n'
   exit 0
 fi
-case " $* " in *" --include="*) exit 0 ;; esac
+case " $* " in *" --extended-analysis=false "*) ;; *" --include="*) exit 0 ;; esac
 follow=no
 exclude=none
+include=none
+dataflow=on
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   case "$1" in
     --external-sources) follow=yes ;;
     --exclude=*) exclude=${1#--exclude=} ;;
+    --include=*) include=${1#--include=} ;;
+    --extended-analysis=false) dataflow=off ;;
   esac
   shift
 done
 shift
-printf '%s\t%s\n' "$follow" "$exclude" >> "$FM_TEST_FALLBACK_LOG"
-if [ "$follow" = yes ]; then
+printf '%s\t%s\t%s\t%s\n' "$follow" "$exclude" "$include" "$dataflow" >> "$FM_TEST_FALLBACK_LOG"
+if [ "$follow" = yes ] && [ "$dataflow" = on ]; then
   printf 'shellcheck: Heap exhausted;\n' >&2
   exit 251
 fi
@@ -2590,11 +2594,11 @@ SH
     assert_grep $'source_directives\t1' "$tmp/pass.$mode.tsv" "telemetry lost the root's source directive"
     assert_grep $'source_followed_directives\t0' "$tmp/pass.$mode.tsv" \
       "telemetry counted a source directive that the passing fallback did not follow"
-    [ "$(cat "$log")" = "$(printf 'yes\tnone\nno\tSC1091,SC2034,SC2153,SC2329')" ] \
-      || fail "the memory failure did not retry without external sources and exclude only cross-file codes"$'\n'"$(cat "$log")"
+    [ "$(cat "$log")" = "$(printf 'yes\tnone\tnone\ton\nno\tSC1091,SC2034,SC2153,SC2329\tnone\ton\nyes\tnone\tSC1091,SC2034,SC2153\toff')" ] \
+      || fail "the memory failure did not retry in both fallback forms (no sources with the cross-file codes excluded, then sources without dataflow for only those codes)"$'\n'"$(cat "$log")"
     assert_contains "$out" "hit the memory ceiling with --external-sources (reason=memory rc=251)" \
       "the fallback was not identified in the output"
-    assert_contains "$out" "fallback passed with cross-file codes excluded (SC1091,SC2034,SC2153,SC2329)" \
+    assert_contains "$out" "fallback passed, cross-file code SC2329 not checked" \
       "the narrower fallback result was not disclosed"
     awk -F '\t' '$1 == "end" && $3 ~ /teardown\.sh$/ && $9 == 0 && $10 == "memory-fallback" { found=1 } END { exit !found }' \
       "$tmp/pass.$mode.roots.tsv" || fail "the clean fallback was not recorded distinctly"
@@ -2621,7 +2625,7 @@ SH
 if [ "${1:-}" = --version ]; then
   exec "$FM_REAL_SHELLCHECK" "$@"
 fi
-case " $* " in *" --include="*) exit 0 ;; esac
+case " $* " in *" --extended-analysis=false "*) exec "$FM_REAL_SHELLCHECK" "$@" ;; *" --include="*) exit 0 ;; esac
 for arg in "$@"; do
   if [ "$arg" = --external-sources ]; then
     printf 'shellcheck: Heap exhausted;\n' >&2
@@ -2643,7 +2647,66 @@ SH
   assert_contains "$out" "SC2086" "the real fallback finding was not reported"
   awk -F '\t' '$1 == "end" && $3 ~ /teardown\.sh$/ && $9 == 1 && $10 == "findings" { found=1 } END { exit !found }' \
     "$tmp/finding.roots.tsv" || fail "the fallback finding was not recorded as a failure"
-  pass "memory failures retry without source following, exclude cross-file codes, and preserve a real fallback finding"
+  # The second fallback pass keeps the cross-file codes: SC2034 is excluded from
+  # the no-source pass, so only the source-following pass can report it.
+  printf '#!/usr/bin/env bash\nunused_by_anyone=1\n' > "$fixture"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_REAL_SHELLCHECK="$real_shellcheck" \
+    FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS="$require_bounds" \
+    "$LINT" --telemetry "$tmp/crossfile.tsv" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || fail "a cross-file finding was lost by the memory fallback (exit $rc)"$'\n'"$out"
+  assert_contains "$out" "SC2034" "the source-following fallback pass did not report SC2034"
+  assert_contains "$out" "fallback reason=findings rc=1" "the cross-file fallback finding was not identified"
+  pass "memory failures retry in two fallback forms, keep three cross-file codes, and preserve a real fallback finding"
+}
+
+test_known_heavy_roots_skip_the_full_attempt_under_a_bound() {
+  local tmp fakebin fixture out rc log
+  if ! fm_lint_bounds_supported; then
+    pass "SKIP (bounds unsupported here): known heavy roots"
+    return
+  fi
+  tmp=$(fm_test_tmproot fm-lint-heavy-root)
+  fakebin=$(fm_fakebin "$tmp")
+  fixture="$tmp/heavy.sh"
+  log="$tmp/flags.log"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fixture"
+  cat > "$fakebin/shellcheck" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  printf 'ShellCheck - shell script analysis tool\nversion: 0.11.0\n'
+  exit 0
+fi
+case " $* " in *" --extended-analysis=false "*) ;; *" --include="*) exit 0 ;; esac
+printf '%s\n' "$*" >> "$FM_TEST_FALLBACK_LOG"
+exit 0
+SH
+  chmod +x "$fakebin/shellcheck"
+
+  # Bounded: a listed root runs only its two fallback forms, never the full attempt.
+  : > "$log"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=1 FM_LINT_HEAVY_ROOTS="$fixture" \
+    FM_TEST_FALLBACK_LOG="$log" "$LINT" --telemetry "$tmp/heavy.tsv" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a known heavy root did not pass in its fallback forms"$'\n'"$out"
+  [ "$(wc -l < "$log" | tr -d ' ')" = 2 ] || fail "a known heavy root ran other than two fallback passes"$'\n'"$(cat "$log")"
+  grep -q -- '--external-sources' <<<"$(sed -n 1p "$log")" && fail "the first fallback pass followed sources"
+  grep -q -- '--external-sources --extended-analysis=false --include=SC1091,SC2034,SC2153' <<<"$(sed -n 2p "$log")" \
+    || fail "the second fallback pass was not source-following without dataflow"$'\n'"$(cat "$log")"
+  assert_contains "$out" "is a known memory-heavy root" "the heavy-root route was not reported"
+  assert_not_contains "$out" "hit the memory ceiling" "a heavy root claimed a failed full attempt"
+  awk -F '\t' '$1 == "end" && $3 ~ /heavy\.sh$/ && $9 == 0 && $10 == "memory-fallback" && $12 == 0 { found=1 } END { exit !found }' \
+    "$tmp/heavy.roots.tsv" || fail "the heavy root was not recorded as a memory fallback"
+
+  # Unbounded: nothing can end the full attempt, so a listed root still runs it.
+  : > "$log"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_ROOT_CGROUP_MIB=off \
+    FM_LINT_HEAVY_ROOTS="$fixture" FM_TEST_FALLBACK_LOG="$log" "$LINT" "$fixture" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "an unbounded run of a listed root failed"$'\n'"$out"
+  grep -q -- '--external-sources' "$log" || fail "an unbounded run skipped the full attempt"
+  assert_not_contains "$out" "known memory-heavy" "an unbounded run took the heavy-root route"
+  pass "known heavy roots skip the full attempt only under a memory bound"
 }
 
 test_memory_fallback_spends_only_the_remaining_root_deadline() {
@@ -3432,6 +3495,7 @@ test_memory_cap_unavailable_says_so_once_and_still_lints
 test_memory_cap_kill_is_a_named_memory_limit_not_a_finding
 test_memory_cap_real_scope_kills_only_the_hoarder
 test_memory_failure_retries_without_external_sources
+test_known_heavy_roots_skip_the_full_attempt_under_a_bound
 test_memory_fallback_spends_only_the_remaining_root_deadline
 test_memory_evidence_outranks_findings_and_signal_reasons
 test_source_excerpt_with_oom_text_stays_findings

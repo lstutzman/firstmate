@@ -157,7 +157,7 @@ Byte-packed into four partitions that left runners at 700 to 1430 seconds of lin
 
 Each partition restores `actions/cache` data keyed `fm-lint-cache-v1-<k>of<n>-<sha>` with the same prefix as the restore key, which starts it from the newest earlier run of that partition.
 What that data holds and when a root may be skipped belongs to the `bin/fm-lint.sh` header: a root is skipped only when a marker for the exact key (lint definition, ShellCheck version, analysis mode, ratchet listing, and path plus content hash of the root and every sourced file) exists, and a marker is written only for a root that passed with reason `ok`, or with reason `memory-fallback` under a key that also names the memory cap and address-space limit.
-A cached memory-fallback pass is still the weaker no-source check, so a hit says so in the lint output and records that sources were not followed.
+A cached memory-fallback pass is still the weaker check (full dataflow without sources, plus three cross-file codes from a source-following pass without dataflow; SC2329 is not checked), so a hit says so in the lint output and records that sources were not followed.
 `tests/fm-lint.test.sh` proves the closure against the real ShellCheck, including a change two sources deep that must break a root and a changed definition that must miss.
 
 The longer-term performance objective remains a complete green run under fifteen minutes including start delay, but the watch-triage members (now four files after upstream's busy-pane split) still sum to about 37 minutes of median CI test time (2026-11-11 refresh), and the largest single member sets the floor of any serial split.
