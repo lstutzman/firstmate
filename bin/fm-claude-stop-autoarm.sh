@@ -335,6 +335,14 @@ fi
 case "$HOOK_SESSION" in
   *[!A-Za-z0-9._-]*) HOOK_SESSION= ;;
 esac
+# The claim publishes outcome=arming before handle_autoarm_signal exists, so a
+# signal from here until its traps are installed is only recorded, then
+# replayed there: exiting mid-claim would leave the micro-mutex held or an
+# open claim with no terminal outcome, and the default disposition exits 143.
+PENDING_SIGNAL=
+trap '[ -n "$PENDING_SIGNAL" ] || PENDING_SIGNAL=HUP' HUP
+trap '[ -n "$PENDING_SIGNAL" ] || PENDING_SIGNAL=TERM' TERM
+trap '[ -n "$PENDING_SIGNAL" ] || PENDING_SIGNAL=INT' INT
 fm_autoarm_claim_open "$STATE" "$GRACE" "$HOOK_SESSION" && exit 0
 fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION"
 CLAIM_RC=$?
@@ -580,6 +588,7 @@ handle_autoarm_signal() {
 trap 'handle_autoarm_signal HUP' HUP
 trap 'handle_autoarm_signal TERM' TERM
 trap 'handle_autoarm_signal INT' INT
+[ -z "$PENDING_SIGNAL" ] || handle_autoarm_signal "$PENDING_SIGNAL"
 
 # X mode cadence: source the generated config so an X instance polls at its
 # 30s cadence (fm-bootstrap.sh x_mode_setup contract).
