@@ -3,7 +3,7 @@
 
 Usage: fm-pr-drain.py state <project-dir> [<project-name>]
        fm-pr-drain.py open <project-dir>
-       fm-pr-drain.py gate <project-dir> [<project-name>]
+       fm-pr-drain.py gate <project-dir> [<project-name> [<task-id>]]
        fm-pr-drain.py branch-cap
        fm-pr-drain.py branch-prs <project-dir>
        fm-pr-drain.py class <value>
@@ -51,9 +51,23 @@ promotion PRs and landing piles (landing vehicles, not work) left out:
 bin/fm-project-capacity-lib.sh (fm_project_branches) owns the other two parts and the sum; bin/fm-spawn.sh holds a fresh
 ship at the cap.
 gate is the worker's pre-PR check, run just before it opens a pull request (bin/fm-dod-lib.sh writes the step into
-a brief). It prints `open <owner/repo>`, or `none` off github.com, and never holds: no cap on open PRs exists, because
-the CI slots cap running gates, never open PRs (Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the
-number of slots or anything like that. We need to keep pressing."). It reads neither GitHub nor config.
+a brief, passing the task id). It prints one line:
+  hold <reason>               exit 1: a no-PR order or a PR freeze applies, so the worker pushes its branch and stops
+  open <owner/repo>           no hold applies
+  unknown <owner/repo> <why>  config/pr-freeze or the production version could not be read; never a silent open
+  none                        the clone's origin is not on github.com (a task no-PR order still holds)
+No cap on open PRs exists: the CI slots cap running gates, never open PRs (Lee, main chat, 2026-11-24T07:55:24Z: "I don't
+want you limiting the number of slots or anything like that. We need to keep pressing."). Two things hold, task order first:
+  state/<task-id>.no-pr       the task's own order (contents: the reason). bin/fm-brief.sh --no-pr writes the brief line,
+                              bin/fm-spawn.sh writes the file at launch, bin/fm-teardown.sh removes it.
+  config/pr-freeze            a project release freeze, same config directory as config/ci-slots. The first line is the
+                              reason. An optional `project <name>` line limits it to that registered project (without one
+                              it holds every project the home gates). An optional `until-live <version-url>` line ends the
+                              freeze once the JSON `version` field at that URL equals the project's
+                              origin/<default branch>:VERSION (read from the local clone, no fetch); while they differ the
+                              freeze holds. Any other line, a missing VERSION or an unreadable URL reads `unknown`.
+FM_PR_FREEZE_VERSION_READER names an executable that replaces the HTTP read (tests): it gets the URL as its argument and
+prints the JSON. FM_PR_DRAIN_TIMEOUT bounds the read.
 class exits 0 when <value> is a recognised drain declaration: an exemption class (cve, security, sdlc-fix, brittle-test, gate-speed, lee-explicit) or a landing job (restack,
 red-gate-fix, returned-pr-fix, review) or `production-outage` (a declaration that only skips the CI-slots cap and
 is still held by the drain, fleet rules v39 and section 3), and 2 otherwise. bin/fm-brief.sh --pr-drain writes it into a
@@ -212,11 +226,104 @@ def held_urls(project, urls):
         return set()
 
 
-# Never holds: Lee, 2026-11-24T08:17:21Z, "cap active gates, not open PRs"; 2026-11-24T07:55:24Z, "I don't want you limiting the number of gates. I don't want you limiting the number of slots"; no tool measures running gates against S today.
-def gate(project, name):
-    """The worker's pre-PR check: `open`, or `none` off github.com, as one line. No open-PR cap exists, so it never holds."""
+TASK_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
+
+
+def home_dir(sub, override):
+    return os.environ.get(override) or os.path.join(os.environ.get('FM_HOME') or os.path.dirname(BIN), sub)
+
+
+def task_no_pr(task):
+    """The reason in state/<task>.no-pr, or None when the task has no such order."""
+    if not task:
+        return None
+    path = os.path.join(home_dir('state', 'FM_STATE_OVERRIDE'), f'{task}.no-pr')
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding='utf-8') as handle:
+            return handle.readline().strip() or 'open no pull request for this task'
+    except OSError:
+        return 'open no pull request for this task'
+
+
+def live_version(url):
+    """The `version` field of the JSON at url, as a string. Raises ValueError when it cannot be read."""
+    reader = os.environ.get('FM_PR_FREEZE_VERSION_READER')
+    timeout = float(os.environ.get('FM_PR_DRAIN_TIMEOUT', 20))
+    try:
+        if reader:
+            body = subprocess.run([reader, url], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=timeout, check=True).stdout
+        else:
+            if not url.startswith(('https://', 'http://')):
+                raise ValueError('the version URL is not http or https')
+            with urllib.request.urlopen(url, timeout=timeout) as response:
+                body = response.read().decode('utf-8')
+        version = json.loads(body)['version']
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f'production version unreadable: {error}'.replace('\n', ' ')[:200])
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError('production version unreadable: no version string')
+    return version.strip()
+
+
+def main_version(project):
+    """The project's origin/<default branch>:VERSION from the local clone. Raises ValueError when it cannot be read."""
+    ref = subprocess.run(['git', '-C', project, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+                         capture_output=True, text=True, check=False).stdout.strip() or 'origin/main'
+    out = subprocess.run(['git', '-C', project, 'show', f'{ref}:VERSION'], capture_output=True, text=True, check=False)
+    if out.returncode or not out.stdout.strip():
+        raise ValueError(f'{ref}:VERSION is unreadable')
+    return out.stdout.strip()
+
+
+def freeze_hold(project, name):
+    """None when no freeze holds, `hold <reason>` while one does, or `unknown <why>` when config/pr-freeze or the version
+    cannot be read."""
+    path = os.path.join(home_dir('config', 'FM_CONFIG_OVERRIDE'), 'pr-freeze')
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding='utf-8') as handle:
+            lines = [line.strip() for line in handle if line.strip() and not line.strip().startswith('#')]
+    except (OSError, UnicodeDecodeError) as error:
+        return f'unknown config/pr-freeze is unreadable: {error}'.replace('\n', ' ')
+    if not lines:
+        return 'unknown config/pr-freeze has no reason line'
+    reason, url, scope = lines[0], None, None
+    for line in lines[1:]:
+        key, _, value = line.partition(' ')
+        if key == 'until-live' and value.strip() and url is None:
+            url = value.strip()
+        elif key == 'project' and value.strip() and scope is None:
+            scope = value.strip()
+        else:
+            return f'unknown config/pr-freeze has an unrecognised line: {line[:80]}'
+    if scope is not None and scope != name:
+        return None
+    if url is None:
+        return f'hold {reason}'
+    try:
+        live, main = live_version(url), main_version(project)
+    except ValueError as error:
+        return f'unknown {error}'
+    return None if live == main else f'hold {reason} (production serves {live}, main VERSION is {main})'
+
+
+def gate(project, name, task=None):
+    """The worker's pre-PR check as one line: `hold <reason>` (a task no-PR order, then a project freeze),
+    `unknown <owner/repo> <why>`, `open <owner/repo>`, or `none` off github.com. No open-PR cap exists."""
+    reason = task_no_pr(task)
+    if reason:
+        return f'hold {reason}'
     repo = repo_of(project)
-    return f'open {repo}' if repo else 'none'
+    if not repo:
+        return 'none'
+    frozen = freeze_hold(project, name)
+    if frozen is None:
+        return f'open {repo}'
+    return frozen.replace('unknown ', f'unknown {repo} ', 1) if frozen.startswith('unknown ') else frozen
 
 
 def state(project, name=None):
@@ -315,8 +422,14 @@ if __name__ == '__main__':
         print(state(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else None))
     elif len(sys.argv) == 3 and sys.argv[1] == 'open':
         print(open_count(sys.argv[2]))
-    elif len(sys.argv) in (3, 4) and sys.argv[1] == 'gate':
-        print(gate(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else os.path.basename(os.path.abspath(sys.argv[2]))))
+    elif len(sys.argv) in (3, 4, 5) and sys.argv[1] == 'gate':
+        task = sys.argv[4] if len(sys.argv) == 5 else None
+        if task is not None and not TASK_ID.match(task):
+            print(__doc__, file=sys.stderr)
+            sys.exit(2)
+        verdict = gate(sys.argv[2], sys.argv[3] if len(sys.argv) >= 4 else os.path.basename(os.path.abspath(sys.argv[2])), task)
+        print(verdict)
+        sys.exit(1 if verdict.startswith('hold ') else 0)
     elif len(sys.argv) == 2 and sys.argv[1] == 'branch-cap':
         print(branch_cap())
     elif len(sys.argv) == 3 and sys.argv[1] == 'branch-prs':

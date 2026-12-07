@@ -296,7 +296,8 @@
 #   unreadable source warns by name and launches.
 #   PR drain (bin/fm-pr-drain.py owns the state and the accepted classes), CI
 #   slots (config/ci-slots) never hold a ship start, and no cap on open PRs
-#   exists: the worker's pre-PR check (bin/fm-pr-drain.py gate) never holds.
+#   exists: the worker's pre-PR check (bin/fm-pr-drain.py gate) holds only for
+#   a task no-PR order (state/<task>.no-pr) or a PR freeze (config/pr-freeze).
 #   Office authority: in an office home (bin/fm-office-authority-lib.sh owns
 #   detection and the authority record) every spawn is refused when the home's
 #   office signals disagree or its published authority record is missing or
@@ -4933,8 +4934,10 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
       if [ -n "$SPAWN_SECURITY_UNEXEMPT" ]; then
         printf '\n# PR drain\nThis brief declares PR drain class %s, but its Linear item did not qualify at spawn, so its PR opening is not exempt from the drain.\n' "$(sed -n 's/^PR drain: \([^ ]*\)$/\1/p' "$SOURCE_BRIEF" | head -n 1)" &&
           fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "$(basename "$PROJ_ABS")" &&
-          if [ -n "$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-project-mode.sh" --ci-slots "$(basename "$PROJ_ABS")" 2>/dev/null)" ]; then
-            fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$(basename "$PROJ_ABS")"
+          SPAWN_BRIEF_NO_PR=$(sed -n 's/^No PR: \(.*\)$/\1/p' "$SOURCE_BRIEF" | head -n 1) &&
+          if [ -n "$SPAWN_BRIEF_NO_PR" ] || [ -s "$CONFIG/pr-freeze" ] ||
+            [ -n "$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-project-mode.sh" --ci-slots "$(basename "$PROJ_ABS")" 2>/dev/null)" ]; then
+            fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$(basename "$PROJ_ABS")" "$ID" "$SPAWN_BRIEF_NO_PR"
           fi
       fi &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
@@ -8262,6 +8265,17 @@ preserve_relaunch_meta() {
   echo "error: task record for $ID could not be prepared at $SPAWN_META_PATH" >&2
   exit 1
 }
+# A brief's `No PR: <reason>` line (bin/fm-brief.sh --no-pr) becomes the task's no-PR order, which
+# bin/fm-pr-drain.py gate reads and bin/fm-teardown.sh removes. A relaunch keeps the file.
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
+  SPAWN_NO_PR=$(sed -n 's/^No PR: \(.*\)$/\1/p' "$BRIEF" 2>/dev/null | head -n 1)
+  if [ -n "$SPAWN_NO_PR" ]; then
+    printf '%s\n' "$SPAWN_NO_PR" >"$STATE/$ID.no-pr" || {
+      echo "error: could not write the no-PR order $STATE/$ID.no-pr" >&2
+      exit 1
+    }
+  fi
+fi
 if [ "$RELAUNCH" -eq 0 ]; then
   # Lease the claimed slot to this task before its record exists, so the copy
   # stays this task's whether or not anything runs in it - through an exit, a

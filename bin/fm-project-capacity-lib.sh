@@ -126,7 +126,7 @@
 # open-PR cap (only the branch cap above holds a ship), and a ship builds to a finished branch whatever the queue. No cap on open
 # PRs exists (Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the
 # number of slots or anything like that. We need to keep pressing."), so the worker's
-# pre-PR step, `bin/fm-pr-drain.py gate`, never holds. A PR waiting for the captain's merge word
+# pre-PR step, `bin/fm-pr-drain.py gate`, holds only for a task no-PR order or a PR freeze. A PR waiting for the captain's merge word
 # (fm_ci_slots_held below) and a PR another home holds (a Wednesday pile, a wait for the captain's word),
 # which carries the GitHub label HELD_LABEL (bin/fm-pr-drain.py), use no CI slot, so both leave the
 # CI-slot count. bin/fm-project-mode.sh --ci-slots reads S back; bin/fm-fleet-alarm.py announces P > S. Ready PRs of a remote home's

@@ -14,7 +14,7 @@
 # charters still use a single `{TASK}` charter fill. Firstmate may adjust other
 # sections when the task genuinely deviates (e.g. working an existing external
 # PR instead of shipping a new one).
-# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--work-class <refactor|clean-up|tech-debt|improve>] [--pr-drain <class>] [--gate-files <f1,f2,...>] [--linear <PC-n>] [--closes <issue>] [--herdr-lab]
+# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--work-class <refactor|clean-up|tech-debt|improve>] [--pr-drain <class>] [--no-pr <reason>] [--gate-files <f1,f2,...>] [--linear <PC-n>] [--closes <issue>] [--herdr-lab]
 #        fm-brief.sh <task-id> [<repo-name>] --scout [--base-branch <branch>] [--linear <PC-n> | --no-linear "<reason>"] [--herdr-lab]
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
 #        fm-brief.sh <task-id> --secondmate --office <task-id> {<project>...|--no-projects}
@@ -99,6 +99,11 @@
 # of done: just before opening a new pull request the worker reads the live state
 # with bin/fm-pr-drain.py and, while it is on, pushes its branch only and
 # reports it. Refused on --scout and --secondmate.
+# --no-pr <reason> orders a ship task to open no pull request (a push-only brief).
+# It writes a "No PR: <reason>" line under `# Setup` that bin/fm-spawn.sh turns into
+# state/<task-id>.no-pr (bin/fm-teardown.sh removes it), and the brief always carries
+# the pre-PR check, which passes the task id so `bin/fm-pr-drain.py gate` prints `hold`.
+# The reason is one line. Refused on --scout and --secondmate.
 # --gate-files <f1,f2,...> names the protected gate files a ship task is in
 # scope to edit, as comma-separated repo-relative paths (the form
 # bin/fm-gate-grant.sh --files takes: no `..`, glob, space or quote). It renders
@@ -458,6 +463,8 @@ WORK_CLASS=
 WORK_CLASS_SET=0
 PR_DRAIN=
 PR_DRAIN_SET=0
+NO_PR=
+NO_PR_SET=0
 GATE_FILES=
 GATE_FILES_SET=0
 POS=()
@@ -482,6 +489,7 @@ for a in "$@"; do
       no-linear) NO_LINEAR=$a; NO_LINEAR_SET=1 ;;
       work-class) WORK_CLASS=$a; WORK_CLASS_SET=1 ;;
       pr-drain) PR_DRAIN=$a; PR_DRAIN_SET=1 ;;
+      no-pr) NO_PR=$a; NO_PR_SET=1 ;;
       gate-files) GATE_FILES=$a; GATE_FILES_SET=1 ;;
       *) echo "error: internal parser state for --$want_value" >&2; exit 1 ;;
     esac
@@ -521,6 +529,8 @@ for a in "$@"; do
     --work-class=*) WORK_CLASS=${a#--work-class=}; WORK_CLASS_SET=1 ;;
     --pr-drain) want_value="pr-drain" ;;
     --pr-drain=*) PR_DRAIN=${a#--pr-drain=}; PR_DRAIN_SET=1 ;;
+    --no-pr) want_value="no-pr" ;;
+    --no-pr=*) NO_PR=${a#--no-pr=}; NO_PR_SET=1 ;;
     --gate-files) want_value="gate-files" ;;
     --gate-files=*) GATE_FILES=${a#--gate-files=}; GATE_FILES_SET=1 ;;
     # yolo never reaches the worker: it is firstmate's merge authority, not a
@@ -616,6 +626,15 @@ if [ "$PR_DRAIN_SET" -eq 1 ]; then
     echo "error: --pr-drain $PR_DRAIN needs --linear <PC-n>: the Linear item labelled security with Urgent or High priority is the proof, and bin/fm-spawn.sh checks it before launch" >&2
     exit 1
   fi
+fi
+if [ "$NO_PR_SET" -eq 1 ]; then
+  [ "$KIND" = ship ] || {
+    echo "error: --no-pr applies only to ship briefs" >&2
+    exit 1
+  }
+  case "$NO_PR" in
+    '' | *[![:print:]]*) echo "error: --no-pr needs a one-line printable reason" >&2; exit 1 ;;
+  esac
 fi
 if [ "$GATE_FILES_SET" -eq 1 ]; then
   [ "$KIND" = ship ] || {
@@ -1182,6 +1201,8 @@ fi
 Work class: $WORK_CLASS"
 [ -z "$PR_DRAIN" ] || SETUP_BASE+="
 PR drain: $PR_DRAIN"
+[ -z "$NO_PR" ] || SETUP_BASE+="
+No PR: $NO_PR"
 SETUP_BASE+="
 After any restart or resume of this session, before other work, run \`$WT_ASSERT $ID\`; if it exits non-zero it prints the exact directory you belong in, so \`cd\` there and rerun it before continuing."
 
@@ -1292,17 +1313,20 @@ $PR_DRAIN_RULE" ;;
     esac
     ;;
 esac
-# A project that declares CI slots (config/ci-slots) never holds a ship start: the worker runs the CI slots check
-# (bin/fm-pr-drain.py gate, which never holds today) just before it opens a PR, unless its class is exempt (bin/fm-pr-drain.py slots-class).
+# A project that declares CI slots (config/ci-slots) or a PR freeze (config/pr-freeze) never holds a ship start: the worker
+# runs the pre-PR check (bin/fm-pr-drain.py gate, which holds only for a no-PR order or a freeze) just before it opens a PR,
+# unless its class is exempt (bin/fm-pr-drain.py slots-class). A --no-pr task always carries it, whatever its class.
 CI_SLOTS_DOD=
 if [ "$KIND" = ship ]; then
   case "$MODE:$FORGE" in
     local-only:* | *:gerrit | *:external) ;;
     *)
-      if { [ -z "$PR_DRAIN" ] || ! python3 "$SCRIPT_DIR/fm-pr-drain.py" slots-class "$PR_DRAIN"; } &&
-        [ -n "$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-project-mode.sh" --ci-slots "$REPO" 2>/dev/null)" ]; then
+      if [ -n "$NO_PR" ] ||
+        { { [ -z "$PR_DRAIN" ] || ! python3 "$SCRIPT_DIR/fm-pr-drain.py" slots-class "$PR_DRAIN"; } &&
+          { [ -n "$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-project-mode.sh" --ci-slots "$REPO" 2>/dev/null)" ] ||
+            [ -s "$CONFIG/pr-freeze" ]; }; }; then
         CI_SLOTS_DOD="
-$(fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$REPO")"
+$(fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$REPO" "$ID" "$NO_PR")"
       fi
       ;;
   esac

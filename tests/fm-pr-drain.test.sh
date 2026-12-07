@@ -588,6 +588,110 @@ PY2
   pass "branch-cap is twice the PR cap; branch-prs counts held PRs and drafts, leaves out promotion PRs and piles, and says so when GitHub is unreadable"
 }
 
+# A stubbed production version endpoint: the reader prints the JSON the named URL would answer (no network).
+FREEZE_READER="$TMP_ROOT/freeze-reader"
+cat > "$FREEZE_READER" <<'SH'
+#!/usr/bin/env bash
+[ -z "${FAKE_VERSION_FAIL:-}" ] || { echo "connection refused" >&2; exit 7; }
+printf '%s\n' "${FAKE_VERSION_BODY:-{\"version\": \"1.2.3\"}}"
+SH
+chmod +x "$FREEZE_READER"
+
+# Main's VERSION in the project clone, as origin/main:VERSION.
+set_main_version() {  # <version>
+  printf '%s\n' "$1" > "$PROJECT/VERSION"
+  git -C "$PROJECT" add VERSION
+  git -C "$PROJECT" -c user.name=t -c user.email=t@example.test commit -q -m "version $1"
+  git -C "$PROJECT" update-ref refs/remotes/origin/main HEAD
+}
+
+freeze_gate() {  # prints the verdict line and the exit status of the gate for task t1
+  local out status=0
+  out=$(FM_HOME="$GATE_HOME" FM_PR_FREEZE_VERSION_READER="$FREEZE_READER" "$DRAIN" gate "$PROJECT" r "${1:-t1}") || status=$?
+  printf '%s [%s]' "$out" "$status"
+}
+
+test_gate_holds_for_a_task_no_pr_order() {
+  rm -f "$GATE_HOME/config/pr-freeze" "$GATE_HOME/state/t1.no-pr"
+  assert_equals "open o/r [0]" "$(freeze_gate)" "a task with no order was held"
+  printf '%s\n' 'push-only: Lee wants the branch only' > "$GATE_HOME/state/t1.no-pr"
+  assert_equals "hold push-only: Lee wants the branch only [1]" "$(freeze_gate)" "the task order did not hold"
+  assert_equals "open o/r [0]" "$(freeze_gate t2)" "another task was held by t1's order"
+  assert_equals "none" "$(FM_HOME="$GATE_HOME" "$DRAIN" gate "$TMP_ROOT/other" r t2)" "a non-GitHub origin with no order did not read none"
+  assert_equals "hold push-only: Lee wants the branch only" "$(FM_HOME="$GATE_HOME" "$DRAIN" gate "$TMP_ROOT/other" r t1)" "the order did not hold off github.com"
+  "$DRAIN" gate "$PROJECT" r '../t1' 2>/dev/null && fail "a task id with a path was accepted"
+  rm -f "$GATE_HOME/state/t1.no-pr"
+  pass "gate holds, exit 1, for the task's own no-PR order only, and prints open without it"
+}
+
+test_gate_holds_for_a_freeze_file() {
+  rm -f "$GATE_HOME/state/t1.no-pr"
+  printf '%s\n' '# release freeze' 'Release 4.2 freeze: no new PRs' > "$GATE_HOME/config/pr-freeze"
+  assert_equals "hold Release 4.2 freeze: no new PRs [1]" "$(freeze_gate)" "the freeze did not hold"
+  printf '%s\n' 'Freeze' 'project other' > "$GATE_HOME/config/pr-freeze"
+  assert_equals "open o/r [0]" "$(freeze_gate)" "a freeze for another project held this one"
+  printf '%s\n' 'Freeze' 'project r' > "$GATE_HOME/config/pr-freeze"
+  assert_equals "hold Freeze [1]" "$(freeze_gate)" "a freeze scoped to this project did not hold"
+  printf '%s\n' 'Freeze' 'bogus line' > "$GATE_HOME/config/pr-freeze"
+  assert_contains "$(freeze_gate)" "unknown o/r config/pr-freeze has an unrecognised line: bogus line [0]" "a malformed freeze file did not read unknown"
+  printf '%s\n' '# only a comment' > "$GATE_HOME/config/pr-freeze"
+  assert_contains "$(freeze_gate)" "unknown o/r config/pr-freeze has no reason line" "an empty freeze file did not read unknown"
+  printf '%s\n' 'Freeze' > "$GATE_HOME/config/pr-freeze"
+  printf '%s\n' 'task order wins' > "$GATE_HOME/state/t1.no-pr"
+  assert_equals "hold task order wins [1]" "$(freeze_gate)" "the freeze outranked the task order"
+  rm -f "$GATE_HOME/config/pr-freeze" "$GATE_HOME/state/t1.no-pr"
+  pass "a freeze file holds without a task order, scopes to a named project, reads unknown when malformed, and yields to the task order's reason"
+}
+
+test_freeze_until_live_follows_the_production_version() {
+  rm -f "$GATE_HOME/state/t1.no-pr"
+  set_main_version 1.2.3
+  printf '%s\n' 'Wait for production' 'until-live https://prod.example.test/version' > "$GATE_HOME/config/pr-freeze"
+  assert_equals "open o/r [0]" "$(freeze_gate)" "a freeze whose production version equals main's still held"
+  set_main_version 1.2.4
+  assert_equals "hold Wait for production (production serves 1.2.3, main VERSION is 1.2.4) [1]" "$(freeze_gate)" "a production version behind main did not hold"
+  set_main_version 1.2.3
+  assert_equals "open o/r [0]" "$(freeze_gate)" "the freeze did not clear when production caught up"
+  assert_contains "$(FAKE_VERSION_FAIL=1 freeze_gate)" "unknown o/r production version unreadable" "an unreachable version URL did not read unknown"
+  assert_contains "$(FAKE_VERSION_FAIL=1 freeze_gate)" "[0]" "unknown changed the exit status"
+  assert_contains "$(FAKE_VERSION_BODY='not json' freeze_gate)" "unknown o/r production version unreadable" "a body that is not JSON did not read unknown"
+  assert_contains "$(FAKE_VERSION_BODY='{"build": 4}' freeze_gate)" "unknown o/r production version unreadable" "a body with no version did not read unknown"
+  git -C "$PROJECT" rm -q VERSION
+  git -C "$PROJECT" -c user.name=t -c user.email=t@example.test commit -q -m "drop VERSION"
+  git -C "$PROJECT" update-ref refs/remotes/origin/main HEAD
+  assert_contains "$(freeze_gate)" "unknown o/r origin/main:VERSION is unreadable" "a missing main VERSION did not read unknown"
+  rm -f "$GATE_HOME/config/pr-freeze"
+  pass "until-live holds while production differs from origin/main:VERSION, opens when they match, and reads unknown, never open, when either side is unreadable"
+}
+
+test_brief_with_no_pr_passes_the_task_id_to_the_gate() {
+  local home="$TMP_ROOT/home" file
+  mkdir -p "$home/data" "$home/config"
+  rm -f "$home/config/ci-slots" "$home/config/pr-freeze"
+  brief nopr-plain no-mistakes || fail "the plain brief did not scaffold"
+  assert_no_grep "CI slots check" "$home/data/nopr-plain/brief.md" "a brief with no slots, freeze or order carries the gate"
+  assert_no_regex "^No PR:" "$home/data/nopr-plain/brief.md" "a plain brief carries a No PR line"
+  brief nopr-t1 no-mistakes --no-pr 'push-only: Lee asked for the branch only' || fail "the --no-pr brief did not scaffold"
+  file="$home/data/nopr-t1/brief.md"
+  assert_grep "No PR: push-only: Lee asked for the branch only" "$file" "the brief lacks the No PR line"
+  assert_grep "CI slots check: this task has a no-PR order" "$file" "a --no-pr brief lacks the gate"
+  assert_grep "gate . r nopr-t1" "$file" "the gate command does not pass the task id"
+  assert_grep "no PR (no-PR order)" "$file" "a --no-pr brief does not report the no-PR order on its done line"
+  assert_no_grep "no PR (CI slots)" "$file" "a --no-pr brief parks its branch for a later release"
+  assert_no_grep "firstmate opens the pull request" "$file" "a --no-pr brief promises a later pull request"
+  brief nopr-t2 no-mistakes --no-pr x --pr-drain cve --linear PC-1 2>/dev/null || brief nopr-t2 no-mistakes --no-pr x --pr-drain restack || fail "the exempt-class --no-pr brief did not scaffold"
+  assert_grep "gate . r nopr-t2" "$home/data/nopr-t2/brief.md" "an exempt class dropped the gate from a --no-pr brief"
+  brief nopr-bad no-mistakes --no-pr '' && fail "an empty --no-pr reason was accepted"
+  brief nopr-bad no-mistakes --no-pr $'two\nlines' && fail "a two-line --no-pr reason was accepted"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" nopr-scout r --scout --no-pr x >/dev/null 2>&1 && fail "--no-pr was accepted on a scout"
+  printf '%s\n' Freeze > "$home/config/pr-freeze"
+  brief nopr-freeze no-mistakes || fail "the freeze brief did not scaffold"
+  assert_grep "gate . r nopr-freeze" "$home/data/nopr-freeze/brief.md" "a brief for a project with a freeze file lacks the gate with the task id"
+  assert_grep "If it prints \`hold\` or \`unknown\`" "$home/data/nopr-freeze/brief.md" "a freeze brief opens a pull request when the freeze cannot be read"
+  rm -f "$home/config/pr-freeze"
+  pass "--no-pr writes the No PR line and a brief carries the gate with the task id; a freeze file adds the gate too; scouts and empty reasons are refused"
+}
+
 fm_test_run \
   test_drain_starts_at_eight_and_ends_below_eight \
   test_drain_applies_only_to_listed_projects \
@@ -597,6 +701,10 @@ fm_test_run \
   test_open_leaves_drafts_out_of_the_count \
   test_gate_never_holds_a_pr_opening \
   test_branch_cap_is_twice_the_pr_cap_and_branch_prs_counts_every_working_branch \
+  test_gate_holds_for_a_task_no_pr_order \
+  test_gate_holds_for_a_freeze_file \
+  test_freeze_until_live_follows_the_production_version \
+  test_brief_with_no_pr_passes_the_task_id_to_the_gate \
   test_label_held_prs_leave_the_slot_count \
   test_a_recorded_hold_uses_no_slot \
   test_a_pile_is_left_out_and_its_members_count_in_every_subcommand \
