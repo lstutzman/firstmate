@@ -431,7 +431,7 @@ Fresh `failed` and `failed-suppressed` outcomes enter or advance the failure pro
 The auto-arm itself rechecks the healthy watcher predicate and retries a bounded number of times before reporting a genuine failure.
 
 The foreground arm legitimately follows a healthy watcher until its next wake.
-The hook catches HUP, TERM, and INT from host timeout or teardown.
+The hook catches HUP, TERM, and INT from host timeout or teardown from its generation claim onward, and a signal that lands during the claim is held until the claim completes, so an open `arming` claim never ends with the default signal exit.
 If the producing session no longer matches the lock's process identity and recorded session id, the hook records `session-ended` and exits 0 silently without creating a failure notice.
 The existing trusted-session ownership proof preserves that match across a verified same-session lock re-anchor.
 While that session remains current, interruptions use the ordinary failure progression, including its notice deduplication, attended-alarm limits, and the [attended exhaustion decision](#attended-fail-open).

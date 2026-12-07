@@ -2276,6 +2276,46 @@ test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption() {
   pass "fm-turnend-guard --claude: interruption reaches the attended alarm and preserves its final rewake after commit"
 }
 
+# A TERM that lands once the generation claim already reads outcome=arming, but
+# before the hook reaches its arm, must still be translated into the interrupted
+# outcome rather than killing the hook with the default status 143 and leaving
+# the claim open. The fixture TERMs the hook from inside its own claim - at the
+# micro-mutex release that follows the arming publish, before the claim even
+# returns - so every run hits the earliest point of that window, once.
+test_hook_claude_mode_autoarm_term_after_claim_publish_is_translated() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/hook-claude-autoarm-term-claim-window")
+  : > "$dir/state/task1.meta"
+  install_integrated_autoarm "$dir"
+  printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$dir/bin/fm-watch-arm.sh"
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  cat >> "$dir/bin/fm-wake-lib.sh" <<'SH'
+eval "$(declare -f fm_lock_release | sed '1s/fm_lock_release/fixture_claim_lock_release/')"
+fm_lock_release() {
+  fixture_claim_lock_release "$@"
+  case "$1" in
+    */.claude-autoarm.lock)
+      case "$(sed -n '1p' "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null)" in
+        *" owner_pid=${BASHPID:-$$} outcome=arming "*)
+          if (set -C; : > "$FM_HOME/claim-window-term-once") 2>/dev/null; then
+            kill -TERM "${BASHPID:-$$}"
+          fi
+          ;;
+      esac
+      ;;
+  esac
+}
+SH
+  out=$(run_integrated_autoarm "$dir")
+  status=$?
+  expect_code 2 "$status" "a TERM right after the claim published arming must take the interrupted rewake, not the default signal exit"
+  assert_contains "$out" "firstmate watcher auto-arm INTERRUPTED by TERM" "the claim-window interruption omitted its notice"
+  assert_contains "$(sed -n '1p' "$dir/state/.claude-autoarm-epoch")" "outcome=failed " "the claim-window interruption left its claim open"
+  assert_present "$dir/state/.claude-autoarm-failure-notified" "the claim-window interruption did not consume the failure notice"
+  assert_absent "$dir/state/.claude-autoarm.lock" "the claim-window interruption left the claim micro-mutex held"
+  pass "fm-turnend-guard --claude: a TERM after the claim publishes arming is translated, never a default 143 exit"
+}
+
 test_hook_claude_mode_stale_rewake_epoch_blocks() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/hook-claude-stale-epoch")
@@ -2848,6 +2888,7 @@ test_hook_claude_mode_concurrent_recovery_resets_are_idempotent
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_exhausted_continuation
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_lost_handback
 test_hook_claude_mode_autoarm_commits_attended_alarm_on_interruption
+test_hook_claude_mode_autoarm_term_after_claim_publish_is_translated
 test_hook_claude_mode_stale_rewake_epoch_blocks
 test_hook_claude_mode_budget_without_verified_failure_keeps_blocking
 test_hook_claude_mode_verified_failure_alarm_is_loud_and_once
