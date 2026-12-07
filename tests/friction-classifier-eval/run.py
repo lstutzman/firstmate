@@ -21,6 +21,8 @@ Not covered: the kinds whose class does not come from the rules (complaints, wro
 refusals read from tool output (guard, sudo, ssh), the officer's reserved-to-Lee filtering, and the session context
 plausible_tool reads for a "command not found" hit (the command that ran and the session's own shell functions).
 
+The baseline, the hillclimb rounds and their verdict on the current split are in RESULTS.md.
+
 Usage: run.py [--split train|test|all] [--verbose] [--min-test <accuracy>]
 Exit 1 when --min-test is given and the test split scores below it.
 """
