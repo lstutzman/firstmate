@@ -1791,6 +1791,32 @@ test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_pro
   pass "a --landing-exempt ship is held at the branch cap, and a scout, a ship of an unlisted project and a relaunch are never held"
 }
 
+test_branch_cap_never_holds_a_production_hotfix_ship() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case branch-cap-hotfix task-h task-x)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  branch_ships "$home" "$case_dir/project" live 7
+  # The fixture is at 16 of 16: an ordinary ship, and one based on a branch other than main, are deferred.
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-x "$case_dir/project" \
+    --mode no-mistakes --yolo off --base-branch staging) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a ship based on staging was not held at the branch cap: $out"
+  assert_contains "$out" "deferred: project project has 16 working branches" "a ship based on staging was not deferred by the branch cap"
+  assert_nothing_created "$case_dir" "$home" task-x "$before" "$worktrees"
+  # A production hotfix ship (--base-branch main) adds no drift from staging, so the cap never holds it.
+  # Its brief records the base, as bin/fm-brief.sh --base-branch main scaffolds it.
+  printf '\n# Setup\nYou are in a disposable git worktree of project, at a detached HEAD on a clean copy of its base branch.\nBase branch: main\n' >> "$home/data/task-h/brief.md"
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$(new_worktree "$case_dir" task-h)" task-h "$case_dir/project" \
+    --mode no-mistakes --yolo off --base-branch main) || rc=$?
+  expect_code 0 "$rc" "a production hotfix ship was held at the branch cap: $out"
+  assert_contains "$out" "spawned task-h" "a production hotfix ship did not launch at the branch cap"
+  assert_not_contains "$out" "branch cap" "a production hotfix ship printed a branch-cap line: $out"
+  pass "a production hotfix ship (--base-branch main) is admitted at the branch cap, while an ordinary ship is deferred"
+}
+
 test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero() {
   local case_dir home out rc=0 before worktrees
   case_dir=$(make_case branch-cap-unread task-c task-d)
@@ -1937,6 +1963,7 @@ test_the_capacity_lib_reads_remote_ships_when_sourced_alone
 test_the_capacity_lib_says_so_when_its_dependencies_are_missing
 test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it
 test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_project
+test_branch_cap_never_holds_a_production_hotfix_ship
 test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero
 test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read

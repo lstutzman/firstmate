@@ -291,7 +291,8 @@
 #   the same way (`deferred:` line, exit 75, nothing created, item still queued) while
 #   its open PRs, parked no-PR branches and ships in flight, across every home,
 #   reach twice the PR cap (bin/fm-project-capacity-lib.sh fm_project_branches owns
-#   the count). A relaunch, a scout and a secondmate are never held, and an
+#   the count). A relaunch, a scout, a secondmate and a production hotfix ship
+#   (--base-branch main, which adds no drift from staging) are never held, and an
 #   unreadable source warns by name and launches.
 #   PR drain (bin/fm-pr-drain.py owns the state and the accepted classes), CI
 #   slots (config/ci-slots) never hold a ship start, and no cap on open PRs
@@ -4711,10 +4712,11 @@ fi
 # Branch-cap read (bin/fm-project-capacity-lib.sh owns it; the admission is below, with
 # the landing-lag check): the one network read, so it runs before the shared project
 # lock like the drain checks above. Only a fresh ship for a project the PR drain lists
-# (config/pr-drain-projects) is judged; a relaunch, a scout and a secondmate never
-# read it.
+# (config/pr-drain-projects) is judged; a relaunch, a scout, a secondmate and a
+# production hotfix ship (--base-branch main: the hotfix and emergency lanes, which
+# add no drift from staging) never read it.
 SPAWN_BRANCH_CAP_READ=0
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && { [ "$BASE_BRANCH_SET" -eq 0 ] || [ "$BASE_BRANCH" != main ]; }; then
   SPAWN_BRANCH_LISTED=$(FM_HOME=$FM_HOME FM_CONFIG_OVERRIDE=$CONFIG "$FM_ROOT/bin/fm-project-mode.sh" --pr-drain-projects "$(basename "$PROJ_ABS")" 2>/dev/null) || {
     SPAWN_BRANCH_LISTED=
     echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: $CONFIG/pr-drain-projects is unreadable; launching task $ID anyway" >&2
@@ -4808,7 +4810,8 @@ fi
 # unreadable source launches): a fresh ship for a project the PR drain lists
 # (config/pr-drain-projects) is deferred, at the same point and with the same
 # exit as a landing-lag deferral, while its open PRs, parked branches and ships
-# in flight together reach twice the PR cap. A relaunch, a scout and a secondmate
+# in flight together reach twice the PR cap. A relaunch, a scout, a secondmate and
+# a production hotfix ship (--base-branch main, which never reads the cap above)
 # are never held. The task records are counted here,
 # under the project lock; the GitHub read was made before the lock.
 if [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
