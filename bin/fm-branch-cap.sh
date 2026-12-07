@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# fm-branch-cap.sh - a project's working-branch count against its cap, on demand.
+#
+# Usage: fm-branch-cap.sh <project-dir>
+#
+# Prints one line and exits 0 (bin/fm-fleet-alarm.py reads the same line on its schedule):
+#   branches <owner/repo> <total>/<cap> open=<n|unread> parked=<n> in_flight=<n>[ unread: <sources>]
+#   unknown <project> <why>                    the cap cannot be derived
+#   not-applicable <project> (not in config/pr-drain-projects)
+# <total> is the sum of the parts that were read, so it is a lower bound whenever sources are
+# named after `unread:`; a remote home with no current summary warns on stderr by name.
+# bin/fm-project-capacity-lib.sh (fm_project_branches) owns the count, the three parts and what
+# an unreadable source means; bin/fm-pr-drain.py branch-cap owns the cap (2 x the PR cap).
+# Only a project the PR drain lists (config/pr-drain-projects) has a branch cap. Read-only.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+
+PROJECT=${1:?usage: fm-branch-cap.sh <project-dir>}
+
+# shellcheck source=bin/fm-secondmate-registry-lib.sh
+. "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-project-capacity-lib.sh
+. "$SCRIPT_DIR/fm-project-capacity-lib.sh"
+
+PROJECT_ABS=$(cd "$PROJECT" 2>/dev/null && pwd -P) || {
+  echo "error: project directory $PROJECT cannot be read" >&2
+  exit 1
+}
+NAME=$(basename "$PROJECT_ABS")
+LISTED=$(FM_HOME=$FM_HOME FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-project-mode.sh" --pr-drain-projects "$NAME" 2>/dev/null) || {
+  echo "unknown $NAME $CONFIG/pr-drain-projects is unreadable"
+  exit 0
+}
+if [ "$LISTED" != listed ]; then
+  echo "not-applicable $NAME (not in config/pr-drain-projects)"
+  exit 0
+fi
+LOCK=$(fm_treehouse_project_lock_path "$PROJECT_ABS" 2>/dev/null) || {
+  echo "unknown $NAME its project identity cannot be resolved"
+  exit 0
+}
+fm_project_branches "$LOCK" "$PROJECT_ABS" "$STATE" "" || {
+  echo "unknown $NAME $FM_BRANCH_UNREAD"
+  exit 0
+}
+printf 'branches %s %s/%s open=%s parked=%s in_flight=%s%s\n' "${FM_BRANCH_REPO:-$NAME}" "$FM_BRANCH_TOTAL" "$FM_BRANCH_CAP" \
+  "${FM_BRANCH_OPEN:-unread}" "$FM_BRANCH_PARKED" "$FM_BRANCH_INFLIGHT" "${FM_BRANCH_UNREAD:+ unread: $FM_BRANCH_UNREAD}"

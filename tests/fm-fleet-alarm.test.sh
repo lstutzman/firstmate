@@ -2320,6 +2320,48 @@ out=$(run_alarm check)
 rm "$HOME_FIX/config/ci-slots"
 pass 'a clone with no slots, or a malformed declaration, is skipped quietly'
 
+# Branch cap: a stubbed bin/fm-branch-cap.sh prints the line the real one prints, from branch-state. The alarm
+# announces only a change between at the cap (working branches at or above it) and under it, keyed per
+# repository, naming the count, its three parts and the cap; an unread source below the cap keeps the state.
+cat > "$BIN_FIX/fm-branch-cap.sh" <<'SH'
+#!/usr/bin/env bash
+cat "$FM_HOME/branch-state"
+SH
+chmod +x "$BIN_FIX/fm-branch-cap.sh"
+branch_state() { printf '%s\n' "$1" > "$HOME_FIX/branch-state"; }
+branch_state 'branches o/r 15/16 open=9 parked=3 in_flight=3'
+[ -z "$(run_alarm check)" ] || fail 'working branches under the cap must be silent'
+branch_state 'branches o/r 16/16 open=9 parked=3 in_flight=4'
+assert_contains "$(run_alarm check)" 'Branch cap reached: o/r has 16 working branches against a cap of 16 (2 x the PR cap; open=9 parked=3 in_flight=4)' 'the cap reached must announce the count, its parts and the cap'
+for state in 'branches o/r 18/16 open=9 parked=3 in_flight=6' 'unknown r the cap cannot be derived' 'not-applicable r (not in config/pr-drain-projects)' 'branches o/r 4/16 open=unread parked=0 in_flight=4 unread: open PRs of o/r (GitHub unreadable: HTTP 502)'; do
+  branch_state "$state"
+  out=$(run_alarm check)
+  [ -z "$out" ] || fail "a poll in the same state, an unreadable count, or a partial count under the cap must be quiet ($state): $out"
+done
+branch_state 'branches o/r 15/16 open=9 parked=3 in_flight=3'
+assert_contains "$(run_alarm check)" 'Branch cap clear: o/r has 15 working branches against a cap of 16' 'back under the cap must announce clear'
+[ -z "$(run_alarm check)" ] || fail 'a second poll under the cap must be quiet'
+before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
+branch_state 'branches o/r 17/16 open=9 parked=3 in_flight=5'
+out=$(run_alarm timer)
+printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | (length <= 200) and test("; branch cap o/r 17/16 \\(open=9 parked=3 in_flight=5\\)$")' >/dev/null \
+  || fail "the run result must carry the branch count, its parts and the cap on every poll: $out"
+run_alarm timer >/dev/null
+lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status")
+[ "$(printf '%s\n' "$lines" | wc -l)" -eq 1 ] || fail "the timer must write one branch-cap line: $lines"
+case "$lines" in
+  'working [at='*'] [key=branch-cap-o-r]: Branch cap reached: o/r has 17 working branches against a cap of 16'*) ;;
+  *) fail "the reached line must be a keyed working line naming the count and the cap: $lines" ;;
+esac
+branch_state 'branches o/r 3/16 open=1 parked=1 in_flight=1'
+out=$(run_alarm timer)
+printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | test("; branch cap o/r 3/16 \\(open=1 parked=1 in_flight=1\\)$")' >/dev/null \
+  || fail "the run result must keep the branch count below the cap: $out"
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=branch-cap-o-r\]: Branch cap clear: o/r has 3 working branches against a cap of 16' \
+  || fail 'the timer must resolve the branch-cap key with one clear line'
+rm "$BIN_FIX/fm-branch-cap.sh"
+pass 'check and timer announce the branch cap reached and clear once each, and an unreadable or partial count keeps the state'
+
 # Orphaned build and test processes: a fixture process table (pid ppid sid etime rss args)
 # drives the scan. Row 1 is a 4-hour-old MSBuild node whose parent is init; row 2 a 5-hour-old
 # vitest worker whose session leader (pid 999) is not in the table; row 3 a 2-hour-old

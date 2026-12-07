@@ -605,7 +605,7 @@ test_batch_reports_a_deferred_pair() {
   write_live "$home" live-a "$case_dir/project"
   out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" "task-c=$case_dir/project" --mode no-mistakes --yolo off) || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "a batch whose only pair was deferred did not exit with the deferral status: $out"
-  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - its project or this machine's lanes are at capacity or its project's landing lags, so it stays queued" \
+  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - its project or this machine's lanes are at capacity, its project's landing lags or its project is at its branch cap, so it stays queued" \
     "the batch did not report the deferral"
   assert_not_contains "$out" "batch: FAILED" "the batch reported a deferral as a failure"
   pass "a batch reports a capacity deferral as deferred, not failed"
@@ -975,7 +975,7 @@ test_batch_reports_a_landing_lag_deferral() {
   write_ready "$home" ready-a "$case_dir/project" 1 30
   out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" "task-c=$case_dir/project" --mode no-mistakes --yolo off) || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "a batch whose only pair lagged did not exit with the deferral status: $out"
-  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - its project or this machine's lanes are at capacity or its project's landing lags, so it stays queued" \
+  assert_contains "$out" "batch: DEFERRED task-c ($case_dir/project) - its project or this machine's lanes are at capacity, its project's landing lags or its project is at its branch cap, so it stays queued" \
     "the batch did not report the landing-lag deferral"
   pass "a batch reports a landing-lag deferral as deferred, not failed"
 }
@@ -1246,7 +1246,8 @@ test_lane_capacity_gate_refuses_an_unreadable_opt_in() {
 
 # Point the project at a GitHub origin and answer bin/fm-pr-drain.py's reads:
 # <open> open PRs created an hour ago and no recent closes, or a failing gh for
-# "fail". Every other gh call still exits 0.
+# "fail". Every other gh call still exits 0. A drained repository holds 8 or more PRs and
+# the branch cap is 16, so the drain cases use 8: in drain, and eight ships under the cap.
 drain_gh() {  # <case-dir> <open|fail>
   # Fetches still reach the local bare origin; only the configured URL names GitHub.
   git -C "$1/project" config "url.$(git -C "$1/project" remote get-url origin).insteadOf" git@github.com:o/r.git
@@ -1269,7 +1270,7 @@ SH
 test_pr_drain_starts_a_ship_without_a_class() {
   local case_dir out rc=0
   case_dir=$(make_case drain-starts task-c)
-  drain_gh "$case_dir" 25
+  drain_gh "$case_dir" 8
   out=$(spawn_ship "$case_dir" task-c) || rc=$?
   expect_code 0 "$rc" "a ship spawn on a drained repository was refused: $out"
   assert_contains "$out" "spawned task-c" "a ship on a drained repository did not launch: $out"
@@ -1281,7 +1282,7 @@ test_pr_drain_admits_every_class_and_landing_job() {
   local case_dir home out rc class
   case_dir=$(make_case drain-classes)
   home="$case_dir/home"
-  drain_gh "$case_dir" 25
+  drain_gh "$case_dir" 8
   for class in production-outage sdlc-fix brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
     write_brief "$home" "d-$class"
     printf 'PR drain: %s\n' "$class" >> "$home/data/d-$class/brief.md"
@@ -1290,6 +1291,8 @@ test_pr_drain_admits_every_class_and_landing_job() {
     out=$(spawn_ship "$case_dir" "d-$class") || rc=$?
     expect_code 0 "$rc" "a $class ship on a drained repository was refused: $out"
     assert_contains "$out" "spawned d-$class" "a $class ship on a drained repository did not launch"
+    # Hand the ship off, so the eight launches together stay under the branch cap.
+    printf 'pr=https://github.com/o/r/pull/%s\n' "$class" >> "$home/state/d-$class.meta"
   done
   pass "every exemption class and landing job launches on a repository in PR drain"
 }
@@ -1315,7 +1318,7 @@ test_pr_drain_lee_explicit_needs_the_quoted_word() {
   local case_dir home out rc=0
   case_dir=$(make_case drain-lee-explicit lx-ok lx-bare)
   home="$case_dir/home"
-  drain_gh "$case_dir" 25
+  drain_gh "$case_dir" 8
   write_brief "$home" lx-ok
   sed -i "s|^Run the project's heavy suite.*|Lee (main chat, 2026-11-16T18:19:06Z): \"build it\"|" "$home/data/lx-ok/brief.md"
   printf 'PR drain: lee-explicit\n' >> "$home/data/lx-ok/brief.md"
@@ -1337,7 +1340,7 @@ test_pr_drain_security_needs_a_qualifying_linear_item() {
   local case_dir home out rc reader id json rl
   case_dir=$(make_case drain-security sec-ok sec-nolabel sec-low sec-noitem sec-down)
   home="$case_dir/home"
-  drain_gh "$case_dir" 25
+  drain_gh "$case_dir" 8
   declare_slots "$home" "project 4"
   reader="$case_dir/linear-reader"
   cat > "$reader" <<'STUB'
@@ -1425,7 +1428,8 @@ test_unqualified_drain_class_keeps_the_freeze_and_no_pr_gate() {
   local case_dir home out rc reader id
   case_dir=$(make_case drain-unqualified-freeze sec-frozen sec-nopr)
   home="$case_dir/home"
-  drain_gh "$case_dir" 25
+  # In drain (8 or more open PRs) but under the branch cap of 16, so only the freeze and the No PR line are in play.
+  drain_gh "$case_dir" 9
   reader="$case_dir/linear-reader"
   printf '#!/usr/bin/env bash\nprintf %%s %s\n' "'{\"priority\": 3, \"labels\": []}'" > "$reader"
   chmod +x "$reader"
@@ -1457,7 +1461,7 @@ test_pr_drain_cve_needs_the_same_linear_proof_as_security() {
   local case_dir home out rc reader id
   case_dir=$(make_case drain-cve cve-ok cve-low cve-noitem)
   home="$case_dir/home"
-  drain_gh "$case_dir" 25
+  drain_gh "$case_dir" 8
   reader="$case_dir/linear-reader"
   cat > "$reader" <<'STUB'
 #!/usr/bin/env bash
@@ -1566,7 +1570,7 @@ test_ci_slots_never_hold_a_ship_start() {
   rc=0
   out=$(spawn_ship "$case_dir" task-d) || rc=$?
   expect_code 0 "$rc" "a second ship was refused because open PRs and ships in flight reached the CI slots: $out"
-  open_prs "$case_dir" 8 8
+  open_prs "$case_dir" 4 4
   rc=0
   out=$(spawn_ship "$case_dir" task-e) || rc=$?
   expect_code 0 "$rc" "a ship was refused because open PRs outnumbered the CI slots: $out"
@@ -1752,6 +1756,204 @@ test_ci_slots_exclude_a_remote_captain_held_pr() {
   pass "a remote ship's PR waiting for the captain's merge word uses no CI slot, read from its cached summary"
 }
 
+# --- branch cap --------------------------------------------------------------
+
+# Twice the PR cap (16) working branches: a ship in flight, a parked branch (ready_branch= and no
+# pr=) and an open PR each hold one; a record with pr= is one of the open PRs, so it counts once.
+branch_ships() {  # <home> <project-dir> <prefix> <count> [extra-line...]
+  local home=$1 project=$2 prefix=$3 count=$4 i
+  shift 4
+  for ((i = 1; i <= count; i++)); do write_live "$home" "$prefix$i" "$project" "$@"; done
+}
+
+test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case branch-cap task-c task-d)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  branch_ships "$home" "$case_dir/project" park 3 "ready_branch=fm/parked"
+  branch_ships "$home" "$case_dir/project" live 3
+  # A record with a PR, a scout and a record of another project are not working branches of this project.
+  write_ready "$home" ready-a "$case_dir/project" 1 2
+  write_live "$home" scout-a "$case_dir/project" "kind=scout"
+  write_live "$home" other-a "$case_dir/other-project"
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "a ship at 15 of 16 working branches was refused: $out"
+  assert_contains "$out" "spawned task-c" "a ship under the branch cap did not launch"
+  assert_not_contains "$out" "branch cap" "a ship under the branch cap printed a branch-cap line: $out"
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  rc=0
+  out=$(spawn_ship "$case_dir" task-d "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a ship at 16 of 16 working branches was not deferred: $out"
+  assert_contains "$out" "deferred: project project has 16 working branches, at or above its cap of 16 (2 x the PR cap): 9 open PRs, 3 parked branches with no PR (park1, park2, park3) and 4 ships in flight (live1, live2, live3, task-c); task task-d was not launched and its backlog item stays queued - dispatch it again once a PR lands or a branch is cleaned up" \
+    "the deferral did not name the count, the cap and the three parts"
+  assert_nothing_created "$case_dir" "$home" task-d "$before" "$worktrees"
+  pass "a ship spawn is admitted below twice the PR cap and deferred at it, naming open PRs, parked branches and ships in flight"
+}
+
+test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_project() {
+  local case_dir home out rc=0 rl before worktrees
+  case_dir=$(make_case branch-cap-exempt task-c task-s task-x task-o)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "the first ship was refused: $out"
+  branch_ships "$home" "$case_dir/project" live 6
+  rc=0
+  out=$(spawn_ship "$case_dir" task-x "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "the fixture is not at the branch cap: $out"
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$(new_worktree "$case_dir" task-s)" task-s "$case_dir/project" --scout) || rc=$?
+  expect_code 0 "$rc" "a scout was held at the branch cap: $out"
+  # A --landing-exempt ship escapes landing lag, not the branch cap: it still adds a branch.
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-x "$case_dir/project" \
+    --mode no-mistakes --yolo off --landing-exempt) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a --landing-exempt ship was not held at the branch cap: $out"
+  assert_contains "$out" "deferred: project project has 16 working branches" "a --landing-exempt ship was not deferred by the branch cap"
+  assert_nothing_created "$case_dir" "$home" task-x "$before" "$worktrees"
+  # A project the drain does not list is never counted, whatever the other project holds.
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$(new_worktree "$case_dir" task-o)" task-o "$case_dir/other-project" \
+    --mode no-mistakes --yolo off) || rc=$?
+  expect_code 0 "$rc" "a ship of a project the drain does not list was held at the branch cap: $out"
+  assert_not_contains "$out" "branch cap" "a project outside the drain printed a branch-cap line: $out"
+  # A relaunch replaces a worker that already holds its branch.
+  rl="$case_dir/relaunch"
+  mkdir -p "$rl/fake"
+  fm_test_fake_tmux_relaunch "$rl/fakebin"
+  printf 'zsh' > "$rl/fake/command"
+  sed -n 's/^window=.*:\(.*\)$/\1/p' "$home/state/task-c.meta" > "$rl/fake/windows"
+  sed -n 's/^worktree=//p' "$home/state/task-c.meta" | tr -d '\n' > "$rl/fake/cwd"
+  : > "$rl/fake/literal"
+  : > "$rl/fake/keys"
+  rc=0
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" \
+    FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' FM_PROJECTS_OVERRIDE='' FM_CONFIG_OVERRIDE='' \
+    FM_SPAWN_NO_GUARD=1 TMUX="fake,1,0" FM_BACKEND=tmux FM_FAKE_DIR="$rl/fake" \
+    PATH="$rl/fakebin:$case_dir/fakebin:$PATH" "$SPAWN" task-c --relaunch 2>&1) || rc=$?
+  expect_code 0 "$rc" "a relaunch was held at the branch cap: $out"
+  assert_contains "$out" "spawned task-c" "a relaunch did not launch at the branch cap"
+  pass "a --landing-exempt ship is held at the branch cap, and a scout, a ship of an unlisted project and a relaunch are never held"
+}
+
+test_branch_cap_never_holds_a_production_hotfix_ship() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case branch-cap-hotfix task-h task-x)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  branch_ships "$home" "$case_dir/project" live 7
+  # The fixture is at 16 of 16: an ordinary ship, and one based on a branch other than main, are deferred.
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-x "$case_dir/project" \
+    --mode no-mistakes --yolo off --base-branch staging) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a ship based on staging was not held at the branch cap: $out"
+  assert_contains "$out" "deferred: project project has 16 working branches" "a ship based on staging was not deferred by the branch cap"
+  assert_nothing_created "$case_dir" "$home" task-x "$before" "$worktrees"
+  # A production hotfix ship (--base-branch main) adds no drift from staging, so the cap never holds it.
+  # Its brief records the base, as bin/fm-brief.sh --base-branch main scaffolds it.
+  printf '\n# Setup\nYou are in a disposable git worktree of project, at a detached HEAD on a clean copy of its base branch.\nBase branch: main\n' >> "$home/data/task-h/brief.md"
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$(new_worktree "$case_dir" task-h)" task-h "$case_dir/project" \
+    --mode no-mistakes --yolo off --base-branch main) || rc=$?
+  expect_code 0 "$rc" "a production hotfix ship was held at the branch cap: $out"
+  assert_contains "$out" "spawned task-h" "a production hotfix ship did not launch at the branch cap"
+  assert_not_contains "$out" "branch cap" "a production hotfix ship printed a branch-cap line: $out"
+  pass "a production hotfix ship (--base-branch main) is admitted at the branch cap, while an ordinary ship is deferred"
+}
+
+test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case branch-cap-unread task-c task-d)
+  home="$case_dir/home"
+  drain_gh "$case_dir" fail
+  branch_ships "$home" "$case_dir/project" live 2
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "an unreadable GitHub refused a spawn: $out"
+  assert_contains "$out" "warning: branch cap for project project is unknown: open PRs of o/r (GitHub unreadable: HTTP 502); 2 of 16 working branches counted; launching task task-c anyway" \
+    "an unreadable GitHub was not named"
+  # The parts that were read already reach the cap, so the real count is at least that high.
+  branch_ships "$home" "$case_dir/project" more 13
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  rc=0
+  out=$(spawn_ship "$case_dir" task-d "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "an unreadable GitHub let a spawn through although the readable parts were at the cap: $out"
+  assert_contains "$out" "not read: open PRs of o/r (GitHub unreadable: HTTP 502); task task-d was not launched" \
+    "the deferral did not name the unread source"
+  assert_nothing_created "$case_dir" "$home" task-d "$before" "$worktrees"
+  # A remote home with no current summary is named by its home, and a task record that cannot be read is named.
+  case_dir=$(make_case branch-cap-unread-2 task-e task-f)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 0
+  remote_mate_with_summary "$case_dir" '[{"id":"far-a","kind":"ship","project":"project","yolo":"on"}]' 99999
+  rc=0
+  out=$(spawn_ship "$case_dir" task-e) || rc=$?
+  expect_code 0 "$rc" "a stale remote summary refused a spawn: $out"
+  assert_contains "$out" "warning: remote home far has no current inventory (summary is older than 7200 seconds); its ships are not counted" \
+    "a stale remote summary was not named"
+  write_live "$home" locked-a "$case_dir/project"
+  chmod 000 "$home/state/locked-a.meta"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-f) || rc=$?
+  chmod 600 "$home/state/locked-a.meta"
+  expect_code 0 "$rc" "an unreadable task record refused a spawn: $out"
+  assert_contains "$out" "warning: branch cap for project project is unknown: this machine's task records (task record $home/state/locked-a.meta cannot be read)" \
+    "an unreadable task record was not named"
+  pass "a source that cannot be read is named and the spawn goes ahead, unless the parts read already reach the cap"
+}
+
+test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries() {
+  local case_dir root mate mate_project out rc=0
+  case_dir=$(make_case branch-cap-homes task-c)
+  root="$case_dir/home"
+  mate="$case_dir/mate"
+  drain_gh "$case_dir" 9
+  make_home "$mate"
+  mate_project="$mate/projects/project"
+  git clone -q "$(git -C "$case_dir/project" remote get-url origin)" "$mate_project"
+  printf '%s\n' schema=fm-secondmate-parent.v1 route=local "parent_home=$root" > "$mate/.fm-secondmate-parent"
+  printf -- '- mate - a local mate (home: %s; scope: project work; projects: project; added 2026-09-01)\n' "$mate" \
+    > "$root/data/secondmates.md"
+  branch_ships "$root" "$case_dir/project" live 3
+  write_live "$mate" mate-a "$mate_project"
+  assert_equals "branches o/r 13/16 open=9 parked=0 in_flight=4" "$(FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project")" \
+    "another local home's ship was not counted"
+  remote_mate_with_summary "$case_dir" \
+    '[{"id":"far-a","kind":"ship","project":"project","yolo":"on","pr":null},
+      {"id":"far-b","kind":"ship","project":"project","yolo":"on","pr":null,"parked":true},
+      {"id":"far-c","kind":"ship","project":"project","yolo":"on","pr":"https://github.com/o/r/pull/5"},
+      {"id":"far-d","kind":"scout","project":"project","yolo":"on","pr":null}]' 60
+  assert_equals "branches o/r 15/16 open=9 parked=1 in_flight=5" "$(FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project")" \
+    "a remote home's ships with no PR were not counted, or one with a PR or a scout was"
+  write_live "$root" live-z "$case_dir/project"
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "ships in other homes did not count toward the branch cap: $out"
+  assert_contains "$out" "9 open PRs, 1 parked branches with no PR (far-b on far) and 6 ships in flight (live-z, live1, live2, live3, mate-a in $mate, far-a on far)" \
+    "the deferral did not name the other homes' ships"
+  pass "the branch cap counts every local home and a remote home's cached summary, leaving out a remote PR and scout"
+}
+
+test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read() {
+  local case_dir home out
+  case_dir=$(make_case branch-cap-cli)
+  home="$case_dir/home"
+  assert_equals "not-applicable project (not in config/pr-drain-projects)" "$(FM_HOME="$home" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project")" \
+    "a project the drain does not list got a branch cap"
+  drain_gh "$case_dir" fail
+  out=$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project")
+  assert_equals "branches o/r 0/16 open=unread parked=0 in_flight=0 unread: open PRs of o/r (GitHub unreadable: HTTP 502)" "$out" \
+    "an unreadable GitHub was counted as zero without being named"
+  printf 'project\nproject\n' > "$home/config/pr-drain-projects"
+  out=$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project")
+  assert_contains "$out" "unknown project $home/config/pr-drain-projects is unreadable" "a malformed drain list was not named"
+  pass "the branch-cap command says not-applicable off the drain list, names an unreadable source, and reports an unreadable list"
+}
+
 test_undeclared_capacity_keeps_dispatch_uncapped
 test_available_capacity_admits_the_worker
 test_exhausted_capacity_defers_without_leaving_anything_behind
@@ -1810,3 +2012,9 @@ test_landing_lag_reads_a_remote_homes_ready_pr_from_its_cached_summary
 test_ready_branch_list_shows_parked_branches_only
 test_the_capacity_lib_reads_remote_ships_when_sourced_alone
 test_the_capacity_lib_says_so_when_its_dependencies_are_missing
+test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it
+test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_project
+test_branch_cap_never_holds_a_production_hotfix_ship
+test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero
+test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries
+test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read
