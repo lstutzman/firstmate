@@ -105,8 +105,12 @@
 # repository's open PRs (bin/fm-pr-drain.py branch-prs, which also owns the cap, branch-cap, as 2 x the PR cap
 # THRESHOLD, so the cap follows the PR cap), the parked branches (a task record with ready_branch= and no pr=),
 # and the ships in flight (a ship record with neither pr= nor ready_branch=), over the same local-homes walk as
-# occupancy above plus the remote homes' cached summaries (Remote homes, below). A task record with pr= is
-# already an open PR, so it is never counted a second time; a scout and a secondmate hold no branch.
+# occupancy above plus the remote homes' cached summaries (Remote homes, below). Each branch counts once, by
+# its branch name: a task record with pr= is already an open PR, and so is a record (or remote ship) whose
+# branch is the head of an open PR before its record says so, or one that another record already counted;
+# a scout and a secondmate hold no branch. A home whose parent is on another machine (route=remote) cannot
+# read the parent's tree, so it names the other homes' records as unread instead of passing its own tree
+# off as the fleet.
 # bin/fm-spawn.sh owns the verdict and the exemptions: a relaunch, a scout, a secondmate, a production hotfix ship
 # (--base-branch main, the hotfix and emergency lanes, which add no drift from staging; Lee, main chat,
 # 2026-12-06T20:18:21Z: "We cannot have a hotfix take seven hours. ... it has to be able to be done in about less
@@ -419,7 +423,8 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
 # The remote ships of one project, from the parent's cached home summaries.
 # Sets FM_REMOTE_SHIP_ROWS to one record per ship of <project-name>, its fields
 # joined by the unit separator in this order: label ("<id> on <mate>"), kind,
-# pr, pr_at, yolo, held, blocked, parked (the last three true or false). A remote home that lists the project
+# pr, pr_at, yolo, held, blocked, parked (those three true or false), branch (empty from a home
+# whose summary predates the field). A remote home that lists the project
 # and has no current summary prints one warning line on stderr, once per
 # process. Never fails: an unreadable signal is a warning, not a refusal.
 FM_REMOTE_SHIP_MAX_AGE=${FM_REMOTE_SHIP_MAX_AGE:-7200}
@@ -486,7 +491,7 @@ $(jq -r --arg name "$name" --arg mate "$mate" '
       and (.id | type) == "string" and (.id | test("^[A-Za-z0-9._-]+$")))
   | [(.id + " on " + $mate), (.kind // "ship"), ((.pr // "") | tostring), ((.pr_at // "") | tostring),
      (.yolo // ""), ((.captain_held // false) | tostring), ((.blocked // false) | tostring),
-     ((.parked // false) | tostring)]
+     ((.parked // false) | tostring), ((.branch // "") | tostring)]
   | select(all(.[]; test("[[:cntrl:]]") | not))
   | join("\u001f")' "$file" 2>/dev/null)
 EOF
@@ -680,13 +685,15 @@ EOF
 
 # The open-PR part of one project's branch cap, and the cap itself (the header's Branch cap). This is
 # the one network read, so bin/fm-spawn.sh runs it before it takes the shared project lock.
-# Sets FM_BRANCH_CAP, FM_BRANCH_OPEN (empty when unread), FM_BRANCH_REPO (owner/repo, when GitHub named
-# it) and FM_BRANCH_UNREAD, a "; "-separated list naming each source that could not be read and why.
+# Sets FM_BRANCH_CAP, FM_BRANCH_OPEN (empty when unread), FM_BRANCH_OPEN_HEADS (the counted PRs' head
+# branches, one per line, so fm_project_branch_records counts a branch once), FM_BRANCH_REPO (owner/repo,
+# when GitHub named it) and FM_BRANCH_UNREAD, a "; "-separated list naming each source that could not be read and why.
 # Returns 1 only when the cap itself cannot be derived, with FM_BRANCH_UNREAD naming it.
 fm_project_branch_prs() {  # <project-dir>
-  local out word repo rest
+  local out word repo rest head
   FM_BRANCH_CAP=
   FM_BRANCH_OPEN=
+  FM_BRANCH_OPEN_HEADS=
   FM_BRANCH_REPO=
   FM_BRANCH_UNREAD=
   out=$(python3 "$FM_CAPACITY_LIB_DIR/fm-pr-drain.py" branch-cap 2>&1) || out=
@@ -708,6 +715,13 @@ EOF
         *)
           FM_BRANCH_OPEN=$rest
           FM_BRANCH_REPO=$repo
+          while IFS=' ' read -r word head; do
+            if [ "$word" = head ] && [ -n "$head" ]; then
+              FM_BRANCH_OPEN_HEADS="$FM_BRANCH_OPEN_HEADS$head"$'\n'
+            fi
+          done <<EOF
+$out
+EOF
           ;;
       esac
       ;;
@@ -721,22 +735,63 @@ EOF
   return 0
 }
 
+# Count one parked or in-flight working branch of the project, once per branch: a branch that is already
+# one of FM_BRANCH_OPEN_HEADS (its PR is open) or that an earlier record counted is the same branch, so
+# it adds nothing (a ship whose PR opened before its record says so, a parked branch that later got a PR,
+# two records on one branch). A record with no branch name cannot be matched and counts.
+# <parked|inflight> <label> <branch>
+fm_branch_count_one() {
+  local part=$1 label=$2 branch=$3
+  if [ -n "$branch" ]; then
+    case "$FM_BRANCH_SEEN" in *$'\n'"$branch"$'\n'*) return 0 ;; esac
+    FM_BRANCH_SEEN="$FM_BRANCH_SEEN$branch"$'\n'
+  fi
+  if [ "$part" = parked ]; then
+    FM_BRANCH_PARKED=$((FM_BRANCH_PARKED + 1))
+    FM_BRANCH_PARKED_IDS="${FM_BRANCH_PARKED_IDS:+$FM_BRANCH_PARKED_IDS, }$label"
+  else
+    FM_BRANCH_INFLIGHT=$((FM_BRANCH_INFLIGHT + 1))
+    FM_BRANCH_INFLIGHT_IDS="${FM_BRANCH_INFLIGHT_IDS:+$FM_BRANCH_INFLIGHT_IDS, }$label"
+  fi
+}
+
+# The host of this home's top-most parent when that parent is on another machine (the walk of
+# fm_local_firstmate_state_dirs stops there, so the parent's own tree and its other homes' task records
+# are out of reach), else nothing.
+fm_branch_remote_parent_host() {
+  local root
+  root=$(fm_firstmate_root_home "$FM_HOME" 2>/dev/null) || return 0
+  [ -f "$root/.fm-secondmate-parent" ] && [ ! -L "$root/.fm-secondmate-parent" ] || return 0
+  declare -F fm_secondmate_parent_record_parse >/dev/null 2>&1 \
+    || {
+      # shellcheck source=bin/fm-secondmate-parent-lib.sh
+      . "$FM_CAPACITY_LIB_DIR/fm-secondmate-parent-lib.sh" 2>/dev/null; } || return 0
+  fm_secondmate_parent_record_parse "$root/.fm-secondmate-parent" || return 0
+  [ "$FM_SECONDMATE_PARENT_ROUTE" = remote ] || return 0
+  printf '%s\n' "${FM_SECONDMATE_PARENT_HOST:-another machine}"
+}
+
 # The other two parts of the branch cap and the sum, after fm_project_branch_prs. <project-lock>,
 # <project-dir>, <first-state> and <own-id> are fm_project_records' arguments, and bin/fm-spawn.sh
 # calls this under the shared project lock so two spawns never count the same ships. The task being
-# admitted is not counted: its own record is not yet published.
+# admitted is not counted: its own record is not yet published. Each branch counts once
+# (fm_branch_count_one): by its branch name, a task record's ready_branch= (else branch=) or a remote
+# ship's branch, against the open PRs' head branches and the records already counted.
 # Sets FM_BRANCH_PARKED and FM_BRANCH_PARKED_IDS, FM_BRANCH_INFLIGHT and FM_BRANCH_INFLIGHT_IDS (the
 # ids; a record in another home is "<id> in <home>", a remote ship "<id> on <mate>"), FM_BRANCH_TOTAL
 # (the sum of the parts that were read, so a lower bound while FM_BRANCH_UNREAD names a source) and
 # adds the task records to FM_BRANCH_UNREAD when this machine's records cannot be read. A remote home
-# with no current summary warns on stderr by name (fm_remote_ship_rows) and is not counted. Always
-# returns 0: an unreadable source is a named gap, never a zero.
+# with no current summary warns on stderr by name (fm_remote_ship_rows) and is not counted. A home
+# whose parent is on another machine reads only its own tree and the cached summaries it holds, so it
+# names the other homes' records as unread (Slarti read 19 where main, reading every home, read 75).
+# Always returns 0: an unreadable source is a named gap, never a zero.
 fm_project_branch_records() {  # <project-lock> <project-dir> <first-state> <own-id>
-  local i=0 meta label row rkind rpr rparked
+  local i=0 meta label row rkind rpr rparked rbranch branch parent_host
   FM_BRANCH_PARKED=0
   FM_BRANCH_PARKED_IDS=
   FM_BRANCH_INFLIGHT=0
   FM_BRANCH_INFLIGHT_IDS=
+  FM_BRANCH_SEEN=$'\n'"${FM_BRANCH_OPEN_HEADS:-}"
   if fm_project_records "$1" "$2" "$3" "$4"; then
     while [ "$i" -lt "${#FM_PROJECT_RECORDS[@]}" ]; do
       meta=${FM_PROJECT_RECORDS[$i]}
@@ -744,30 +799,31 @@ fm_project_branch_records() {  # <project-lock> <project-dir> <first-state> <own
       i=$((i + 1))
       [ "$(fm_meta_get "$meta" kind)" = ship ] || continue
       [ -z "$(fm_meta_get "$meta" pr)" ] || continue
-      if [ -n "$(fm_meta_get "$meta" ready_branch)" ]; then
-        FM_BRANCH_PARKED=$((FM_BRANCH_PARKED + 1))
-        FM_BRANCH_PARKED_IDS="${FM_BRANCH_PARKED_IDS:+$FM_BRANCH_PARKED_IDS, }$label"
+      branch=$(fm_meta_get "$meta" ready_branch)
+      if [ -n "$branch" ]; then
+        fm_branch_count_one parked "$label" "$branch"
       else
-        FM_BRANCH_INFLIGHT=$((FM_BRANCH_INFLIGHT + 1))
-        FM_BRANCH_INFLIGHT_IDS="${FM_BRANCH_INFLIGHT_IDS:+$FM_BRANCH_INFLIGHT_IDS, }$label"
+        fm_branch_count_one inflight "$label" "$(fm_meta_get "$meta" branch)"
       fi
     done
   else
     FM_BRANCH_UNREAD="${FM_BRANCH_UNREAD:+$FM_BRANCH_UNREAD; }this machine's task records ($FM_PROJECT_CAPACITY_ERROR)"
   fi
+  parent_host=$(fm_branch_remote_parent_host)
+  if [ -n "$parent_host" ]; then
+    FM_BRANCH_UNREAD="${FM_BRANCH_UNREAD:+$FM_BRANCH_UNREAD; }other homes' task records (this home's parent is on $parent_host, whose tree it cannot read)"
+  fi
   # Remote homes: a ship with no PR holds a branch there too; a parked one says so in its summary.
   fm_remote_ship_rows "$(basename "$2")" "$(date +%s)"
   for row in ${FM_REMOTE_SHIP_ROWS[@]+"${FM_REMOTE_SHIP_ROWS[@]}"}; do
-    IFS=$'\037' read -r label rkind rpr _ _ _ _ rparked <<EOF
+    IFS=$'\037' read -r label rkind rpr _ _ _ _ rparked rbranch <<EOF
 $row
 EOF
     [ "$rkind" = ship ] && [ -z "$rpr" ] || continue
     if [ "$rparked" = true ]; then
-      FM_BRANCH_PARKED=$((FM_BRANCH_PARKED + 1))
-      FM_BRANCH_PARKED_IDS="${FM_BRANCH_PARKED_IDS:+$FM_BRANCH_PARKED_IDS, }$label"
+      fm_branch_count_one parked "$label" "$rbranch"
     else
-      FM_BRANCH_INFLIGHT=$((FM_BRANCH_INFLIGHT + 1))
-      FM_BRANCH_INFLIGHT_IDS="${FM_BRANCH_INFLIGHT_IDS:+$FM_BRANCH_INFLIGHT_IDS, }$label"
+      fm_branch_count_one inflight "$label" "$rbranch"
     fi
   done
   FM_BRANCH_TOTAL=$((${FM_BRANCH_OPEN:-0} + FM_BRANCH_PARKED + FM_BRANCH_INFLIGHT))

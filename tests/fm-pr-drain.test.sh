@@ -579,7 +579,12 @@ pr = lambda n, head, draft=False, labels=(): {'createdAt': '2026-11-01T00:00:00Z
 json.dump([pr(1, 'fm/a'), pr(2, 'fm/b', labels=['held']), pr(3, 'fm/c'), pr(4, 'fm/d', draft=True), pr(5, 'fm/e', draft=True),
            pr(6, 'staging'), pr(7, 'landing/pile-x')], open(sys.argv[1] + '/open.json', 'w'))
 PY2
-  assert_equals "open o/r 5" "$("$DRAIN" branch-prs "$PROJECT")" "branch-prs did not count held PRs and drafts and leave out the promotion PR and the pile"
+  assert_equals "open o/r 5
+head fm/a
+head fm/b
+head fm/c
+head fm/d
+head fm/e" "$("$DRAIN" branch-prs "$PROJECT")" "branch-prs did not count held PRs and drafts, leave out the promotion PR and the pile, and name the counted heads"
   assert_equals "open o/r 2" "$("$DRAIN" open "$PROJECT")" "the CI-slot count changed"
   assert_contains "$(FAKE_GH_FAIL=1 "$DRAIN" branch-prs "$PROJECT")" "unknown o/r GitHub unreadable: HTTP 502" "an unreadable GitHub was counted as zero"
   fm_git_init_commit "$other"

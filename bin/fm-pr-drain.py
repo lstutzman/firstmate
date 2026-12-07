@@ -45,7 +45,7 @@ branch-cap prints the working-branch cap, 2 x the PR cap THRESHOLD (Lee, main ch
 working branches on PC2 to 2X the available PR slots - ~16"). branch-prs prints the first of the cap's three parts, from one
 `gh pr list` read: every open PR of the clone's repository that is a working branch, drafts and held PRs included, and
 promotion PRs and landing piles (landing vehicles, not work) left out:
-  open <owner/repo> <n>        the repository has n open PR branches
+  open <owner/repo> <n>        the repository has n open PR branches, then one `head <branch>` line for each
   unknown <owner/repo> <why>   GitHub could not be read
   none                         the clone's origin is not on github.com
 bin/fm-project-capacity-lib.sh (fm_project_branches) owns the other two parts and the sum; bin/fm-spawn.sh holds a fresh
@@ -202,7 +202,10 @@ def branch_prs(project):
     if isinstance(found, str):
         return found
     repo, prs = found
-    return f"open {repo} {sum(1 for pr in prs if not pr['promotion'] and not pr['head'].startswith(PILE_HEAD))}"
+    work = [pr for pr in prs if not pr['promotion'] and not pr['head'].startswith(PILE_HEAD)]
+    # One `head <branch>` line per counted PR follows the count, so the caller counts a task's branch that already
+    # has one of these PRs once (bin/fm-project-capacity-lib.sh fm_project_branch_records).
+    return '\n'.join([f"open {repo} {len(work)}"] + [f"head {pr['head']}" for pr in work if pr['head']])
 
 
 def project_mode(flag, name):

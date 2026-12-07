@@ -1248,7 +1248,7 @@ test_lane_capacity_gate_refuses_an_unreadable_opt_in() {
 # <open> open PRs created an hour ago and no recent closes, or a failing gh for
 # "fail". Every other gh call still exits 0. A drained repository holds 8 or more PRs and
 # the branch cap is 16, so the drain cases use 8: in drain, and eight ships under the cap.
-drain_gh() {  # <case-dir> <open|fail>
+drain_gh() {  # <case-dir> <open|fail> [head-branch...]  (the heads name the first open PRs' branches)
   # Fetches still reach the local bare origin; only the configured URL names GitHub.
   git -C "$1/project" config "url.$(git -C "$1/project" remote get-url origin).insteadOf" git@github.com:o/r.git
   git -C "$1/project" remote set-url origin git@github.com:o/r.git
@@ -1257,7 +1257,10 @@ drain_gh() {  # <case-dir> <open|fail>
   printf '%s\n' "$(basename "$1/project")" > "$1/home/config/pr-drain-projects"
   python3 -I -c 'import json, sys, time
 stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
-json.dump([{"createdAt": stamp}] * int(sys.argv[1]), sys.stdout)' "${2/fail/0}" > "$1/open.json"
+prs = [{"createdAt": stamp} for _ in range(int(sys.argv[1]))]
+for pr, head in zip(prs, sys.argv[2:]):
+    pr["headRefName"] = head
+json.dump(prs, sys.stdout)' "${2/fail/0}" "${@:3}" > "$1/open.json"
   cat > "$1/fakebin/gh" <<SH
 #!/usr/bin/env bash
 [ "\$1 \$2" = "pr list" ] || exit 0
@@ -1763,7 +1766,8 @@ test_ci_slots_exclude_a_remote_captain_held_pr() {
 branch_ships() {  # <home> <project-dir> <prefix> <count> [extra-line...]
   local home=$1 project=$2 prefix=$3 count=$4 i
   shift 4
-  for ((i = 1; i <= count; i++)); do write_live "$home" "$prefix$i" "$project" "$@"; done
+  # Each record is its own branch (a ready_branch= line ending in {id} names it after the record).
+  for ((i = 1; i <= count; i++)); do write_live "$home" "$prefix$i" "$project" "${@//\{id\}/$prefix$i}"; done
 }
 
 test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it() {
@@ -1771,7 +1775,7 @@ test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it() {
   case_dir=$(make_case branch-cap task-c task-d)
   home="$case_dir/home"
   drain_gh "$case_dir" 9
-  branch_ships "$home" "$case_dir/project" park 3 "ready_branch=fm/parked"
+  branch_ships "$home" "$case_dir/project" park 3 "ready_branch=fm/{id}"
   branch_ships "$home" "$case_dir/project" live 3
   # A record with a PR, a scout and a record of another project are not working branches of this project.
   write_ready "$home" ready-a "$case_dir/project" 1 2
@@ -1938,6 +1942,78 @@ test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries() 
   pass "the branch cap counts every local home and a remote home's cached summary, leaving out a remote PR and scout"
 }
 
+test_branch_cap_counts_a_branch_once_when_its_ship_already_has_an_open_pr() {
+  local case_dir root mate mate_project
+  case_dir=$(make_case branch-cap-once)
+  root="$case_dir/home"
+  mate="$case_dir/mate"
+  drain_gh "$case_dir" 5 feature/a feature/b feature/c feature/d
+  make_home "$mate"
+  mate_project="$mate/projects/project"
+  git clone -q "$(git -C "$case_dir/project" remote get-url origin)" "$mate_project"
+  printf '%s\n' schema=fm-secondmate-parent.v1 route=local "parent_home=$root" > "$mate/.fm-secondmate-parent"
+  printf -- '- mate - a local mate (home: %s; scope: project work; projects: project; added 2026-09-01)\n' "$mate" \
+    > "$root/data/secondmates.md"
+  # A ship whose PR is open but whose record has no pr= yet (the el-gate-category case): the PR is the branch.
+  write_live "$root" ship-a "$case_dir/project" "branch=feature/a"
+  # A parked branch that later got its PR, in another local home.
+  write_live "$mate" parked-b "$mate_project" "branch=feature/b" "ready_branch=feature/b"
+  # Two records on one branch are one branch; a ship on a branch with no PR still counts.
+  write_live "$root" ship-e "$case_dir/project" "branch=feature/e"
+  write_live "$mate" ship-e2 "$mate_project" "branch=feature/e"
+  # A remote ship with an open PR counts once too, and one with no PR counts.
+  remote_mate_with_summary "$case_dir" \
+    '[{"id":"far-c","kind":"ship","project":"project","yolo":"on","pr":null,"branch":"feature/c"},
+      {"id":"far-f","kind":"ship","project":"project","yolo":"on","pr":null,"branch":"feature/f"},
+      {"id":"far-old","kind":"ship","project":"project","yolo":"on","pr":null}]' 60
+  assert_equals "branches o/r 8/16 open=5 parked=0 in_flight=3" "$(FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project")" \
+    "a ship or parked branch whose PR is open, or two records on one branch, counted twice (5 PRs + ship-e + far-f + far-old, a remote record with no branch field, is 8)"
+  pass "a branch counts once: a ship or parked branch with an open PR, two records on one branch and a remote ship are not counted twice"
+}
+
+test_branch_cap_reports_the_same_total_from_every_home_that_can_see_the_fleet() {
+  local case_dir root mate bound mate_project bound_project want dir
+  case_dir=$(make_case branch-cap-same)
+  root="$case_dir/home"
+  mate="$case_dir/mate"
+  bound="$case_dir/bound"
+  drain_gh "$case_dir" 4 feature/a
+  make_home "$mate"
+  make_home "$bound"
+  mate_project="$mate/projects/project"
+  bound_project="$bound/projects/project"
+  git clone -q "$(git -C "$case_dir/project" remote get-url origin)" "$mate_project"
+  git clone -q "$(git -C "$case_dir/project" remote get-url origin)" "$bound_project"
+  # Each clone names GitHub as its origin and fetches from the same bare origin, like the case project (drain_gh),
+  # so every home reads the same PRs and shares the project's lock.
+  for dir in "$mate_project" "$bound_project"; do
+    git -C "$dir" config "url.$(git -C "$dir" remote get-url origin).insteadOf" git@github.com:o/r.git
+    git -C "$dir" remote set-url origin git@github.com:o/r.git
+  done
+  printf '%s\n' schema=fm-secondmate-parent.v1 route=local "parent_home=$root" > "$mate/.fm-secondmate-parent"
+  printf '%s\n' schema=fm-secondmate-parent.v1 route=remote parent_host=far.example > "$bound/.fm-secondmate-parent"
+  printf -- '- mate - a local mate (home: %s; scope: project work; projects: project; added 2026-09-01)\n' "$mate" \
+    > "$root/data/secondmates.md"
+  cp "$root/config/pr-drain-projects" "$mate/config/pr-drain-projects"
+  cp "$root/config/pr-drain-projects" "$bound/config/pr-drain-projects"
+  write_live "$root" root-a "$case_dir/project" "branch=feature/g"
+  write_live "$root" root-b "$case_dir/project" "branch=feature/b" "ready_branch=feature/b"
+  write_live "$mate" mate-c "$mate_project" "branch=feature/c"
+  write_live "$bound" bound-d "$bound_project" "branch=feature/d"
+  want="branches o/r 7/16 open=4 parked=1 in_flight=2"
+  assert_equals "$want" "$(FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project")" \
+    "the root home did not count its own tree once"
+  # The mate's parent is local, so it reads the same tree from the same anchor.
+  assert_equals "$want" "$(FM_HOME="$mate" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$mate_project")" \
+    "a local child home reported a different total than the root home reading the same records"
+  # A home whose parent is on another machine cannot read the parent's tree: it counts its own tree and says so,
+  # rather than reading as the whole fleet (Slarti counted 19 against main's 75).
+  assert_equals "branches o/r 5/16 open=4 parked=0 in_flight=1 unread: other homes' task records (this home's parent is on far.example, whose tree it cannot read)" \
+    "$(FM_HOME="$bound" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$bound_project")" \
+    "a home under a remote parent counted a partial fleet as if it were the whole fleet"
+  pass "every home that can see the fleet reports the same total, and a home under a remote parent names what it cannot read"
+}
+
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read() {
   local case_dir home out
   case_dir=$(make_case branch-cap-cli)
@@ -2017,4 +2093,6 @@ test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_pro
 test_branch_cap_never_holds_a_production_hotfix_ship
 test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero
 test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries
+test_branch_cap_counts_a_branch_once_when_its_ship_already_has_an_open_pr
+test_branch_cap_reports_the_same_total_from_every_home_that_can_see_the_fleet
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read
