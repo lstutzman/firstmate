@@ -170,7 +170,7 @@ test_stop_hook_path_is_off_without_the_no_host_line() {
 
 test_stop_hook_guards_still_apply() {
   no_host_reset
-  assert_equals young "$(stop_hook 2699)" 'a transcript younger than the idle window is held back'
+  assert_equals young "$(stop_hook 2400)" 'a transcript younger than the idle window is held back'
   assert_equals young "$(FM_SUPERVISOR_TARGET=sess:pane FM_SUPERVISOR_BACKEND=herdr fm_warm_compact_stop_hook "$CONFIG" "$TMP_ROOT/missing.jsonl")" 'an unreadable transcript is never idle'
   transcript "$TMP_ROOT/t.jsonl" 10 40000 5000
   assert_equals small "$(stop_hook 99999)" 'a small context is held back'

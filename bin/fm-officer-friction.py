@@ -1738,6 +1738,31 @@ def self_clearing_external(ev):
             and (ev.get("dep") or bool(MERGE_HANDOFF_KEY_RE.match(ev.get("key") or ""))))
 
 
+def status_label(ev):
+    """The officer's decision on one status line: None when it is not friction, else
+    (text, cause, sub, pos, waits, names_lee). Shared by status_events and the classifier eval."""
+    if self_clearing_external(ev):
+        return None
+    text = clean(ev["text"])
+    cause, sub, pos = classify(text)
+    names_lee = bool(LEE_RE.search(text))
+    if waits_stated(ev) and (cause, sub) == ("other", "other"):
+        if ev["state"] == "paused" and ev["stated"] == "external":
+            return None     # a declared wait on another owner, rechecked on a timer; it is not Lee's step
+        cause, sub = STATED_CAUSES[ev["stated"]]
+    elif (cause, sub) == ("other", "other") and ev["state"] == "paused":
+        cause, sub = UNLABELLED     # a paused line needs no cause tag, so its missing one is not a finding
+    waits = ev["state"] in ("needs-decision", "blocked") or (ev["state"] == "paused" and names_lee)
+    if not waits and cause != "environment":
+        return None
+    return text, cause, sub, pos, waits, names_lee
+
+
+def ssh_to_self(chain, own):
+    """True for a re-asked chain whose lines hand Lee an ssh line to the home's own machine."""
+    return len(chain) > 1 and any(m.group(1) in own for c in chain for m in SSH_HOST_RE.finditer(c["text"]))
+
+
 def status_events(homes, date, channels):
     """Waits opened on <date>: one event per ask, re-asks of an open key marked and not re-measured."""
     start, end = day_bounds(date)
@@ -1750,20 +1775,10 @@ def status_events(homes, date, channels):
                 if ev["state"] == "resolved":
                     chains.pop(ev["key"], None)
                     continue
-                if self_clearing_external(ev):
+                label = status_label(ev)
+                if label is None:
                     continue
-                text = clean(ev["text"])
-                cause, sub, pos = classify(text)
-                names_lee = bool(LEE_RE.search(text))
-                if waits_stated(ev) and (cause, sub) == ("other", "other"):
-                    if ev["state"] == "paused" and ev["stated"] == "external":
-                        continue    # a declared wait on another owner, rechecked on a timer; it is not Lee's step
-                    cause, sub = STATED_CAUSES[ev["stated"]]
-                elif (cause, sub) == ("other", "other") and ev["state"] == "paused":
-                    cause, sub = UNLABELLED     # a paused line needs no cause tag, so its missing one is not a finding
-                waits = ev["state"] in ("needs-decision", "blocked") or (ev["state"] == "paused" and names_lee)
-                if not waits and cause != "environment":
-                    continue
+                text, cause, sub, pos, waits, names_lee = label
                 chain = chains.setdefault(ev["key"], []) if ev["key"] and waits else []
                 chain.append(ev)
                 if not start <= ev["at"] < end:
@@ -1796,7 +1811,7 @@ def status_events(homes, date, channels):
     for ev in out:
         chain = ev.pop("_chain")
         own = ev.pop("_own")
-        if len(chain) > 1 and any(m.group(1) in own for c in chain for m in SSH_HOST_RE.finditer(c["text"])):
+        if ssh_to_self(chain, own):
             ev["cause"], ev["sub"] = "environment", "ssh-to-self"
     return collapse_relays(out)
 
@@ -1881,6 +1896,15 @@ def _card_name(name):
     return re.sub(r"[^a-z0-9]", "", re.sub(r"-card$", "", (m.group(1) if m else name or "").lower()))
 
 
+def card_label(card):
+    """The officer's class of one Captain's Log card: (text, cause, sub, pos). Shared by card_events and the classifier eval."""
+    text = clean("%s %s" % (card.get("question") or "", card.get("advice") or ""))
+    cause, sub, pos = classify(text)
+    if (cause, sub) == ("other", "other"):
+        cause, sub = UNLABELLED     # a card carries no [cause=] tag, and no status line gives it one
+    return text, cause, sub, pos
+
+
 def card_events(cards, homes, date):
     """Cards asked on <date> that no status line in the homes accounts for: Lee steps seen only as cards."""
     start, end = day_bounds(date)
@@ -1895,10 +1919,7 @@ def card_events(cards, homes, date):
         at = epoch_of(card.get("asked"))
         if at is None or not start <= at < end or card.get("id") in known or _card_name(card.get("id")) in named:
             continue
-        text = clean("%s %s" % (card.get("question") or "", card.get("advice") or ""))
-        cause, sub, pos = classify(text)
-        if (cause, sub) == ("other", "other"):
-            cause, sub = UNLABELLED     # a card carries no [cause=] tag, and no status line gives it one
+        text, cause, sub, pos = card_label(card)
         answer = card.get("answer") if isinstance(card.get("answer"), dict) else {}
         answered_at = epoch_of(answer.get("at"))
         out.append({"kind": "card-only", "at": at, "card": card.get("id"), "cause": cause, "sub": sub,
