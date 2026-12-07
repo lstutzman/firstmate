@@ -60,7 +60,7 @@ children=$(
       record=false
       [ ! -f "$home/state/$task.meta" ] || record=true
       is_landed=false
-      case " $landed " in *" $task "*) is_landed=true ;; esac
+      case " $landed " in (*" $task "*) is_landed=true ;; esac
       printf '%s\t%s\t%s\t%s\t%s\n' "$home" "$task" "$token" "$record" "$is_landed"
     done
   done | sort -u | jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t") | select(length == 5)
