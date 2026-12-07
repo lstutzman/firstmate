@@ -20,7 +20,7 @@ SH
 chmod +x "$TMP/bin/herdr"
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 run() { # -> OUT, RC
-  OUT=$(STUB_DIR=$TMP FM_HOME="$TMP/home" FM_BACKEND=${BACKEND:-herdr} HERDR_SESSION=stub PATH="$TMP/bin:$PATH" \
+  OUT=$(STUB_DIR=$TMP HOME="$TMP/uhome" FM_HOME="$TMP/home" FM_BACKEND=${BACKEND:-herdr} HERDR_SESSION=stub PATH="$TMP/bin:$PATH" \
     "$ROOT/bin/fm-herdr-workspaces.sh" 2>/dev/null); RC=$?
 }
 printf '%s' '{"result":{"workspaces":[{"workspace_id":"w1","label":"Skipper","tab_count":1,"pane_count":2,"focused":true},{"workspace_id":"w2","label":"[2] Terminal","tab_count":1,"pane_count":1}]}}' > "$TMP/workspaces.json"
@@ -31,6 +31,23 @@ run
 [ "$(printf '%s' "$OUT" | jq -r '.agents[0] | "\(.workspace_id) \(.cwd) \(.foreground_cwd)"')" = 'w1 /home/x /home/y' ] || fail "agents not printed: $OUT"
 [ "$(printf '%s' "$OUT" | jq -r '.agents[0] | has("tokens")')" = false ] || fail "unrelated agent fields leaked: $OUT"
 echo 'ok - workspaces and agents print as one JSON object with only the fields the alarm reads'
+[ "$(printf '%s' "$OUT" | jq -c '.children')" = '[]' ] || fail "no journals must give no children: $OUT"
+# FLEET-531: child ownership rides the same read: this home's journals and those of every home under $HOME/fm-homes.
+mkdir -p "$TMP/uhome/fm-homes/other/state"
+printf 'version=2\nprojection_id=AAAAAAAAAAAAAAAAAAAAAA\n' > "$TMP/home/state/live.herdr-presentation"
+printf 'projection_id=BBBBBBBBBBBBBBBBBBBBBB\n' > "$TMP/home/state/gone.herdr-presentation"
+printf 'projection_id=CCCCCCCCCCCCCCCCCCCCCC\n' > "$TMP/uhome/fm-homes/other/state/merged.herdr-presentation"
+: > "$TMP/home/state/live.meta"
+: > "$TMP/uhome/fm-homes/other/state/merged.meta"
+printf '%s' '{"landed":[{"id":"merged"}]}' > "$TMP/uhome/fm-homes/other/state/home-summary.json"
+run
+[ "$RC" -eq 0 ] || fail "children read exited $RC"
+[ "$(printf '%s' "$OUT" | jq -r '.children | map("\(.task) \(.token) \(.record) \(.landed)") | sort | join(",")')" = \
+  'gone BBBBBBBBBBBBBBBBBBBBBB false false,live AAAAAAAAAAAAAAAAAAAAAA true false,merged CCCCCCCCCCCCCCCCCCCCCC true true' ] \
+  || fail "children not read from both homes: $OUT"
+[ "$(printf '%s' "$OUT" | jq -r '.children | map(.home) | unique | length')" = 2 ] || fail "home path missing: $OUT"
+echo 'ok - child ownership (token, record, landed) comes from this home and the homes under fm-homes, one row each'
+rm -f "$TMP/home/state/"*.herdr-presentation "$TMP/home/state/live.meta"; rm -rf "$TMP/uhome"
 if grep -Eq '^(workspace (create|close|rename)|tab |pane )' "$TMP/calls"; then fail "a changing herdr call was made: $(cat "$TMP/calls")"; fi
 echo 'ok - only list calls reach herdr'
 BACKEND=tmux run
