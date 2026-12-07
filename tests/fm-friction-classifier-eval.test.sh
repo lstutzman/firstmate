@@ -9,7 +9,7 @@ set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 EVAL="$ROOT/tests/friction-classifier-eval"
 # The baseline test-split accuracy was 45/61 = 0.738 when the eval was built; raise the floor when the classifier improves.
-FLOOR=0.70
+FLOOR=0.737
 
 test_test_split_meets_pinned_floor() {
   local out
