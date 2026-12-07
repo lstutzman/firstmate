@@ -2710,6 +2710,24 @@ stray_ws deepthought "$DT" working yes dt-job "$TOK_B" '[]'
 run_alarm timer >/dev/null
 assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'resolved' 'a child that is gone resolves its line'
 pass 'a remote child is reported to main and its owning home once, and resolved when it is gone'
+# An office (the librarian on deepthought) owns child workspaces too: its home is woken, though it is not the mate.
+herdr_reset; herdr_fleet; rm -f "$HOME_FIX/send-calls"
+stray_ws deepthought "$DT" working yes lib-job "$TOK_C" "$(child "$LIB" lib-job "$TOK_C" false false)"
+out=$(run_alarm timer; cat "$HOME_FIX/state/fleet-alarm.status")
+assert_contains "$out" 'task lib-job, owned by librarian;' 'the report names the office as the owning home'
+assert_contains "$(cat "$HOME_FIX/send-calls")" 'fm-librarian ' 'an office that owns the child is woken through fm-send'
+herdr_ws deepthought "$LIB" 1 librarian
+assert_contains "$(run_alarm check)" 'No visible Herdr workspace runs the 2ndmate deepthought or the 2ndmate deepthought-b on deepthought' \
+  'an office workspace still does not count as its machine mate'
+pass 'an office-owned child wakes the office, and the mate check still ignores offices'
+# With persist_polls 2 a torn-down child is quiet on its first poll and reported on the second.
+herdr_reset; herdr_fleet
+printf '%s\n' '{"persist_polls":2}' > "$HOME_FIX/config/fleet-alarm.json"
+stray_ws local "$HOME_FIX" working yes fix-b "$TOK_B" "$(child "$SLARTI" fix-b "$TOK_B" false false)"
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'a torn-down child is not reported on its first poll'
+assert_contains "$(run_alarm check)" 'its task record is gone from its home (torn down)' 'a torn-down child is reported on its second poll'
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+pass 'a torn-down child waits persist_polls polls'
 # A host whose reader predates ownership (no children list) is not judged: nothing is called unowned there.
 herdr_reset; herdr_fleet
 stray_ws deepthought "$DT" unknown no old-reader "$TOK_A" '[]'

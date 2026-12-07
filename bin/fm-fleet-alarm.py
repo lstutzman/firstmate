@@ -134,7 +134,7 @@ it, and a host not read, or whose reader returns no children list yet, keeps it 
 landed, seen on persist_polls consecutive polls. agent_status done is a finished turn of a live agent and is never exited. An exited
 child whose token matches no journal in any known home is reported as an unowned leftover, never guessed. It is a report, not a
 question: check prints the line (main's wake) and timer appends `working [key=stray-<host>-<token>]` (resolved when it clears) and
-sends the same text to the owning home through fm-send.sh fm-<mate id> (the queue-report path; the home is matched to data/secondmates.md
+sends the same text to the owning home through fm-send.sh fm-<registry id, an office included> (the queue-report path; the home is matched to data/secondmates.md
 by its path), best-effort. Nothing is closed or changed; bin/fm-herdr-session-cleanup.sh stays the closer.
 CI slots: a clone whose project declares S in config/ci-slots (bin/fm-project-mode.sh --ci-slots; bin/fm-project-capacity-lib.sh
 owns the file) has its open PR count P read with `bin/fm-pr-drain.py open` and announced the same way, a change only: the timer
@@ -830,9 +830,9 @@ def orphan_change(announced, scan, hours, host):
         f'oldest {duration(oldest)}; read-only, nothing was stopped')
 
 
-def herdr_mates(read, remote_only=True):
-    # (id, host, home) of every registered remote secondmate that is not an office, from the shared
-    # registry grammar; an office is not its machine's mate, and a local record has no host to probe.
+def herdr_mates(read):
+    # (id, host, home, office) of every registered secondmate, from the shared registry grammar; office is True
+    # for an id listed in data/offices.md. An office is not its machine's mate, but it owns child workspaces.
     data = Path(os.environ.get('FM_DATA_OVERRIDE', HOME / 'data'))
     registry = data / 'secondmates.md'
     if not registry.exists():
@@ -847,14 +847,14 @@ while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     "- "*)
       secondmate_registry_parse_line "$line" || continue
-      [ "$4" = all ] || [ -n "$SECONDMATE_REGISTRY_HOST" ] || continue
-      ! printf '%s\n' "$offices" | grep -qxF -- "$SECONDMATE_REGISTRY_ID" || continue
-      printf '%s\t%s\t%s\n' "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME"
+      office=0
+      ! printf '%s\n' "$offices" | grep -qxF -- "$SECONDMATE_REGISTRY_ID" || office=1
+      printf '%s\t%s\t%s\t%s\n' "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$office"
       ;;
   esac
 done < "$2"
-''', 'fleet-alarm', BIN, registry, data / 'offices.md', 'remote' if remote_only else 'all'])
-    return [tuple(row) for row in csv.reader(io.StringIO(text), delimiter='\t') if len(row) == 3
+''', 'fleet-alarm', BIN, registry, data / 'offices.md'])
+    return [(*row[:3], row[3] == '1') for row in csv.reader(io.StringIO(text), delimiter='\t') if len(row) == 4
             and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', row[0])]
 
 
@@ -884,9 +884,9 @@ def herdr_start(read):
     owners = {}
     try:
         hosts = {}
-        for name, host, home in herdr_mates(read, remote_only=False):
+        for name, host, home, office in herdr_mates(read):
             owners[(host or here, home.rstrip('/'))] = name
-            if host and host != here:
+            if host and host != here and not office:
                 hosts.setdefault(host, []).append((name, home))
         for host, mates in hosts.items():
             plan.append((host, mates, None, False, [BIN / 'fm-on.sh', mates[0][0], 'fm-herdr-workspaces.sh']))
