@@ -11,6 +11,7 @@
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
 # Every scratch file this script mints (.main-eligible-rows.tmp.*,
+# .main-presented-rows.tmp.*, .main-presented-session.tmp.*,
 # .wake-rows.consume.*, .wake-queue.retire.*, .wake-queue.ack.*,
 # .wake-queue.actor-view.*) is created and removed under the queue lock, so one
 # found while taking that lock was left by a drain that died mid-write; each
@@ -113,13 +114,21 @@ ACTOR=$(fm_lease_actor) || exit 2
 ELIGIBLE_ROWS_FILE="$STATE/.branch-eligible-rows"
 ELIGIBLE_OWNER_FILE="$STATE/.branch-eligible-owner"
 MAIN_ROWS_FILE="$STATE/.main-eligible-rows"
+# The rows main was actually shown with their WAKE_ACK_REQUIRED line. The claim
+# above is written before presentation, so only this record proves main saw them.
+MAIN_PRESENTED_FILE="$STATE/.main-presented-rows"
+# The session those rows were shown to; fm_wake_main_presented_count ignores the
+# record once the session lock names another session.
+MAIN_PRESENTED_SESSION_FILE="$STATE/.main-presented-session"
 
 rows_file_valid() { fm_wake_grant_rows_valid "$1"; }
 
 # rotate_scratch_locked: remove scratch a dead drain left behind (header).
 rotate_scratch_locked() {
   local scratch
-  for scratch in "$STATE"/.main-eligible-rows.tmp.* "$STATE"/.wake-rows.consume.* \
+  for scratch in "$STATE"/.main-eligible-rows.tmp.* "$STATE"/.main-presented-rows.tmp.* \
+    "$STATE"/.main-presented-session.tmp.* \
+    "$STATE"/.wake-rows.consume.* \
     "$STATE"/.wake-queue.retire.* "$STATE"/.wake-queue.ack.* "$STATE"/.wake-queue.actor-view.*; do
     [ -e "$scratch" ] || [ -L "$scratch" ] || continue
     rm -f -- "$scratch"
@@ -218,6 +227,23 @@ claim_main_rows_locked() {
   DRAIN_TMP=
 }
 
+# record_main_presented_rows_locked <claimed-rows>: after main's WAKE_ACK_REQUIRED
+# line is printed, record the rows claimed when the drain read the queue as
+# presented to the current session. Until then a claim proves nothing, so the
+# guard keeps its drain warning for rows main never saw. The session stamp is
+# written first, so a record never pairs these rows with an earlier session's
+# stamp.
+record_main_presented_rows_locked() {
+  DRAIN_TMP=$(mktemp "$STATE/.main-presented-session.tmp.XXXXXX") || return 1
+  fm_wake_main_session_stamp > "$DRAIN_TMP" || return 1
+  chmod 0600 "$DRAIN_TMP" || return 1
+  _fm_atomic_replace "$DRAIN_TMP" "$MAIN_PRESENTED_SESSION_FILE" || return 1
+  DRAIN_TMP=$(mktemp "$STATE/.main-presented-rows.tmp.XXXXXX") || return 1
+  [ -z "$1" ] || printf '%s\n' "$1" > "$DRAIN_TMP" || return 1
+  write_rows_file_locked "$MAIN_PRESENTED_FILE" "$DRAIN_TMP" || return 1
+  DRAIN_TMP=
+}
+
 consume_actor_rows_locked() { # <rows-file> <cutoff>
   local rows=$1 cutoff=$2
   if [ ! -e "$rows" ] && [ ! -L "$rows" ]; then
@@ -261,6 +287,7 @@ presented_max_row() { # <rows-file>
 }
 
 SUMMARY=false
+MAIN_CLAIMED_ROWS=
 PRESENT_SNAPSHOT=
 PRESENT_SNAPSHOT_SET=false
 PRESENT_NO_COMMIT=false
@@ -311,7 +338,7 @@ fi
 assert_watcher_liveness() {
   local t
   t=$(fm_timing_now_ms)
-  "$SCRIPT_DIR/fm-guard.sh" || true
+  FM_GUARD_CALLER=wake-drain "$SCRIPT_DIR/fm-guard.sh" || true
   fm_timing_record drain watcher-liveness "$t"
 }
 
@@ -1074,6 +1101,17 @@ summary_tail_run() {
   else
     outcomes=$(print_branch_outcomes_section) || outcomes_rc=1
     [ "$outcomes_rc" -eq 0 ] || BRANCH_OUTCOMES_RC=1
+    # Record main's claimed rows as presented before this drain's own guard call,
+    # so that call does not tell main to drain the rows it is presenting now. An
+    # auto-ack below consumes the record with the rows (--ack-through); a failed
+    # acknowledgement print removes it.
+    if [ -n "$through" ] && [ "$ACTOR" = main ] && [ -n "$MAIN_CLAIMED_ROWS" ]; then
+      fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+      DRAIN_LOCK_HELD=true
+      record_main_presented_rows_locked "$MAIN_CLAIMED_ROWS" || rm -f -- "$MAIN_PRESENTED_FILE" || true
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+      DRAIN_LOCK_HELD=false
+    fi
     guard_out=$(assert_watcher_liveness 2>&1)
   fi
   if [ -n "$rows" ]; then
@@ -1136,8 +1174,14 @@ EOF
     [ "$SUMMARY" = quiet ] || { [ -z "$ack_out" ] || printf '%s\n' "$ack_out" >&2; }
   fi
   [ "$SUMMARY" = quiet ] && return 0
-  printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
-    "$through" "$generation" >&2
+  if ! printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
+    "$through" "$generation" >&2 && [ "$ACTOR" = main ] && [ -n "$MAIN_CLAIMED_ROWS" ]; then
+    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+    DRAIN_LOCK_HELD=true
+    rm -f -- "$MAIN_PRESENTED_FILE" || true
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    DRAIN_LOCK_HELD=false
+  fi
 }
 
 # record_classified <rows> <acked>: one JSON line per classified wake in
@@ -1331,6 +1375,7 @@ if [ -n "$ACK_THROUGH" ]; then
     consume_actor_rows_locked "$ELIGIBLE_ROWS_FILE" "$ACK_THROUGH" || exit 1
   else
     consume_actor_rows_locked "$MAIN_ROWS_FILE" "$ACK_THROUGH" || exit 1
+    consume_actor_rows_locked "$MAIN_PRESENTED_FILE" "$ACK_THROUGH" || exit 1
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   DRAIN_LOCK_HELD=false
@@ -1473,6 +1518,17 @@ case "$RECOVERY_MARKER_TOKEN" in
   pending:*|announced:*|acked:*) ;;
   *) echo "wake drain: durable wakes have no recovery generation" >&2; exit 1 ;;
 esac
+# Record main's rows as presented only once their acknowledgement line is out;
+# a failed print or record only keeps the guard on its ordinary drain warning.
+# Summary mode prints its own acknowledgement line from summary_tail below and
+# records the claim read here before its own guard call.
+[ "$ACTOR" != main ] || MAIN_CLAIMED_ROWS=$(cat -- "$MAIN_ROWS_FILE" 2>/dev/null) || MAIN_CLAIMED_ROWS=
+if [ "$SUMMARY" = false ]; then
+  if printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
+    "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2 && [ "$ACTOR" = main ]; then
+    record_main_presented_rows_locked "$MAIN_CLAIMED_ROWS" || rm -f -- "$MAIN_PRESENTED_FILE" || true
+  fi
+fi
 fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 DRAIN_LOCK_HELD=false
 if [ "$SUMMARY" != false ]; then
@@ -1480,8 +1536,6 @@ if [ "$SUMMARY" != false ]; then
   [ "$SUMMARY" != quiet ] || exit "$QUIET_EXIT"
   exit "$BRANCH_OUTCOMES_RC"
 fi
-printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
-  "$ACK_THROUGH" "${RECOVERY_MARKER_TOKEN##*:}" >&2
 
 (print_status_presentation "$RAW_ROWS") || true
 print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
