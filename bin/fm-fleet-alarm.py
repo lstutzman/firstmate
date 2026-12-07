@@ -8,7 +8,7 @@ read), pool_remaining (.1, mean remaining
 weekly capacity across non-stale Claude readings), silent_minutes
 (60), stale_minutes (120), persist_polls (2), budget_seconds (24), carrying_reset_hours (6),
 carrying_pool_floor (.4), working_ceiling_multiple (6), external_wait_ceiling_hours (24),
-queue_depth (30), queue_age_days (14) and done_grace_hours (2).
+queue_depth (30), queue_age_days (14), done_grace_hours (2) and exited_minutes (30).
 cpa-usage-host selects local
 or SSH quota reads, as in dispatch resolution. A missing host uses local CLI.
 Each Claude account's carrying threshold comes from the proxy config's routing.quota-threshold
@@ -123,6 +123,19 @@ readers, on each remote, whatever backend the home resolves to. A machine where 
 herdr-mate:<host>; a host that does not answer (exit 255) raises herdr-mate-unreachable:<host> (cause external), and one without
 Herdr, or that answers unreadably, raises herdr-mate-unread:<host>. They persist for persist_polls polls like inventory findings.
 Nothing is created or closed.
+Finished child workspaces (FLEET-531, standing guard for "close terminal sessions that are finished"): the same read also returns each
+machine's child-workspace ownership (bin/fm-herdr-workspaces.sh: every state/<task>.herdr-presentation journal of its home and of the
+homes under ~/fm-homes, with its projection_id, whether the task's meta still exists and whether the home's summary lists it as
+landed), so no second ssh runs. A child workspace is one labelled "└ <task> · p:<22-char token>"; the token names its owning home and
+task. A child is reported once per change (key stray:<host>:<token>) when its agent has exited (workspace agent_status unknown, or no
+agent in the workspace, which covers a bare shell) for more than exited_minutes (30, config/fleet-alarm.json) counted from the first
+poll that saw it exited (Herdr lists no exit time; the clock is kept in the alarm's own state, a poll that sees an agent alive clears
+it, and a host not read, or whose reader returns no children list yet, keeps it and is not judged), or when its task has no meta left in the owning home (torn down) or the home's summary lists it as
+landed, seen on persist_polls consecutive polls. agent_status done is a finished turn of a live agent and is never exited. An exited
+child whose token matches no journal in any known home is reported as an unowned leftover, never guessed. It is a report, not a
+question: check prints the line (main's wake) and timer appends `working [key=stray-<host>-<token>]` (resolved when it clears) and
+sends the same text to the owning home through fm-send.sh fm-<registry id, an office included> (the queue-report path; the home is matched to data/secondmates.md
+by its path), best-effort. Nothing is closed or changed; bin/fm-herdr-session-cleanup.sh stays the closer.
 CI slots: a clone whose project declares S in config/ci-slots (bin/fm-project-mode.sh --ci-slots; bin/fm-project-capacity-lib.sh
 owns the file) has its open PR count P read with `bin/fm-pr-drain.py open` and announced the same way, a change only: the timer
 appends `working [key=ci-slots-over-<owner>-<repo>]` when P > S and a `resolved` line with that key when P <= S again, each
@@ -268,7 +281,7 @@ def settings():
                   carrying_reset_hours=6, carrying_pool_floor=.4,
                   working_ceiling_multiple=6, external_wait_ceiling_hours=24,
                   orphan_proc_hours=3, queue_depth=30, queue_age_days=14,
-                  done_grace_hours=2)
+                  done_grace_hours=2, exited_minutes=30)
     path = CONFIG / 'fleet-alarm.json'
     if path.exists():
         supplied = json.loads(path.read_text())
@@ -818,8 +831,8 @@ def orphan_change(announced, scan, hours, host):
 
 
 def herdr_mates(read):
-    # (id, host, home) of every registered remote secondmate that is not an office, from the shared
-    # registry grammar; an office is not its machine's mate, and a local record has no host to probe.
+    # (id, host, home, office) of every registered secondmate, from the shared registry grammar; office is True
+    # for an id listed in data/offices.md. An office is not its machine's mate, but it owns child workspaces.
     data = Path(os.environ.get('FM_DATA_OVERRIDE', HOME / 'data'))
     registry = data / 'secondmates.md'
     if not registry.exists():
@@ -834,14 +847,14 @@ while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     "- "*)
       secondmate_registry_parse_line "$line" || continue
-      [ -n "$SECONDMATE_REGISTRY_HOST" ] || continue
-      ! printf '%s\n' "$offices" | grep -qxF -- "$SECONDMATE_REGISTRY_ID" || continue
-      printf '%s\t%s\t%s\n' "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME"
+      office=0
+      ! printf '%s\n' "$offices" | grep -qxF -- "$SECONDMATE_REGISTRY_ID" || office=1
+      printf '%s\t%s\t%s\t%s\n' "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$office"
       ;;
   esac
 done < "$2"
 ''', 'fleet-alarm', BIN, registry, data / 'offices.md'])
-    return [tuple(row) for row in csv.reader(io.StringIO(text), delimiter='\t') if len(row) == 3
+    return [(*row[:3], row[3] == '1') for row in csv.reader(io.StringIO(text), delimiter='\t') if len(row) == 4
             and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', row[0])]
 
 
@@ -868,10 +881,12 @@ def herdr_start(read):
     here = os.uname().nodename.split('.')[0]
     plan = [(here, 'the firstmate instance', str(HOME), True, [BIN / 'fm-herdr-workspaces.sh'])]
     error = None
+    owners = {}
     try:
         hosts = {}
-        for name, host, home in herdr_mates(read):
-            if host != here:
+        for name, host, home, office in herdr_mates(read):
+            owners[(host or here, home.rstrip('/'))] = name
+            if host and host != here and not office:
                 hosts.setdefault(host, []).append((name, home))
         for host, mates in hosts.items():
             plan.append((host, mates, None, False, [BIN / 'fm-on.sh', mates[0][0], 'fm-herdr-workspaces.sh']))
@@ -879,7 +894,7 @@ def herdr_start(read):
         error = f'{type(failure).__name__}: {failure}'
     pool = ThreadPoolExecutor(max_workers=max(1, min(len(plan), 8)))
     futures = [(item, pool.submit(herdr_probe, read, item[4])) for item in plan]
-    return futures, error, pool
+    return futures, error, pool, owners
 
 
 def herdr_findings(started):
@@ -887,7 +902,7 @@ def herdr_findings(started):
     # a secondmate elsewhere), in one tab; on a host with several secondmates one of them is enough. The
     # mate is the workspace holding an agent whose working directory is the mate's home. A machine that is
     # unreachable, has no Herdr, or answers unreadably is a finding of its own, never silence.
-    futures, error, pool = started
+    futures, error, pool, _ = started
     findings = {}
     if error:
         findings['herdr-mate-unread:registry'] = f'Secondmate registry unreadable, so remote Herdr mate workspaces were not checked: {error}'
@@ -933,6 +948,81 @@ def herdr_findings(started):
             f"Herdr workspace {name} for {label} on {where} has {count} tabs; it should have exactly one")
     pool.shutdown(wait=True)
     return findings
+
+
+CHILD_LABEL = re.compile(r'└ (.+) · p:([A-Za-z0-9_-]{22})')
+
+
+def herdr_strays(started):
+    # FLEET-531: every child worker workspace ("└ <task> · p:<token>") on every machine read this poll, with who owns it
+    # (the home whose presentation journal carries its token) and what is known about it. Returns (rows, hosts read
+    # this poll); a row is {key, host, label, task, owner, target, exited, reason}, where reason is 'torn-down' (no task
+    # record left in the owning home), 'landed' (the home's summary lists the task as landed) or None. Nothing is closed.
+    futures, _, _, owners = started
+    rows, read_hosts = [], set()
+    for (where, _, _, _, _), future in futures:
+        code, data = future.result()
+        if data is None or not isinstance(data.get('children'), list):
+            # An unreadable host, or a host whose installed reader predates ownership (no children key) until its
+            # checkout updates: owners are unknown there, so nothing on it is judged, never guessed unowned.
+            continue
+        read_hosts.add(where)
+        children = [c for c in data['children'] if isinstance(c, dict)]
+        live = {agent.get('workspace_id') for agent in data['agents']}
+        for ws in data['workspaces']:
+            match = CHILD_LABEL.fullmatch(str(ws.get('label') or ''))
+            if not match:
+                continue
+            task, token = match.groups()
+            owned = [c for c in children if c.get('token') == token]
+            home = str(owned[0].get('home') or '') if len(owned) == 1 else ''
+            row = {'key': f'stray:{where}:{token}', 'host': where, 'task': re.sub(r'[^A-Za-z0-9._-]', '?', task)[:60],
+                   'owner': Path(home).name if home else None, 'reason': None,
+                   'target': owners.get((where, home.rstrip('/'))) if home else None,
+                   'exited': ws.get('agent_status') == 'unknown' or ws.get('workspace_id') not in live}
+            if owned and len(owned) == 1:
+                if not owned[0].get('record'):
+                    row['reason'] = 'torn-down'
+                elif owned[0].get('landed'):
+                    row['reason'] = 'landed'
+            rows.append(row)
+    return rows, read_hosts
+
+
+def stray_findings(rows, read_hosts, first, seen, now, cfg):
+    # Applies the exit clock (Herdr's list carries no exit time, so the first poll that sees a workspace exited starts it,
+    # and a poll that sees it alive clears it) and returns {key: (why, text, target)}. `first` is updated in place; a
+    # workspace on a host that was not read keeps its clock. A torn-down or landed workspace must persist for persist_polls
+    # polls of this channel (`seen`, updated in place) before it is reported, so a task mid-spawn raises nothing.
+    keys = {row['key'] for row in rows}
+    for key in [k for k in first if k.split(':')[1] in read_hosts and k not in keys]:
+        del first[key]
+    found = {}
+    for row in rows:
+        key = row['key']
+        if row['exited']:
+            first.setdefault(key, now)
+        else:
+            first.pop(key, None)
+        why = row['reason']
+        exited_for = now - first[key] if key in first else 0
+        if not why and exited_for >= cfg['exited_minutes'] * 60:
+            why = 'exited' if row['owner'] else 'unowned'
+        seen[key] = seen.get(key, 0) + 1 if why in ('torn-down', 'landed') else 0
+        if why in ('torn-down', 'landed') and seen[key] < cfg['persist_polls']:
+            continue
+        if not why:
+            continue
+        owner = f"owned by {row['owner']}" if row['owner'] else 'with no journal in any known home (unowned leftover)'
+        reason = {'torn-down': 'its task record is gone from its home (torn down)',
+                  'landed': 'its task landed',
+                  'exited': f"its agent has exited for {int(exited_for // 60)} minutes",
+                  'unowned': f"its agent has exited for {int(exited_for // 60)} minutes"}[why]
+        found[key] = (why, f"Finished Herdr workspace still open on {row['host']}: task {row['task']}, {owner}; {reason}; "
+                           "its owning home should close it (bin/fm-herdr-session-cleanup.sh --finished-only)", row['target'])
+    for key in [k for k in seen if k.split(':')[1] in read_hosts and k not in keys]:
+        del seen[key]
+    return found
 
 
 def collect(cfg):
@@ -1054,6 +1144,7 @@ def collect(cfg):
     except (ValueError, KeyError, TypeError, OSError) as error:
         findings['mate-read'] = f'Secondmate work inventory unavailable: {type(error).__name__}: {error}'
     findings.update(herdr_findings(herdr))
+    strays = herdr_strays(herdr)
     # bin/fm-office.sh records a remote office feed it could not build as state/office-feed.<id>.error.
     for record in sorted(STATE.glob('office-feed.*.error')):
         office = record.name[len('office-feed.'):-len('.error')]
@@ -1098,7 +1189,7 @@ def collect(cfg):
         if len(words) >= 6 and words[0] == 'branches' and re.fullmatch(r'\d+/\d+', words[2]):
             total, cap = (int(part) for part in words[2].split('/'))
             branches[words[1]] = (total, cap, ' '.join(words[3:6]), 'unread:' in words)
-    return findings, quota_info, not_collected, eased, (drain, unread, slots, branches), orphan_scan(cfg['orphan_proc_hours'])
+    return findings, quota_info, not_collected, eased, (drain, unread, slots, branches), orphan_scan(cfg['orphan_proc_hours']), strays
 
 
 def queue_reports(queue, reported, unread):
@@ -1134,9 +1225,9 @@ def check(channel):
         timer_open = stored.get('timer_open', False)
         try:
             cfg = settings()
-            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches), orphans = collect(cfg)
+            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches), orphans, strays = collect(cfg)
         except (ValueError, OSError) as error:
-            drain, drain_unread, slots, branches, orphans = {}, [], {}, {}, None
+            drain, drain_unread, slots, branches, orphans, strays = {}, [], {}, {}, None, ([], None)
             cfg = {'persist_polls': 1}
             raw = {'config': f'Fleet alarm configuration invalid: {error}'}
             quota_info = ''
@@ -1268,6 +1359,21 @@ def check(channel):
         queue_reported = dict(stored.get('queue', {}).get(channel, {}))
         unread = set(not_collected) | {key.split(':', 1)[1] for key in raw if key.startswith('mate-read:')}
         queue_changes = [] if 'mate-read' in raw or 'config' in raw else queue_reports(queue, queue_reported, unread)
+        # FLEET-531: finished child workspaces still open. Reports for the owning home and main, change only, never alarms.
+        stray_first = dict(stored.get('stray_first', {}))
+        stray_seen = dict(stored.get('stray_seen', {}).get(channel, {}))
+        stray_reported = dict(stored.get('stray', {}).get(channel, {}))
+        stray_changes = []
+        stray_rows, stray_hosts = strays
+        if stray_hosts is not None and 'config' not in raw:
+            found = stray_findings(stray_rows, stray_hosts, stray_first, stray_seen, time.time(), cfg)
+            for key, (why, text, target) in sorted(found.items()):
+                if stray_reported.get(key) != why:
+                    stray_reported[key] = why
+                    stray_changes.append((key, True, text, target))
+            for key in [k for k in stray_reported if k not in found and k.split(':')[1] in stray_hosts]:
+                del stray_reported[key]
+                stray_changes.append((key, False, f'Finished Herdr workspace cleared: {key.replace(":", " ")}', None))
         announced_orphans = stored.get('orphans', {}).get(channel, 0)
         if orphans is not None:
             host = os.uname().nodename.split('.')[0]
@@ -1306,6 +1412,24 @@ def check(channel):
                               file=sys.stderr)
         elif queue_changes:
             print('\n'.join(text for _, opens, text, _ in queue_changes if opens))
+        if stray_changes and channel == 'timer':
+            status_path = STATE / 'fleet-alarm.status'
+            with status_path.open('a') as status:
+                for key, opens, text, target in stray_changes:
+                    slug = re.sub(r'[^a-z0-9]+', '-', key.lower())
+                    status.write(f"{'working' if opens else 'resolved'} [at={int(now)}] [key={slug}]: {text}\n")
+            run([BIN / 'fm-fleet-ledger.sh', 'appended', CONFIG, status_path], 3)
+            # Best-effort wake of the owning home's own inbox (the queue-report path); main reads the status line above.
+            for key, opens, text, target in stray_changes:
+                if opens and target:
+                    try:
+                        run([BIN / 'fm-send.sh', f'fm-{target}', '--fire-and-forget',
+                             hashlib.sha256(f'{key}-{stray_reported[key]}-{now}'.encode()).hexdigest()[:16], text], 20)
+                    except ReaderUnavailable as error:
+                        print(f'fleet-alarm: stray workspace report for fm-{target} not delivered (fm-send exit {error})',
+                              file=sys.stderr)
+        elif stray_changes:
+            print('\n'.join(text for _, opens, text, _ in stray_changes if opens))
         new = {key: sorted(set(old.get(key, [])) | ({channel} if key in fresh else set()))
                for key in current}
         new.update(preserved)
@@ -1317,6 +1441,8 @@ def check(channel):
                        'ci_slots': {**stored.get('ci_slots', {}), channel: slots_announced},
                        'branch_cap': {**stored.get('branch_cap', {}), channel: branches_announced},
                        'queue': {**stored.get('queue', {}), channel: queue_reported},
+                       'stray_first': stray_first, 'stray_seen': {**stored.get('stray_seen', {}), channel: stray_seen},
+                       'stray': {**stored.get('stray', {}), channel: stray_reported},
                        'orphans': {**stored.get('orphans', {}), channel: announced_orphans}}, file)
             temporary = file.name
         os.replace(temporary, record)

@@ -2612,3 +2612,127 @@ run_alarm timer >/dev/null
 assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" '[cause=tool] [key=fleet-alarm]' 'a missing workspace is a tool cause'
 herdr_reset
 pass 'the timer raises the Herdr findings with their cause and resolves them'
+
+# FLEET-531: a finished child workspace that is still open is reported once per change, to main (the check line, or the
+# timer's status line) and to the owning home (fm-send). A fixture workspace is "└ <task> · p:<token>"; the alarm's own
+# clock starts when it first sees the agent exited, so the tests age that clock in the stored state.
+herdr_reset; herdr_fleet
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+cat > "$BIN_FIX/fm-send.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/send-calls"
+SH
+chmod +x "$BIN_FIX/fm-send.sh"
+TOK_A=AAAAAAAAAAAAAAAAAAAAAA TOK_B=BBBBBBBBBBBBBBBBBBBBBB TOK_C=CCCCCCCCCCCCCCCCCCCCCC TOK_D=DDDDDDDDDDDDDDDDDDDDDD
+stray_ws() { # <fixture-id> <mate-home> <agent_status> <has-agent yes|no> <task> <token> [children-json]
+  python3 - "$HOME_FIX/herdr-ws.$1" "$2" "$3" "$4" "$5" "$6" "${7:-[]}" <<'PY_STRAY'
+import json, sys
+path, home, status, has_agent, task, token, children = sys.argv[1:8]
+ws = [{"workspace_id": "w1", "label": "mate", "tab_count": 1, "pane_count": 1, "agent_status": "working"},
+      {"workspace_id": "w7", "label": f"└ {task} · p:{token}", "tab_count": 1, "pane_count": 1, "agent_status": status}]
+agents = [{"agent": "claude", "workspace_id": "w1", "pane_id": "w1:p1", "cwd": home, "foreground_cwd": home}]
+if has_agent == "yes":
+    agents.append({"agent": "claude", "workspace_id": "w7", "pane_id": "w7:p1", "cwd": "/x", "foreground_cwd": "/x"})
+json.dump({"workspaces": ws, "agents": agents, "children": json.loads(children)}, open(path, "w"))
+PY_STRAY
+}
+child() { printf '[{"home":"%s","task":"%s","token":"%s","record":%s,"landed":%s}]' "$1" "$2" "$3" "$4" "$5"; }
+age_exit() { # <minutes>: move every recorded first sighting that far into the past
+  python3 - "$HOME_FIX/state/.fleet-alarm.json" "$1" <<'PY_AGE'
+import json, sys
+path, minutes = sys.argv[1], int(sys.argv[2])
+data = json.load(open(path))
+data['stray_first'] = {k: v - minutes * 60 for k, v in data.get('stray_first', {}).items()}
+json.dump(data, open(path, 'w'))
+PY_AGE
+}
+SLARTI=/home/lee/fm-homes/slarti
+
+# Exited under the threshold: nothing, whatever the owner; a done agent is alive and never exited.
+stray_ws local "$HOME_FIX" unknown yes fix-a "$TOK_A" "$(child "$SLARTI" fix-a "$TOK_A" true false)"
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'a child exited for under 30 minutes raises nothing'
+age_exit 29
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'a child exited for 29 minutes still raises nothing'
+pass 'an exited child under the threshold is not reported'
+# Exited over the threshold: reported once, naming the task, owner and time; the second poll is quiet.
+age_exit 2
+out=$(run_alarm check)
+assert_contains "$out" 'Finished Herdr workspace still open on' 'a child exited for over 30 minutes is reported'
+assert_contains "$out" 'task fix-a, owned by slarti' 'the report names the task and its owning home'
+assert_contains "$out" 'agent has exited for 3' 'the report says how long the agent has been gone'
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'an unchanged second poll repeats nothing'
+pass 'an exited child over the threshold is reported once, and not again on an unchanged poll'
+# Seen alive again clears the clock: a later exit starts over.
+stray_ws local "$HOME_FIX" working yes fix-a "$TOK_A" "$(child "$SLARTI" fix-a "$TOK_A" true false)"
+run_alarm check >/dev/null
+assert_equals '{}' "$(python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1]))["stray_first"]))' "$HOME_FIX/state/.fleet-alarm.json")" 'a poll that sees the agent alive clears its exit record'
+stray_ws local "$HOME_FIX" unknown yes fix-a "$TOK_A" "$(child "$SLARTI" fix-a "$TOK_A" true false)"
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'a re-exit restarts the 30 minutes'
+pass 'an agent seen alive again clears the record'
+# A bare shell (no agent in the workspace) counts as exited; done with a live agent does not.
+herdr_reset; herdr_fleet
+stray_ws local "$HOME_FIX" idle no fix-a "$TOK_A" "$(child "$SLARTI" fix-a "$TOK_A" true false)"
+run_alarm check >/dev/null; age_exit 31
+assert_contains "$(run_alarm check)" 'task fix-a' 'a workspace with no agent (a bare shell) counts as exited'
+herdr_reset; herdr_fleet
+stray_ws local "$HOME_FIX" "done" yes fix-a "$TOK_A" "$(child "$SLARTI" fix-a "$TOK_A" true false)"
+run_alarm check >/dev/null; age_exit 600
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'agent_status done with a live agent is not exited'
+pass 'a bare shell is exited and a done agent is not'
+# Torn down (no task record) and landed, with a live agent, are reported at once (persist_polls=1 here).
+herdr_reset; herdr_fleet
+stray_ws local "$HOME_FIX" working yes fix-b "$TOK_B" "$(child "$SLARTI" fix-b "$TOK_B" false false)"
+assert_contains "$(run_alarm check)" 'its task record is gone from its home (torn down)' 'a child whose task record is gone is reported'
+herdr_reset; herdr_fleet
+stray_ws local "$HOME_FIX" working yes fix-c "$TOK_C" "$(child "$SLARTI" fix-c "$TOK_C" true true)"
+assert_contains "$(run_alarm check)" 'its task landed' 'a child whose task landed is reported'
+pass 'torn-down and landed children are reported'
+# An exited child with no journal in any known home is an unowned leftover, not guessed.
+herdr_reset; herdr_fleet
+stray_ws local "$HOME_FIX" unknown no fix-d "$TOK_D" '[]'
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'an unowned child under the threshold raises nothing'
+age_exit 31
+out=$(run_alarm check)
+assert_contains "$out" 'unowned leftover' 'an exited child with no journal is reported as an unowned leftover'
+assert_not_contains "$out" 'owned by' 'no owner is guessed'
+pass 'an unowned leftover is named as such'
+# Remote host (deepthought): its read carries its own children; the timer files the status line and wakes the owner.
+herdr_reset; herdr_fleet; : > "$HOME_FIX/state/fleet-alarm.status"; rm -f "$HOME_FIX/send-calls"
+stray_ws deepthought "$DT" working yes dt-job "$TOK_B" "$(child "$DT" dt-job "$TOK_B" true true)"
+run_alarm timer >/dev/null
+assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" "working [at=" 'the timer appends a working line for a remote child'
+assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" 'on deepthought: task dt-job, owned by deepthought;' 'the remote report names the host and owner'
+assert_contains "$(cat "$HOME_FIX/send-calls")" 'fm-deepthought ' 'the owning home is woken through fm-send, matched by its registered home'
+n=$(wc -l < "$HOME_FIX/send-calls")
+run_alarm timer >/dev/null
+assert_equals "$n" "$(wc -l < "$HOME_FIX/send-calls")" 'an unchanged second timer poll sends nothing more'
+stray_ws deepthought "$DT" working yes dt-job "$TOK_B" '[]'
+run_alarm timer >/dev/null
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'resolved' 'a child that is gone resolves its line'
+pass 'a remote child is reported to main and its owning home once, and resolved when it is gone'
+# An office (the librarian on deepthought) owns child workspaces too: its home is woken, though it is not the mate.
+herdr_reset; herdr_fleet; rm -f "$HOME_FIX/send-calls"
+stray_ws deepthought "$DT" working yes lib-job "$TOK_C" "$(child "$LIB" lib-job "$TOK_C" false false)"
+out=$(run_alarm timer; cat "$HOME_FIX/state/fleet-alarm.status")
+assert_contains "$out" 'task lib-job, owned by librarian;' 'the report names the office as the owning home'
+assert_contains "$(cat "$HOME_FIX/send-calls")" 'fm-librarian ' 'an office that owns the child is woken through fm-send'
+herdr_ws deepthought "$LIB" 1 librarian
+assert_contains "$(run_alarm check)" 'No visible Herdr workspace runs the 2ndmate deepthought or the 2ndmate deepthought-b on deepthought' \
+  'an office workspace still does not count as its machine mate'
+pass 'an office-owned child wakes the office, and the mate check still ignores offices'
+# With persist_polls 2 a torn-down child is quiet on its first poll and reported on the second.
+herdr_reset; herdr_fleet
+printf '%s\n' '{"persist_polls":2}' > "$HOME_FIX/config/fleet-alarm.json"
+stray_ws local "$HOME_FIX" working yes fix-b "$TOK_B" "$(child "$SLARTI" fix-b "$TOK_B" false false)"
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'a torn-down child is not reported on its first poll'
+assert_contains "$(run_alarm check)" 'its task record is gone from its home (torn down)' 'a torn-down child is reported on its second poll'
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+pass 'a torn-down child waits persist_polls polls'
+# A host whose reader predates ownership (no children list) is not judged: nothing is called unowned there.
+herdr_reset; herdr_fleet
+stray_ws deepthought "$DT" unknown no old-reader "$TOK_A" '[]'
+python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));del d["children"];json.dump(d,open(p,"w"))' "$HOME_FIX/herdr-ws.deepthought"
+run_alarm check >/dev/null; age_exit 600
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'a host with no children list is not judged'
+pass 'a remote reader without child ownership raises no unowned report'
+herdr_reset; rm -f "$HOME_FIX/send-calls" "$BIN_FIX/fm-send.sh"
