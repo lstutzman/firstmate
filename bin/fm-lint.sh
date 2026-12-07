@@ -178,11 +178,16 @@
 # source-following dataflow run peaks at over 16.7 GB for bin/fm-spawn.sh,
 # 15.8 GB for tests/fm-pending-reply.test.sh and 10.2 GB for
 # tests/fm-backend-herdr.test.sh, about 2.7 times their live heap, and the
-# pinned binary refuses the GC options (-c, -F, -M) that would shrink that. Those
-# three roots (HEAVY_ROOTS) therefore go straight to the fallback forms when a
-# memory bound (the cgroup cap or the bounded address-space limit) is active, so
-# no run spends a full attempt that the cap ends; every other root keeps the
-# full attempt first. An unbounded run keeps the full attempt for every root.
+# pinned binary refuses the GC options (-c, -F, -M) that would shrink that.
+# FLEET-515 measured the rest under the 8 GiB cap, one root per run: the full run
+# is also killed at the cap for bin/fm-backlog-handoff.sh, bin/fm-bootstrap.sh,
+# bin/fm-pr-merge.sh, bin/fm-watch.sh, bin/fm-teardown.sh,
+# tests/fm-progress-sweep.test.sh and tests/fm-daemon.test.sh, while
+# bin/fm-office.sh completes at 7.3 GB. Those ten roots (HEAVY_ROOTS) therefore
+# go straight to the fallback forms when a memory bound (the cgroup cap or the
+# bounded address-space limit) is active, so no run spends a full attempt that
+# the cap ends; every other root keeps the full attempt first. An unbounded run
+# keeps the full attempt for every root.
 #
 # Per-root evidence is incremental: workers append begin/end records (root,
 # mode, shard, start, end, duration, final exit status, reason, peak RSS when
@@ -229,9 +234,9 @@ LOCAL_NOX_EXCLUDE=SC1091,SC2034,SC2153,SC2329
 # code a fallback root still loses.
 FALLBACK_SOURCE_INCLUDE=SC1091,SC2034,SC2153
 # Roots whose source-following dataflow is measured above the per-root memory
-# cap (FLEET-500), so a bounded run lints them in the fallback forms at once.
-# FM_LINT_HEAVY_ROOTS replaces the list (space separated, root-relative).
-HEAVY_ROOTS=${FM_LINT_HEAVY_ROOTS-bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh}
+# cap (FLEET-500, FLEET-515), so a bounded run lints them in the fallback forms
+# at once. FM_LINT_HEAVY_ROOTS replaces the list (space separated, root-relative).
+HEAVY_ROOTS=${FM_LINT_HEAVY_ROOTS-bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh}
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
