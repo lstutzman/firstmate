@@ -1327,6 +1327,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           | {id:(.id | trunc(120)),kind,
              project:((.project // "") | rtrimstr("/") | split("/") | last // ""),
              yolo:(.yolo // ""),
+             branch:((.branch // "") | trunc(200)),
              pr:(if .pr.source == "meta" then .pr.url else null end),
              pr_at:(.pr.at // null),
              captain_held:($row != null and $row.hold_kind == "captain" and $row.state != "done"),
