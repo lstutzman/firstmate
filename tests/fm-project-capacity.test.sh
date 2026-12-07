@@ -1498,7 +1498,7 @@ STUB
   pass "a cve ship keeps its PR drain exemption only with a qualifying Linear item, as a security ship does"
 }
 
-test_pr_drain_security_out_of_drain_reads_no_linear() {
+test_pr_drain_security_out_of_drain_launches() {
   local case_dir home out rc reader id
   case_dir=$(make_case drain-security-off sec-off sec-unknown)
   home="$case_dir/home"
@@ -1520,8 +1520,9 @@ test_pr_drain_security_out_of_drain_reads_no_linear() {
   out=$(FM_PR_DRAIN_LINEAR_READER="$reader" spawn_ship "$case_dir" sec-unknown) || rc=$?
   expect_code 0 "$rc" "a security ship with an unknown drain state was refused: $out"
   assert_contains "$out" "spawned sec-unknown" "a security ship with an unknown drain state did not launch: $out"
-  assert_absent "$case_dir/linear-called" "a security ship outside drain read Linear"
-  pass "a security ship out of drain or with an unknown drain state launches with no Linear read"
+  grep -q 'PR drain check:\|CI slots check:' "$home/data/sec-off/launch-brief.md" "$home/data/sec-unknown/launch-brief.md" &&
+    fail "a security ship out of drain got a PR drain or CI slots check"
+  pass "a security ship out of drain or with an unknown drain state launches with no added check"
 }
 
 test_pr_drain_unknown_or_off_launches() {
@@ -1844,6 +1845,109 @@ test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_pro
   pass "a --landing-exempt ship is held at the branch cap, and a scout, a ship of an unlisted project and a relaunch are never held"
 }
 
+test_branch_cap_admits_ships_declaring_an_exempt_drain_class() {
+  local case_dir home out rc=0 class before worktrees reader
+  case_dir=$(make_case branch-cap-classes task-x task-l)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  branch_ships "$home" "$case_dir/project" live 7
+  # At 16 of 16: an ordinary ship and a --landing-exempt ship are deferred.
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-x "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "an ordinary ship was not held at the branch cap: $out"
+  assert_nothing_created "$case_dir" "$home" task-x "$before" "$worktrees"
+  # security and cve keep their exemption only with a qualifying Linear item (stubbed here).
+  reader="$case_dir/linear-reader"
+  printf '%s\n' '#!/usr/bin/env bash' 'printf %s "{\"priority\": 1, \"labels\": [\"security\"]}"' > "$reader"
+  chmod +x "$reader"
+  export FM_PR_DRAIN_LINEAR_READER="$reader"
+  # Each exemption class is admitted, and the spawn logs it.
+  for class in cve security sdlc-fix brittle-test gate-speed lee-explicit; do
+    write_brief "$home" "e-$class"
+    if [ "$class" = lee-explicit ]; then
+      sed -i "s|^Run the project's heavy suite.*|Lee (main chat, 2026-11-16T18:19:06Z): \"build it\"|" "$home/data/e-$class/brief.md"
+    fi
+    printf 'PR drain: %s\n' "$class" >> "$home/data/e-$class/brief.md"
+    case "$class" in cve | security) printf '> Quoted from Linear PC-5174 (read-only, verbatim). Stub.\n' >> "$home/data/e-$class/brief.md" ;; esac
+    add_item "$home" "e-$class"
+    rc=0
+    out=$(spawn_ship "$case_dir" "e-$class") || rc=$?
+    expect_code 0 "$rc" "a $class ship was held at the branch cap: $out"
+    assert_contains "$out" "spawned e-$class" "a $class ship did not launch at the branch cap"
+    if [ "$class" = lee-explicit ]; then
+      assert_contains "$out" "branch-cap: exempt (lee-explicit) task e-$class" "a lee-explicit exemption was not logged with its task id"
+    else
+      assert_contains "$out" "branch-cap: exempt ($class)" "a $class exemption was not logged"
+    fi
+  done
+  # A lee-explicit declaration with no quoted, timestamped word is still refused at spawn.
+  write_brief "$home" e-bare
+  printf 'PR drain: lee-explicit\n' >> "$home/data/e-bare/brief.md"
+  add_item "$home" e-bare
+  rc=0
+  out=$(spawn_ship "$case_dir" e-bare) || rc=$?
+  expect_code 1 "$rc" "a bare lee-explicit ship was not refused: $out"
+  assert_absent "$home/state/e-bare.meta" "a refused lee-explicit spawn published a task record"
+  # A landing job is not exempt and --landing-exempt is still counted.
+  write_brief "$home" e-restack
+  printf 'PR drain: restack\n' >> "$home/data/e-restack/brief.md"
+  add_item "$home" e-restack
+  rc=0
+  out=$(spawn_ship "$case_dir" e-restack "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a restack ship was admitted past the branch cap: $out"
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-l "$case_dir/project" \
+    --mode no-mistakes --yolo off --landing-exempt) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a --landing-exempt ship was admitted past the branch cap: $out"
+  pass "a ship declaring an exemption class starts at the branch cap; bare lee-explicit, landing jobs, --landing-exempt and ordinary ships do not"
+}
+
+test_branch_cap_holds_an_unqualified_security_or_cve_ship_whatever_the_drain_state() {
+  local case_dir home out rc reader id
+  case_dir=$(make_case branch-cap-security sec-on cve-on sec-off cve-off)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  branch_ships "$home" "$case_dir/project" live 7
+  reader="$case_dir/linear-reader"
+  cat > "$reader" <<'STUB'
+#!/usr/bin/env bash
+printf %s "$FAKE_LINEAR_JSON"
+STUB
+  chmod +x "$reader"
+  for id in sec-on cve-on sec-off cve-off; do
+    write_brief "$home" "$id"
+    printf 'PR drain: %s\n> Quoted from Linear PC-5174 (read-only, verbatim). Stub.\n' "${id%-*}" | sed 's/^PR drain: sec$/PR drain: security/' >> "$home/data/$id/brief.md"
+    add_item "$home" "$id"
+  done
+  # At 16 of 16 in drain: a Low-priority item and an unlabelled item each keep the ship counted.
+  rc=0
+  out=$(FM_PR_DRAIN_LINEAR_READER="$reader" FAKE_LINEAR_JSON='{"priority": 4, "labels": ["security"]}' spawn_ship "$case_dir" sec-on "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a Low-priority security ship in drain was admitted past the branch cap: $out"
+  assert_not_contains "$out" "branch-cap: exempt" "an unqualified security ship in drain was logged as exempt: $out"
+  rc=0
+  out=$(FM_PR_DRAIN_LINEAR_READER="$reader" FAKE_LINEAR_JSON='{"priority": 1, "labels": ["Bug"]}' spawn_ship "$case_dir" cve-on "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "an unlabelled cve ship in drain was admitted past the branch cap: $out"
+  # The drain switched off for the project, as PropertyCompass2's is: the same proof still decides the cap.
+  basename "$case_dir/project" > "$home/config/pr-drain-off"
+  rc=0
+  out=$(FM_PR_DRAIN_LINEAR_READER="$reader" FAKE_LINEAR_JSON='{"priority": 4, "labels": ["security"]}' spawn_ship "$case_dir" sec-off "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a Low-priority security ship with the drain off was admitted past the branch cap: $out"
+  assert_not_contains "$out" "branch-cap: exempt" "an unqualified security ship with the drain off was logged as exempt: $out"
+  rc=0
+  out=$(FM_PR_DRAIN_LINEAR_READER="$reader" FAKE_LINEAR_JSON='{"priority": 1, "labels": ["Bug"]}' spawn_ship "$case_dir" cve-off "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "an unlabelled cve ship with the drain off was admitted past the branch cap: $out"
+  for id in sec-on cve-on sec-off cve-off; do
+    assert_absent "$home/state/$id.meta" "a deferred $id ship published a task record"
+  done
+  # A qualifying item with the drain off still starts past the cap.
+  rc=0
+  out=$(FM_PR_DRAIN_LINEAR_READER="$reader" FAKE_LINEAR_JSON='{"priority": 2, "labels": ["security"]}' spawn_ship "$case_dir" sec-off) || rc=$?
+  expect_code 0 "$rc" "a qualifying security ship with the drain off was held at the branch cap: $out"
+  assert_contains "$out" "branch-cap: exempt (security)" "a qualifying security exemption with the drain off was not logged"
+  pass "a security or cve ship whose Linear item does not qualify is held at the branch cap with the drain on or off"
+}
+
 test_branch_cap_never_holds_a_production_hotfix_ship() {
   local case_dir home out rc=0 before worktrees
   case_dir=$(make_case branch-cap-hotfix task-h task-x)
@@ -2077,7 +2181,7 @@ test_pr_drain_lee_explicit_needs_the_quoted_word
 test_pr_drain_security_needs_a_qualifying_linear_item
 test_unqualified_drain_class_keeps_the_freeze_and_no_pr_gate
 test_pr_drain_cve_needs_the_same_linear_proof_as_security
-test_pr_drain_security_out_of_drain_reads_no_linear
+test_pr_drain_security_out_of_drain_launches
 test_pr_drain_unknown_or_off_launches
 test_ci_slots_never_hold_a_ship_start
 test_ci_slots_exclude_captain_held_prs
@@ -2091,6 +2195,8 @@ test_the_capacity_lib_says_so_when_its_dependencies_are_missing
 test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it
 test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_project
 test_branch_cap_never_holds_a_production_hotfix_ship
+test_branch_cap_admits_ships_declaring_an_exempt_drain_class
+test_branch_cap_holds_an_unqualified_security_or_cve_ship_whatever_the_drain_state
 test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero
 test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries
 test_branch_cap_counts_a_branch_once_when_its_ship_already_has_an_open_pr
