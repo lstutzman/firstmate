@@ -1294,6 +1294,23 @@ test_pr_drain_admits_every_class_and_landing_job() {
   pass "every exemption class and landing job launches on a repository in PR drain"
 }
 
+test_spawn_writes_the_no_pr_order_from_the_brief() {
+  local case_dir home out rc=0
+  case_dir=$(make_case no-pr-order)
+  home="$case_dir/home"
+  write_brief "$home" nopr-a
+  printf 'No PR: push-only brief\n' >> "$home/data/nopr-a/brief.md"
+  add_item "$home" nopr-a
+  write_brief "$home" nopr-b
+  add_item "$home" nopr-b
+  out=$(spawn_ship "$case_dir" nopr-a) || rc=$?
+  expect_code 0 "$rc" "a ship with a No PR line was refused: $out"
+  assert_equals "push-only brief" "$(cat "$home/state/nopr-a.no-pr" 2>/dev/null)" "spawn did not write the task's no-PR order"
+  out=$(spawn_ship "$case_dir" nopr-b) || rc=$?
+  [ ! -e "$home/state/nopr-b.no-pr" ] || fail "a ship with no No PR line got an order"
+  pass "bin/fm-spawn.sh turns a brief's No PR line into state/<task>.no-pr and writes none otherwise"
+}
+
 test_pr_drain_lee_explicit_needs_the_quoted_word() {
   local case_dir home out rc=0
   case_dir=$(make_case drain-lee-explicit lx-ok lx-bare)
@@ -1402,6 +1419,37 @@ STUB
   grep -q 'PR drain check:\|CI slots check:' "$home/data/sec-local/launch-brief.md" &&
     fail "a local-only security ship, which opens no pull request, got a PR drain or CI slots check"
   pass "a security ship in drain always launches, and keeps its PR drain exemption only with a qualifying Linear item, across a relaunch too"
+}
+
+test_unqualified_drain_class_keeps_the_freeze_and_no_pr_gate() {
+  local case_dir home out rc reader id
+  case_dir=$(make_case drain-unqualified-freeze sec-frozen sec-nopr)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 25
+  reader="$case_dir/linear-reader"
+  printf '#!/usr/bin/env bash\nprintf %%s %s\n' "'{\"priority\": 3, \"labels\": []}'" > "$reader"
+  chmod +x "$reader"
+  for id in sec-frozen sec-nopr; do
+    write_brief "$home" "$id"
+    printf 'PR drain: security\n> Quoted from Linear PC-5174 (read-only, verbatim). Stub.\n' >> "$home/data/$id/brief.md"
+    add_item "$home" "$id"
+  done
+  printf 'No PR: push-only brief\n' >> "$home/data/sec-nopr/brief.md"
+  printf '%s\n' 'Release freeze' > "$home/config/pr-freeze"
+  rc=0
+  out=$(FM_PR_DRAIN_LINEAR_READER="$reader" spawn_ship "$case_dir" sec-frozen) || rc=$?
+  expect_code 0 "$rc" "an unqualified security ship on a frozen project was refused a start: $out"
+  grep -q 'gate \. project sec-frozen' "$home/data/sec-frozen/launch-brief.md" ||
+    fail "an unqualified security ship on a frozen project with no CI slots got no pre-PR check with its task id"
+  rm -f "$home/config/pr-freeze"
+  rc=0
+  out=$(FM_PR_DRAIN_LINEAR_READER="$reader" spawn_ship "$case_dir" sec-nopr) || rc=$?
+  expect_code 0 "$rc" "an unqualified security ship with a No PR line was refused a start: $out"
+  grep -q 'CI slots check: this task has a no-PR order' "$home/data/sec-nopr/launch-brief.md" ||
+    fail "an unqualified security ship with a No PR line did not get the no-PR rule"
+  grep -q 'no PR (CI slots)' "$home/data/sec-nopr/launch-brief.md" &&
+    fail "an unqualified security ship with a No PR line was told to park its branch for a later release"
+  pass "a drain class that did not qualify still gets the pre-PR check for a freeze, and the no-PR rule for a No PR line"
 }
 
 test_pr_drain_cve_needs_the_same_linear_proof_as_security() {
@@ -1746,8 +1794,10 @@ test_lane_capacity_gate_defers_without_leaving_anything_behind
 test_lane_capacity_gate_refuses_an_unreadable_opt_in
 test_pr_drain_starts_a_ship_without_a_class
 test_pr_drain_admits_every_class_and_landing_job
+test_spawn_writes_the_no_pr_order_from_the_brief
 test_pr_drain_lee_explicit_needs_the_quoted_word
 test_pr_drain_security_needs_a_qualifying_linear_item
+test_unqualified_drain_class_keeps_the_freeze_and_no_pr_gate
 test_pr_drain_cve_needs_the_same_linear_proof_as_security
 test_pr_drain_security_out_of_drain_reads_no_linear
 test_pr_drain_unknown_or_off_launches
