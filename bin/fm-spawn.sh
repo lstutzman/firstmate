@@ -287,6 +287,13 @@
 #   cannot be read prints one `warning:` line and launches. --landing-exempt
 #   marks a ship as a fix or landing work that is never held for lag, and is
 #   refused on --scout and --secondmate spawns, which are never held for it.
+#   Branch cap: a fresh ship for a project config/pr-drain-projects lists is deferred
+#   the same way (`deferred:` line, exit 75, nothing created, item still queued) while
+#   its open PRs, parked no-PR branches and ships in flight, across every home,
+#   reach twice the PR cap (bin/fm-project-capacity-lib.sh fm_project_branches owns
+#   the count). A relaunch, a scout, a secondmate and a production hotfix ship
+#   (--base-branch main, which adds no drift from staging) are never held, and an
+#   unreadable source warns by name and launches.
 #   PR drain (bin/fm-pr-drain.py owns the state and the accepted classes), CI
 #   slots (config/ci-slots) never hold a ship start, and no cap on open PRs
 #   exists: the worker's pre-PR check (bin/fm-pr-drain.py gate) holds only for
@@ -2453,7 +2460,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
     pair_rc=0
     FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "${pair_args[@]}" || pair_rc=$?
     if [ "$pair_rc" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ]; then
-      echo "batch: DEFERRED ${pair%%=*} (${pair#*=}) - its project or this machine's lanes are at capacity or its project's landing lags, so it stays queued" >&2
+      echo "batch: DEFERRED ${pair%%=*} (${pair#*=}) - its project or this machine's lanes are at capacity, its project's landing lags or its project is at its branch cap, so it stays queued" >&2
       [ "$rc" -ne 0 ] || rc=$FM_PROJECT_CAPACITY_DEFER_EXIT
     elif [ "$pair_rc" -ne 0 ]; then
       echo "batch: FAILED to spawn ${pair%%=*} (${pair#*=})" >&2
@@ -4676,7 +4683,7 @@ spawn_security_item_qualifies() {
   }
 }
 # PR-drain checks (bin/fm-pr-drain.py owns the state and the classes): a drain
-# holds PR openings only, never a ship start, so this refuses nothing for a
+# holds PR openings only, never a ship start (only the branch cap holds one, below), so this refuses nothing for a
 # drained repository. It validates a declared lee-explicit class, and a security or cve
 # class while in drain: an unqualified security or cve ship launches without the exemption.
 # It runs before the shared project lock, so a slow GitHub read never holds it.
@@ -4700,6 +4707,26 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
     if [ "$SPAWN_DRAIN_STATE" = on ] && ! spawn_security_item_qualifies; then
       echo "warning: task $ID launches without its PR drain exemption; its launch brief carries the PR drain check, and the CI slots check where the project declares slots, so its PR opening waits like any ship's" >&2
       SPAWN_SECURITY_UNEXEMPT=1
+    fi
+  fi
+fi
+# Branch-cap read (bin/fm-project-capacity-lib.sh owns it; the admission is below, with
+# the landing-lag check): the one network read, so it runs before the shared project
+# lock like the drain checks above. Only a fresh ship for a project the PR drain lists
+# (config/pr-drain-projects) is judged; a relaunch, a scout, a secondmate and a
+# production hotfix ship (--base-branch main: the hotfix and emergency lanes, which
+# add no drift from staging) never read it.
+SPAWN_BRANCH_CAP_READ=0
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && { [ "$BASE_BRANCH_SET" -eq 0 ] || [ "$BASE_BRANCH" != main ]; }; then
+  SPAWN_BRANCH_LISTED=$(FM_HOME=$FM_HOME FM_CONFIG_OVERRIDE=$CONFIG "$FM_ROOT/bin/fm-project-mode.sh" --pr-drain-projects "$(basename "$PROJ_ABS")" 2>/dev/null) || {
+    SPAWN_BRANCH_LISTED=
+    echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: $CONFIG/pr-drain-projects is unreadable; launching task $ID anyway" >&2
+  }
+  if [ "$SPAWN_BRANCH_LISTED" = listed ]; then
+    if fm_project_branch_prs "$PROJ_ABS"; then
+      SPAWN_BRANCH_CAP_READ=1
+    else
+      echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: $FM_BRANCH_UNREAD; launching task $ID anyway" >&2
     fi
   fi
 fi
@@ -4777,6 +4804,29 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && [ "$LANDING_EXEMPT" -eq 0 ]; t
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
     elif [ "$FM_PROJECT_LANDING_UNTIMED_COUNT" -gt 0 ]; then
       echo "warning: landing lag for project $(basename "$PROJ_ABS") is unknown: $FM_PROJECT_LANDING_UNTIMED_COUNT ready PR(s) have an unknown wait ($FM_PROJECT_LANDING_UNTIMED); launching task $ID anyway" >&2
+    fi
+  fi
+fi
+# Branch-cap admission (bin/fm-project-capacity-lib.sh owns the count and why an
+# unreadable source launches): a fresh ship for a project the PR drain lists
+# (config/pr-drain-projects) is deferred, at the same point and with the same
+# exit as a landing-lag deferral, while its open PRs, parked branches and ships
+# in flight together reach twice the PR cap. A relaunch, a scout, a secondmate and
+# a production hotfix ship (--base-branch main, which never reads the cap above)
+# are never held. The task records are counted here,
+# under the project lock; the GitHub read was made before the lock.
+if [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
+  SPAWN_BRANCH_LOCK=${SPAWN_TREEHOUSE_PROJECT_LOCK:-}
+  [ -n "$SPAWN_BRANCH_LOCK" ] || SPAWN_BRANCH_LOCK=$(fm_treehouse_project_lock_path "$PROJ_ABS" 2>/dev/null) || SPAWN_BRANCH_LOCK=
+  if [ -z "$SPAWN_BRANCH_LOCK" ]; then
+    echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: its project identity cannot be resolved; launching task $ID anyway" >&2
+  else
+    fm_project_branch_records "$SPAWN_BRANCH_LOCK" "$PROJ_ABS" "$STATE" "$ID"
+    if [ "$FM_BRANCH_TOTAL" -ge "$FM_BRANCH_CAP" ]; then
+      echo "deferred: project $(basename "$PROJ_ABS") has $FM_BRANCH_TOTAL working branches, at or above its cap of $FM_BRANCH_CAP (2 x the PR cap): ${FM_BRANCH_OPEN:-unread} open PRs, $FM_BRANCH_PARKED parked branches with no PR (${FM_BRANCH_PARKED_IDS:-none}) and $FM_BRANCH_INFLIGHT ships in flight (${FM_BRANCH_INFLIGHT_IDS:-none})${FM_BRANCH_UNREAD:+; not read: $FM_BRANCH_UNREAD}; task $ID was not launched and its backlog item stays queued - dispatch it again once a PR lands or a branch is cleaned up" >&2
+      exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+    elif [ -n "$FM_BRANCH_UNREAD" ]; then
+      echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: $FM_BRANCH_UNREAD; $FM_BRANCH_TOTAL of $FM_BRANCH_CAP working branches counted; launching task $ID anyway" >&2
     fi
   fi
 fi

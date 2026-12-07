@@ -1583,6 +1583,10 @@ families_for_changed_path() {
       printf '%s\n' __script__:fm-project-capacity.test.sh
       printf '%s\n' __script__:fm-fleet-alarm.test.sh
       ;;
+    bin/fm-branch-cap.sh)
+      printf '%s\n' __script__:fm-project-capacity.test.sh
+      printf '%s\n' __script__:fm-fleet-alarm.test.sh
+      ;;
     bin/fm-config-split.py|docs/config-split/*)
       printf '%s\n' __script__:fm-config-split.test.sh
       ;;
