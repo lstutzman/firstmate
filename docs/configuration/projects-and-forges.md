@@ -108,7 +108,7 @@ A relaunch, a scout and a secondmate are never held, and neither is a project th
 A production hotfix ship, one spawned with `--base-branch main` (the hotfix and emergency lanes), is never held either, because it adds no drift from staging (Lee, main chat, 2026-12-06T20:18:21Z: "We cannot have a hotfix take seven hours. If there had been an actual emergency ... it has to be able to be done in about less than 30 minutes").
 A ship spawned with `--landing-exempt` is held like any other fresh ship, because it still adds a branch.
 Nothing is discarded to get under the cap: the cap lifts as PRs land or branches are cleaned up.
-A source that cannot be read (GitHub, this machine's task records, a remote home's summary) is never counted as zero: the spawn names it on one `warning:` line and launches, unless the parts that were read already reach the cap.
+A source that cannot be read (GitHub, this machine's task records, a remote home's summary, or the other homes' records of a home whose parent is on another machine) is never counted as zero: the spawn names it on one `warning:` line and launches, unless the parts that were read already reach the cap.
 `bin/fm-branch-cap.sh <project-dir>` prints the count on demand, for example `branches o/r 6/16 open=4 parked=1 in_flight=1`, and the fleet alarm announces each crossing ([Fleet quota and secondmate alarm](away-and-alarms.md#fleet-quota-and-secondmate-alarm-configfleet-alarmjson)).
 [`bin/fm-project-capacity-lib.sh`](../../bin/fm-project-capacity-lib.sh) (`fm_project_branches`) owns the count and what an unreadable source means.
 
