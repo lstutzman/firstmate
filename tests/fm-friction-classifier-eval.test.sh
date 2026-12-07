@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regression eval for the friction officer's event classifier (bin/fm-officer-friction.py): the labelled cases in
-# tests/friction-classifier-eval/cases.jsonl run through the officer's own classification functions, graded by an
+# tests/friction-classifier-eval/cases.jsonl run through the officer's own per-event decision functions, graded by an
 # exact class label, offline and without a model. The held-out test split must not score below the pinned floor,
 # and the case file must hold only scrubbed excerpts. Cases, labelling and scrubbing: tests/friction-classifier-eval/run.py.
 set -u
@@ -8,7 +8,7 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 EVAL="$ROOT/tests/friction-classifier-eval"
-# The baseline test-split accuracy was 44/62 = 0.710 when the eval was built; raise the floor when the classifier improves.
+# The baseline test-split accuracy was 45/61 = 0.738 when the eval was built; raise the floor when the classifier improves.
 FLOOR=0.70
 
 test_test_split_meets_pinned_floor() {
@@ -50,4 +50,10 @@ PY
   pass "friction classifier eval: cases are scrubbed and both splits hold noise cases"
 }
 
-fm_test_run test_test_split_meets_pinned_floor test_eval_separates_good_from_constant_answers test_cases_are_scrubbed_and_balanced
+test_split_is_reproducible() {
+  local out
+  out=$(python3 -I "$EVAL/split.py" --check 2>&1) || fail "cases.jsonl does not hold split.py's split: $out"
+  pass "friction classifier eval: the stored split is the one split.py draws"
+}
+
+fm_test_run test_test_split_meets_pinned_floor test_eval_separates_good_from_constant_answers test_cases_are_scrubbed_and_balanced test_split_is_reproducible

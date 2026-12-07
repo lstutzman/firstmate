@@ -12,12 +12,14 @@ lines and Captain's Log cards that name a cause, and every distinct "command not
 could not be read from its 140-character excerpt was left out. "noise" is an event the officer must not count: a
 "command not found" name that is a shell function firstmate defines, a firstmate script name or test helper, or not a
 command at all (a hex id, a field name, a number, a placeholder); and a status line the officer ignores (a paused
-line that does not name Lee). The train/test split is a seeded random 50/50 draw made once and stored in cases.jsonl;
-rules were only ever tuned against the train split. Cases and splits are frozen: add cases, never move a case across
-the split. The `fm_function` field records, for a "command not found" case, whether the officer's own
+line that does not name Lee). The train/test split is split.py's seeded draw, stratified 50/50 by case kind, stored
+in cases.jsonl; tune rules against the train split only. Cases and splits are frozen: add cases and rerun split.py,
+never move a case across the split by hand. Each case is a single event with no status key, so the per-chain
+relabels (a re-ask, ssh-to-self) never apply. The `fm_function` field records, for a "command not found" case, whether the officer's own
 firstmate_functions() listed the name when the case was built, so the run does not depend on the checkout's contents.
 Not covered: the kinds whose class does not come from the rules (complaints, wrong-directory sessions, repeat asks),
-refusals read from tool output (guard, sudo, ssh), and the officer's reserved-to-Lee filtering.
+refusals read from tool output (guard, sudo, ssh), the officer's reserved-to-Lee filtering, and the session context
+plausible_tool reads for a "command not found" hit (the command that ran and the session's own shell functions).
 
 Usage: run.py [--split train|test|all] [--verbose] [--min-test <accuracy>]
 Exit 1 when --min-test is given and the test split scores below it.
@@ -47,7 +49,8 @@ def load_cases():
 
 
 def decide(off, case, functions):
-    """The label the officer's rules give one case, through the officer's own functions."""
+    """The label the officer gives one case, through its own per-event functions: hit_event and drop_test_noise for a
+    "command not found" hit, status_label for a status line, card_label for a card."""
     text, kind = case["text"], case["kind"]
     if kind == "agent-hit":
         tool = case["tool"]
@@ -62,23 +65,14 @@ def decide(off, case, functions):
         if not scanned["sessions"][0]["events"]:
             return "noise"
         return "%s/%s" % (ev["cause"], ev["sub"])
-    cleaned = off.clean(text)
-    cause, sub, _ = off.classify(cleaned)
     if kind == "card-only":
-        if (cause, sub) == ("other", "other"):
-            cause, sub = off.UNLABELLED
+        _, cause, sub, _ = off.card_label({"question": text})
         return "%s/%s" % (cause, sub)
-    state, stated = case["state"], case["stated"]
-    names_lee = bool(off.LEE_RE.search(cleaned))
-    if state in ("needs-decision", "blocked", "paused") and stated in off.STATED_CAUSES and (cause, sub) == ("other", "other"):
-        if state == "paused" and stated == "external":
-            return "noise"
-        cause, sub = off.STATED_CAUSES[stated]
-    elif (cause, sub) == ("other", "other") and state == "paused":
-        cause, sub = off.UNLABELLED
-    waits = state in ("needs-decision", "blocked") or (state == "paused" and names_lee)
-    if not waits and cause != "environment":
+    ev = {"state": case["state"], "stated": case["stated"], "text": text, "key": None, "dep": None}
+    label = off.status_label(ev)
+    if label is None:
         return "noise"
+    _, cause, sub, _, _, _ = label
     return "%s/%s" % (cause, sub)
 
 
