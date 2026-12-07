@@ -205,7 +205,7 @@
 # Optional quiet telemetry writes one bounded TSV snapshot of content and source
 # graph identity, wall/CPU/RSS, shard load, and competing ShellCheck processes.
 # source_followed_directives counts directives only for roots whose final
-# attempt followed sources, not roots that passed or failed a no-source retry.
+# attempt followed sources, not roots that passed or failed a memory-fallback retry.
 #
 # Usage:
 #   fm-lint.sh                         lint the context-selected file set (see above)
