@@ -1335,6 +1335,7 @@ Pi's native bash tool has no default timeout, so the worker brief asks for at mo
 For sessions loading Firstmate's primary extension, see the [opt-in Bash timeout cap](../configuration/supervision.md#pi-bash-timeout-cap).
 Codex yields a still-running command back to the model, and one empty `write_stdin` poll then waits up to 300000 ms.
 Claude Code's Bash tool defaults to 120000 ms and accepts at most 600000 ms; `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` override those two values.
+The brief asks Claude Code workers for 590000 ms rather than that maximum, because the fleet's Claude Bash wait guard refuses a foreground `timeout` over 590000 ms.
 
 Claude Code also constrains the shape of a wait, not only its length, so the brief has to name the shape that is allowed rather than only forbid the ones that are not.
 Run as separate Bash tool calls on 2026-09-14 with Claude Code 2.1.268:
