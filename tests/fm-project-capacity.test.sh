@@ -1428,7 +1428,8 @@ test_unqualified_drain_class_keeps_the_freeze_and_no_pr_gate() {
   local case_dir home out rc reader id
   case_dir=$(make_case drain-unqualified-freeze sec-frozen sec-nopr)
   home="$case_dir/home"
-  drain_gh "$case_dir" 25
+  # In drain (8 or more open PRs) but under the branch cap of 16, so only the freeze and the No PR line are in play.
+  drain_gh "$case_dir" 9
   reader="$case_dir/linear-reader"
   printf '#!/usr/bin/env bash\nprintf %%s %s\n' "'{\"priority\": 3, \"labels\": []}'" > "$reader"
   chmod +x "$reader"
