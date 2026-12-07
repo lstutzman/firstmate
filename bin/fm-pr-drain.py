@@ -8,6 +8,7 @@ Usage: fm-pr-drain.py state <project-dir> [<project-name>]
        fm-pr-drain.py branch-prs <project-dir>
        fm-pr-drain.py class <value>
        fm-pr-drain.py slots-class <value>
+       fm-pr-drain.py branch-exempt <value>
        fm-pr-drain.py evidence < <captain's-intent-text>
        fm-pr-drain.py security <PC-n>
 
@@ -75,6 +76,9 @@ brief and bin/fm-spawn.sh reads it back.
 slots-class exits 0 when <value> is a drain declaration that also bypasses the CI-slots cap: production-outage, cve,
 security, lee-explicit and the four landing jobs; sdlc-fix, brittle-test and gate-speed stay held. It is
 bin/fm-brief.sh's one list of the classes whose briefs carry no CI slots check.
+branch-exempt exits 0 when <value> is a drain exemption class (EXEMPT: cve, security, sdlc-fix, brittle-test, gate-speed,
+lee-explicit), the classes a ship may declare to start past the branch cap; landing jobs and production-outage are not.
+bin/fm-spawn.sh reads it, so the cap and the drain share one list.
 evidence reads a brief's `## Captain's intent` section body on stdin (bin/fm-spawn.sh extracts it with
 bin/fm-brief-heading-lib.sh) and exits 0 when it holds a quoted captain instruction with a timestamp,
 the proof a `lee-explicit` brief needs: at least one double-quoted span, and an ISO-8601 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) on the same line as a quote or on the line before it.
@@ -436,6 +440,8 @@ if __name__ == '__main__':
         print(branch_prs(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == 'slots-class':
         sys.exit(0 if sys.argv[2] in SLOTS_EXEMPT else 2)
+    elif len(sys.argv) == 3 and sys.argv[1] == 'branch-exempt':
+        sys.exit(0 if sys.argv[2] in EXEMPT else 2)
     elif len(sys.argv) == 3 and sys.argv[1] == 'class':
         sys.exit(0 if sys.argv[2] in EXEMPT + LANDING + SLOTS_ONLY else 2)
     elif len(sys.argv) == 2 and sys.argv[1] == 'evidence':

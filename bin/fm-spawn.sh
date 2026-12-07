@@ -292,8 +292,10 @@
 #   its open PRs, parked no-PR branches and ships in flight, across every home,
 #   reach twice the PR cap (bin/fm-project-capacity-lib.sh fm_project_branches owns
 #   the count). A relaunch, a scout, a secondmate and a production hotfix ship
-#   (--base-branch main, which adds no drift from staging) are never held, and an
-#   unreadable source warns by name and launches.
+#   (--base-branch main, which adds no drift from staging) are never held, nor is a
+#   ship declaring a PR-drain exemption class (fm-pr-drain.py branch-exempt; one
+#   `branch-cap: exempt (<class>)` line on stderr), and an unreadable source warns
+#   by name and launches.
 #   PR drain (bin/fm-pr-drain.py owns the state and the accepted classes), CI
 #   slots (config/ci-slots) never hold a ship start, and no cap on open PRs
 #   exists: the worker's pre-PR check (bin/fm-pr-drain.py gate) holds only for
@@ -4715,9 +4717,21 @@ fi
 # lock like the drain checks above. Only a fresh ship for a project the PR drain lists
 # (config/pr-drain-projects) is judged; a relaunch, a scout, a secondmate and a
 # production hotfix ship (--base-branch main: the hotfix and emergency lanes, which
-# add no drift from staging) never read it.
+# add no drift from staging) and a ship declaring a PR-drain exemption class never read it.
 SPAWN_BRANCH_CAP_READ=0
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && { [ "$BASE_BRANCH_SET" -eq 0 ] || [ "$BASE_BRANCH" != main ]; }; then
+# A ship declaring a PR-drain exemption class (bin/fm-pr-drain.py branch-exempt owns the
+# list) is not held by the cap; a security or cve ship that lost its Linear proof is.
+SPAWN_BRANCH_EXEMPT=
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && [ -n "${SPAWN_DRAIN_CLASS:-}" ] && [ -z "$SPAWN_SECURITY_UNEXEMPT" ] &&
+  python3 "$FM_ROOT/bin/fm-pr-drain.py" branch-exempt "$SPAWN_DRAIN_CLASS"; then
+  SPAWN_BRANCH_EXEMPT=$SPAWN_DRAIN_CLASS
+  if [ "$SPAWN_DRAIN_CLASS" = lee-explicit ]; then
+    echo "branch-cap: exempt (lee-explicit) task $ID" >&2
+  else
+    echo "branch-cap: exempt ($SPAWN_DRAIN_CLASS)" >&2
+  fi
+fi
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && [ -z "$SPAWN_BRANCH_EXEMPT" ] && { [ "$BASE_BRANCH_SET" -eq 0 ] || [ "$BASE_BRANCH" != main ]; }; then
   SPAWN_BRANCH_LISTED=$(FM_HOME=$FM_HOME FM_CONFIG_OVERRIDE=$CONFIG "$FM_ROOT/bin/fm-project-mode.sh" --pr-drain-projects "$(basename "$PROJ_ABS")" 2>/dev/null) || {
     SPAWN_BRANCH_LISTED=
     echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: $CONFIG/pr-drain-projects is unreadable; launching task $ID anyway" >&2

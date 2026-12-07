@@ -1840,6 +1840,64 @@ test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_pro
   pass "a --landing-exempt ship is held at the branch cap, and a scout, a ship of an unlisted project and a relaunch are never held"
 }
 
+test_branch_cap_admits_ships_declaring_an_exempt_drain_class() {
+  local case_dir home out rc=0 class before worktrees reader
+  case_dir=$(make_case branch-cap-classes task-x task-l)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  branch_ships "$home" "$case_dir/project" live 7
+  # At 16 of 16: an ordinary ship and a --landing-exempt ship are deferred.
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-x "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "an ordinary ship was not held at the branch cap: $out"
+  assert_nothing_created "$case_dir" "$home" task-x "$before" "$worktrees"
+  # security and cve keep their exemption only with a qualifying Linear item (stubbed here).
+  reader="$case_dir/linear-reader"
+  printf '%s\n' '#!/usr/bin/env bash' 'printf %s "{\"priority\": 1, \"labels\": [\"security\"]}"' > "$reader"
+  chmod +x "$reader"
+  export FM_PR_DRAIN_LINEAR_READER="$reader"
+  # Each exemption class is admitted, and the spawn logs it.
+  for class in cve security sdlc-fix brittle-test gate-speed lee-explicit; do
+    write_brief "$home" "e-$class"
+    if [ "$class" = lee-explicit ]; then
+      sed -i "s|^Run the project's heavy suite.*|Lee (main chat, 2026-11-16T18:19:06Z): \"build it\"|" "$home/data/e-$class/brief.md"
+    fi
+    printf 'PR drain: %s\n' "$class" >> "$home/data/e-$class/brief.md"
+    case "$class" in cve | security) printf '> Quoted from Linear PC-5174 (read-only, verbatim). Stub.\n' >> "$home/data/e-$class/brief.md" ;; esac
+    add_item "$home" "e-$class"
+    rc=0
+    out=$(spawn_ship "$case_dir" "e-$class") || rc=$?
+    expect_code 0 "$rc" "a $class ship was held at the branch cap: $out"
+    assert_contains "$out" "spawned e-$class" "a $class ship did not launch at the branch cap"
+    if [ "$class" = lee-explicit ]; then
+      assert_contains "$out" "branch-cap: exempt (lee-explicit) task e-$class" "a lee-explicit exemption was not logged with its task id"
+    else
+      assert_contains "$out" "branch-cap: exempt ($class)" "a $class exemption was not logged"
+    fi
+  done
+  # A lee-explicit declaration with no quoted, timestamped word is still refused at spawn.
+  write_brief "$home" e-bare
+  printf 'PR drain: lee-explicit\n' >> "$home/data/e-bare/brief.md"
+  add_item "$home" e-bare
+  rc=0
+  out=$(spawn_ship "$case_dir" e-bare) || rc=$?
+  expect_code 1 "$rc" "a bare lee-explicit ship was not refused: $out"
+  assert_absent "$home/state/e-bare.meta" "a refused lee-explicit spawn published a task record"
+  # A landing job is not exempt and --landing-exempt is still counted.
+  write_brief "$home" e-restack
+  printf 'PR drain: restack\n' >> "$home/data/e-restack/brief.md"
+  add_item "$home" e-restack
+  rc=0
+  out=$(spawn_ship "$case_dir" e-restack "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a restack ship was admitted past the branch cap: $out"
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-l "$case_dir/project" \
+    --mode no-mistakes --yolo off --landing-exempt) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a --landing-exempt ship was admitted past the branch cap: $out"
+  pass "a ship declaring an exemption class starts at the branch cap; bare lee-explicit, landing jobs, --landing-exempt and ordinary ships do not"
+}
+
 test_branch_cap_never_holds_a_production_hotfix_ship() {
   local case_dir home out rc=0 before worktrees
   case_dir=$(make_case branch-cap-hotfix task-h task-x)
@@ -2015,6 +2073,7 @@ test_the_capacity_lib_says_so_when_its_dependencies_are_missing
 test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it
 test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_project
 test_branch_cap_never_holds_a_production_hotfix_ship
+test_branch_cap_admits_ships_declaring_an_exempt_drain_class
 test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero
 test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read
