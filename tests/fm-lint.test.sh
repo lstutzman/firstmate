@@ -2709,6 +2709,41 @@ SH
   pass "known heavy roots skip the full attempt only under a memory bound"
 }
 
+test_default_heavy_roots_cover_every_root_the_cap_kills() {
+  local tmp fakebin out root rel
+  local -a heavy=(
+    bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh
+    bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh
+    bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh
+  )
+  if ! fm_lint_bounds_supported; then
+    pass "SKIP (bounds unsupported here): default heavy roots"
+    return
+  fi
+  tmp=$(fm_test_tmproot fm-lint-default-heavy)
+  fakebin=$(fm_fakebin "$tmp")
+  cat > "$fakebin/shellcheck" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  printf 'ShellCheck - shell script analysis tool\nversion: 0.11.0\n'
+  exit 0
+fi
+exit 0
+SH
+  chmod +x "$fakebin/shellcheck"
+  # The default list (no FM_LINT_HEAVY_ROOTS) sends every root measured above the
+  # 8 GiB cap straight to its fallback forms, and keeps bin/fm-office.sh (7.3 GB,
+  # completes full analysis) on the full attempt first.
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=1 \
+    "$LINT" "$ROOT/bin/fm-office.sh" "${heavy[@]/#/$ROOT/}" 2>&1) || true
+  for rel in "${heavy[@]}"; do
+    root="$ROOT/$rel"
+    assert_contains "$out" "fm-lint: $root is a known memory-heavy root" "$rel is not a default heavy root"
+  done
+  assert_not_contains "$out" "$ROOT/bin/fm-office.sh is a known memory-heavy root" "bin/fm-office.sh lost its full attempt"
+  pass "the default heavy roots cover every root the cap kills and keep bin/fm-office.sh on the full attempt"
+}
+
 test_memory_fallback_spends_only_the_remaining_root_deadline() {
   if ! fm_lint_bounds_supported; then
     pass "SKIP (host cannot enforce the bounded envelope): fallback deadline check"
@@ -3505,6 +3540,7 @@ test_memory_cap_kill_is_a_named_memory_limit_not_a_finding
 test_memory_cap_real_scope_kills_only_the_hoarder
 test_memory_failure_retries_without_external_sources
 test_known_heavy_roots_skip_the_full_attempt_under_a_bound
+test_default_heavy_roots_cover_every_root_the_cap_kills
 test_memory_fallback_spends_only_the_remaining_root_deadline
 test_memory_evidence_outranks_findings_and_signal_reasons
 test_source_excerpt_with_oom_text_stays_findings
