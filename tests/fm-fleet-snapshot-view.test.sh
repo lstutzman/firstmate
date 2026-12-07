@@ -1151,7 +1151,7 @@ test_home_summary_lists_ships_for_cross_host_capacity() {
 ## Done
 EOF
   fm_write_meta "$home/state/plain.meta" "window=firstmate:fm-plain" "worktree=$home/projects/alpha" \
-    "project=$home/projects/alpha" "harness=claude" "kind=ship" "mode=no-mistakes" "yolo=off"
+    "project=$home/projects/alpha" "harness=claude" "kind=ship" "mode=no-mistakes" "yolo=off" "branch=fm/plain"
   fm_write_meta "$home/state/ready.meta" "window=firstmate:fm-ready" "worktree=$home/projects/alpha" \
     "project=$home/projects/alpha" "harness=claude" "kind=ship" "mode=no-mistakes" "yolo=on" \
     "pr=https://github.com/o/r/pull/7" "pr_at=1790000000"
@@ -1168,7 +1168,8 @@ EOF
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
   printf '%s' "$out" | jq -e '
     (.ships | length) == 5
-    and ([.ships[] | select(.id == "plain")][0] | .project == "alpha" and .kind == "ship" and .pr == null and .yolo == "off")
+    and ([.ships[] | select(.id == "plain")][0] | .project == "alpha" and .kind == "ship" and .pr == null and .yolo == "off" and .branch == "fm/plain")
+    and ([.ships[] | select(.id == "ready")][0] | .branch == "")
     and ([.ships[] | select(.id == "ready")][0] | .pr == "https://github.com/o/r/pull/7" and .pr_at == 1790000000 and .yolo == "on"
       and .captain_held == false and .blocked == false)
     and ([.ships[] | select(.id == "held")][0] | .captain_held == true and .blocked == false)

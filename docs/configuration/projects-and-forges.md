@@ -100,8 +100,9 @@ The count has three parts, summed across every home:
 - Parked branches: a task record with `ready_branch=` and no `pr=` ([`bin/fm-ready-branch.sh`](../../bin/fm-ready-branch.sh)), a pushed branch with no PR.
 - Ships in flight: a ship record with neither `pr=` nor `ready_branch=`.
 
-A task record with `pr=` is already one of the open PRs, so it counts once, and a scout or secondmate holds no branch.
+Each branch counts once, by its branch name: a task record with `pr=`, or whose branch is the head of an open PR, is already one of the open PRs, and so is a record on a branch another record already counted. A scout or secondmate holds no branch.
 Records come from every local home on this machine and from a remote home's cached summary (less than two hours old), the same sources [landing lag](#landing-lag-dataprojectsmd-landing-lag-token) reads.
+A home whose parent is on another machine cannot read the parent's tree, so it counts its own tree and the summaries it holds, and names the other homes' records as unread; the root home's count, which reads every home, is the fleet total.
 `bin/fm-spawn.sh` reads GitHub before it takes the project lock and the task records under it, and defers a fresh ship at or above the cap like a landing-lag deferral: it creates nothing, leaves the backlog item queued, prints one `deferred:` line naming the count, the cap and the three parts, and exits 75.
 A relaunch, a scout and a secondmate are never held, and neither is a project the drain does not list.
 A production hotfix ship, one spawned with `--base-branch main` (the hotfix and emergency lanes), is never held either, because it adds no drift from staging (Lee, main chat, 2026-12-06T20:18:21Z: "We cannot have a hotfix take seven hours. If there had been an actual emergency ... it has to be able to be done in about less than 30 minutes").
