@@ -1101,6 +1101,17 @@ summary_tail_run() {
   else
     outcomes=$(print_branch_outcomes_section) || outcomes_rc=1
     [ "$outcomes_rc" -eq 0 ] || BRANCH_OUTCOMES_RC=1
+    # Record main's claimed rows as presented before this drain's own guard call,
+    # so that call does not tell main to drain the rows it is presenting now. An
+    # auto-ack below consumes the record with the rows (--ack-through); a failed
+    # acknowledgement print removes it.
+    if [ -n "$through" ] && [ "$ACTOR" = main ] && [ -n "$MAIN_CLAIMED_ROWS" ]; then
+      fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+      DRAIN_LOCK_HELD=true
+      record_main_presented_rows_locked "$MAIN_CLAIMED_ROWS" || rm -f -- "$MAIN_PRESENTED_FILE" || true
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+      DRAIN_LOCK_HELD=false
+    fi
     guard_out=$(assert_watcher_liveness 2>&1)
   fi
   if [ -n "$rows" ]; then
@@ -1163,11 +1174,11 @@ EOF
     [ "$SUMMARY" = quiet ] || { [ -z "$ack_out" ] || printf '%s\n' "$ack_out" >&2; }
   fi
   [ "$SUMMARY" = quiet ] && return 0
-  if printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
+  if ! printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \
     "$through" "$generation" >&2 && [ "$ACTOR" = main ] && [ -n "$MAIN_CLAIMED_ROWS" ]; then
     fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
     DRAIN_LOCK_HELD=true
-    record_main_presented_rows_locked "$MAIN_CLAIMED_ROWS" || rm -f -- "$MAIN_PRESENTED_FILE" || true
+    rm -f -- "$MAIN_PRESENTED_FILE" || true
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
     DRAIN_LOCK_HELD=false
   fi
@@ -1510,7 +1521,7 @@ esac
 # Record main's rows as presented only once their acknowledgement line is out;
 # a failed print or record only keeps the guard on its ordinary drain warning.
 # Summary mode prints its own acknowledgement line from summary_tail below and
-# records the claim read here once that line is out.
+# records the claim read here before its own guard call.
 [ "$ACTOR" != main ] || MAIN_CLAIMED_ROWS=$(cat -- "$MAIN_ROWS_FILE" 2>/dev/null) || MAIN_CLAIMED_ROWS=
 if [ "$SUMMARY" = false ]; then
   if printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through %s --recovery-generation %s\n' \

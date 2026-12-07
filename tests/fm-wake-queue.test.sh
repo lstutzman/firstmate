@@ -1852,6 +1852,8 @@ test_summary_presented_rows_await_acknowledgement_not_a_drain() {
   FM_STATE_OVERRIDE="$state" "$DRAIN" --summary > "$dir/drain.out" 2> "$err" \
     || fail "summary drain failed: $(cat "$err")"
   grep -Fq 'WAKE_ACK_REQUIRED' "$err" || fail "summary drain printed no acknowledgement command"
+  ! grep -Fq 'queued wakes pending' "$dir/drain.out" "$err" \
+    || fail "the summary drain told main to drain the rows it had just presented"
 
   FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-mid.err" || fail "guard failed mid-handling"
   ! grep -Fq 'queued wakes pending' "$dir/guard-mid.err" \
