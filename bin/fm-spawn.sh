@@ -4687,9 +4687,11 @@ spawn_security_item_qualifies() {
 # PR-drain checks (bin/fm-pr-drain.py owns the state and the classes): a drain
 # holds PR openings only, never a ship start (only the branch cap holds one, below), so this refuses nothing for a
 # drained repository. It validates a declared lee-explicit class, and a security or cve
-# class while in drain: an unqualified security or cve ship launches without the exemption.
-# It runs before the shared project lock, so a slow GitHub read never holds it.
+# class whatever the drain state: an unqualified security or cve ship launches without its
+# PR-drain exemption while in drain, and without its branch-cap exemption either way.
+# It runs before the shared project lock, so a slow GitHub or Linear read never holds it.
 SPAWN_SECURITY_UNEXEMPT=
+SPAWN_SECURITY_UNPROVEN=
 [ "$RELAUNCH" -eq 0 ] || SPAWN_SECURITY_UNEXEMPT=$(fm_meta_get "$RELAUNCH_META" pr_drain_unexempt)
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
   SPAWN_DRAIN_CLASS=$(sed -n 's/^PR drain: \([^ ]*\)$/\1/p' "$BRIEF" 2>/dev/null | head -n 1)
@@ -4706,9 +4708,12 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
   esac
   if [ "$SPAWN_DRAIN_CLASS" = security ] || [ "$SPAWN_DRAIN_CLASS" = cve ]; then
     read -r SPAWN_DRAIN_STATE _ < <(python3 "$FM_ROOT/bin/fm-pr-drain.py" state "$PROJ_ABS") || true
-    if [ "$SPAWN_DRAIN_STATE" = on ] && ! spawn_security_item_qualifies; then
-      echo "warning: task $ID launches without its PR drain exemption; its launch brief carries the PR drain check, and the CI slots check where the project declares slots, so its PR opening waits like any ship's" >&2
-      SPAWN_SECURITY_UNEXEMPT=1
+    if ! spawn_security_item_qualifies; then
+      SPAWN_SECURITY_UNPROVEN=1
+      if [ "$SPAWN_DRAIN_STATE" = on ]; then
+        echo "warning: task $ID launches without its PR drain exemption; its launch brief carries the PR drain check, and the CI slots check where the project declares slots, so its PR opening waits like any ship's" >&2
+        SPAWN_SECURITY_UNEXEMPT=1
+      fi
     fi
   fi
 fi
@@ -4720,9 +4725,10 @@ fi
 # add no drift from staging) and a ship declaring a PR-drain exemption class never read it.
 SPAWN_BRANCH_CAP_READ=0
 # A ship declaring a PR-drain exemption class (bin/fm-pr-drain.py branch-exempt owns the
-# list) is not held by the cap; a security or cve ship that lost its Linear proof is.
+# list) is not held by the cap; a security or cve ship whose Linear item does not qualify
+# is, whatever the drain state.
 SPAWN_BRANCH_EXEMPT=
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && [ -n "${SPAWN_DRAIN_CLASS:-}" ] && [ -z "$SPAWN_SECURITY_UNEXEMPT" ] &&
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && [ -n "${SPAWN_DRAIN_CLASS:-}" ] && [ -z "$SPAWN_SECURITY_UNPROVEN" ] &&
   python3 "$FM_ROOT/bin/fm-pr-drain.py" branch-exempt "$SPAWN_DRAIN_CLASS"; then
   SPAWN_BRANCH_EXEMPT=$SPAWN_DRAIN_CLASS
   if [ "$SPAWN_DRAIN_CLASS" = lee-explicit ]; then
