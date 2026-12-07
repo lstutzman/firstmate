@@ -1132,8 +1132,10 @@ test_idle_stop_sweep_attempts_each_line_once() {
   dir=$(make_wait_lab stop-sweep 'paused [at=1700000100] [cause=external]: waiting')
   lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep >/dev/null 2>&1 || fail "stop-sweep: the sweep failed"
   i=0
-  until [ -f "$dir/home/state/$ID.idle-stop" ] || [ "$i" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
-  [ -f "$dir/home/state/$ID.idle-stop" ] || fail "stop-sweep: the detached stop never finished: $(cat "$dir/home/state/$ID.park-log" 2>/dev/null)"
+  # The stop record is written before the agent exit, so wait for the stop's last line.
+  until grep -q "^stopped: $ID " "$dir/home/state/$ID.park-log" 2>/dev/null || [ "$i" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
+  grep -q "^stopped: $ID " "$dir/home/state/$ID.park-log" 2>/dev/null || fail "stop-sweep: the detached stop never finished: $(cat "$dir/home/state/$ID.park-log" 2>/dev/null)"
+  [ -f "$dir/home/state/$ID.idle-stop" ] || fail "stop-sweep: the stop kept no record"
   rm -f "$dir/home/state/$ID.idle-stop"
   : > "$dir/control.log"
   lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep >/dev/null 2>&1 || fail "stop-sweep: a second sweep failed"
