@@ -24,8 +24,9 @@
 # workspace list, and reads the Herdr session each record names. A record is a
 # candidate only when it is a non-secondmate herdr task with no relaunch in
 # progress (no state/<id>.control-relaunch journal, or one whose phase is
-# complete, or failed:<phase> with a rollback= line; an unreadable or unknown
-# phase counts as in progress), its latest status event (ignoring merge-handoff lines) is a stamped
+# complete, or failed:<phase> with rollback=prior-record-kept or
+# prior-record-kept-agent-dead; any other rollback, or an unreadable or unknown
+# phase, counts as in progress), its latest status event (ignoring merge-handoff lines) is a stamped
 # done line, its only open decision is at most its own merge-handoff wait, and
 # its steering inbox holds no unhandled message and no handled one written after
 # that done line. A parked task (bin/fm-tree-park.sh) meets this too. Its
@@ -35,9 +36,10 @@
 # equal the recorded workspace and pane, and the recorded pane must be the
 # workspace's only pane. A task with no presentation journal (a relaunched or
 # journal-less worker) is proven another way: the record's exact herdr_session,
-# herdr_workspace_id and herdr_pane_id binding, no journal in this state
-# directory (any home) carrying the workspace title's token, a title other than Terminal, and no other record naming
-# the workspace; the title alone never proves ownership. A journal path that
+# herdr_workspace_id and herdr_pane_id binding, a title exactly equal to the
+# label the spawner derives from this task id and the title's own token, no
+# journal in this state directory (any home) carrying that token, and no other
+# record naming the workspace; the title alone never proves ownership. A journal path that
 # exists but is not a regular journal still preserves the workspace. The pane's agent must already be gone (no-agent, or a
 # stale registration over a shell) and the idle-shell proof must hold. The task's
 # control and record locks join the spawn and presentation locks, all try-only,
@@ -194,7 +196,7 @@ fm_herdr_cleanup_snapshot_candidate() { # <snapshot> <workspace> <title> <token>
     | select($bound_workspace == "" or $workspace == $bound_workspace)
     | select($bound_tab == "" or $tabs[0].tab_id == $bound_tab)
     | select($bound_pane == "" or $panes[0].pane_id == $bound_pane)
-    | select($token == "" or $token_count == 1)
+    | select($token_count == 1)
     | select(($s.focused_workspace_id | type) == "string")
     | select(($s.focused_tab_id | type) == "string")
     | select(($s.focused_pane_id | type) == "string")
@@ -226,14 +228,14 @@ fm_herdr_cleanup_revalidate() { # <session> <workspace> <tab> <pane> <title> <to
       && [ "$FM_HERDR_CLEANUP_BOUND_TAB" = "$bound_tab" ] \
       && [ "$FM_HERDR_CLEANUP_BOUND_PANE" = "$bound_pane" ] || return 1
   else
-    fm_herdr_cleanup_journalless_ok "$id" "$title" "$session" "$home_real" "$workspace" || return 1
+    fm_herdr_cleanup_journalless_ok "$id" "$title" "$token" "$workspace" || return 1
   fi
 
   workspaces=$(fm_backend_herdr_cli "$session" workspace list 2>/dev/null) || return 1
   printf '%s' "$workspaces" | jq -e --arg workspace "$workspace" --arg title "$title" --arg token "$token" '
     ([.result.workspaces[]? | select(.workspace_id == $workspace and .label == $title)] | length) == 1
-    and ($token == "" or ([.result.workspaces[]?.label? // "" |
-          ((split("p:" + $token) | length) - 1)] | add // 0) == 1)
+    and ([.result.workspaces[]?.label? // "" |
+          ((split("p:" + $token) | length) - 1)] | add // 0) == 1
   ' >/dev/null 2>&1 || return 1
   workspace_info=$(fm_backend_herdr_cli "$session" workspace get "$workspace" 2>/dev/null) || return 1
   printf '%s' "$workspace_info" | jq -e --arg workspace "$workspace" --arg title "$title" '
@@ -366,9 +368,10 @@ fm_herdr_cleanup_meta_one() { # <meta> <key>
 }
 
 # True when no relaunch is in progress for <task-id>: no journal, or a journal
-# whose phase is complete, or failed:<phase> with a rollback= line (bin/fm-control.sh
-# journal_write: the rollback already restored or kept a record). An unreadable,
-# unknown, or rollback-less phase counts as in progress.
+# whose phase is complete, or failed:<phase> whose rollback is prior-record-kept
+# or prior-record-kept-agent-dead (bin/fm-control.sh: the prior record was kept
+# and no unproven old agent survived). Any other rollback, or an unreadable or
+# unknown phase, counts as in progress.
 fm_herdr_cleanup_relaunch_settled() { # <task-id>
   local journal="$STATE/$1.control-relaunch" phase rollback
   [ -e "$journal" ] || [ -L "$journal" ] || return 0
@@ -378,25 +381,26 @@ fm_herdr_cleanup_relaunch_settled() { # <task-id>
     complete) return 0 ;;
     failed:*)
       rollback=$(fm_herdr_cleanup_meta_one "$journal" rollback) || return 1
-      [ -n "$rollback" ] ;;
+      case "$rollback" in
+        prior-record-kept|prior-record-kept-agent-dead) return 0 ;;
+        *) return 1 ;;
+      esac ;;
     *) return 1 ;;
   esac
 }
 
 # Journal-less ownership proof beyond the task record's binding: this task has
-# no presentation journal, no journal in this state directory carries the title's token,
-# the title is not the Terminal workspace, and no other record names the workspace.
-fm_herdr_cleanup_journalless_ok() { # <task-id> <title> <session> <home-real> <workspace>
-  local id=$1 title=$2 workspace=$5 token meta n=0
+# no presentation journal, the title is exactly the label the spawner derives
+# from this task id and the title's own token, no journal in this state
+# directory carries that token, and no other record names the workspace.
+fm_herdr_cleanup_journalless_ok() { # <task-id> <title> <token> <workspace>
+  local id=$1 title=$2 token=$3 workspace=$4 meta n=0
   [ ! -e "$STATE/$id$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" ] \
     && [ ! -L "$STATE/$id$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" ] || return 1
-  [ "$title" != Terminal ] || return 1
-  if token=$(fm_herdr_cleanup_title_token "$title"); then
-    # Any journal in this state directory carrying the title's token, whatever
-    # its home or task, means someone else's projection owns this workspace.
-    grep -q -x -F -s -e "projection_id=$token" -- \
-      "$STATE"/*"$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" && return 1
-  fi
+  [ -n "$token" ] \
+    && [ "$(fm_backend_herdr_projection_workspace_label "$id" "$token")" = "$title" ] || return 1
+  grep -q -x -F -s -e "projection_id=$token" -- \
+    "$STATE"/*"$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" && return 1
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
     [ "$(fm_herdr_cleanup_meta_one "$meta" herdr_workspace_id 2>/dev/null)" = "$workspace" ] \
@@ -498,10 +502,10 @@ fm_herdr_cleanup_finished_one() { # <task-id> <home-real>
     | select(length == 1) | .[0].label
     | select(type == "string" and length > 0)
   ' 2>/dev/null) || return 0
-  token='' journal='' version='' bound_workspace='' bound_tab='' bound_pane=''
+  token=$(fm_herdr_cleanup_title_token "$title") || return 0
+  journal='' version='' bound_workspace='' bound_tab='' bound_pane=''
   if [ -e "$STATE/$id$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" ] \
     || [ -L "$STATE/$id$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" ]; then
-    token=$(fm_herdr_cleanup_title_token "$title") || return 0
     fm_herdr_cleanup_unique_match "$title" "$session" "$home_real" || return 0
     [ "$FM_HERDR_CLEANUP_ID" = "$id" ] && [ "$FM_HERDR_CLEANUP_TOKEN" = "$token" ] || return 0
     journal=$FM_HERDR_CLEANUP_JOURNAL
@@ -513,8 +517,9 @@ fm_herdr_cleanup_finished_one() { # <task-id> <home-real>
       [ "$bound_workspace" = "$workspace" ] && [ "$bound_pane" = "$pane" ] || return 0
     fi
   else
-    # No presentation journal: the task record's exact binding is the ownership proof.
-    fm_herdr_cleanup_journalless_ok "$id" "$title" "$session" "$home_real" "$workspace" || return 0
+    # No presentation journal: the task record's exact binding and this task's
+    # own exact title are the ownership proof.
+    fm_herdr_cleanup_journalless_ok "$id" "$title" "$token" "$workspace" || return 0
   fi
 
   state=$(fm_backend_herdr_pane_agent_state "$session" "$pane")
