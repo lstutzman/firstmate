@@ -356,6 +356,7 @@ interrupted_ff_target() {
   orig=$(git -C "$PROJ" rev-parse --verify --quiet ORIG_HEAD) || return 1
   [ "$head" = "$orig" ] || return 1
   while IFS= read -r -d '' entry; do
+    [ "$entry" != '?? treehouse.toml' ] || continue
     xy=${entry:0:2}
     path=${entry:3}
     case "$path" in *$'\n'*) return 1 ;; esac

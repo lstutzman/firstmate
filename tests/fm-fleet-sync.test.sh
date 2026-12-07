@@ -717,6 +717,21 @@ test_interrupted_fast_forward_is_reported_with_recovery() {
   pass "interrupted fast-forward is reported with its recovery command and left untouched"
 }
 
+test_interrupted_fast_forward_with_treehouse_toml_is_reported() {
+  local home clone out target
+  home=$(new_home)
+  clone=$(build_interrupted_ff "$home" ifftoml)
+  target=$(git -C "$clone" rev-parse origin/main)
+  printf 'x\n' > "$clone/treehouse.toml"
+
+  out=$(run_sync "$home" "$clone")
+
+  assert_contains "$out" "ifftoml: STUCK: interrupted fast-forward on main" "the sanctioned treehouse.toml does not hide an interrupted fast-forward"
+  assert_contains "$out" "reset --hard $target" "report gives the recovery command beside treehouse.toml"
+  [ -f "$clone/treehouse.toml" ] || fail "treehouse.toml was removed"
+  pass "an interrupted fast-forward beside an untracked root treehouse.toml is still reported"
+}
+
 test_interrupted_fast_forward_with_crlf_checkout_is_reported() {
   local home clone work out target
   home=$(new_home)
@@ -995,6 +1010,7 @@ test_fast_forward_temp_file_failure_is_reported_and_run_continues
 test_bootstrap_relays_recovered_and_stuck
 test_bootstrap_group_kill_lets_started_fast_forward_finish
 test_interrupted_fast_forward_is_reported_with_recovery
+test_interrupted_fast_forward_with_treehouse_toml_is_reported
 test_interrupted_fast_forward_with_crlf_checkout_is_reported
 test_interrupted_fast_forward_with_real_edit_stays_dirty
 test_orphaned_stale_packed_refs_lock_recovers

@@ -1840,6 +1840,27 @@ test_presented_rows_await_acknowledgement_not_a_drain() {
   pass "presented rows are reported as awaiting acknowledgement, while an unpresented row still earns the drain warning"
 }
 
+# The Stop hook tells main to drain with --summary, which prints its own
+# WAKE_ACK_REQUIRED line, so those rows count as presented too.
+test_summary_presented_rows_await_acknowledgement_not_a_drain() {
+  local dir state err
+  dir=$(make_case summary-presented-rows-await-ack)
+  state="$dir/state"
+  printf 'window=test:fm-x\nkind=ship\n' > "$state/x.meta"
+  append_wake "$state" check "merge-poll" "check: merge landed" || fail "check append failed"
+  err="$dir/drain.err"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --summary > "$dir/drain.out" 2> "$err" \
+    || fail "summary drain failed: $(cat "$err")"
+  grep -Fq 'WAKE_ACK_REQUIRED' "$err" || fail "summary drain printed no acknowledgement command"
+
+  FM_STATE_OVERRIDE="$state" "$GUARD" 2> "$dir/guard-mid.err" || fail "guard failed mid-handling"
+  ! grep -Fq 'queued wakes pending' "$dir/guard-mid.err" \
+    || fail "a guarded command after a summary drain told main to drain presented rows"
+  grep -Fq '1 presented wake row(s) await acknowledgement' "$dir/guard-mid.err" \
+    || fail "rows a summary drain presented were not reported as awaiting acknowledgement"
+  pass "rows a summary drain presented are reported as awaiting acknowledgement, not as undrained"
+}
+
 # The presented record belongs to the session that saw the WAKE_ACK_REQUIRED
 # line. When main dies after a drain and before the acknowledgement, a new
 # session never saw that command, so its guarded commands must get the ordinary
@@ -4045,6 +4066,7 @@ test_main_drain_excludes_rows_already_granted_to_branch
 test_branch_ack_commits_secondmate_stall_receipts
 test_main_is_never_told_to_drain_rows_only_the_branch_owns
 test_presented_rows_await_acknowledgement_not_a_drain
+test_summary_presented_rows_await_acknowledgement_not_a_drain
 test_new_session_after_unacked_presentation_gets_the_drain_warning
 test_resumed_conversation_with_matching_stamp_can_re_present_the_rows
 test_claimed_but_unpresented_rows_still_earn_the_drain_warning
