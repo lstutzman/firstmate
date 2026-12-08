@@ -93,7 +93,7 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
 - The start request uses the progress officer's start-request path, so the owning office's own check delivers it: the Navigator for PropertyCompass2, the Quartermaster for fleet repositories.
   A finding that names no repository belongs to the officer's own project: PropertyCompass2 unless the officer declares `Fleet`.
   A Fleet finding with no repository is never given one; it stays a Linear-only item and goes to the Quartermaster, as does a finding naming firstmate, skills or fleet-app.
-  An item is started or held once; a later day never asks for it again.
+  An item is started or held once; a later day never asks for it again, except that the Surgeon allows one new start per verified reopen ([`surgeon-rubric.md`](surgeon-rubric.md#what-starts-by-itself)).
 - The reserved classes are fixed in the library and always hold, whatever a rubric says.
   A finding that matches one is still filed, and the run's digest carries one keyed `needs-decision` line (`<officer-id>-holds-<date>`) naming them.
   Each is matched by the action it asks for, not by a word appearing anywhere.
