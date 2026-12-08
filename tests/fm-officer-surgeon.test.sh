@@ -1451,13 +1451,25 @@ test_run_host_import_keeps_a_lane_file_written_during_the_pass() {
   lane="$home/data/officers/surgeon"
   write_overrides "$home" '{"overrides": []}'
   printf 'old\n' > "$lane/scratch.txt"
+  printf 'old\n' > "$lane/gone-unchanged.txt"
+  printf 'old\n' > "$lane/gone-edited.txt"
+  # The fake host pass deletes both gone-* files from the lane it returns.
   cat > "$FAKEBIN/ssh" <<'SH'
 #!/usr/bin/env bash
 while [ "${1:-}" = -o ]; do shift 2; done
 shift
 case "$*" in
-  *__host-pass*) printf '%s' '{"overrides": [{"fingerprint": "fp-x", "verdict": "wont-fix"}]}' > "$LANE_EDIT/overrides.json"
-                 printf 'new\n' > "$LANE_EDIT/scratch.txt" ;;
+  *__host-pass*)
+    printf '%s' '{"overrides": [{"fingerprint": "fp-x", "verdict": "wont-fix"}]}' > "$LANE_EDIT/overrides.json"
+    printf 'new\n' > "$LANE_EDIT/scratch.txt"
+    printf 'new\n' > "$LANE_EDIT/gone-edited.txt"
+    t=$(mktemp -d)
+    HOME="$FAKE_HOST_HOME" bash -c "$*" | tar -C "$t" -xzf -
+    rc=${PIPESTATUS[0]}
+    rm -f "$t/lane/gone-unchanged.txt" "$t/lane/gone-edited.txt"
+    tar -C "$t" -czf - .
+    rm -rf "$t"
+    exit "$rc" ;;
 esac
 HOME="$FAKE_HOST_HOME" exec bash -c "$*"
 SH
@@ -1467,8 +1479,10 @@ SH
   LANE_EDIT=$lane FAKE_HOST_HOME="$w/hosthome" run_surgeon "$home" >/dev/null || fail "the run-host surgeon run must succeed"
   assert_equals '{"overrides": [{"fingerprint": "fp-x", "verdict": "wont-fix"}]}' "$(cat "$lane/overrides.json")" "an overrides file written here during the pass is not replaced by the pass's unchanged copy"
   assert_equals "new" "$(cat "$lane/scratch.txt")" "a lane file the pass did not touch keeps the local edit"
+  [ ! -e "$lane/gone-unchanged.txt" ] || fail "a lane file the pass removed is removed here when it is unchanged"
+  assert_equals "new" "$(cat "$lane/gone-edited.txt" 2>/dev/null)" "a lane file the pass removed is kept when it was edited here during the pass"
   [ -f "$lane/$DATE.json" ] || fail "the pass's own digest is imported"
-  pass "fm-officer surgeon: a run-host import brings back only what the pass changed"
+  pass "fm-officer surgeon: a run-host import brings back and removes only what the pass changed"
 }
 
 test_preflight_checks_what_the_surgeon_needs_on_the_run_host() {
