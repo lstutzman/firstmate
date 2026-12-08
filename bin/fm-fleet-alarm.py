@@ -8,7 +8,8 @@ read), pool_remaining (.1, mean remaining
 weekly capacity across non-stale Claude readings), silent_minutes
 (60), stale_minutes (120), persist_polls (2), budget_seconds (24), carrying_reset_hours (6),
 carrying_pool_floor (.4), working_ceiling_multiple (6), external_wait_ceiling_hours (24),
-queue_depth (30), queue_age_days (14), done_grace_hours (2) and exited_minutes (30).
+queue_depth (30), queue_age_days (14), done_grace_hours (2), exited_minutes (30), stuck_parked_minutes (30)
+and stuck_orphan_hours (24).
 cpa-usage-host selects local
 or SSH quota reads, as in dispatch resolution. A missing host uses local CLI.
 Each Claude account's carrying threshold comes from the proxy config's routing.quota-threshold
@@ -149,6 +150,29 @@ ships in flight, across every home; bin/fm-branch-cap.sh and bin/fm-project-capa
 PR cap (bin/fm-pr-drain.py branch-cap), announced the same way, a change only: the timer appends `working [key=branch-cap-<owner>-<repo>]`
 when the count reaches the cap and a `resolved` line with that key when it is under it again, each naming the count, its three parts
 and the cap; check prints one line per change. A count with an unread source below the cap keeps the previous state.
+Stuck branches (FLEET-547; Lee, main chat, 2026-12-08T09:32Z: "We shouldn't have any branches with code that just sit there forever
+and never make it into staging."): the alarm lives here because this timer already reads the drain count and the branch-cap rows, so
+no second watcher runs. For a clone the PR drain lists, bin/fm-branch-cap.sh --rows names each parked or in-flight branch and the
+home task that holds it, bin/fm-pr-drain.py branches-ahead lists the remote branches ahead of staging with no open PR (landing/
+vehicles, staging and the default branch left out), and the eligible count comes from the same drain read. Two conditions, one line
+per branch each (a screenshot or scratch branch, named by NON_CODE_PREFIXES and NON_CODE_SUFFIXES, is not code and fires neither), announced once and re-armed only when the branch clears (its PR opens, it merges, it is deleted or a home picks it up):
+(a) a parked branch still has no PR more than stuck_parked_minutes (30) after the eligible count dropped below the drain threshold
+(half the branch cap), counted from that drop and nothing else (a branch parked later, or released by the Navigator, gets no fresh 30
+minutes); no record holds the drop, so the alarm's own state keeps the first poll that saw the count below it, and the drain being on starts no clock; (b) a branch with
+commits ahead of staging has had no owning home (no task record of any home, local or remote summary, names it) and no open PR for more
+than stuck_orphan_hours (24), counted from the first poll that saw it so (no record holds that either). The Navigator's auto-open
+record (data/parked-release/releases.tsv in the home data/secondmates.md registers as navigator, override FM_PARKED_RELEASE_RECORD; epoch, UTC time, task, branch, action
+released|opened|expired|skipped, detail) is read when present: its latest line for a branch is named on the alarm line as context and
+never moves a clock; a missing or unreadable file is no record and raises nothing. A reader that fails
+or comes back cut short (fm-branch-cap.sh failing, timing out or answering `unknown` for a project the drain lists, open PRs unread, no rows-end, GitHub unreadable for longer than three hours of cached branches-ahead answers)
+raises no branch alarm, keeps every clock and fired mark as it was, and is the existing incomplete-inventory finding stuck-read:<owner/repo>
+(it persists for persist_polls polls, cause tool); a partial ownership read (some home's records unread, a remote home whose
+summary is stale or missing included, so its parked branches neither clear nor turn orphan) only freezes (b) and clearing (a) and is named in the
+timer's RUN-RESULT summary (`; stuck-branch unread: <owner/repo>`). The branches-ahead read takes about 8 seconds for PropertyCompass2, so it
+runs after every other reader with all the budget left, and its answer is reused for ten minutes.
+The timer appends one `working [key=stuck-<kind>-<repo>-<branch>]` line per fired branch to state/fleet-alarm.status (and one `resolved`
+line when it clears) and sends all the poll's new lines in one message to the Navigator's home through fm-send.sh fm-navigator (best
+effort; the status line is the record); check prints the lines. The Navigator owns opening the PR; this alarm opens nothing.
 Every timer poll also puts each clone's count in the RUN-RESULT summary (`; branch cap <owner/repo> <n>/<cap> (open=.. parked=.. in_flight=..)`, `+` after n when a source was unread), so the cap is visible below it too.
 """
 import csv
@@ -179,7 +203,7 @@ CONFIG = Path(os.environ.get('FM_CONFIG_OVERRIDE', HOME / 'config'))
 ID = 'fleet-alarm'
 # First matching prefix of a current alarm names the cause on the timer's needs-decision line.
 CAUSES = (('quota:', 'decision'), ('pool', 'decision'), ('relogin:', 'credential'), ('silent:', 'external'), ('stale:', 'tool'),
-          ('quota-read', 'tool'), ('mate-read', 'tool'), ('herdr-mate-unreachable', 'external'), ('config', 'tool'))
+          ('quota-read', 'tool'), ('mate-read', 'tool'), ('stuck-read', 'tool'), ('herdr-mate-unreachable', 'external'), ('config', 'tool'))
 
 
 # A queue finding is worse when its band is higher: each 10 unheld items, or each 7 days of oldest age.
@@ -193,7 +217,9 @@ def cause_of(alarms):
 def is_inventory(key):
     # quota: carrying findings persist too, so the moment an account crosses its threshold
     # (before the proxy has moved traffic) raises nothing.
-    return key == 'mate-read' or key.startswith(('mate-read:', 'quota:', 'herdr-mate'))
+    return key == 'mate-read' or key.startswith(('mate-read:', 'quota:', 'herdr-mate', 'stuck-read:'))
+# The branches-ahead list is re-read after this many seconds and trusted for this many when a refresh fails (see collect).
+STUCK_AHEAD_REFRESH, STUCK_AHEAD_MAX_AGE = 600, 3 * 3600
 SERVING_MINUTES = 15
 QUOTA_PREFIX = 'Claude quota context (not an alarm; proxy view): '
 SERVING_HOURS = str(SERVING_MINUTES / 60)
@@ -315,7 +341,7 @@ def settings():
                   carrying_reset_hours=6, carrying_pool_floor=.4,
                   working_ceiling_multiple=6, external_wait_ceiling_hours=24,
                   orphan_proc_hours=3, queue_depth=30, queue_age_days=14,
-                  done_grace_hours=2, exited_minutes=30)
+                  done_grace_hours=2, exited_minutes=30, stuck_parked_minutes=30, stuck_orphan_hours=24)
     path = CONFIG / 'fleet-alarm.json'
     if path.exists():
         supplied = json.loads(path.read_text())
@@ -1059,7 +1085,98 @@ def stray_findings(rows, read_hosts, first, seen, now, cfg):
     return found
 
 
-def collect(cfg, relogin=frozenset()):
+# Screenshot and scratch branches are not code: a branch named like one never fires either stuck-branch condition (FLEET-547;
+# the same list as the Fleet work page, FLEET-549). This is the one list; prefixes match the start of the name, suffixes the end.
+NON_CODE_PREFIXES = ('pr-assets/', 'shots/', 'screenshots/', 'pr-screenshots/', 'scratch/', 'tmp/', 'throwaway/', 'trial/',
+                     'evidence/', 'ablation/', 'fm-scratch/')
+NON_CODE_SUFFIXES = ('-screenshots', '-shots')
+
+
+def non_code(branch):
+    return branch.startswith(NON_CODE_PREFIXES) or branch.endswith(NON_CODE_SUFFIXES)
+
+
+def navigator_record():
+    """{branch: (epoch, action, detail)} from the Navigator's auto-open record (its latest line per branch), {} when the
+    file is missing or unreadable: no record is not a finding. The record is data/parked-release/releases.tsv in the home
+    that data/secondmates.md registers as `navigator` (FM_PARKED_RELEASE_RECORD replaces the path, tests). Reads only the last 256 KiB."""
+    path = os.environ.get('FM_PARKED_RELEASE_RECORD')
+    if not path:
+        registry = Path(os.environ.get('FM_DATA_OVERRIDE', HOME / 'data')) / 'secondmates.md'
+        try:
+            match = re.search(r'^- navigator - .* \((?:host:[^;)\n]*;\s*root:[^;)\n]*;\s*)?home:\s*([^;)\n]+);[^\n]*\)[ \t]*$', registry.read_text()[:65536], re.M)
+        except OSError:
+            match = None
+        path = Path(match.group(1).strip()) / 'data' / 'parked-release' / 'releases.tsv' if match else None
+    path = Path(path) if path else None
+    latest = {}
+    try:
+        if path is None or path.is_symlink() or not path.is_file():
+            return latest
+        with path.open('rb') as handle:
+            handle.seek(max(0, path.stat().st_size - 262144))
+            lines = handle.read().decode('utf-8', 'replace').splitlines()
+    except OSError:
+        return latest
+    for line in lines:
+        fields = line.split('\t')
+        if len(fields) >= 5 and fields[0].isdigit() and fields[4] in ('released', 'opened', 'expired', 'skipped'):
+            latest[fields[3]] = (int(fields[0]), fields[4], fields[5] if len(fields) > 5 else '')
+    return latest
+
+
+def stuck_update(state, obs, now, cfg, record):
+    """Advances one clone's stuck-branch state (clocks and fired marks, updated in place) from one poll's observation and
+    returns [(key, opens, text)]. obs: repo, threshold, count (eligible PRs, None unread), rows ([(part, branch, label)], None
+    unread), partial (some home's records unread), ahead ({branch: commits} with no open PR, None unread)."""
+    repo, threshold, count, rows, partial, ahead = (obs[k] for k in ('repo', 'threshold', 'count', 'rows', 'partial', 'ahead'))
+    changes, fired = [], state.setdefault('fired', {})
+    rows = None if rows is None else [row for row in rows if not non_code(row[1])]
+    ahead = None if ahead is None else {branch: n for branch, n in ahead.items() if not non_code(branch)}
+    if count is not None:
+        state['below_since'] = (state.get('below_since') or now) if count < threshold else None
+    note = lambda branch: (f"; Navigator record: {record[branch][1]} {duration(now - record[branch][0])} ago"
+                           + (f" ({record[branch][2]})" if record[branch][2] else '')) if branch in record else '; no Navigator record'
+
+    def clear(kind, branch):
+        key = f'stuck-{kind}:{repo}:{branch}'
+        if fired.pop(key, None) is not None:
+            changes.append((key, False, f'Stuck branch cleared: {repo} {branch} ({kind})'))
+
+    if rows is None:
+        return changes
+    parked = {branch: label for part, branch, label in rows if part == 'parked'}
+    if not partial:
+        for key in [k for k in fired if k.startswith(f'stuck-parked:{repo}:')]:
+            if key[len(f'stuck-parked:{repo}:'):] not in parked:
+                clear('parked', key[len(f'stuck-parked:{repo}:'):])
+    below = state.get('below_since')
+    for branch, label in sorted(parked.items()):
+        key = f'stuck-parked:{repo}:{branch}'
+        if below and key not in fired and now - below > cfg['stuck_parked_minutes'] * 60:
+            fired[key] = now
+            changes.append((key, True, f"Stuck parked branch: {repo} {branch} ({label}) has had no PR for {duration(now - below)}, "
+                            f"over {cfg['stuck_parked_minutes']:g} minutes after the eligible PR count dropped below {threshold}{note(branch)}"))
+    if partial or ahead is None:
+        return changes
+    owned = {branch for _, branch, _ in rows}
+    orphans = {branch: n for branch, n in ahead.items() if branch not in owned}
+    orphan_first = state.setdefault('orphan_first', {})
+    for branch in orphans:
+        orphan_first.setdefault(branch, now)
+    for branch in [b for b in orphan_first if b not in orphans]:
+        del orphan_first[branch]
+        clear('orphan', branch)
+    for branch, n in sorted(orphans.items()):
+        key = f'stuck-orphan:{repo}:{branch}'
+        if key not in fired and now - orphan_first[branch] > cfg['stuck_orphan_hours'] * 3600:
+            fired[key] = now
+            changes.append((key, True, f"Stuck orphan branch: {repo} {branch} has {n} commits ahead of staging, no owning home and no PR "
+                            f"for {duration(now - orphan_first[branch])} (over {cfg['stuck_orphan_hours']:g} hours){note(branch)}"))
+    return changes
+
+
+def collect(cfg, relogin=frozenset(), ahead_cache=None):
     findings = {}
     not_collected = {}
     eased = set()
@@ -1193,7 +1310,7 @@ def collect(cfg, relogin=frozenset()):
         except OSError:
             continue
         findings['office-feed:' + office] = f'Office feed not built for {office}: {why}'
-    drain, unread = {}, []
+    drain, unread, listed = {}, [], {}
     projects = HOME / 'projects'
     clones = sorted(projects.iterdir()) if projects.is_dir() else []
     for left, project in zip(range(len(clones), 0, -1), clones):
@@ -1205,6 +1322,8 @@ def collect(cfg, relogin=frozenset()):
         if len(verdict) == 3 and verdict[0] in ('on', 'off'):
             count, _, why = verdict[2].partition(' ')
             drain[verdict[1]] = (verdict[0], count, why)
+            if 'not in config/pr-drain-projects' not in why:
+                listed[project.name] = verdict[1]
         elif verdict[:1] not in (['none'], ['unknown']) or verdict[-1].startswith('GitHub unreadable'):
             unread.append(project.name)
     # CI slots: a clone with a declared S (bin/fm-project-mode.sh --ci-slots) is compared with its
@@ -1220,16 +1339,61 @@ def collect(cfg, relogin=frozenset()):
             slots[counted[1]] = (int(counted[2]), int(declared))
     # Branch cap: a clone the drain lists is compared with twice the PR cap (bin/fm-branch-cap.sh prints
     # the count and its parts); a clone it does not list, or whose count cannot be read, is skipped quietly.
-    branches = {}
+    branches, stuck, stuck_unread = {}, {}, []
     for left, project in zip(range(len(clones), 0, -1), clones):
+        if not (BIN / 'fm-branch-cap.sh').is_file():
+            break
         try:
-            words = read([BIN / 'fm-branch-cap.sh', project], left).strip().split()
-        except ValueError:
+            lines = read([BIN / 'fm-branch-cap.sh', '--rows', project], left).strip().splitlines()
+        except ValueError as error:
+            if project.name in listed:
+                findings['stuck-read:' + listed[project.name]] = (f'Stuck-branch reader failed for {listed[project.name]}: '
+                                                                  f'fm-branch-cap.sh --rows gave no answer ({error})')
+            continue
+        words = lines[0].split() if lines else []
+        if words[:1] == ['unknown']:
+            repo = listed.get(project.name, project.name)
+            findings['stuck-read:' + repo] = f"Stuck-branch reader failed for {repo}: fm-branch-cap.sh --rows: {' '.join(words)}"
             continue
         if len(words) >= 6 and words[0] == 'branches' and re.fullmatch(r'\d+/\d+', words[2]):
             total, cap = (int(part) for part in words[2].split('/'))
             branches[words[1]] = (total, cap, ' '.join(words[3:6]), 'unread:' in words)
-    return findings, quota_info, not_collected, eased, (drain, unread, slots, branches), orphan_scan(cfg['orphan_proc_hours']), strays
+            # Stuck branches: the rows say who holds each branch; a cut-short answer (no rows-end, open PRs unread) is unread.
+            rows = None
+            if lines[-1:] == ['rows-end'] and 'open=unread' not in words:
+                rows = [tuple(row.split(' ', 3)[1:]) for row in lines[1:-1] if row.startswith('row ') and len(row.split(' ', 3)) == 4]
+            count = drain.get(words[1], (None, None))[1]
+            stuck[words[1]] = {'repo': words[1], 'threshold': cap // 2, 'rows': rows, 'ahead': None, 'partial': 'unread:' in words,
+                               'count': int(count) if count and count.isdigit() else None, 'project': project}
+            if rows is None:
+                findings['stuck-read:' + words[1]] = (f'Stuck-branch reader failed for {words[1]}: no complete answer from '
+                                                      'fm-branch-cap.sh --rows (open PRs unread or the rows were cut short)')
+            elif stuck[words[1]]['partial'] and words[1] not in stuck_unread:
+                stuck_unread.append(words[1])
+    # The branches-ahead read is the slowest (GitHub compares every branch with staging, about 8 seconds for PropertyCompass2), so it
+    # runs last, with all the budget left, and its answer is kept in the alarm's own state: a list younger than STUCK_AHEAD_REFRESH
+    # is reused, and a failed refresh falls back to the last answer for up to STUCK_AHEAD_MAX_AGE before it counts as unread.
+    # Condition (b) needs 24 hours of observation, so an hour-old list changes nothing it decides.
+    ahead_cache = {} if ahead_cache is None else ahead_cache
+    for repo, obs in stuck.items():
+        if obs['rows'] is None:
+            continue
+        cached = ahead_cache.get(repo)
+        if not (cached and 0 <= time.time() - cached['at'] < STUCK_AHEAD_REFRESH):
+            try:
+                out = read(['python3', BIN / 'fm-pr-drain.py', 'branches-ahead', obs['project']], 1).strip().splitlines()
+                if out and out[0].split()[:1] == ['ahead']:
+                    cached = ahead_cache[repo] = {'at': time.time(),
+                                                  'ahead': {row.split()[1]: int(row.split()[2]) for row in out[1:] if row.startswith('branch ')}}
+            except (ValueError, IndexError):
+                pass
+        if cached and 0 <= time.time() - cached['at'] < STUCK_AHEAD_MAX_AGE:
+            obs['ahead'] = cached['ahead']
+        else:
+            ahead_cache.pop(repo, None)
+            findings['stuck-read:' + repo] = (f'Stuck-branch reader failed for {repo}: bin/fm-pr-drain.py branches-ahead gave no '
+                                              f'answer for {duration(STUCK_AHEAD_MAX_AGE)}')
+    return findings, quota_info, not_collected, eased, (drain, unread, slots, branches, stuck, stuck_unread), orphan_scan(cfg['orphan_proc_hours']), strays
 
 
 def queue_reports(queue, reported, unread):
@@ -1265,9 +1429,11 @@ def check(channel):
         timer_open = stored.get('timer_open', False)
         try:
             cfg = settings()
-            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')})
+            ahead_cache = dict(stored.get('stuck_ahead', {}))
+            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches, stuck, stuck_unread), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')}, ahead_cache)
         except (ValueError, OSError) as error:
-            drain, drain_unread, slots, branches, orphans, strays = {}, [], {}, {}, None, ([], None)
+            drain, drain_unread, slots, branches, stuck, stuck_unread, orphans, strays = {}, [], {}, {}, {}, [], None, ([], None)
+            ahead_cache = dict(stored.get('stuck_ahead', {}))
             cfg = {'persist_polls': 1}
             raw = {'config': f'Fleet alarm configuration invalid: {error}'}
             quota_info = ''
@@ -1470,6 +1636,31 @@ def check(channel):
                               file=sys.stderr)
         elif stray_changes:
             print('\n'.join(text for _, opens, text, _ in stray_changes if opens))
+        # Stuck branches: change only (a fired branch, a cleared one); the timer sends the new lines to the Navigator in one message.
+        stuck_state = {repo: dict(value) for repo, value in stored.get('stuck', {}).get(channel, {}).items()}
+        stuck_changes = []
+        if stuck and 'config' not in raw:
+            navigator = navigator_record()
+            for repo, obs in sorted(stuck.items()):
+                stuck_changes += stuck_update(stuck_state.setdefault(repo, {}), obs, now, cfg, navigator)
+        if stuck_changes and channel == 'timer':
+            status_path = STATE / 'fleet-alarm.status'
+            with status_path.open('a') as status:
+                for key, opens, text in stuck_changes:
+                    slug = re.sub(r'[^a-z0-9]+', '-', key.lower()).strip('-')
+                    status.write(f"{'working' if opens else 'resolved'} [at={int(now)}] [key={slug}]: {text}\n")
+            run([BIN / 'fm-fleet-ledger.sh', 'appended', CONFIG, status_path], 3)
+            opened = [(key, text) for key, opens, text in stuck_changes if opens]
+            if opened:
+                # Best-effort delivery to the Navigator, which owns opening the PR; the status lines above are the record.
+                try:
+                    run([BIN / 'fm-send.sh', 'fm-navigator', '--fire-and-forget',
+                         hashlib.sha256(f"stuck-{now}-{'|'.join(key for key, _ in opened)}".encode()).hexdigest()[:16],
+                         '\n'.join(text for _, text in opened)], 20)
+                except ReaderUnavailable as error:
+                    print(f'fleet-alarm: stuck-branch report for fm-navigator not delivered (fm-send exit {error})', file=sys.stderr)
+        elif stuck_changes:
+            print('\n'.join(text for _, opens, text in stuck_changes if opens))
         new = {key: sorted(set(old.get(key, [])) | ({channel} if key in fresh else set()))
                for key in current}
         new.update(preserved)
@@ -1480,6 +1671,7 @@ def check(channel):
                        'drain': {**stored.get('drain', {}), channel: announced},
                        'ci_slots': {**stored.get('ci_slots', {}), channel: slots_announced},
                        'branch_cap': {**stored.get('branch_cap', {}), channel: branches_announced},
+                       'stuck': {**stored.get('stuck', {}), channel: stuck_state}, 'stuck_ahead': ahead_cache,
                        'queue': {**stored.get('queue', {}), channel: queue_reported},
                        'stray_first': stray_first, 'stray_seen': {**stored.get('stray_seen', {}), channel: stray_seen},
                        'stray': {**stored.get('stray', {}), channel: stray_reported},
@@ -1491,6 +1683,7 @@ def check(channel):
                      else quota_info.removeprefix(QUOTA_PREFIX) or 'quota not read')
             open_alerts = len(holding)
             unread = f"; PR drain unread: {', '.join(drain_unread)}"[:60] if drain_unread else ''
+            unread += f"; stuck-branch unread: {', '.join(stuck_unread)}"[:60] if stuck_unread else ''
             # Every poll reports the branch count, so the cap is visible below it too: count/cap and the three parts, `+` for a partial count.
             counted = ''.join(f"; branch cap {repo} {total}{'+' if partial else ''}/{cap} ({parts})"
                               for repo, (total, cap, parts, partial) in sorted(branches.items()))[:100]

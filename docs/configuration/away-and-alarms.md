@@ -119,6 +119,14 @@ The same read also reports finished child workspaces still open (FLEET-531), rea
 Each one is a report, not a question: the check prints one line, and the timer appends a `working [key=stray-<host>-<token>]` line (and a `resolved` line once it clears) and sends the same text to the owning home's inbox; a workspace whose token matches no home's journal is reported as an unowned leftover.
 Nothing is closed; `bin/fm-herdr-session-cleanup.sh --finished-only` stays the closer, and `bin/fm-fleet-alarm.py`'s header owns the exit clock and ownership rules.
 
+Each poll also looks for stuck branches (FLEET-547) in every project the PR drain lists, read-only.
+A parked branch with no PR is reported once it has waited more than `stuck_parked_minutes` (default 30) since the eligible PR count dropped below the drain threshold, and a branch with commits ahead of `staging` that no home's task record names and no open PR carries is reported once it has been in that state more than `stuck_orphan_hours` (default 24).
+Both thresholds sit in `config/fleet-alarm.json` next to the others.
+Neither condition is a question for the captain: the timer appends one `working [key=stuck-<kind>-<repo>-<branch>]` line per branch (and a `resolved` line when its PR opens, it merges, it is deleted or a home picks it up) and sends the new lines in one message to the Navigator, which owns opening the PR.
+A reader that fails or answers short raises no branch alarm and becomes the `stuck-read:<owner/repo>` tool finding; a partial ownership read (a home's records unread, or a remote home's summary stale) clears nothing and the timer's `RUN-RESULT` summary names the project as `stuck-branch unread`.
+The Navigator's auto-open record (`data/parked-release/releases.tsv` in its home) is read when it exists and named on the alarm line as context; it never moves the 30-minute clock, and a missing file is no record.
+`bin/fm-fleet-alarm.py`'s header owns the clocks, the exclusions and the delivery rules.
+
 `bin/fm-fleet-alarm.py` owns the configuration keys, defaults, command syntax, reader budget, deduplication receipts, and timer-file generation.
 `tests/fm-fleet-alarm.test.sh` exercises the alarm with offline quota and summary fixtures and the real fleet-ledger publisher.
 The alarm uses the custom-check contract on every primary tool; its independent timer runs the same check without starting another fleet supervisor.

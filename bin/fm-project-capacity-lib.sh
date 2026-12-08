@@ -461,7 +461,8 @@ fm_remote_ship_deps() {
 fm_remote_ship_rows() {  # <project-name> <now-epoch>
   local name=$1 now=$2 root reg cache line mate host home projects key file status row why max=$FM_REMOTE_SHIP_MAX_AGE
   FM_REMOTE_SHIP_ROWS=()
-  fm_remote_ship_deps || return 0
+  FM_REMOTE_SHIP_UNREAD=
+  fm_remote_ship_deps || { FM_REMOTE_SHIP_UNREAD="every remote home (libraries or jq unavailable)"; return 0; }
   root=$(fm_firstmate_root_home "$FM_HOME" 2>/dev/null) || return 0
   reg="$root/data/secondmates.md"
   [ -f "$reg" ] && [ ! -L "$reg" ] || return 0
@@ -505,6 +506,7 @@ EOF
         else
           why="no readable cached summary"
         fi
+        FM_REMOTE_SHIP_UNREAD="${FM_REMOTE_SHIP_UNREAD:+$FM_REMOTE_SHIP_UNREAD, }$mate ($why)"
         # One line per home per process, so a spawn that checks both the slots and the lag warns once.
         case "$FM_REMOTE_SHIP_WARNED" in *"|$mate|"*) ;; *)
           FM_REMOTE_SHIP_WARNED="$FM_REMOTE_SHIP_WARNED|$mate|"
@@ -749,6 +751,7 @@ fm_branch_count_one() {
     case "$FM_BRANCH_SEEN" in *$'\n'"$branch"$'\n'*) return 0 ;; esac
     FM_BRANCH_SEEN="$FM_BRANCH_SEEN$branch"$'\n'
   fi
+  [ -z "$branch" ] || FM_BRANCH_ROWS="$FM_BRANCH_ROWS$part $branch $label"$'\n'
   if [ "$part" = parked ]; then
     FM_BRANCH_PARKED=$((FM_BRANCH_PARKED + 1))
     FM_BRANCH_PARKED_IDS="${FM_BRANCH_PARKED_IDS:+$FM_BRANCH_PARKED_IDS, }$label"
@@ -780,17 +783,21 @@ fm_branch_remote_parent_host() {
 # admitted is not counted: its own record is not yet published. Each branch counts once
 # (fm_branch_count_one): by its branch name, a task record's ready_branch= (else branch=) or a remote
 # ship's branch, against the open PRs' head branches and the records already counted.
-# Sets FM_BRANCH_PARKED and FM_BRANCH_PARKED_IDS, FM_BRANCH_INFLIGHT and FM_BRANCH_INFLIGHT_IDS (the
+# Sets FM_BRANCH_ROWS too, one `<parked|inflight> <branch> <label>` line per counted branch that has a name
+# (bin/fm-branch-cap.sh --rows prints them; bin/fm-fleet-alarm.py's stuck-branch alarm reads who owns which branch),
+# FM_BRANCH_PARKED and FM_BRANCH_PARKED_IDS, FM_BRANCH_INFLIGHT and FM_BRANCH_INFLIGHT_IDS (the
 # ids; a record in another home is "<id> in <home>", a remote ship "<id> on <mate>"), FM_BRANCH_TOTAL
 # (the sum of the parts that were read, so a lower bound while FM_BRANCH_UNREAD names a source) and
 # adds the task records to FM_BRANCH_UNREAD when this machine's records cannot be read. A remote home
-# with no current summary warns on stderr by name (fm_remote_ship_rows) and is not counted. A home
+# with no current summary warns on stderr by name (fm_remote_ship_rows), is not counted and is named in
+# FM_BRANCH_UNREAD (fm_remote_ship_rows sets FM_REMOTE_SHIP_UNREAD). A home
 # whose parent is on another machine reads only its own tree and the cached summaries it holds, so it
 # names the other homes' records as unread (Slarti read 19 where main, reading every home, read 75).
 # Always returns 0: an unreadable source is a named gap, never a zero.
 fm_project_branch_records() {  # <project-lock> <project-dir> <first-state> <own-id>
   local i=0 meta label row rkind rpr rparked rbranch branch parent_host
   FM_BRANCH_PARKED=0
+  FM_BRANCH_ROWS=
   FM_BRANCH_PARKED_IDS=
   FM_BRANCH_INFLIGHT=0
   FM_BRANCH_INFLIGHT_IDS=
@@ -818,6 +825,7 @@ fm_project_branch_records() {  # <project-lock> <project-dir> <first-state> <own
   fi
   # Remote homes: a ship with no PR holds a branch there too; a parked one says so in its summary.
   fm_remote_ship_rows "$(basename "$2")" "$(date +%s)"
+  [ -z "$FM_REMOTE_SHIP_UNREAD" ] || FM_BRANCH_UNREAD="${FM_BRANCH_UNREAD:+$FM_BRANCH_UNREAD; }remote homes' ships ($FM_REMOTE_SHIP_UNREAD)"
   for row in ${FM_REMOTE_SHIP_ROWS[@]+"${FM_REMOTE_SHIP_ROWS[@]}"}; do
     IFS=$'\037' read -r label rkind rpr _ _ _ _ rparked rbranch <<EOF
 $row

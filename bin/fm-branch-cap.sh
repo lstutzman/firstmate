@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fm-branch-cap.sh - a project's working-branch count against its cap, on demand.
 #
-# Usage: fm-branch-cap.sh <project-dir>
+# Usage: fm-branch-cap.sh [--rows] <project-dir>
 #
 # Prints one line and exits 0 (bin/fm-fleet-alarm.py reads the same line on its schedule):
 #   branches <owner/repo> <total>/<cap> open=<n|unread> parked=<n> in_flight=<n>[ unread: <sources>]
@@ -12,6 +12,9 @@
 # bin/fm-project-capacity-lib.sh (fm_project_branches) owns the count, the three parts and what
 # an unreadable source means; bin/fm-pr-drain.py branch-cap owns the cap (2 x the PR cap).
 # Only a project the PR drain lists (config/pr-drain-projects) has a branch cap. Read-only.
+# --rows follows the `branches` line with one `row <parked|inflight> <branch> <label>` line for each counted
+# branch that has a name (a branch whose PR is open is no row) and ends with `rows-end`, so a reader tells a cut-short
+# answer from a complete one. bin/fm-fleet-alarm.py's stuck-branch alarm reads who owns which branch from them.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,7 +23,12 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
-PROJECT=${1:?usage: fm-branch-cap.sh <project-dir>}
+ROWS=
+if [ "${1:-}" = --rows ]; then
+  ROWS=1
+  shift
+fi
+PROJECT=${1:?usage: fm-branch-cap.sh [--rows] <project-dir>}
 
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
@@ -54,3 +62,9 @@ fm_project_branches "$LOCK" "$PROJECT_ABS" "$STATE" "" || {
 }
 printf 'branches %s %s/%s open=%s parked=%s in_flight=%s%s\n' "${FM_BRANCH_REPO:-$NAME}" "$FM_BRANCH_TOTAL" "$FM_BRANCH_CAP" \
   "${FM_BRANCH_OPEN:-unread}" "$FM_BRANCH_PARKED" "$FM_BRANCH_INFLIGHT" "${FM_BRANCH_UNREAD:+ unread: $FM_BRANCH_UNREAD}"
+if [ -n "$ROWS" ]; then
+  printf '%s' "$FM_BRANCH_ROWS" | while IFS=' ' read -r part branch label; do
+    [ -z "$branch" ] || printf 'row %s %s %s\n' "$part" "$branch" "$label"
+  done
+  echo rows-end
+fi
