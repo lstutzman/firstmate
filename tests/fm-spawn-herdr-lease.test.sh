@@ -608,9 +608,115 @@ SH
   pass "opt-in concurrent recoveries wait for the session lock and replace only their own husks"
 }
 
+# FLEET-531: a park closes the task's workspace, and the relaunch that follows
+# puts the agent in a NEW workspace carrying a NEW p:<token>. The presentation
+# journal must follow it, or bin/fm-herdr-session-cleanup.sh finds no journal
+# for the finished workspace and leaves it open for good.
+relaunch_journal_case() {  # <id> -> echoes the case dir, old workspace gone
+  local id=$1 dir
+  dir=$(make_lease_case "$id")
+  : > "$dir/home/config/herdr-presentation-spaces"
+  FM_FAKE_DIR="$dir/fake" python3 "$ROOT/tests/fixtures/herdr-projection-fake.py" \
+    seed "$id" "$dir/home" "$dir/slot" cccccccccccccccccccccc >/dev/null
+  cat >> "$dir/home/state/$id.meta" <<EOF
+endpoint_task_id=$id
+worktree=$dir/slot
+project=$dir/project
+harness=codex
+kind=ship
+mode=no-mistakes
+yolo=off
+branch=fm/$id
+base_branch=main
+EOF
+  # The park closed the workspace: nothing of the old endpoint is left.
+  python3 - "$dir/fake/model.json" "$id" <<'PYEOF'
+import json, sys
+path, ident = sys.argv[1:]
+state = json.load(open(path))
+ws = "husk-" + ident
+state["workspaces"] = [w for w in state["workspaces"] if w["workspace_id"] != ws]
+state["tabs"] = [t for t in state["tabs"] if t["workspace_id"] != ws]
+state["panes"] = [p for p in state["panes"] if p["workspace_id"] != ws]
+json.dump(state, open(path, "w"))
+PYEOF
+  printf '%s\n' "$dir"
+}
+
+run_relaunch_spawn() {  # <case-dir> <id>
+  local dir=$1 id=$2
+  env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
+    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
+    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    FM_FAKE_SLOT="$dir/slot" HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
+    FM_SPAWN_NO_GUARD=1 FM_PROJECTION_FAKE="$ROOT/tests/fixtures/herdr-projection-fake.py" \
+    "$SPAWN" "$id" --relaunch --harness codex 2>&1
+}
+
+assert_journal_follows_new_workspace() {  # <case-dir> <id>
+  local dir=$1 id=$2 new_ws new_pane new_label journal
+  journal="$dir/home/state/$id.herdr-presentation"
+  new_ws=$(grep '^herdr_workspace_id=' "$dir/home/state/$id.meta" | cut -d= -f2-)
+  new_pane=$(grep '^herdr_pane_id=' "$dir/home/state/$id.meta" | cut -d= -f2-)
+  [ -n "$new_ws" ] && [ "$new_ws" != "husk-$id" ] \
+    || fail "the task kept the old workspace '$new_ws'; the case does not exercise a new one"
+  new_label=$(python3 - "$dir/fake/model.json" "$new_ws" <<'PYEOF2'
+import json, sys
+state = json.load(open(sys.argv[1]))
+print(next(w["label"] for w in state["workspaces"] if w["workspace_id"] == sys.argv[2]))
+PYEOF2
+)
+  assert_grep "version=2" "$journal" "journal is not a version 2 binding"
+  assert_grep "workspace_id=$new_ws" "$journal" "journal still names the old workspace"
+  assert_grep "pane_id=$new_pane" "$journal" "journal pane is not the new pane"
+  assert_grep "workspace_label=$new_label" "$journal" "journal label is not the new workspace's"
+  # The cleanup script must now match the finished task's new workspace.
+  (
+    export FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_CONFIG_OVERRIDE="$dir/home/config"
+    export FM_HERDR_SESSION_CLEANUP_SOURCE_ONLY=1
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-herdr-session-cleanup.sh"
+    home_real=$(fm_herdr_cleanup_home_identity) || exit 1
+    fm_herdr_cleanup_unique_match "$new_label" default "$home_real" || exit 1
+    [ "$FM_HERDR_CLEANUP_ID" = "$id" ] || exit 1
+    [ "$FM_HERDR_CLEANUP_BOUND_WORKSPACE" = "$new_ws" ] || exit 1
+  ) || fail "fm-herdr-session-cleanup.sh does not match the new workspace '$new_label' to its journal"
+}
+
+test_relaunch_into_a_new_workspace_rewrites_the_journal() {
+  local id=relaunch-journal dir out status
+  dir=$(relaunch_journal_case "$id")
+  out=$(run_relaunch_spawn "$dir" "$id"); status=$?
+  expect_code 0 "$status" "relaunch should succeed"$'\n'"$out"
+  assert_journal_follows_new_workspace "$dir" "$id"
+  pass "a relaunch into a new workspace rewrites the presentation journal so cleanup matches it"
+}
+
+test_flat_respawn_over_a_stale_journal_rewrites_it() {
+  local id=flat-journal dir out status
+  dir=$(relaunch_journal_case "$id")
+  out=$(run_lease_spawn "$dir" "$id"); status=$?
+  expect_code 0 "$status" "respawn should succeed"$'\n'"$out"
+  assert_journal_follows_new_workspace "$dir" "$id"
+  pass "a journal-free fallback respawn rewrites the stale presentation journal for its new workspace"
+}
+
+test_relaunch_without_a_journal_stays_journal_free() {
+  local id=nojournal-relaunch dir out status
+  dir=$(relaunch_journal_case "$id")
+  /usr/bin/trash "$dir/home/state/$id.herdr-presentation"
+  out=$(run_relaunch_spawn "$dir" "$id"); status=$?
+  expect_code 0 "$status" "relaunch should succeed"$'\n'"$out"
+  [ ! -e "$dir/home/state/$id.herdr-presentation" ] || fail "a journal-free task gained a journal on relaunch"
+  pass "a relaunch of a journal-free task stays journal-free"
+}
+
 test_exact_recovery_during_sibling_allocation
 test_default_exact_recovery_refuses_contention
 test_opt_in_exact_recoveries_wait_and_replace_own_husks
+test_relaunch_into_a_new_workspace_rewrites_the_journal
+test_flat_respawn_over_a_stale_journal_rewrites_it
+test_relaunch_without_a_journal_stays_journal_free
 
 test_delayed_worktree_entry
 test_dropped_worktree_entry
