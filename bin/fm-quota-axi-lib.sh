@@ -163,6 +163,41 @@ fm_quota_replace_provider() {
   printf '%s\n' "$merged"
 }
 
+# Providers no fleet quota read may ever name. `quota-axi --provider agy` runs
+# `agy -p /quota` and a fallback that reads agy's runtime token. Lee, main chat,
+# 2026-12-08T01:13:12Z: "for agy, proxy is never allowed and neither is quota
+# check". This is permanent, not tied to the fleet rules section 9 pause.
+FM_QUOTA_PAUSED_PROVIDERS='agy'
+
+# fm_quota_read_providers
+# Reads provider ids, one per line, on stdin. Prints the comma list to hand
+# quota-axi --provider: ids deduplicated in first-seen order, excluded providers
+# dropped for good, and the dispatch family name "meta" spelled as quota-axi's "muse".
+# Prints nothing when no readable provider is left; the caller then makes no
+# quota-axi call at all, because a bare quota-axi call reads every provider.
+fm_quota_read_providers() {
+  local id seen=' ' out=''
+  while IFS= read -r id; do
+    [ "$id" = meta ] && id=muse
+    [ -n "$id" ] || continue
+    case " $FM_QUOTA_PAUSED_PROVIDERS " in *" $id "*) continue ;; esac
+    case "$seen" in *" $id "*) continue ;; esac
+    seen="$seen$id "
+    out="${out:+$out,}$id"
+  done
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
+# fm_quota_default_read_providers
+# The comma list for a read that names no provider: every provider family a
+# harness can dispatch to, from the table below, minus the excluded ones.
+fm_quota_default_read_providers() {
+  local harness provider
+  while read -r harness provider; do
+    printf '%s\n' "$provider"
+  done < <(fm_quota_single_provider_table) | fm_quota_read_providers
+}
+
 fm_quota_single_provider_table() {
   printf '%s\n' \
     'claude claude' \

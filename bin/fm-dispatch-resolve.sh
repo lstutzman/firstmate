@@ -71,7 +71,7 @@
 #   rule's declared `min_confidence` on that rule's probability, falling to the
 #   most probable other option that clears its own floor), the rule's declared
 #   `approval` and `floor`, each profile's declared `provider`, `quota_scope`, and `floor`, the
-#   quota rows from ONE quota-axi --json snapshot (schema 5 or 6; each
+#   quota rows from ONE quota-axi --json --provider <list> snapshot (never agy) (schema 5 or 6; each
 #   candidate binds to one row through quota_row in
 #   bin/fm-quota-axi-lib.sh, so a Pi lane such as openai-codex-work/...
 #   reads its own account's row and an expanded provider with no row for the
@@ -693,8 +693,22 @@ if [ "$SHARED_QUOTA" = true ]; then
   SQ=true
 else
   command -v quota-axi >/dev/null 2>&1 || emit_error "quota-axi not installed"
-  quota-axi --json > "$QUOTA" 2>/dev/null || emit_error "quota-axi --json failed"
-  fm_quota_json_valid < "$QUOTA" || emit_error "quota-axi --json returned an invalid snapshot"
+  # Read only the providers this rules file can choose, never agy (the list
+  # drops agy for good; fm-quota-axi-lib.sh owns why). A bare quota-axi
+  # call reads every provider, so an empty list makes no call.
+  QUOTA_PROVIDERS=$(jq -r --argjson pmap "$PMAP" '
+    def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
+    ([((.rules // [])[]) | profiles(.use)[]] + profiles(.default // null)) as $ps |
+    ([$ps[] | (.provider // $pmap[.harness] // empty)] +
+     [.. | objects | .provider? | strings] +
+     [.preferred_provider? | strings])
+    | .[]' "$RULES" | fm_quota_read_providers)
+  if [ -n "$QUOTA_PROVIDERS" ]; then
+    quota-axi --json --provider "$QUOTA_PROVIDERS" > "$QUOTA" 2>/dev/null || emit_error "quota-axi --json failed"
+    fm_quota_json_valid < "$QUOTA" || emit_error "quota-axi --json returned an invalid snapshot"
+  else
+    printf '{"providers":[]}\n' > "$QUOTA"
+  fi
 fi
 
 # ---- optional pooled Claude quota: cpa-usage-axi replaces the claude entry ------

@@ -16,6 +16,8 @@ FAKEBIN="$LAB/fakebin"
 NO_QUOTA_BIN="$LAB/no-quota-bin"
 COUNT="$LAB/count"
 VERSION_COUNT="$LAB/version-count"
+export QUOTA_AXI_ARGV_LOG="$LAB/quota-axi.argv"
+: > "$QUOTA_AXI_ARGV_LOG"
 
 cleanup() { rm -rf "$LAB"; }
 trap cleanup EXIT
@@ -46,6 +48,15 @@ if [ "${1:-}" = "--version" ]; then
   printf 'quota-axi %s\n' "${QUOTA_AXI_VERSION:-0.1.70}"
   exit 0
 fi
+# Real quota-axi runs `agy -p /quota` for the agy provider and for every
+# provider when none is named. Lee bars agy quota reads for good, so a read that
+# names agy or omits --provider is recorded and refused.
+printf '%s\n' "$*" >> "${QUOTA_AXI_ARGV_LOG:?}"
+if [ "${1:-}" != --json ] || [ "${2:-}" != --provider ] || [ -z "${3:-}" ] || [ "$#" -ne 3 ]; then
+  printf 'quota-axi: read without an explicit --provider list\n' >&2
+  exit 98
+fi
+case ",$3," in *,agy,*) printf 'quota-axi: agy requested\n' >&2; exit 99 ;; esac
 case "${QUOTA_AXI_MALFORMED:-}" in
   schema)
     printf '{"schemaVersion":4,"providers":[]}\n'
@@ -501,5 +512,24 @@ printf '%s\n' "$out" | grep -Fq 'incompatible' \
 [ "$(cat "$VERSION_COUNT")" = 4 ] \
   || fail "expected exactly four version launches across the slow streak, got $(cat "$VERSION_COUNT" 2>/dev/null)"
 ok "later slow version probe reports timeout not incompatible"
+
+# Fleet rules section 9: no poll ever runs the agy provider.
+: > "$QUOTA_AXI_ARGV_LOG"
+out=$(QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider '' --timeout 1)
+[ "$(cat "$QUOTA_AXI_ARGV_LOG")" = '--json --provider claude,codex,grok,kimi,cursor,muse' ] \
+  || fail "aggregate poll read the wrong providers: $(cat "$QUOTA_AXI_ARGV_LOG")"
+: > "$QUOTA_AXI_ARGV_LOG"
+QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider codex --timeout 1 >/dev/null
+[ "$(cat "$QUOTA_AXI_ARGV_LOG")" = '--json --provider codex' ] \
+  || fail "provider poll read the wrong providers: $(cat "$QUOTA_AXI_ARGV_LOG")"
+: > "$QUOTA_AXI_ARGV_LOG"
+if err=$(QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" "$BIN/fm-procevent-quota.sh" arm --provider agy 2>&1); then
+  fail "arm accepted the barred agy provider"
+fi
+printf '%s\n' "$err" | grep -Fq "never polled" || fail "arm agy refusal did not say never polled: $err"
+out=$(QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider agy --timeout 1 2>&1)
+printf '%s\n' "$out" | grep -qx 'status: error' || fail "poll of the barred agy provider did not end in error: $out"
+[ ! -s "$QUOTA_AXI_ARGV_LOG" ] || fail "an agy poll reached quota-axi: $(cat "$QUOTA_AXI_ARGV_LOG")"
+ok "no quota poll runs quota-axi for agy or without --provider"
 
 printf '# all fm-procevent-quota tests passed\n'

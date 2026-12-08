@@ -193,9 +193,18 @@ if [ -n "${FAKE_CANARY_FILE:-}" ] && env | grep -qF -- "$(cat "$FAKE_CANARY_FILE
   printf 'quota-axi:canary-in-env\n' >> "${CHILD_ENV_LOG:?}"
 fi
 printf '%s\n' "$*" >> "${QUOTA_AXI_CALLS:?}"
+printf '%s\n' "$*" >> "${QUOTA_AXI_ALL_CALLS:?}"
 [ "${FAKE_QUOTA_FAIL:-0}" = 1 ] && exit 1
 [ "${1:-}" = --json ] || exit 2
-cat "${QUOTA_AXI_FIXTURE:?}"
+# Real quota-axi runs `agy -p /quota` for the agy provider, and for every
+# provider when none is named. Lee bars agy quota reads for good, so neither
+# shape may ever reach this fake.
+case "${2:-}" in
+  --provider) [ -n "${3:-}" ] && [ "$#" -eq 3 ] || exit 2 ;;
+  *) printf 'quota-axi: no --provider, would read every provider including agy\n' >&2; exit 98 ;;
+esac
+case ",$3," in *,agy,*) printf 'quota-axi: agy requested\n' >&2; exit 99 ;; esac
+jq -c --arg list "$3" '.providers |= map(select(.provider as $p | ($list | split(",") | index($p)) != null))' "${QUOTA_AXI_FIXTURE:?}"
 SH
 chmod +x "$FAKEBIN/quota-axi"
 
@@ -252,7 +261,7 @@ SH
 chmod +x "$FAKEBIN/uname"
 
 RESPONSE="$TMP_ROOT/response.json"
-export FAKE_CURL_LOG="$LOG" FAKE_CURL_RESPONSE="$RESPONSE" QUOTA_AXI_CALLS="$LOG/quota-axi.calls" QUOTA_AXI_FIXTURE="$QUOTA" CHILD_ENV_LOG="$LOG/child-env" FAKE_SECURITY_LOG="$LOG/security.argv"
+export FAKE_CURL_LOG="$LOG" FAKE_CURL_RESPONSE="$RESPONSE" QUOTA_AXI_CALLS="$LOG/quota-axi.calls" QUOTA_AXI_ALL_CALLS="$TMP_ROOT/quota-axi.all-calls" QUOTA_AXI_FIXTURE="$QUOTA" CHILD_ENV_LOG="$LOG/child-env" FAKE_SECURITY_LOG="$LOG/security.argv"
 
 reset_log() {
   rm -rf "$LOG"
@@ -1286,56 +1295,57 @@ cat > "$RESPONSE" <<'JSON'
 JSON
 reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
-assert_contains "$out" 'candidate: agy:-  provider=agy  scope=all_models  remaining=64%  spendPriority=0.4  runway=through_reset  -> eligible' "agy uses its resolver-only authoritative quota provider"
-assert_contains "$out" "  profile: --harness 'agy'" "provider-less agy rule resolves"
+assert_contains "$out" 'candidate: agy:-  provider=agy  -> eligible, unranked: provider agy not in the quota snapshot: disclosed uncertainty' "agy is never read for quota while it is paused, so it stays unmeasured"
+assert_contains "$out" '  reason: no rankable eligible candidate' "an unmeasured agy candidate returns control to firstmate"
+assert_absent "$LOG/quota-axi.calls" "an agy-only rule makes no quota-axi call"
 
-write_agy_tiers() {  # <path> <gemini row JSON or ""> <claude_gpt row JSON or "">
+write_grok_tiers() {  # <path> <gemini row JSON or ""> <claude_gpt row JSON or "">
   jq -n --argjson g "${2:-null}" --argjson c "${3:-null}" '{
     generatedAt: "2030-01-01T00:00:00Z",
     schemaVersion: 5,
-    providers: [{ provider: "agy", state: { status: "fresh" }, quotaSemantics: { status: "known", effectiveAvailability: ([$g, $c] | map(select(. != null))) } }]
+    providers: [{ provider: "grok", state: { status: "fresh" }, quotaSemantics: { status: "known", effectiveAvailability: ([$g, $c] | map(select(. != null))) } }]
   }' > "$1"
 }
 AGY_GEMINI='{"scope":"gemini","status":"known","effectivePercentRemaining":80,"runway":{"status":"through_reset"},"selection":{"spendPriority":0.5}}'
 AGY_CLAUDE_GPT_OK='{"scope":"claude_gpt","status":"known","effectivePercentRemaining":55,"runway":{"status":"through_reset"},"selection":{"spendPriority":0.2}}'
 AGY_CLAUDE_GPT_ZERO_PCT='{"scope":"claude_gpt","status":"known","effectivePercentRemaining":0,"runway":{"status":"through_reset"},"selection":{"spendPriority":0.2}}'
 AGY_CLAUDE_GPT_ZERO='{"scope":"claude_gpt","status":"known","effectivePercentRemaining":0,"runway":{"status":"exhausted_now"},"selection":{"spendPriority":-1}}'
-QUOTA_SCOPE_RULE='{"rules":[{"when":"Agy work.","use":{"harness":"agy","quota_scope":"claude_gpt"}}]}'
+QUOTA_SCOPE_RULE='{"rules":[{"when":"Grok work.","use":{"harness":"grok","quota_scope":"claude_gpt"}}]}'
 cp "$QUOTA" "$QUOTA.base"
 
-printf '%s\n' '{"rules":[{"when":"Agy work.","use":{"harness":"agy"}}]}' > "$RULES"
-write_agy_tiers "$QUOTA" "$AGY_GEMINI" "$AGY_CLAUDE_GPT_ZERO"
+printf '%s\n' '{"rules":[{"when":"Grok work.","use":{"harness":"grok"}}]}' > "$RULES"
+write_grok_tiers "$QUOTA" "$AGY_GEMINI" "$AGY_CLAUDE_GPT_ZERO"
 reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
-assert_contains "$out" 'candidate: agy:-  provider=agy  -> eligible, unranked: no applicable quota row for provider agy: disclosed uncertainty' "without quota_scope an agy tier row stays unbound, even when exhausted"
+assert_contains "$out" 'candidate: grok:-  provider=grok  -> eligible, unranked: no applicable quota row for provider grok: disclosed uncertainty' "without quota_scope an grok tier row stays unbound, even when exhausted"
 
 printf '%s\n' "$QUOTA_SCOPE_RULE" > "$RULES"
 reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
-assert_contains "$out" 'candidate: agy:-  provider=agy  scope=claude_gpt  remaining=0%  spendPriority=-  runway=exhausted_now  -> not eligible: runway exhausted_now at claude_gpt' "a declared exhausted tier row blocks the candidate"
+assert_contains "$out" 'candidate: grok:-  provider=grok  scope=claude_gpt  remaining=0%  spendPriority=-  runway=exhausted_now  -> not eligible: runway exhausted_now at claude_gpt' "a declared exhausted tier row blocks the candidate"
 
-write_agy_tiers "$QUOTA" "$AGY_GEMINI" "$AGY_CLAUDE_GPT_ZERO_PCT"
+write_grok_tiers "$QUOTA" "$AGY_GEMINI" "$AGY_CLAUDE_GPT_ZERO_PCT"
 reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
-assert_contains "$out" 'candidate: agy:-  provider=agy  scope=claude_gpt  remaining=0%' "a declared 0% tier row is read with a non-exhausted runway"
+assert_contains "$out" 'candidate: grok:-  provider=grok  scope=claude_gpt  remaining=0%' "a declared 0% tier row is read with a non-exhausted runway"
 assert_contains "$out" '-> not eligible' "a declared 0% tier row blocks the candidate without an exhausted runway"
 assert_not_contains "$out" '  profile:' "a declared 0% tier row emits no profile"
 
-write_agy_tiers "$QUOTA" "$AGY_GEMINI" "$AGY_CLAUDE_GPT_OK"
+write_grok_tiers "$QUOTA" "$AGY_GEMINI" "$AGY_CLAUDE_GPT_OK"
 reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
-assert_contains "$out" 'candidate: agy:-  provider=agy  scope=claude_gpt  remaining=55%  spendPriority=0.2  runway=through_reset  -> eligible' "a declared healthy tier row ranks the candidate on that row alone"
-assert_contains "$out" "  profile: --harness 'agy'" "the healthy declared tier resolves"
+assert_contains "$out" 'candidate: grok:-  provider=grok  scope=claude_gpt  remaining=55%  spendPriority=0.2  runway=through_reset  -> eligible' "a declared healthy tier row ranks the candidate on that row alone"
+assert_contains "$out" "  profile: --harness 'grok'" "the healthy declared tier resolves"
 
-write_agy_tiers "$QUOTA" "$AGY_GEMINI" ""
+write_grok_tiers "$QUOTA" "$AGY_GEMINI" ""
 reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
-assert_contains "$out" 'candidate: agy:-  provider=agy  scope=claude_gpt  remaining=-%  spendPriority=-  runway=-  -> eligible, unranked: declared quota_scope claude_gpt has no quota row for provider agy: not rankable: disclosed uncertainty' "a declared tier row missing from the snapshot is eligible with disclosed uncertainty"
+assert_contains "$out" 'candidate: grok:-  provider=grok  scope=claude_gpt  remaining=-%  spendPriority=-  runway=-  -> eligible, unranked: declared quota_scope claude_gpt has no quota row for provider grok: not rankable: disclosed uncertainty' "a declared tier row missing from the snapshot is eligible with disclosed uncertainty"
 assert_not_contains "$out" 'not eligible' "a missing declared tier row never blocks the candidate"
 
 cp "$QUOTA.base" "$QUOTA"
 cp "$BASE_RULES" "$RULES"
-pass "quota_scope binds an agy candidate to its declared tier row"
+pass "quota_scope binds a grok candidate to its declared tier row"
 
 GEMINI_RULE="$TMP_ROOT/gemini-rule.json"
 printf '%s\n' '{"rules":[{"when":"Gemini work.","use":{"harness":"gemini","model":"gemini-3.8-flash-high","provider":"google"}}]}' > "$GEMINI_RULE"
@@ -1833,7 +1843,7 @@ assert_contains "$out" 'candidate: pi:openai-codex-work/gpt-5.6-terra  provider=
 assert_contains "$out" 'candidate: pi:openai-codex/gpt-5.6-sol  provider=codex  scope=all_models  remaining=0%  spendPriority=-  runway=exhausted_now  -> not eligible: runway exhausted_now at all_models' "the sibling lane reads its own exhausted row"
 assert_contains "$out" 'candidate: codex:gpt-5.6-sol  provider=codex  -> eligible, unranked: provider codex has no quota row for account codex-home: disclosed uncertainty' "native Codex never infers an account from a Pi lane"
 assert_contains "$out" "  profile: --harness 'pi' --model 'openai-codex-work/gpt-5.6-terra'" "the lane with headroom is chosen"
-assert_equals '--json' "$(cat "$LOG/quota-axi.calls")" "schema 6 needs one quota-axi --json read"
+assert_equals '--json --provider codex' "$(cat "$LOG/quota-axi.calls")" "schema 6 needs one quota-axi --json read of the rule's providers"
 
 SCHEMA6_NATIVE="$TMP_ROOT/schema6-native.json"
 jq '
@@ -2145,7 +2155,8 @@ reset_log
 write_response "$RESPONSE" rule_4 0.9
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
 expect_code 0 "$code" "quota-axi path exits 0"
-assert_equals '--json' "$(cat "$LOG/quota-axi.calls")" "quota-axi --json is called exactly once"
+assert_equals '1' "$(wc -l < "$LOG/quota-axi.calls" | tr -d ' ')" "quota-axi is called exactly once"
+assert_contains "$(cat "$LOG/quota-axi.calls")" '--json --provider ' "the one quota-axi read names its providers"
 assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "quota-axi snapshot drives the argmax"
 reset_log
 TYPESAFE_API_KEY=$KEY FAKE_QUOTA_FAIL=1 run code out err "$BRIEF"
@@ -2369,5 +2380,16 @@ assert_not_contains "$out" 'quota ranking off' "shared_quota false prints no opt
 assert_contains "$out" 'spendPriority=' "shared_quota false prints quota evidence"
 pass "shared_quota false keeps the unchanged quota-ranked behavior"
 cp "$BASE_RULES" "$RULES"
+
+# Lee bars agy quota reads for good: across the whole run, quota-axi was read
+# (the file is not empty) and no call named agy or omitted --provider.
+[ -s "$TMP_ROOT/quota-axi.all-calls" ] || fail "no quota-axi call was recorded, so the agy check proves nothing"
+if grep -v -- '^--json --provider [a-z0-9,-]*$' "$TMP_ROOT/quota-axi.all-calls" | grep -q .; then
+  fail "a quota-axi call lacked an explicit --provider list: $(cat "$TMP_ROOT/quota-axi.all-calls")"
+fi
+if tr ', ' '\n\n' < "$TMP_ROOT/quota-axi.all-calls" | grep -qx agy; then
+  fail "a quota-axi call named agy: $(cat "$TMP_ROOT/quota-axi.all-calls")"
+fi
+pass "no quota-axi call names agy or omits --provider"
 
 printf '# all fm-dispatch-resolve tests passed\n'

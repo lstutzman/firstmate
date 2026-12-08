@@ -16,7 +16,7 @@
 #            the durable `check: procevent:quota:<seq>` wake, and the watch is
 #            registered through `bin/fm-procevent.sh register`.
 # poll       The blocking child the generic runner executes; never run this
-#            directly in a conversational turn. It polls `quota-axi --json`
+#            directly in a conversational turn. It polls `quota-axi --json --provider <list>`
 #            until quota drops below the threshold, invalid quota data stops
 #            the watch, or three consecutive transient command failures stop
 #            it. Missing or incompatible tools stop it immediately, and a
@@ -104,7 +104,9 @@ valid_percent() {
 }
 
 # quota_json [timeout]
-# Run `quota-axi --json` bounded by the given timeout.
+# Run `quota-axi --json --provider <list>` bounded by the given timeout.
+# The list is the poll's own provider, else every dispatchable family; it never
+# names agy (fm-quota-axi-lib.sh), so a poll never runs agy.
 # Exit status: 0 prints JSON; 1 timed out; 2 missing; 3 incompatible; 4 other failure.
 # A missing or incompatible quota-axi is an error condition, not a signal to fire.
 # Callers tolerate a bounded streak of 1/4 before going terminal; 2/3 stay distinct.
@@ -113,7 +115,10 @@ valid_percent() {
 # A slow or failing probe stays 1/4; "incompatible" is reserved for an actual
 # unsupported or unparseable version string.
 quota_json() {
-  local timeout=${1:-} output rc=0
+  local timeout=${1:-} output rc=0 providers
+  providers=$(printf '%s\n' "${PROVIDER:-}" | fm_quota_read_providers)
+  [ -n "${PROVIDER:-}" ] || providers=$(fm_quota_default_read_providers)
+  [ -n "$providers" ] || return 4
   if ! command -v quota-axi >/dev/null 2>&1; then
     return 2
   fi
@@ -128,7 +133,7 @@ quota_json() {
     fi
     fm_quota_axi_version_compatible "$output" || return 3
     rc=0
-    output=$(fm_run_timed "$timeout" quota-axi --json 2>/dev/null </dev/null) || rc=$?
+    output=$(fm_run_timed "$timeout" quota-axi --json --provider "$providers" 2>/dev/null </dev/null) || rc=$?
     if [ "$rc" -ne 0 ]; then
       if fm_timed_out "$rc"; then
         return 1
@@ -140,7 +145,7 @@ quota_json() {
     output=$(quota-axi --version 2>/dev/null </dev/null) || rc=$?
     [ "$rc" -eq 0 ] || return 4
     fm_quota_axi_version_compatible "$output" || return 3
-    output=$(quota-axi --json 2>/dev/null </dev/null) || return 4
+    output=$(quota-axi --json --provider "$providers" 2>/dev/null </dev/null) || return 4
   fi
   printf '%s\n' "$output"
 }
@@ -212,6 +217,8 @@ cmd_arm() {
     esac
   done
   resolve_provider "$PROVIDER"
+  [ -z "$PROVIDER" ] || [ -n "$(printf '%s\n' "$PROVIDER" | fm_quota_read_providers)" ] ||
+    die "provider $PROVIDER is never polled (fm-quota-axi-lib.sh)"
   fm_quota_axi_compatible 5 >/dev/null 2>&1 || die "quota-axi is missing or below the compatibility floor"
   local timeout
   timeout=$(perl -e 'print int($ARGV[0] * 0.8 + 0.5)' "$interval") || timeout=30
