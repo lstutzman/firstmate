@@ -596,8 +596,13 @@ class Filer:
         return text(self.view_issue(ident).get("title"), 300).startswith(BUNDLE_PREFIX)
 
     def canonical(self, ident):
-        """The single item a match on `ident` stands for: `ident` itself, or for an item in the Duplicate state the item
-        its duplicate-of relation names (followed to the end); None when that item cannot be read or is a bundle."""
+        """The single item a match on `ident` stands for: follow(ident), or None when that is another item and a bundle."""
+        target = self.follow(ident)
+        return None if target and target != ident and self.is_bundle(target) else target
+
+    def follow(self, ident):
+        """`ident` itself, or for an item in the Duplicate state the item its duplicate-of relation names (followed to
+        the end); None when that item cannot be read."""
         hops = []
         while is_duplicate(self.view_issue(ident)):
             if ident in hops or len(hops) >= DUPLICATE_HOPS:
@@ -615,7 +620,7 @@ class Filer:
                 if exc.code in RATE_OR_BUDGET:
                     raise
                 return None
-        return None if hops and self.is_bundle(ident) else ident
+        return ident
 
     def existing_issue(self, fp, team=None):
         """(open, closed): the open Linear item of `team` (default: this Filer's) whose description carries the fingerprint, and the first closed one.
@@ -1067,6 +1072,50 @@ class Bundles:
             keep.append((f, note))
         self.unkeyed = keep
 
+    def resolve_duplicates(self):
+        """A recurrence on a bundle a person marked Duplicate goes where its duplicate-of relation points, never to the
+        Duplicate itself: onto the canonical bundle, as a match of the canonical single item, or, when that cannot be
+        read, back to the queue for the usual search and filing."""
+        for bfp in sorted(self.due):
+            b = self.bundles.get(bfp)
+            recurring = [fp for fp in (b or {}).get("members", {}) if fp in self.seen]
+            if not b or not b.get("issue") or not recurring:
+                continue
+            try:
+                if not is_duplicate(self.filer.view_issue(b["issue"])):
+                    continue
+                target = self.filer.follow(b["issue"])
+                holder = None
+                if target and self.filer.is_bundle(target):
+                    holder = next((h for h in self.bundles.values() if h is not b and h.get("issue") == target), None)
+                    if holder is None:
+                        holder = self.new_bundle(self.key_of(b), b["part"], b["labels"], b["project"])
+                        holder["issue"] = target
+                        for fp, m in bundle_lines(self.filer.view_issue(target).get("description")).items():
+                            holder["members"][fp] = m
+                            self.member_of.setdefault(fp, holder["fp"])
+            except LinearError as exc:
+                if exc.code in RATE_OR_BUDGET:
+                    raise
+                continue
+            b["closed"] = True
+            self.due.discard(bfp)
+            self.dirty.discard(bfp)
+            for fp in recurring:
+                f, m = self.seen[fp], b["members"].pop(fp)
+                del self.member_of[fp]
+                if holder:
+                    holder["members"][fp] = dict(m, state="open")
+                    self.member_of[fp] = holder["fp"]
+                    self.dirty.add(holder["fp"])
+                    self.due.add(holder["fp"])
+                elif target:
+                    self.filer.queue_match(f, target)
+                else:
+                    f["filing"] = None
+                    f.pop("issue_hint", None)
+                    self.unkeyed.append((f, ""))
+
     def tick(self, fp):
         """Marks a finding resolved: its box is ticked, never removed."""
         b = self.bundles.get(self.member_of.get(fp, ""))
@@ -1354,6 +1403,7 @@ def file_bundled(filer, todo, label_set, describe, bundles):
     for f in todo:
         if not f.get("bundle") and not f["filing"]:
             filer.file_single(f, label_set, describe)
+    bundles.resolve_duplicates()
     bundles.dedupe(label_set)
     filer.settle_bumps()
     bundles.write(label_set)

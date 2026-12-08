@@ -1247,6 +1247,31 @@ test_reopened_bundle_keeps_resolved_lines_ticked() {
   pass "fm-officer-linear: a reopened bundle keeps every resolved line ticked and reopens only the recurring one"
 }
 
+test_recurrence_on_a_duplicate_bundle_goes_to_its_canonical_item() {
+  local out
+  world bundle-dup-single '{"PC-200": {"title": "Alpha canonical", "description": "Earlier evidence.", "state": "Done", "labels": [], "project": null}}'
+  bundle '[["a","Alpha","low","api/a.cs","api"],["b","Beta","low","api/b.cs","api"]]' >/dev/null || fail "first run must succeed"
+  jq '."PC-102" += {state: "Duplicate", duplicate_of: "PC-200"}' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+  out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]' RUN_DATE=2026-11-06) || fail "the recurrence run must succeed"
+  assert_equals "exists PC-200" "$(jq -r '.filings.a | [.action, .issue] | join(" ")' <<<"$out")" "a recurrence on a Duplicate bundle is a match of its canonical single item"
+  assert_equals "Duplicate Todo" "$(issue PC-102 .state) $(issue PC-200 .state)" "the canonical item reopens and the Duplicate bundle stays closed"
+  world bundle-dup-bundle '{}'
+  bundle '[["a","Alpha","low","api/a.cs","api"],["z","Zeta","low","ui/z.tsx","ui"]]' >/dev/null || fail "first run must succeed"
+  jq '."PC-101" += {state: "Duplicate", duplicate_of: "PC-102"} | ."PC-102".state = "Done"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+  out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]' RUN_DATE=2026-11-06) || fail "the recurrence run must succeed"
+  assert_equals "bundled PC-102" "$(jq -r '.filings.a | [.action, .issue] | join(" ")' <<<"$out")" "a recurrence on a Duplicate bundle moves to its canonical bundle"
+  assert_equals "Duplicate Todo" "$(issue PC-101 .state) $(issue PC-102 .state)" "the canonical bundle reopens and the Duplicate stays closed"
+  assert_contains "$(body_of PC-102)" "- [ ] $(line_of a) Alpha" "the canonical bundle lists the recurring finding"
+  assert_contains "$(body_of PC-102)" "$(line_of z) Zeta" "and keeps its own lines"
+  world bundle-dup-lost '{}'
+  bundle '[["a","Alpha","low","api/a.cs","api"]]' >/dev/null || fail "first run must succeed"
+  jq '."PC-101" += {state: "Duplicate", duplicate_of: "PC-999"}' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+  out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]' RUN_DATE=2026-11-06) || fail "the recurrence run must succeed"
+  assert_equals "bundled PC-102" "$(jq -r '.filings.a | [.action, .issue] | join(" ")' <<<"$out")" "with no readable canonical item the recurrence is filed as usual"
+  assert_equals "Duplicate|Automated findings: api (code review) part 2" "$(issue PC-101 .state)|$(issue PC-102 .title)" "in the next part, never in the Duplicate"
+  pass "fm-officer-linear: a recurrence on a Duplicate bundle reaches its canonical item and never reopens the Duplicate"
+}
+
 test_lost_state_reopens_a_closed_bundle_only_for_its_own_finding() {
   local out
   world bundle-lost-closed '{}'
@@ -1532,6 +1557,7 @@ test_bundle_lost_state_adopts_the_open_item_by_title
 test_duplicate_items_are_closed
 test_reopened_bundle_keeps_resolved_lines_ticked
 test_lost_state_reopens_a_closed_bundle_only_for_its_own_finding
+test_recurrence_on_a_duplicate_bundle_goes_to_its_canonical_item
 test_dedupe_exact_and_near_match
 test_dedupe_writes_receipts
 test_dedupe_fallbacks_write_their_source
