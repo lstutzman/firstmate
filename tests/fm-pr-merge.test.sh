@@ -926,9 +926,12 @@ test_merger_home_refuses_another_home() {
     || fail "merger-refuses-other-home: the printed handoff command did not run"
   bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2"' _ "$ROOT" \
     "$case_dir/parent/state/gilligan.status" > "$case_dir/open-decisions"
-  assert_grep $'merge-handoff-9\tneeds-decision\t[handoff=slarti] https://github.com/example/repo/pull/9 is ready to merge' \
-    "$case_dir/open-decisions" \
-    "merger-refuses-other-home: the handoff did not open a keyed decision on the parent channel"
+  assert_grep "blocked [key=merge-handoff-9] [cause=external] [dep=pr/example/repo/9] [at=" "$case_dir/parent/state/gilligan.status" \
+    "merger-refuses-other-home: the handoff is not a keyed blocked line on the parent channel"
+  assert_grep "merge-handoff-9"$'\t'"blocked"$'\t'"[handoff=slarti] " "$case_dir/open-decisions" \
+    "merger-refuses-other-home: the handoff did not stay open as a blocked decision until the PR merges"
+  assert_no_grep "merge-handoff-9"$'\t'"needs-decision" "$case_dir/open-decisions" \
+    "merger-refuses-other-home: the handoff opened a needs-decision, which reads as a captain ask"
   assert_grep 'an earlier question' "$case_dir/open-decisions" \
     "merger-refuses-other-home: the handoff replaced the mate's earlier open decision"
   # One owner: the refusal's printed line comes from fm_merge_handoff_line, so a
@@ -1386,8 +1389,13 @@ test_admission_routed_class_hands_off_instead_of_merging() {
   bash -c "$(tail -n 1 "$case_dir/stderr")" || fail "admission-routed: the printed handoff command did not run"
   bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2"' _ "$ROOT" \
     "$case_dir/parent/state/gilligan.status" > "$case_dir/open-decisions"
-  assert_grep $'merge-handoff-9\tneeds-decision\t[handoff=slarti] https://github.com/example/repo/pull/9 is ready to merge once a fresh reviewer who did not write it records on the PR that its payments change loosens no check' \
-    "$case_dir/open-decisions" "admission-routed: the handoff did not open a keyed decision naming the PR, the class, and the review"
+  assert_grep "blocked [key=merge-handoff-9] [cause=external] [dep=pr/example/repo/9] [at=" "$case_dir/parent/state/gilligan.status" \
+    "admission-routed: the handoff is not a keyed blocked line"
+  assert_grep "https://github.com/example/repo/pull/9 is ready to merge once a fresh reviewer who did not write it records on the PR that its payments change loosens no check" \
+    "$case_dir/parent/state/gilligan.status" "admission-routed: the handoff does not name the PR, the class, and the review"
+  assert_grep "merge-handoff-9"$'\t'"blocked"$'\t'"[handoff=slarti] " "$case_dir/open-decisions" \
+    "admission-routed: the handoff did not stay open as a blocked decision until the PR merges"
+  assert_no_grep "needs-decision" "$case_dir/open-decisions" "admission-routed: the handoff opened a needs-decision, which reads as a captain ask"
   # The refusal records the handoff, so the sending office stops counting the PR against its wip.
   assert_grep "https://github.com/example/repo/pull/9 deadbeefcafefeed0000000000000000deadbeef" "$case_dir/state/task-x1.merge-handoff" \
     "admission-routed: the routed handoff was not recorded for the task"

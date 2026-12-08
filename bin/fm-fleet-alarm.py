@@ -45,7 +45,7 @@ resolves when the condition clears.
 A secondmate whose own latest line is `working`, or `paused` with no `until` time, younger than
 working_ceiling_multiple (6) times silent_minutes, or `paused` with an `until` time less than
 silent_minutes past, while it holds work (in flight, an active child or a parked child; a queued backlog item that is merely held is not work), has asked main
-nothing open (a `needs-decision [key=merge-handoff-<n>]` whose text starts `[handoff=<home>]` is not a question to main), and has no status-source ask (one on a task it also holds as a captain-hold row,
+nothing open (a `needs-decision [key=merge-handoff-<n>]` whose text starts `[handoff=<home>]`, or a `blocked` one whose text starts `[handoff=<home>] <url> is ready to merge`, is not a question to main), and has no status-source ask (one on a task it also holds as a captain-hold row,
 or, under a `paused` line whose `until` time is not more than silent_minutes past, one from a child whose
 endpoint state is parked, does not count) and a complete decision list, is working a long task and
 is not silent either. A `paused [cause=external]` line with no `until` time is a declared wait
@@ -61,7 +61,7 @@ on a task with no captain-hold row of the same id, a truncated decision list, an
 invalidity kind, or in-flight work with no open captain decision still alarms. A child ask on a
 task the mate holds for the captain is suppressed for as long as that hold is open, including a
 later, unrelated ask from the same child.
-A blocked line never exempts, except that a mate's own paused line carrying the same key covers the open blocked decisions under that key (a [handoff= ask or a different key still counts), and only while the pause's until time holds.
+A blocked line never exempts, except an open merge handoff (`blocked [key=merge-handoff-<n>]` whose text starts `[handoff=<home>] <url> is ready to merge`) and except that a mate's own paused line carrying the same key covers the open blocked decisions under that key (a [handoff= ask or a different key still counts), and only while the pause's until time holds.
 A secondmate whose own latest line is a needs-decision with no resolved line for its key is parked
 on an answer and is never silent, whatever the key names, unless a child is asking it something.
 A secondmate whose every in-flight item (not waiting on merge) is a non-secondmate child
@@ -523,7 +523,7 @@ def working_on_task(summary, counts, open_decisions, last_verb, paused_until, ag
     # past; an undated external wait once it is older than external_wait_ceiling_hours; any
     # other line once it is older than working_ceiling_multiple silence windows. A pause may sit
     # behind the mate's own plain needs-decision asks and behind blocked lines sharing its own key;
-    # any other blocked line or a [handoff= ask still counts.
+    # any other blocked line or a [handoff= ask still counts (an open merge handoff never reaches this count).
     waiting = int(open_decisions) - ((int(plain_asks) + int(covered_blocked)) if last_verb == 'paused' else 0)
     window = cfg['silent_minutes'] * 60
     pause_ahead = last_verb == 'paused' and bool(paused_until) and time.time() <= int(paused_until) + window
@@ -626,7 +626,7 @@ while IFS= read -r line || [ -n "$line" ]; do
       cause=$(status_line_cause "$line")
       folded=$(status_open_decisions "$window" secondmate)
       # An external merge handoff ([handoff=<home>]) waits on another home, not on the captain or the mate going quiet, so it is not an unanswered decision here.
-      open=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' '($2 == "needs-decision" || $2 == "blocked") && !($2 == "needs-decision" && $1 ~ /^merge-handoff-/ && $3 ~ /^\[handoff=/)' | LC_ALL=C wc -l | tr -d ' ')
+      open=$(printf '%s\n' "$folded" | status_drop_external_merge_handoffs | LC_ALL=C awk -F '\t' '$2 == "needs-decision" || $2 == "blocked"' | LC_ALL=C wc -l | tr -d ' ')
       asks=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' '$2 == "needs-decision" { printf "%s%s", sep, $1; sep = " " }')
       plain=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' '$2 == "needs-decision" && $3 !~ /^\[handoff=/' | LC_ALL=C wc -l | tr -d ' ')
       # The mate's own latest line is a needs-decision whose key is still open: it is parked on an answer.

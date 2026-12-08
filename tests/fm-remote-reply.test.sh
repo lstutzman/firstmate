@@ -1503,6 +1503,11 @@ SH
 chmod +x "$HANDOFF_ROOT/bin/fm-send.sh"
 HANDOFF_URL=https://github.com/o/r/pull/77
 handoff_line() { # <epoch> [merger]
+  printf 'blocked [key=merge-handoff-77] [cause=external] [dep=pr/o/r/77] [at=%s]: [handoff=%s] %s is ready to merge\n' \
+    "$1" "${2:-slarti}" "$HANDOFF_URL"
+}
+# The older needs-decision spelling, still accepted on input.
+old_handoff_line() { # <epoch> [merger]
   printf 'needs-decision [key=merge-handoff-77] [cause=external] [at=%s]: [handoff=%s] %s is ready to merge\n' \
     "$1" "${2:-slarti}" "$HANDOFF_URL"
 }
@@ -1555,16 +1560,19 @@ pass "a remote home's merge handoff is delivered to the merger inbox, once per l
 
 HD=$(handoff_case failed "$TMP_ROOT/handoff-payload")
 handoff_ingest "$HD" 3 || fail "a failed delivery stopped the ingest: $(cat "$HD/ingest.out")"
-[ "$(handoff_open "$HD")" -eq 1 ] || fail "a failed delivery did not leave the keyed decision open for the parent"
-assert_grep "needs-decision [key=merge-handoff-77] [cause=external] [at=1700000500]: [handoff=slarti] $HANDOFF_URL is ready to merge" \
-  "$HD/state/ios.status" "a failed delivery changed the keyed handoff line"
+[ "$(status_open_decisions "$HD/state/ios.status" | cut -f1,2)" = "merge-handoff-77"$'\t'"blocked" ] \
+  || fail "a failed delivery did not leave one open blocked handoff: $(status_open_decisions "$HD/state/ios.status")"
+assert_grep "$(handoff_line 1700000500)" "$HD/state/ios.status" "a failed delivery changed the keyed handoff line"
+assert_no_grep 'needs-decision' "$HD/state/ios.status" "a failed delivery opened a needs-decision, which reads as a captain ask"
 assert_no_grep 'merge handoff delivered' "$HD/state/ios.status" "an unconfirmed delivery was reported as delivered"
-pass "a failed or unconfirmed delivery leaves the keyed handoff line to wake the parent"
+pass "a failed or unconfirmed delivery leaves the keyed handoff line open as a blocked decision, never a needs-decision"
 
 HD=$(handoff_case unrecorded "$TMP_ROOT/handoff-payload" no-merger-record)
 handoff_ingest "$HD" || fail "an unrecorded merger stopped the ingest: $(cat "$HD/ingest.out")"
 [ ! -e "$HD/send.log" ] || fail "a merger with no secondmate record was sent a handoff: $(cat "$HD/send.log")"
-[ "$(handoff_open "$HD")" -eq 1 ] || fail "a handoff for a merger this home does not hold did not reach the parent"
+assert_grep "$(handoff_line 1700000500)" "$HD/state/ios.status" \
+  "a handoff for a merger this home does not hold did not reach the parent"
+[ "$(handoff_open "$HD")" -eq 1 ] || fail "a handoff for a merger this home does not hold did not stay open until the PR merges"
 pass "a handoff for a merger this home does not hold, such as the main home, still wakes the parent"
 
 { handoff_line 1700000000 ios; printf 'needs-decision [key=merge-handoff-77] [cause=external] [at=1700000100]: [handoff=slarti] not-a-url is ready to merge\n'; } > "$TMP_ROOT/handoff-payload-bad"
@@ -1579,6 +1587,11 @@ pass "a handoff naming the sending mate, or carrying no PR URL, is never deliver
   printf 'needs-decision [key=merge-handoff-78] [cause=external] [at=1700000000]: [handoff=slarti] %s is ready to merge\n' "$HANDOFF_URL"
   printf 'needs-decision [key=merge-handoff-77] [cause=external] [prio=high] [at=1700000000]: [handoff=slarti] %s is ready to merge\n' "$HANDOFF_URL"
   printf 'note needs-decision [key=merge-handoff-77] [cause=external]: [handoff=slarti] %s is ready to merge\n' "$HANDOFF_URL"
+  printf 'blocked [key=merge-handoff-77] [cause=external] [dep=pr/o/r/77] [at=1700000000]: [handoff=slarti] %s is ready to merge now\n' "$HANDOFF_URL"
+  printf 'blocked [key=merge-handoff-78] [cause=external] [dep=pr/o/r/78] [at=1700000000]: [handoff=slarti] %s is ready to merge\n' "$HANDOFF_URL"
+  printf 'blocked [key=merge-handoff-77] [cause=external] [dep=pr/o/r/77] [prio=high] [at=1700000000]: [handoff=slarti] %s is ready to merge\n' "$HANDOFF_URL"
+  printf 'blocked [key=merge-handoff-77] [cause=external] [dep=pr/x/y/77] [at=1700000000]: [handoff=slarti] %s is ready to merge\n' "$HANDOFF_URL"
+  printf 'done [key=merge-handoff-77] [handoff=slarti] [at=1700000000]: %s is ready to merge\n' "$HANDOFF_URL"
 } > "$TMP_ROOT/handoff-payload-loose"
 HD=$(handoff_case loose "$TMP_ROOT/handoff-payload-loose")
 handoff_ingest "$HD" || fail "non-canonical handoffs stopped the ingest: $(cat "$HD/ingest.out")"
@@ -1586,14 +1599,47 @@ handoff_ingest "$HD" || fail "non-canonical handoffs stopped the ingest: $(cat "
 assert_grep "$HANDOFF_URL is ready to merge now" "$HD/state/ios.status" "a handoff with extra text was not kept as written"
 assert_grep '[key=merge-handoff-78]' "$HD/state/ios.status" "a handoff with a mismatched key was not kept as written"
 assert_grep '[prio=high]' "$HD/state/ios.status" "a handoff with an extra tag was not kept as written"
-pass "a handoff with extra text, an extra tag, or a key that does not match its URL is never delivered"
+assert_grep '[dep=pr/x/y/77]' "$HD/state/ios.status" "a handoff whose dependency names another PR was not kept as written"
+pass "a handoff with extra text, an extra tag, a done verb, or a key or dependency that does not match its URL is never delivered"
 
-printf 'needs-decision [key=merge-handoff-77] [cause=external]: [handoff=slarti] https://github.com/o/r/pull/77 is ready to merge\n' > "$TMP_ROOT/handoff-payload-unstamped"
+printf 'blocked [key=merge-handoff-77] [cause=external]: [handoff=slarti] https://github.com/o/r/pull/77 is ready to merge\n' > "$TMP_ROOT/handoff-payload-unstamped"
 HD=$(handoff_case unstamped "$TMP_ROOT/handoff-payload-unstamped")
 handoff_ingest "$HD" || fail "an unstamped handoff stopped the ingest: $(cat "$HD/ingest.out")"
-[ "$(sed -n 6p "$HD/send.log")" = 'needs-decision [key=merge-handoff-77] [cause=external]: [handoff=slarti] https://github.com/o/r/pull/77 is ready to merge' ] \
+[ "$(sed -n 6p "$HD/send.log")" = 'blocked [key=merge-handoff-77] [cause=external] [dep=pr/o/r/77]: [handoff=slarti] https://github.com/o/r/pull/77 is ready to merge' ] \
   || fail "the merger was not sent the canonical handoff line: $(cat "$HD/send.log" 2>/dev/null)"
-pass "an unstamped handoff is sent to the merger as the canonical line"
+pass "an unstamped handoff with no dependency tag is sent to the merger as the canonical line"
+
+# A needs-decision handoff already in a status file is still delivered, and the merger gets the new canonical line.
+{ old_handoff_line 1700000000; old_handoff_line 1700000500; } > "$TMP_ROOT/handoff-payload-old"
+HD=$(handoff_case old-shape "$TMP_ROOT/handoff-payload-old")
+handoff_ingest "$HD" || fail "an old-shape handoff stopped the ingest: $(cat "$HD/ingest.out")"
+[ "$(handoff_sends "$HD")" -eq 2 ] || fail "an old-shape handoff was not delivered: $(cat "$HD/send.log" 2>/dev/null)"
+[ "$(sed -n 6p "$HD/send.log")" = "$(handoff_line 1700000000)" ] \
+  || fail "an old-shape handoff was not rebuilt as the blocked line: $(cat "$HD/send.log")"
+assert_no_grep 'needs-decision' "$HD/state/ios.status" "a delivered old-shape handoff still reached the parent as a decision"
+[ "$(handoff_open "$HD")" -eq 0 ] || fail "a delivered old-shape handoff stands open on the parent"
+pass "an old needs-decision handoff is still accepted and delivered as the blocked line"
+
+# FLEET-539: an undelivered old-shape handoff reaches the parent as the open blocked line, never a needs-decision.
+old_fallback_check() { # <dir> <what> <expected-blocked-line>
+  [ "$(status_open_decisions "$1/state/ios.status" | cut -f1,2)" = "merge-handoff-77"$'\t'"blocked" ] \
+    || fail "$2: the old-shape handoff is not one open blocked decision: $(status_open_decisions "$1/state/ios.status")"
+  assert_grep "$3" "$1/state/ios.status" "$2: the old-shape handoff was not appended as the rebuilt blocked line"
+  assert_no_grep 'needs-decision' "$1/state/ios.status" "$2: the old-shape handoff reached the parent as a captain ask"
+}
+HD=$(handoff_case old-failed "$TMP_ROOT/handoff-payload-old")
+handoff_ingest "$HD" 3 || fail "a failed old-shape delivery stopped the ingest: $(cat "$HD/ingest.out")"
+old_fallback_check "$HD" "old-failed" "$(handoff_line 1700000500)"
+HD=$(handoff_case old-unrecorded "$TMP_ROOT/handoff-payload-old" no-merger-record)
+handoff_ingest "$HD" || fail "an old-shape handoff for an unrecorded merger stopped the ingest: $(cat "$HD/ingest.out")"
+[ ! -e "$HD/send.log" ] || fail "old-unrecorded: a merger with no secondmate record was sent a handoff"
+old_fallback_check "$HD" "old-unrecorded" "$(handoff_line 1700000500)"
+for n in 1 2 3 4; do old_handoff_line "170000000$n"; done > "$TMP_ROOT/handoff-payload-old-many"
+HD=$(handoff_case old-capped "$TMP_ROOT/handoff-payload-old-many")
+handoff_ingest "$HD" || fail "a delta with many old-shape handoffs stopped the ingest: $(cat "$HD/ingest.out")"
+[ "$(handoff_sends "$HD")" -eq 3 ] || fail "old-capped: a delta did not deliver exactly three handoffs"
+old_fallback_check "$HD" "old-capped" "$(handoff_line 1700000004)"
+pass "an undelivered old needs-decision handoff is appended as the rebuilt blocked line on every fallback path"
 
 for n in 1 2 3 4; do handoff_line "170000000$n"; done > "$TMP_ROOT/handoff-payload-many"
 HD=$(handoff_case capped "$TMP_ROOT/handoff-payload-many")
@@ -1601,7 +1647,7 @@ handoff_ingest "$HD" || fail "a delta with many handoffs stopped the ingest: $(c
 [ "$(handoff_sends "$HD")" -eq 3 ] || fail "a delta did not deliver exactly three handoffs: $(cat "$HD/send.log" 2>/dev/null)"
 [ "$(grep -c 'merge handoff delivered' "$HD/state/ios.status")" -eq 3 ] || fail "three delivered handoffs were not recorded"
 assert_grep "$(handoff_line 1700000004)" "$HD/state/ios.status" "the fourth handoff in one delta was not kept to wake the parent"
-[ "$(handoff_open "$HD")" -eq 1 ] || fail "the fourth handoff in one delta does not stand open on the parent"
+[ "$(handoff_open "$HD")" -eq 1 ] || fail "the fourth handoff in one delta did not stay open as a blocked decision"
 pass "a delta delivers at most three handoffs and leaves the rest to wake the parent"
 
 # FLEET-452: the runner retires the registration it adopted when the adapter

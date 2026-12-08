@@ -852,8 +852,8 @@ pr_check_send_budget() {
 # remote home has no route back, so the parent's reply adapter delivers the
 # keyed line it mirrors, bin/fm-procevent-remote-reply.sh; a merger the parent
 # home has no secondmate record for, such as the main home), and after a failed
-# send or ledger write, so the caller falls back to the keyed needs-decision
-# line that wakes the parent.
+# send or ledger write, so the caller falls back to the keyed blocked handoff
+# line that wakes the parent and stays open until the PR merges.
 pr_check_handoff_direct() {  # <merger> <line> <sent> <channel-path>
   local merger=$1 line=$2 sent=$3 dest=$4 budget
   budget=$(pr_check_send_budget) || return 1

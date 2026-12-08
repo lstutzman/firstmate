@@ -35,7 +35,12 @@
 # `resolved [key=...]`, or explicitly reclassified in the status stream with a
 # durable reason, before an ordinary captain request may proceed.
 # `needs-decision:` is deliberately not part of this blocker gate. The gate
-# keeps every open blocker until that blocker's own resolution is proven.
+# keeps every open blocker until that blocker's own resolution is proven, with
+# one exemption: an open external merge handoff (a blocked merge-handoff-<n>
+# line whose note opens "[handoff=<home>] <url> is ready to merge", filtered by
+# status_drop_external_merge_handoffs in bin/fm-classify-lib.sh) waits on
+# another home's merge, which firstmate cannot remediate, so it never holds the
+# gate; bin/fm-decision-sweep.sh settles it when the PR merges.
 # Captain-verdict outcomes are listed under "waiting on you", but cannot exempt
 # a blocker: per-blocker decision-key provenance is deferred, with no owner,
 # because the gate fails safe by keeping every open blocker. Away-window
@@ -196,6 +201,7 @@ scan_open_blockers() {  # -> tab-separated blocker rows
       STATUS_SCAN_ERROR=$status
       return 1
     fi
+    open=$(printf '%s\n' "$open" | status_drop_external_merge_handoffs)
     while IFS="$(printf '\t')" read -r key verb summary; do
       [ "$verb" = blocked ] || continue
       clean_summary=$(printf '%s' "$summary" | clean_field)

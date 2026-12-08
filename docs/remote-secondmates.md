@@ -593,8 +593,8 @@ The [`fm-remote-delta-read.sh` header](../bin/fm-remote-delta-read.sh) owns snap
 It stops when that registration is retired, the registered command changes, or the home's owner lease lapses.
 `bin/fm-procevent.sh` owns the generic relisten rule, and `bin/fm-procevent-remote-reply.sh` owns this adapter's answer.
 
-A mirrored merge-handoff line (`[handoff=<home>]`, from `fm_merge_handoff_line`) is delivered into that merger's inbox with `bin/fm-send.sh --fire-and-forget` before it is appended, because the remote home has no route back to do it.
-A delivered line becomes a silent `working` line; a line that is not exactly that canonical form, a merger this home does not record as a secondmate, an unconfirmed delivery, or a handoff past the first three in one delta leaves the line as written so it wakes the parent.
+A mirrored merge-handoff line (the keyed `blocked [key=merge-handoff-<n>] ...: [handoff=<home>] <url> is ready to merge` line from `fm_merge_handoff_line`) is delivered into that merger's inbox with `bin/fm-send.sh --fire-and-forget` before it is appended, because the remote home has no route back to do it.
+A delivered line becomes a silent `working` line (an older `needs-decision` spelling of the handoff is delivered the same way, rebuilt as the `blocked` line); a line that is not exactly that canonical form, a merger this home does not record as a secondmate, an unconfirmed delivery, or a handoff past the first three in one delta leaves the line as written (an older `needs-decision` handoff in canonical form is appended as the rebuilt `blocked` line instead), so it wakes the parent and stays open as a blocked wait, never a captain ask, until `bin/fm-decision-sweep.sh` settles it when the PR merges.
 
 Only a structured `report=data/....md` pointer offers a document.
 A bare path inside prose is a mention.
