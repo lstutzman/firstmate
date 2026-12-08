@@ -25,6 +25,7 @@ case "$1" in
   long-e) printf 'state: working · source: pane · %0400d\n' 0 ;;
   paused-g) echo "state: paused · source: status-log · waiting on the pipeline run" ;;
   blocked-h) echo "state: blocked · source: status-log · waiting on Lee" ;;
+  hex-k) echo "state: working · source: pane · key 3f2a9c1e7b4d5a6f8e0c1b2a3d4e5f60 used" ;;
   idle-i) echo "state: working · source: pane · idle prompt" ;;
   longhome-j) echo "state: working · source: pane · editing $HOME_FOR_TEST/data/backlog.md on fm/prog-pc-6124-very-long-branch-name-here" ;;
   hang-*)
@@ -133,6 +134,10 @@ test_state_note_is_scrubbed_and_capped() {
   case "$note" in *ghp_*) fail "a token reached state_note: $note" ;; esac
   case "$note" in */home/other*) fail "a path outside the home reached state_note: $note" ;; esac
   case "$note" in *"data/x.md"*) ;; *) fail "a path inside the home is kept relative: $note" ;; esac
+  add_task "$h" hex-k kind=ship spawn_gen=s1796699900.1.1
+  run_export "$h" || fail "export"
+  [ "$(jq_get "$h" '.workers[] | select(.task == "hex-k") | .state_note')" = "key <redacted> used" ] \
+    || fail "a 32-character hex key is redacted: $(jq_get "$h" '.workers[] | select(.task == "hex-k") | .state_note')"
   [ "$(jq_get "$h" '.workers[] | select(.task == "long-e") | .state_note | length')" -le 200 ] || fail "state_note over 200 characters"
   pass "state_note drops tokens and outside paths and stops at 200 characters"
 }
@@ -279,12 +284,15 @@ stop_watcher() {  # <home>
 }
 
 test_watcher_exports_on_its_cadence_without_overlap() {
-  local slow off bad i
+  local slow off bad i unrelated
   slow=$(make_home tick-slow)
   off=$(make_home tick-off)
   bad=$(make_home tick-bad)
   add_task "$slow" hang-w kind=ship spawn_gen=s1796699900.1.1
   : > "$slow/crew.log"
+  sleep 30 &
+  unrelated=$!
+  printf '%s\n' "$unrelated" > "$bad/state/.fleet-work.pid"
   start_watcher "$slow" FM_FLEET_WORK_INTERVAL_SECS=1 FAKE_CREW_SLEEP=3 FAKE_CREW_LOG="$slow/crew.log"
   start_watcher "$off" FM_FLEET_WORK_INTERVAL_SECS=0
   start_watcher "$bad" FM_FLEET_WORK_INTERVAL_SECS=abc
@@ -303,7 +311,9 @@ test_watcher_exports_on_its_cadence_without_overlap() {
   awk '/^start/ { if (open) bad = 1; open = 1 } /^end/ { open = 0 } END { exit bad }' "$slow/crew.log" \
     || fail "two exports overlapped: $(cat "$slow/crew.log")"
   [ -s "$slow/state/fleet-work.json" ] || fail "the watcher wrote the feed"
-  [ -s "$bad/state/fleet-work.json" ] || fail "a non-numeric interval falls back to the default and still exports"
+  kill "$unrelated" 2>/dev/null || true
+  [ -s "$bad/state/fleet-work.json" ] \
+    || fail "a non-numeric interval falls back to the default and exports despite a live unrelated PID left from an old run"
   assert_present "$off/state/.last-watcher-beat" "the watcher with the export off has polled"
   [ ! -e "$off/state/fleet-work.json" ] || fail "a zero interval turns the export off"
   pass "the watcher exports on its cadence, never overlaps, and 0 turns it off"

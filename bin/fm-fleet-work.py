@@ -49,7 +49,7 @@ SECRET_RES = [
     re.compile(r"\b(?:gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA|AIza|op://)[A-Za-z0-9_./-]{6,}"),
     re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"(?i)\b(token|secret|password|passwd|api[_-]?key|credential)s?\b\s*[=:]\s*\S+"),
-    re.compile(r"\b[A-Fa-f0-9]{40,}\b"),
+    re.compile(r"\b[A-Fa-f0-9]{32,}\b"),
     re.compile(r"\b(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])"
                r"[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_-])"),
 ]
