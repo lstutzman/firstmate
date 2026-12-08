@@ -2408,6 +2408,35 @@ spawn_herdr_nested_container() {
   [ "$lock_here" -ne 1 ] || spawn_herdr_presentation_order_lock_release
 }
 
+# spawn_herdr_journal_follow_nested <label-home> <tab-label>: after a task
+# landed in a fresh nested workspace (the relaunch rebind, or the flat fallback
+# when its old projection could not be reclaimed), move the task's existing
+# presentation journal to that workspace. Without it the journal keeps naming the
+# old workspace and token, and bin/fm-herdr-session-cleanup.sh never matches the
+# finished task's workspace (FLEET-531). A task with no journal stays journal-free.
+# Reads HERDR_SES, HERDR_WORKSPACE_ID, HERDR_TAB_ID and HERDR_PANE_ID of the new
+# endpoint, and the nested workspace's FM_BACKEND_HERDR_WS_TOKEN and
+# FM_BACKEND_HERDR_NEST_PARENT_* left by spawn_herdr_nested_container.
+spawn_herdr_journal_follow_nested() {
+  local label_home=$1 tab_label=$2 lock_here=0 follow=0
+  [ -e "$(fm_backend_herdr_projection_journal_path "$STATE" "$ID")" ] ||
+    [ -L "$(fm_backend_herdr_projection_journal_path "$STATE" "$ID")" ] || return 0
+  if [ "$HERDR_PRESENTATION_ORDER_LOCK_HELD" != 1 ] &&
+    spawn_herdr_presentation_order_lock_acquire "$HERDR_SES" patient; then
+    lock_here=1
+  fi
+  fm_backend_herdr_projection_journal_follow_workspace \
+    "$STATE" "$ID" "$label_home" "$HERDR_SES" "$HERDR_WORKSPACE_ID" \
+    "$HERDR_TAB_ID" "$HERDR_PANE_ID" "$FM_BACKEND_HERDR_NEST_PARENT_WS_ID" \
+    "$FM_BACKEND_HERDR_NEST_PARENT_LABEL" "$FM_BACKEND_HERDR_WS_TOKEN" "$tab_label" || follow=$?
+  case $follow in
+    0) ;;
+    2) echo "warning: herdr presentation journal for $ID still names an old workspace that is not proven gone; keeping it so restored-projection cleanup can match that workspace, and finished-session cleanup will not match the new one" >&2 ;;
+    *) echo "warning: herdr presentation journal for $ID could not follow its new workspace; finished-session cleanup will not match it" >&2 ;;
+  esac
+  [ "$lock_here" -ne 1 ] || spawn_herdr_presentation_order_lock_release
+}
+
 # Batch dispatch (see header): when the first positional is an `id=repo` pair, treat every
 # positional as one and spawn each by re-execing this script in single-task mode. We use
 # the FM_ROOT path (not $0) so it works whatever cwd or relative path invoked us, and reuse
@@ -5699,6 +5728,8 @@ EOF
       echo "error: herdr did not return a tab/pane id for $W" >&2
       exit 1
     fi
+    [ "$HERDR_REBIND_RELATIONSHIP" != nested-workers ] ||
+      spawn_herdr_journal_follow_nested "$HERDR_REBIND_LABEL_HOME" "$HERDR_TAB_LABEL"
     T="$HERDR_SES:$HERDR_PANE_ID"
     SES=$HERDR_SES
     WT_TARGET=$T
@@ -5937,6 +5968,9 @@ EOF
     if [ -z "$HERDR_TAB_ID" ] || [ -z "$HERDR_PANE_ID" ]; then
       echo "error: herdr did not return a tab/pane id for $W" >&2
       exit 1
+    fi
+    if [ "$HERDR_PROJECTED" -ne 1 ] && [ "$HERDR_LAUNCHER_RELATIONSHIP" = nested-workers ]; then
+      spawn_herdr_journal_follow_nested "$HERDR_LABEL_HOME" "$HERDR_TAB_LABEL"
     fi
     T="$HERDR_SES:$HERDR_PANE_ID"
     ;;

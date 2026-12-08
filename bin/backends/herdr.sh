@@ -919,6 +919,30 @@ fm_backend_herdr_projection_journal_replace_endpoint() {  # <journal> <task-id> 
     "$FM_BACKEND_HERDR_JOURNAL_WORKSPACE_LABEL" "$new_task_label"
 }
 
+# fm_backend_herdr_projection_journal_follow_workspace: a relaunch that could
+# not reuse its old workspace (a park closed it, or the exact reclaim refused)
+# creates a fresh nested workspace under a fresh token. Rewrite the task's
+# existing journal as a version 2 binding for that workspace, so
+# bin/fm-herdr-session-cleanup.sh can match it once the task finishes. Uses the
+# one atomic writer above and keeps the format unchanged. Writes nothing when the
+# task has no journal: a journal-free layout stays journal-free. Returns 2 and
+# keeps the journal while the session still lists a workspace carrying the old
+# token, or cannot prove it gone: that journal is the only name the restored
+# projection sweep can match the surviving old workspace by.
+fm_backend_herdr_projection_journal_follow_workspace() {  # <state-dir> <task-id> <home> <session> <workspace> <tab> <pane> <parent-workspace> <parent-label> <token> <task-label>
+  local state=$1 id=$2 home=$3 session=$4 workspace=$5 tab=$6 pane=$7
+  local parent_workspace=$8 parent_label=$9 token=${10} task_label=${11} journal home_id
+  journal=$(fm_backend_herdr_projection_journal_path "$state" "$id")
+  [ -e "$journal" ] || [ -L "$journal" ] || return 0
+  [ -n "$token" ] || return 1
+  fm_backend_herdr_projection_token_workspace_gone "$session" "$journal" "$id" || return 2
+  home_id=$(fm_backend_herdr_projection_home_identity "$home") || return 1
+  fm_backend_herdr_projection_journal_write_v2 \
+    "$journal" "$id" "$token" "$home_id" "$session" "$workspace" "$tab" "$pane" \
+    "$parent_workspace" "$parent_label" \
+    "$(fm_backend_herdr_projection_workspace_label "$id" "$token")" "$task_label"
+}
+
 # fm_backend_herdr_projection_concise_task_label: strip redundant owner
 # prefixes from a task id used only in the presentation workspace label.
 # Removes firstmate/, 2ndmate-<id>/, and a presentation-level fm- owner
@@ -2314,9 +2338,11 @@ fm_backend_herdr_workspace_prune_seeded_default_tab() {  # <session> <workspace_
 # Returns 0 on success, 3 for a refusal whose exact reason is already on
 # stderr, and 1 for a failed or unparseable herdr call.
 fm_backend_herdr_workspace_ensure() {  # <session> <cwd> [<launcher-relationship>] [<task-id>]
-  local session=$1 cwd=$2 relationship=${3:-launcher-home} task_id=${4:-} wsid out label matches count status token
+  local session=$1 cwd=$2 relationship=${3:-launcher-home} task_id=${4:-} wsid out label matches count status token=
   FM_BACKEND_HERDR_WS_ID=""
   FM_BACKEND_HERDR_WS_SEEDED_TAB_ID=""
+  FM_BACKEND_HERDR_WS_TOKEN=""
+  FM_BACKEND_HERDR_WS_LABEL=""
   fm_backend_herdr_workspace_migrate_legacy "$session"
   label=$(fm_backend_herdr_workspace_label)
   if [ "$relationship" = launcher-home ]; then
@@ -2369,6 +2395,12 @@ fm_backend_herdr_workspace_ensure() {  # <session> <cwd> [<launcher-relationship
     return 1
   fi
   FM_BACKEND_HERDR_WS_ID=$wsid
+  # A nested-workers workspace carries its own fresh token; a caller that must
+  # keep a presentation journal in step with it reads these two.
+  # shellcheck disable=SC2034  # consumed by fm-spawn's journal follow-up
+  FM_BACKEND_HERDR_WS_TOKEN=$token
+  # shellcheck disable=SC2034  # consumed by fm-spawn's journal follow-up
+  [ -z "$token" ] || FM_BACKEND_HERDR_WS_LABEL=$label
   # Herdr seeds a new workspace with one auto-created default tab firstmate
   # never uses. It is NOT pruned here: at this instant it is the workspace's
   # ONLY tab, and closing a workspace's last tab deletes the workspace itself
