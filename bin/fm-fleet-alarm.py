@@ -35,6 +35,9 @@ Partial child observations retain independently complete in-flight counts;
 other incomplete inventories alert with their reason, but only after the same
 inventory finding appears in persist_polls consecutive polls of a channel, so
 an item missing on one poll and back on the next raises nothing.
+Recent malformed lines in the parent channel count as activity for the silence
+check. An uninterrupted run of malformed lines raises one finding naming its
+first line's time when known, and a well-formed line ends the run.
 The timer's needs-decision line carries a [cause=...] tag (bin/fm-classify-lib.sh
 status_line_cause owns the vocabulary): decision for quota pressure, tool for an
 unreadable reader or inventory. A silent secondmate is external: a paused wait line
@@ -178,7 +181,7 @@ Every timer poll also puts each clone's count in the RUN-RESULT summary (`; bran
 import csv
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import fcntl
 import io
@@ -594,11 +597,29 @@ def mate_findings(read, cfg, not_collected):
         return findings
     if registry.is_symlink() or not registry.is_file() or registry.stat().st_size > 65536:
         raise ValueError('unsafe or oversized secondmate registry')
-    # The shared parser owns the registry grammar and the classifier owns which
-    # parent-channel events count as the secondmate speaking.
+    # The shared parser owns the registry grammar and recognizes status verbs.
+    now = int(time.time())
     roster = read(['bash', '-c', r'''
 . "$1/fm-secondmate-registry-lib.sh"
 . "$1/fm-classify-lib.sh"
+has_state() {
+  local status_verb
+  case "$1" in *:*) ;; *) return 1 ;; esac
+  status_line_verb "$1" status_verb
+  _fm_status_verb_recognized "$status_verb"
+}
+
+malformed_epoch() {
+  local stamp prefix
+  if _fm_status_at_epoch "$1" stamp; then
+    printf '%s' "$stamp"
+  else
+    prefix=${1#"${1%%[![:space:]]*}"}
+    prefix=${prefix%%[[:space:]]*}
+    fm_utc_iso_to_epoch "${prefix%:}" || true
+  fi
+}
+
 window=$(mktemp) || exit 1
 norm=$(mktemp) || exit 1
 trap 'rm -f "$window" "$norm"' EXIT
@@ -624,6 +645,26 @@ while IFS= read -r line || [ -n "$line" ]; do
           | LC_ALL=C tail -n 200 > "$window" || exit 1
       fi
       line=$(status_agent_event_line "$norm" "$3/$id.status" "$4") || exit 1
+      bad_start= bad_at= bad_activity=
+      last_nonblank=$(LC_ALL=C awk '/[^[:space:]]/ { line = $0 } END { print line }' "$norm") || exit 1
+      if [ -n "$last_nonblank" ] && ! has_state "$last_nonblank"; then
+        # Unlike the decision fold, a malformed run can begin before the bounded tail.
+        lineno=0
+        while IFS= read -r entry || [ -n "$entry" ]; do
+          lineno=$((lineno + 1))
+          case "$entry" in *[![:space:]]*) ;; *) continue ;; esac
+          if has_state "$entry"; then
+            bad_start=
+          elif [ -z "$bad_start" ]; then
+            bad_start=$lineno
+            first_bad=$entry
+          fi
+        done < "$norm"
+        bad_at=$(malformed_epoch "$first_bad")
+        bad_activity=$(malformed_epoch "$last_nonblank")
+        # A file update can show activity even when the line has no emission time.
+        [ -n "$bad_activity" ] || bad_activity=$(_fm_status_file_mtime "$3/$id.status") || exit 1
+      fi
       verb=$(status_line_verb "$line")
       state_age=$age
       # A plain informational done line does not end a declared pause: the most recent earlier
@@ -666,11 +707,11 @@ while IFS= read -r line || [ -n "$line" ]; do
       if [ "$verb" = paused ] && [ -n "$until" ] && key=$(_fm_decision_key "$line" "") && [ -n "$key" ]; then
         covered=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k && $2 == "blocked" && $3 !~ /^\[handoff=/' | LC_ALL=C wc -l | tr -d ' ')
       fi
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain" "$covered"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain" "$covered" "$bad_start" "$bad_at" "$bad_activity"
       ;;
   esac
 done < "$2"
-''', 'fleet-alarm', BIN, registry, STATE, str(int(time.time()))])
+''', 'fleet-alarm', BIN, registry, STATE, str(now)])
     seen = set()
     routes = list(csv.reader(io.StringIO(roster), delimiter='\t'))
     # The remote reads are independent, so they run together: serial, each spends a fm-on staging of
@@ -699,12 +740,18 @@ done < "$2"
             pass
         refresh_left[0] -= time.monotonic() - started
     for index, row in enumerate(routes):
-        name, host, home, age, open_decisions, last_verb, paused_until, asks, cause, state_age, latest_ask, plain_asks, covered_blocked = row
+        (name, host, home, age, open_decisions, last_verb, paused_until, asks, cause,
+         state_age, latest_ask, plain_asks, covered_blocked, bad_start, bad_at, bad_activity) = row
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name) or name in seen or not Path(home).is_absolute():
             raise ValueError('invalid or duplicate secondmate route')
         seen.add(name)
         if len(seen) > 40:
             raise ValueError('secondmate inventory incomplete: too many records')
+        if bad_start:
+            when = (datetime.fromtimestamp(int(bad_at), timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+                    if bad_at and int(bad_at) <= now else 'unknown time')
+            findings[f'malformed-status:{name}:{bad_start}'] = (
+                f'Malformed status line in {name}: {name} at {when} (does not start with a state word)')
         if host:
             digest = hashlib.sha256(f'{name}\n{host}\n{home}\n'.encode()).hexdigest()
             cache = Path(os.environ.get('FM_SNAPSHOT_CACHE_DIR', STATE / 'secondmate-summary-cache'))
@@ -784,6 +831,8 @@ done < "$2"
             if working_on_task(summary, counts, open_decisions, last_verb, paused_until, state_age, cfg, cause, plain_asks, covered_blocked):
                 continue
             ages = [] if age == 'null' else [float(age)]
+            if bad_activity:
+                ages.append(now - int(bad_activity))
             meta = STATE / (name + '.meta')
             if meta.exists():
                 if meta.stat().st_size > 65536 or meta.is_symlink():
@@ -1458,7 +1507,7 @@ def check(channel):
                      if ((key in raw and key not in current)
                          or 'config' in raw
                          or ('quota-read' in raw and key.startswith(('quota:', 'stale:', 'relogin:', 'pool', 'ignored:')))
-                         or ('mate-read' in raw and key.startswith(('silent:', 'mate-read:')))
+                         or ('mate-read' in raw and key.startswith(('silent:', 'mate-read:', 'malformed-status:')))
                          or (key.startswith('silent:') and 'mate-read:' + key[7:] in raw)
                          or (key.startswith(('silent:', 'mate-read:'))
                              and key.split(':', 1)[1] in not_collected))}

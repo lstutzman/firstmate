@@ -1845,6 +1845,34 @@ assert_contains "$(run_alarm check)" 'holding work silent' 'open decisions count
 mate 0 0 3601
 [ -z "$(run_alarm check)" ] || fail 'idle must clear silent condition'
 pass 'in-flight and decision work alarm after 60 minutes of agent silence; agent communication clears'
+
+mate 1 0 3601
+old_bad_at=$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+bad_at=$(python3 -c 'from datetime import datetime, timezone; print(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+printf '%s\n' "$old_bad_at working: older agent event" >> "$HOME_FIX/state/mate.status"
+out=$(run_alarm check)
+assert_contains "$out" 'holding work silent' 'an old malformed event does not become recent when its log is read'
+assert_contains "$out" "Malformed status line in mate: mate at $old_bad_at (does not start with a state word)" 'the finding identifies the first malformed line'
+printf '%s\n' "$bad_at working: agent event" >> "$HOME_FIX/state/mate.status"
+out=$(run_alarm check)
+assert_not_contains "$out" 'holding work silent' 'a timestamp-prefixed line is recent communication'
+assert_not_contains "$out" 'Malformed status line' 'subsequent malformed lines do not repeat the finding'
+printf 'done [at=%s]: corrected format\n' "$(date +%s)" >> "$HOME_FIX/state/mate.status"
+printf '%s\n' "$bad_at done: malformed again" >> "$HOME_FIX/state/mate.status"
+assert_contains "$(run_alarm check)" "Malformed status line in mate: mate at $bad_at (does not start with a state word)" 'a corrected line starts a new episode even between polls'
+printf 'done [at=%s]: corrected format\n' "$(date +%s)" >> "$HOME_FIX/state/mate.status"
+run_alarm check >/dev/null
+jq -e '.conditions | keys | all(startswith("malformed-status:") | not)' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null ||
+  fail 'a corrected line clears the format finding'
+mate 1 0 3601
+printf '%s\n' 'untimed malformed status' >> "$HOME_FIX/state/mate.status"
+out=$(run_alarm check)
+assert_not_contains "$out" 'holding work silent' 'an untimed malformed append shows activity'
+assert_contains "$out" 'Malformed status line in mate: mate at unknown time' 'an untimed line has unknown emission time'
+mate 0 0 0
+run_alarm check >/dev/null
+pass 'malformed mate communication alerts once until the line format is corrected'
+
 mate 0 0 3601
 jq '.counts.in_flight=1' "$TMP_ROOT/mate/state/home-summary.json" > "$HOME_FIX/next-snapshot"
 mv "$HOME_FIX/next-snapshot" "$TMP_ROOT/mate/state/home-summary.json"
