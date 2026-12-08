@@ -105,7 +105,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-project-mode.sh`     | Resolve a project's registered delivery posture, forge binding, PR-text binding, ship-branch prefix, merger home, landing-lag limit, CI slots (from `config/ci-slots`), PR drain project list (`--pr-drain-projects`, from `config/pr-drain-projects`), PR drain switch (`--pr-drain-off`, from `config/pr-drain-off`), ready-evidence name, or hooks installer from `data/projects.md` for fleet sync, home seeding, the forge and PR-text agreements a ship spawn or scout promotion applies, the merger-home refusal, landing-lag admission, the CI slots gate, and the ready-evidence gate |
 | `fm-project-hooks.sh`    | Check and repair a registered project's declared git hooks (`hooks=` token): used by project init, fleet sync, and the session-start `HOOKS_INERT` diagnostic |
 | `fm-forge-detect.sh`     | Propose a clone's forge binding from its origin remote for project-add intake, never recording it |
-| [`fm-merge-local.sh`](../bin/fm-merge-local.sh) | Fast-forward a `local-only` project's local default branch to the approved recorded commit |
+| [`fm-merge-local.sh`](../bin/fm-merge-local.sh) | Fast-forward a `local-only` task's local landing branch (its recorded base branch, else the default branch) to the approved recorded commit |
 | `fm-review-diff.sh`      | Review a crewmate branch or resolved PR head against the authoritative base          |
 | `fm-marker-lib.sh`       | Compatibility entry point for the from-firstmate carrier owned by `fm-operational-input.sh` |
 | `fm-task-inbox-lib.sh`   | Single owner of durable steering-inbox records, acknowledgement, doorbells, and the delivery-attempt ladder |
