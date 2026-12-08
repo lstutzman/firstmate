@@ -2338,7 +2338,7 @@ fm_backend_herdr_workspace_prune_seeded_default_tab() {  # <session> <workspace_
 # Returns 0 on success, 3 for a refusal whose exact reason is already on
 # stderr, and 1 for a failed or unparseable herdr call.
 fm_backend_herdr_workspace_ensure() {  # <session> <cwd> [<launcher-relationship>] [<task-id>]
-  local session=$1 cwd=$2 relationship=${3:-launcher-home} task_id=${4:-} wsid out label matches count status token
+  local session=$1 cwd=$2 relationship=${3:-launcher-home} task_id=${4:-} wsid out label matches count status token=
   FM_BACKEND_HERDR_WS_ID=""
   FM_BACKEND_HERDR_WS_SEEDED_TAB_ID=""
   FM_BACKEND_HERDR_WS_TOKEN=""

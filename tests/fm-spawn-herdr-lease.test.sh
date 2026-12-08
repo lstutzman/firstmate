@@ -747,7 +747,7 @@ PYEOF
 test_relaunch_without_a_journal_stays_journal_free() {
   local id=nojournal-relaunch dir out status
   dir=$(relaunch_journal_case "$id")
-  /usr/bin/trash "$dir/home/state/$id.herdr-presentation"
+  rm -f "$dir/home/state/$id.herdr-presentation"
   out=$(run_relaunch_spawn "$dir" "$id"); status=$?
   expect_code 0 "$status" "relaunch should succeed"$'\n'"$out"
   [ ! -e "$dir/home/state/$id.herdr-presentation" ] || fail "a journal-free task gained a journal on relaunch"
