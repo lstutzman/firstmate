@@ -29,7 +29,8 @@
 #
 # The canonical source id is `quota` for the aggregate tracked provider.
 # A provider named with --provider sets the tracked provider and the source id
-# becomes `quota-<provider>`.
+# becomes `quota-<provider>`. arm refuses agy and any provider quota-axi does
+# not support, because fm_quota_read_providers never polls them.
 #
 # Snapshots may be quota-axi schema 5 or 6 (bin/fm-quota-axi-lib.sh owns the
 # validator). Both watches read every matching account row independently,
