@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """fm-fleet-work.py - project one firstmate home's live work onto state/fleet-work.json.
 
-Called by `fm-fleet-work.sh export`; docs/configuration/fleet-work.md owns the
-schema (fleet-work.v1) and the rules. This file owns the mechanics.
+Called by `fm-fleet-work.sh export`; docs/configuration/secondmates-and-offices.md
+"Fleet work feed" owns the schema (fleet-work.v1) and the rules. This file owns the mechanics.
 
 Reads <state>/*.meta, <state>/<task>.status, <data>/backlog.md and, per
 recorded task, bin/fm-crew-state.sh; writes only <state>/fleet-work.json,
@@ -50,7 +50,8 @@ SECRET_RES = [
     re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"(?i)\b(token|secret|password|passwd|api[_-]?key|credential)s?\b\s*[=:]\s*\S+"),
     re.compile(r"\b[A-Fa-f0-9]{40,}\b"),
-    re.compile(r"\b[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_-])"),
+    re.compile(r"\b(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])"
+               r"[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_-])"),
 ]
 # An absolute path not part of a URL: starts at a boundary, not after a word,
 # colon, slash or dot, so https://host/a/b is left alone.
@@ -73,10 +74,8 @@ def meta_get(path, key):
 
 
 def scrub(text, home_dir):
-    """Redact secrets, then reduce paths: inside the home to relative, others to <path>."""
+    """Reduce paths (inside the home to relative, others to <path>), then redact secrets."""
     text = " ".join(str(text).split())
-    for rx in SECRET_RES:
-        text = rx.sub("<redacted>", text)
     home = home_dir.rstrip("/")
 
     def path(match):
@@ -85,7 +84,10 @@ def scrub(text, home_dir):
             return found[len(home):].lstrip("/") or "."
         return "<path>"
 
-    return PATH_RE.sub(path, text)
+    text = PATH_RE.sub(path, text)
+    for rx in SECRET_RES:
+        text = rx.sub("<redacted>", text)
+    return text
 
 
 def cut(text, limit):
@@ -241,7 +243,7 @@ def build(args):
         reference = last if last is not None else started
         stalled = bool(
             (state == "unknown" and GONE_RE.search(note))
-            or (state not in ("done", "parked") and reference is not None
+            or (state == "working" and reference is not None
                 and now - reference > STALL_SECS)
         )
         workers.append({

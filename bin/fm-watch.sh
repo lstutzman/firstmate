@@ -4679,20 +4679,24 @@ decision_sweep_tick() {
 # owns the rules) at most once every FM_FLEET_WORK_INTERVAL_SECS (default 60; 0
 # turns it off). Detached and bounded like decision_sweep_tick, and it never
 # wakes anyone: a failure keeps the previous file and leaves one line in
-# state/.fleet-work.error. The stamp is touched at launch so a slow export is
-# not relaunched before its bound elapses.
+# state/.fleet-work.error. The launched export's PID is kept in
+# state/.fleet-work.pid, across watcher cycles, and no export starts while it
+# is still running, so two exports never overlap.
 fleet_work_tick() {
-  local interval
+  local interval pid
   interval=${FM_FLEET_WORK_INTERVAL_SECS:-60}
   case "$interval" in '' | *[!0-9]*) interval=60 ;; esac
   [ "$interval" -gt 0 ] || return 0
   [ -x "$SCRIPT_DIR/fm-fleet-work.sh" ] || return 0
   [ "$(age_of "$STATE/.fleet-work-last-run")" -ge "$interval" ] || return 0
+  pid=$(cat "$STATE/.fleet-work.pid" 2>/dev/null) || pid=
+  case "$pid" in '' | *[!0-9]*) ;; *) ! kill -0 "$pid" 2>/dev/null || return 0 ;; esac
   touch "$STATE/.fleet-work-last-run"
   (
     fm_run_timed 120 env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
       "$SCRIPT_DIR/fm-fleet-work.sh" export </dev/null >/dev/null 2>&1 || true
   ) </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "$!" >"$STATE/.fleet-work.pid"
 }
 
 # Declared external waits: re-check each dependency a paused or blocked

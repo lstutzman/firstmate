@@ -23,6 +23,15 @@ case "$1" in
   gone-c) echo "state: unknown · source: none · backend target gone: herdr:w1:p2" ;;
   done-d) echo "state: done · source: status-log · finished" ;;
   long-e) printf 'state: working · source: pane · %0400d\n' 0 ;;
+  paused-g) echo "state: paused · source: status-log · waiting on the pipeline run" ;;
+  blocked-h) echo "state: blocked · source: status-log · waiting on Lee" ;;
+  idle-i) echo "state: working · source: pane · idle prompt" ;;
+  longhome-j) echo "state: working · source: pane · editing $HOME_FOR_TEST/data/backlog.md on fm/prog-pc-6124-very-long-branch-name-here" ;;
+  hang-*)
+    printf 'start %s\n' "$1" >> "${FAKE_CREW_LOG:-/dev/null}"
+    sleep "${FAKE_CREW_SLEEP:-10}"
+    printf 'end %s\n' "$1" >> "${FAKE_CREW_LOG:-/dev/null}"
+    echo "state: working · source: pane · slow" ;;
   *) echo "garbage" ;;
 esac
 SH
@@ -128,6 +137,53 @@ test_state_note_is_scrubbed_and_capped() {
   pass "state_note drops tokens and outside paths and stops at 200 characters"
 }
 
+test_declared_waits_are_never_stalled() {
+  local h
+  h=$(make_home waits)
+  add_task "$h" paused-g kind=ship spawn_gen=s1796680000.1.1
+  printf 'paused [wait=job] [at=1796689200]: pipeline run\n' > "$h/state/paused-g.status"
+  add_task "$h" blocked-h kind=ship spawn_gen=s1796680000.1.1
+  printf 'blocked [cause=lee] [at=1796689200]: waiting on Lee\n' > "$h/state/blocked-h.status"
+  add_task "$h" idle-i kind=ship spawn_gen=s1796689200.1.1
+  run_export "$h" || fail "export"
+  [ "$(jq_get "$h" '.workers[] | select(.task == "paused-g") | .stalled')" = false ] || fail "a 3-hour paused [wait=job] task is not stalled"
+  [ "$(jq_get "$h" '.workers[] | select(.task == "blocked-h") | .stalled')" = false ] || fail "a 3-hour blocked task is not stalled"
+  [ "$(jq_get "$h" '.workers[] | select(.task == "idle-i") | .stalled')" = true ] || fail "a 3-hour working task with no progress is stalled"
+  pass "a declared wait is never stalled; a silent working task is"
+}
+
+test_long_home_path_is_made_relative_and_branch_kept() {
+  local h note
+  h="$TMP_ROOT/Documents/GitHub/firstmate-navigator-with-a-long-home-name"
+  mkdir -p "$h/state" "$h/data"
+  add_task "$h" longhome-j kind=ship spawn_gen=s1796699900.1.1
+  run_export "$h" || fail "export"
+  note=$(jq_get "$h" '.workers[0].state_note')
+  [ "$note" = "editing data/backlog.md on fm/prog-pc-6124-very-long-branch-name-here" ] \
+    || fail "a long home path reads relative and a long branch name is kept: $note"
+  pass "a path inside a long home reads relative and a long branch name survives the scrub"
+}
+
+test_crew_state_reads_are_bounded() {
+  local h started took
+  h=$(make_home hang)
+  add_task "$h" hang-1 kind=ship spawn_gen=s1796699900.1.1
+  add_task "$h" hang-2 kind=ship spawn_gen=s1796699900.1.1
+  add_task "$h" hang-3 kind=ship spawn_gen=s1796699900.1.1
+  add_task "$h" hang-4 kind=ship spawn_gen=s1796699900.1.1
+  started=$(date +%s)
+  python3 -I "$ROOT/bin/fm-fleet-work.py" --home main --host testhost --home-dir "$h" --state "$h/state" \
+    --data "$h/data" --bin "$ROOT/bin" --now "$NOW" --crew-secs 1.5 --total-secs 2 || fail "bounded export"
+  took=$(( $(date +%s) - started ))
+  [ "$took" -lt 6 ] || fail "a hanging crew-state held the export for ${took}s"
+  [ "$(jq_get "$h" '[.workers[] | select(.state_note == "crew-state read timed out")] | length')" = 3 ] \
+    || fail "each read past the per-task bound is unknown: $(jq -c '.workers' "$h/state/fleet-work.json")"
+  [ "$(jq_get "$h" '[.workers[] | select(.state_note == "not read in time")] | length')" = 1 ] \
+    || fail "a task not reached before the total deadline is unknown"
+  [ "$(jq_get "$h" '[.workers[].state] | unique | join(",")')" = unknown ] || fail "unread tasks read unknown"
+  pass "per-task and total deadlines bound a hanging crew-state"
+}
+
 test_finished_tasks_are_not_listed_as_working() {
   local h
   h=$(make_home finished)
@@ -147,11 +203,14 @@ test_parked_branch_maps_its_reason() {
   printf 'done [at=1796689000]: branch fm/park-2 pushed, no PR (CI slots)\n' > "$h/state/park-2.status"
   add_task "$h" park-3 kind=ship ready_branch=fm/park-3 project=/x/skills
   printf 'done [at=1796689000]: branch fm/park-3 pushed for Lee route call\n' > "$h/state/park-3.status"
+  add_task "$h" park-5 kind=ship ready_branch=fm/park-5 project=/x/skills
+  printf 'done [at=1796689000]: branch fm/park-5 pushed, no PR (branch cap reached)\n' > "$h/state/park-5.status"
   add_task "$h" park-4 kind=ship ready_branch=fm/park-4 pr=https://github.com/o/r/pull/1 spawn_gen=s1796699900.1.1
   run_export "$h" || fail "export"
-  [ "$(jq_get "$h" '.parked_branches | length')" = 3 ] || fail "three parked branches (a branch with a PR is not parked)"
+  [ "$(jq_get "$h" '.parked_branches | length')" = 4 ] || fail "four parked branches (a branch with a PR is not parked)"
   [ "$(jq_get "$h" '.parked_branches[] | select(.task == "park-1") | .reason')" = drain ] || fail "drain reason"
   [ "$(jq_get "$h" '.parked_branches[] | select(.task == "park-2") | .reason')" = ci-slots ] || fail "ci-slots reason"
+  [ "$(jq_get "$h" '.parked_branches[] | select(.task == "park-5") | .reason')" = branch-cap ] || fail "branch-cap reason"
   [ "$(jq_get "$h" '.parked_branches[] | select(.task == "park-3") | .reason')" = parked-review ] || fail "other reasons are parked-review"
   [ "$(jq_get "$h" '.parked_branches[] | select(.task == "park-1") | [.project, .branch, .head, .since] | join(" ")')" \
     = "firstmate fm/park-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa $(date -u -d @1796690000 +%Y-%m-%dT%H:%M:%SZ)" ] || fail "parked branch fields"
@@ -166,8 +225,7 @@ test_write_is_atomic_and_failure_keeps_the_previous_file() {
   run_export "$h" || fail "first export"
   before=$(cat "$h/state/fleet-work.json")
   [ -z "$(find "$h/state" -maxdepth 1 -name '.fleet-work.*' ! -name '.fleet-work.error' -print)" ] || fail "no temp file is left behind"
-  # A crew-state that hangs past the per-task bound must not hang the export or
-  # replace the file; an unreadable state directory fails and keeps it.
+  # An unreadable state directory fails and keeps the previous file.
   chmod 000 "$h/state"
   FM_HOME="$h" bash "$EXPORT" export 2>/dev/null && { chmod 755 "$h/state"; fail "export over an unreadable state must fail"; }
   chmod 755 "$h/state"
@@ -199,14 +257,70 @@ test_real_crew_state_reads_a_task_whose_worktree_is_gone() {
   pass "the real crew-state script feeds the export"
 }
 
+# The live watcher runs the export on its own cadence (fleet_work_tick): a
+# non-numeric interval falls back to the default and still exports, 0 turns it
+# off, and a slow export is never overlapped by the next tick.
+start_watcher() {  # <home> [env-assignment...]
+  mkdir -p "$1/config"
+  fm_test_track_watcher_state "$1/state"
+  env FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_CONFIG_OVERRIDE="$1/config" FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_DECISION_SWEEP_INTERVAL_SECS=0 "${@:2}" \
+    "$ROOT/bin/fm-watch.sh" >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$1/watch.pid"
+}
+
+rearm_watcher() {  # <home> [env-assignment...]
+  ! kill -0 "$(cat "$1/watch.pid")" 2>/dev/null || return 0
+  start_watcher "$@"
+}
+
+stop_watcher() {  # <home>
+  FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" "$ROOT/bin/fm-watch-arm.sh" --stop >/dev/null 2>&1 || true
+}
+
+test_watcher_exports_on_its_cadence_without_overlap() {
+  local slow off bad i
+  slow=$(make_home tick-slow)
+  off=$(make_home tick-off)
+  bad=$(make_home tick-bad)
+  add_task "$slow" hang-w kind=ship spawn_gen=s1796699900.1.1
+  : > "$slow/crew.log"
+  start_watcher "$slow" FM_FLEET_WORK_INTERVAL_SECS=1 FAKE_CREW_SLEEP=3 FAKE_CREW_LOG="$slow/crew.log"
+  start_watcher "$off" FM_FLEET_WORK_INTERVAL_SECS=0
+  start_watcher "$bad" FM_FLEET_WORK_INTERVAL_SECS=abc
+  i=0
+  while [ "$i" -lt 90 ] && [ "$(grep -c '^end ' "$slow/crew.log")" -lt 2 ]; do
+    rearm_watcher "$slow" FM_FLEET_WORK_INTERVAL_SECS=1 FAKE_CREW_SLEEP=3 FAKE_CREW_LOG="$slow/crew.log"
+    rearm_watcher "$off" FM_FLEET_WORK_INTERVAL_SECS=0
+    rearm_watcher "$bad" FM_FLEET_WORK_INTERVAL_SECS=abc
+    sleep 0.2
+    i=$((i + 1))
+  done
+  stop_watcher "$slow"
+  stop_watcher "$off"
+  stop_watcher "$bad"
+  [ "$(grep -c '^end ' "$slow/crew.log")" -ge 2 ] || fail "the watcher ran the export again after the first finished: $(cat "$slow/crew.log")"
+  awk '/^start/ { if (open) bad = 1; open = 1 } /^end/ { open = 0 } END { exit bad }' "$slow/crew.log" \
+    || fail "two exports overlapped: $(cat "$slow/crew.log")"
+  [ -s "$slow/state/fleet-work.json" ] || fail "the watcher wrote the feed"
+  [ -s "$bad/state/fleet-work.json" ] || fail "a non-numeric interval falls back to the default and still exports"
+  assert_present "$off/state/.last-watcher-beat" "the watcher with the export off has polled"
+  [ ! -e "$off/state/fleet-work.json" ] || fail "a zero interval turns the export off"
+  pass "the watcher exports on its cadence, never overlaps, and 0 turns it off"
+}
+
 fm_test_run \
   test_empty_home_writes_valid_empty_feed \
   test_secondmate_home_names_its_id \
   test_working_task_has_every_schema_field \
   test_stalled_by_silence_and_by_gone_endpoint \
   test_state_note_is_scrubbed_and_capped \
+  test_declared_waits_are_never_stalled \
+  test_long_home_path_is_made_relative_and_branch_kept \
+  test_crew_state_reads_are_bounded \
   test_finished_tasks_are_not_listed_as_working \
   test_parked_branch_maps_its_reason \
   test_write_is_atomic_and_failure_keeps_the_previous_file \
   test_error_marker_follows_failure_and_clears_on_success \
-  test_real_crew_state_reads_a_task_whose_worktree_is_gone
+  test_real_crew_state_reads_a_task_whose_worktree_is_gone \
+  test_watcher_exports_on_its_cadence_without_overlap
