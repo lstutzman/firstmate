@@ -822,6 +822,79 @@ test_merge_approval_releases_before_zero_done_retention() {
   pass "merge approval releases before zero-retention cleanup records completion"
 }
 
+# FLEET-534 replay (Navigator row pc5881-weekly-schedule): the captain's go was
+# "merge PR 6830 and create the two weekly production jobs once it merges", and
+# the release said --no-phases, so cleanup archived the row and the step was
+# never tracked. A decision that declares its post-merge step cannot release
+# with --no-phases; filed as its own open item, the step survives the merge and
+# the cleanup; and a recorded phase that vanished keeps the row open.
+test_post_merge_step_stays_tracked_after_the_merge() {
+  local home id step repo wt pr show kept
+  home=$(make_home post-merge-step)
+  id=sample-weekly-schedule
+  step=sample-weekly-jobs
+  repo="$home/projects/sample"
+  wt="$home/projects/$id"
+  pr="https://github.com/sample/sample/pull/6830"
+  fm_git_worktree "$repo" "$wt" "fm/$id"
+  tasks_in "$home" add "$id" "Ship the weekly schedule $pr" --kind ship \
+    --repo sample --start >/dev/null || fail "could not create the ship fixture"
+  fm_write_meta "$home/state/$id.meta" \
+    "window=firstmate:fm-$id" "endpoint_task_id=$id" "worktree=$wt" \
+    "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
+    "pr=$pr" "spawn_gen=fixture-$id"
+  printf 'done: merge ready\n' > "$home/state/$id.status"
+  run_captain "$home" hold "$id" --reason "captain merge approval pending" >/dev/null \
+    || fail "could not hold the ship"
+  printf '%s\n' 'merge PR 6830 and create the two weekly production jobs once it merges' \
+    'Post-merge step: create the two weekly production jobs from the runbook' \
+    > "$home/go.txt"
+
+  run_captain "$home" answer "$id" --release --no-phases --decision-file "$home/go.txt" \
+    >/dev/null 2>&1 && fail "a declared post-merge step was released with --no-phases"
+  assert_contains "$(tasks_in "$home" show "$id" --full)" "held: yes" \
+    "the refused release lifted the hold"
+
+  tasks_in "$home" add "$step" "Create the two weekly production jobs" --kind ship \
+    --repo sample >/dev/null || fail "could not file the post-merge step"
+  run_captain "$home" answer "$id" --release --phases-filed "$step" --decision-file "$home/go.txt" \
+    >/dev/null || fail "the release naming the filed step failed"
+  run_teardown "$home" "$id" > "$home/teardown.out" 2> "$home/teardown.err" \
+    || fail "cleanup after the merge failed: $(cat "$home/teardown.err")"
+  assert_contains "$(tasks_in "$home" show "$id" --full)" "state: done" \
+    "cleanup did not archive the ship whose step is filed"
+  show=$(tasks_in "$home" show "$step" --full) || fail "the post-merge step vanished"
+  assert_not_contains "$show" "state: done" "the post-merge step was closed by the merge"
+
+  # A recorded phase gone from the backlog keeps the row open.
+  id=sample-weekly-lost-step
+  step=sample-weekly-lost-jobs
+  repo="$home/projects/sample-lost"
+  wt="$home/projects/$id"
+  fm_git_worktree "$repo" "$wt" "fm/$id"
+  tasks_in "$home" add "$id" "Ship the other schedule $pr" --kind ship \
+    --repo sample --start >/dev/null || fail "could not create the second ship fixture"
+  fm_write_meta "$home/state/$id.meta" \
+    "window=firstmate:fm-$id" "endpoint_task_id=$id" "worktree=$wt" \
+    "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
+    "pr=$pr" "spawn_gen=fixture-$id"
+  printf 'done: merge ready\n' > "$home/state/$id.status"
+  tasks_in "$home" add "$step" "Create the other jobs" --kind ship --repo sample >/dev/null \
+    || fail "could not file the second step"
+  run_captain "$home" hold "$id" --reason "captain merge approval pending" >/dev/null \
+    || fail "could not hold the second ship"
+  run_captain "$home" answer "$id" --release --phases-filed "$step" --decision-file "$home/go.txt" \
+    >/dev/null || fail "could not release the second ship"
+  tasks_in "$home" rm "$step" >/dev/null || fail "could not remove the second step"
+  run_teardown "$home" "$id" > "$home/teardown2.out" 2> "$home/teardown2.err" \
+    || fail "cleanup with a lost step failed: $(cat "$home/teardown2.err")"
+  kept=$(tasks_in "$home" show "$id" --full) || fail "the row with a lost step vanished"
+  assert_not_contains "$kept" "state: done" "cleanup archived a row whose recorded step has no open item"
+  assert_grep "phase(s) with no open backlog item" "$home/teardown2.err" \
+    "cleanup did not say why the row stays open"
+  pass "a post-merge step named in the captain answer stays tracked after the merge"
+}
+
 test_pr_merge_entrypoint_refuses_a_captain_held_task() {
   local home pr_id pr repo wt rc
   home=$(make_home held-merge-entrypoints)
@@ -2227,6 +2300,7 @@ test_complete_refuses_an_entry_held_for_another_origin
 test_hold_decodes_a_bare_scalar_body_without_the_nonref_default
 test_retained_body_keeps_its_utf8_bytes
 test_teardown_never_closes_a_captain_held_task
+test_post_merge_step_stays_tracked_after_the_merge
 test_retained_row_artifacts_survive_captain_answers
 test_interrupted_cleanup_keeps_the_captain_call_recoverable
 test_answer_before_cleanup_replay_preserves_the_retained_report

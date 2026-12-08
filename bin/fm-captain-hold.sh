@@ -29,6 +29,7 @@
 #   fm-captain-hold.sh defaults-due
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> (close | release (--phases-filed <id>[,<id>...] | --no-phases))
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
+#   fm-captain-hold.sh phases-open <task-id>   (exit 0 nothing outstanding; 1 lists a recorded phase missing from the backlog)
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
 #   fm-captain-hold.sh reconcile-requests --source-id <source-id> --source <provenance>   (task ids on stdin)
 #   fm-captain-hold.sh bind <source-id> [<legacy-origin> | --any-origin]
@@ -81,7 +82,12 @@
 # only when every remaining phase, the go-live step included, is a filed open
 # backlog item in this home, so no approved phase lives only in prose. Each id
 # must exist and not be Done, and the resolution record carries a `Phases:` line
-# naming the ids or `none`. `--release` is attended-only: while the away-posture record exists
+# naming the ids or `none`. A decision file that declares a post-merge step on its
+# own line (`Post-merge step: <what runs after the merge>`; also `After-merge step:`,
+# any case) refuses `--no-phases`: that step must be filed with `--phases-filed`.
+# `phases-open` reads only the newest record's `Phases: filed` ids; fm-teardown.sh
+# asks it before closing a ship row, and a recorded phase absent from the backlog
+# keeps the row open (retained) instead of archiving it as done. `--release` is attended-only: while the away-posture record exists
 # (state/.afk-contract, or the daemon flag state/.afk, read as away; a quiet
 # record is a present captain) it is refused before anything is written, so an
 # unattended supervisor cannot free held work with its own words and then steer
@@ -1813,6 +1819,39 @@ verify_phases_filed() {  # <released-task-id> <comma-separated ids>
   done
 }
 
+# The ids the newest resolution record names with `Phases: filed <ids>`; empty
+# for a record with none, with `Phases: none`, or with no record. Reads only that
+# structured line, never the decision prose.
+recorded_filed_phases() {  # <shown-task-body>
+  decode_shown_value "$1" | awk '
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ { if (seen) exit; seen = 1; next }
+    seen && /^Phases: filed / { sub(/^Phases: filed /, ""); print; exit }
+  '
+}
+
+# A decision that declares its own post-merge step (an explicit key line, not
+# prose understood by a model) cannot be released as having no phases.
+decision_declares_post_merge_step() {  # <decision-text>
+  printf '%s\n' "$1" | grep -Eiq '^[[:space:]]*(post|after)-merge( step)?[[:space:]]*:[[:space:]]*[^[:space:]]'
+}
+
+command_phases_open() {  # <task-id>
+  local id=${1:-} phases phase ids missing=''
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  validate_slug task-id "$id"
+  task_show "$id" || return 0
+  phases=$(recorded_filed_phases "$(show_field "$TASK_SHOW_OUTPUT" body)") || exit 2
+  [ -n "$phases" ] || return 0
+  IFS=, read -ra ids <<< "$phases"
+  for phase in "${ids[@]}"; do
+    validate_slug phase-id "$phase"
+    task_show "$phase" || missing="${missing:+$missing,}$phase"
+  done
+  [ -z "$missing" ] && return 0
+  printf '%s\n' "$missing"
+  return 1
+}
+
 command_answer() {
   local id=${1:-} decision_file='' release=0 deadline_default=0 phases_filed='' no_phases=0 show state hold_kind body outcome recorded_mode occurrence prep_rc=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
@@ -1852,6 +1891,9 @@ command_answer() {
   fi
   load_decision "$decision_file"
   [ -z "$DEADLINE_DECISION_FILE" ] || rm -f -- "$DEADLINE_DECISION_FILE"
+  if [ "$no_phases" = 1 ] && decision_declares_post_merge_step "$DECISION_TEXT"; then
+    fail "task $id is not released: the decision declares a post-merge step, so --no-phases is refused; file that step as an open backlog item and pass --phases-filed <id>"
+  fi
   acquire_task_control_lock "$id"
   if [ "$release" = 1 ]; then
     fm_afk_contract_lock_hold "$STATE" || fail "task $id stays held: the away-posture record is locked"
@@ -3159,6 +3201,7 @@ case "${1:-}" in
   reconcile) shift; command_reconcile "$@" ;;
   pr-policy) shift; command_pr_policy "$@" ;;
   settle-pr) shift; command_settle_pr "$@" ;;
+  phases-open) shift; command_phases_open "$@" ;;
   -h|--help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
