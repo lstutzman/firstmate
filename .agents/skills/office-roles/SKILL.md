@@ -93,6 +93,7 @@ An office never answers its own reserved-class call: it records the captain's wo
 ## Merging
 
 Merge only through `bin/fm-pr-merge.sh`; its office checks are the boundary, so a refusal is reported, never worked around.
+For a task without `yolo=on`, use the wrapper's printed hold and answer commands to record the captain's exact words for that pull request, and run the merge only on a yes.
 An office never merges a change to the files that define its own authority, which its admission classifier flags as `authority`.
 The merge wrapper refuses such a PR, and `bin/fm-backlog-handoff.sh` cannot move an in-flight office task to main (it moves only Queued items from main to a second mate), so the PR waits, held for the captain, until the captain defines its route; do not invent one.
 The refusal also prints the two commands the main home runs once the captain has answered: `bin/fm-pr-adopt.sh` to adopt the PR, then `bin/fm-pr-merge.sh`, which merges it through every guard and starts the post-merge home update.
