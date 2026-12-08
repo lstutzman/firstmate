@@ -701,6 +701,49 @@ test_flat_respawn_over_a_stale_journal_rewrites_it() {
   pass "a journal-free fallback respawn rewrites the stale presentation journal for its new workspace"
 }
 
+# The old projection survives as a no-agent husk whose tab has focus, so the
+# reclaim refuses to replace it and the spawn falls back flat. The journal is the
+# only name restored-projection cleanup has for that husk, so it must stay.
+test_flat_respawn_keeps_the_journal_while_the_old_husk_survives() {
+  local id=husk-journal dir out status
+  dir=$(make_lease_case "$id")
+  : > "$dir/home/config/herdr-presentation-spaces"
+  FM_FAKE_DIR="$dir/fake" python3 "$ROOT/tests/fixtures/herdr-projection-fake.py" \
+    seed "$id" "$dir/home" "$dir/slot" cccccccccccccccccccccc >/dev/null
+  cat >> "$dir/home/state/$id.meta" <<EOF
+endpoint_task_id=$id
+worktree=$dir/slot
+project=$dir/project
+harness=codex
+kind=ship
+mode=no-mistakes
+yolo=off
+branch=fm/$id
+base_branch=main
+EOF
+  python3 - "$dir/fake/model.json" "$id" <<'PYEOF'
+import json, sys
+path, ident = sys.argv[1:]
+state = json.load(open(path))
+for w in state["workspaces"]:
+    w["focused"] = w["workspace_id"] == "husk-" + ident
+for t in state["tabs"]:
+    t["focused"] = t["tab_id"] in ("parent:t1", "old-tab-" + ident)
+json.dump(state, open(path, "w"))
+PYEOF
+  cp "$dir/home/state/$id.herdr-presentation" "$dir/journal.before"
+  out=$(run_lease_spawn "$dir" "$id"); status=$?
+  expect_code 0 "$status" "respawn should succeed"$'\n'"$out"
+  case "$out" in *"would replace the active tab; spawning flat"*) ;;
+    *) fail "the case did not take the flat fallback over a surviving husk: $out" ;; esac
+  grep -q '"workspace_id": "husk-'"$id"'"' "$dir/fake/model.json" \
+    || fail "the old husk did not survive; the case does not exercise it"
+  cmp "$dir/journal.before" "$dir/home/state/$id.herdr-presentation" \
+    || fail "the journal was rewritten while a workspace with its old token survives"
+  case "$out" in *"not proven gone; keeping it"*) ;; *) fail "the kept journal was not reported: $out" ;; esac
+  pass "a flat fallback keeps the journal while the old projection's workspace survives"
+}
+
 test_relaunch_without_a_journal_stays_journal_free() {
   local id=nojournal-relaunch dir out status
   dir=$(relaunch_journal_case "$id")
@@ -716,6 +759,7 @@ test_default_exact_recovery_refuses_contention
 test_opt_in_exact_recoveries_wait_and_replace_own_husks
 test_relaunch_into_a_new_workspace_rewrites_the_journal
 test_flat_respawn_over_a_stale_journal_rewrites_it
+test_flat_respawn_keeps_the_journal_while_the_old_husk_survives
 test_relaunch_without_a_journal_stays_journal_free
 
 test_delayed_worktree_entry

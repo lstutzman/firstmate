@@ -925,13 +925,17 @@ fm_backend_herdr_projection_journal_replace_endpoint() {  # <journal> <task-id> 
 # existing journal as a version 2 binding for that workspace, so
 # bin/fm-herdr-session-cleanup.sh can match it once the task finishes. Uses the
 # one atomic writer above and keeps the format unchanged. Writes nothing when the
-# task has no journal: a journal-free layout stays journal-free.
+# task has no journal: a journal-free layout stays journal-free. Returns 2 and
+# keeps the journal while the session still lists a workspace carrying the old
+# token, or cannot prove it gone: that journal is the only name the restored
+# projection sweep can match the surviving old workspace by.
 fm_backend_herdr_projection_journal_follow_workspace() {  # <state-dir> <task-id> <home> <session> <workspace> <tab> <pane> <parent-workspace> <parent-label> <token> <task-label>
   local state=$1 id=$2 home=$3 session=$4 workspace=$5 tab=$6 pane=$7
   local parent_workspace=$8 parent_label=$9 token=${10} task_label=${11} journal home_id
   journal=$(fm_backend_herdr_projection_journal_path "$state" "$id")
   [ -e "$journal" ] || [ -L "$journal" ] || return 0
   [ -n "$token" ] || return 1
+  fm_backend_herdr_projection_token_workspace_gone "$session" "$journal" "$id" || return 2
   home_id=$(fm_backend_herdr_projection_home_identity "$home") || return 1
   fm_backend_herdr_projection_journal_write_v2 \
     "$journal" "$id" "$token" "$home_id" "$session" "$workspace" "$tab" "$pane" \

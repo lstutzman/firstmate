@@ -2418,7 +2418,7 @@ spawn_herdr_nested_container() {
 # endpoint, and the nested workspace's FM_BACKEND_HERDR_WS_TOKEN and
 # FM_BACKEND_HERDR_NEST_PARENT_* left by spawn_herdr_nested_container.
 spawn_herdr_journal_follow_nested() {
-  local label_home=$1 tab_label=$2 lock_here=0
+  local label_home=$1 tab_label=$2 lock_here=0 follow=0
   [ -e "$(fm_backend_herdr_projection_journal_path "$STATE" "$ID")" ] ||
     [ -L "$(fm_backend_herdr_projection_journal_path "$STATE" "$ID")" ] || return 0
   if [ "$HERDR_PRESENTATION_ORDER_LOCK_HELD" != 1 ] &&
@@ -2428,8 +2428,12 @@ spawn_herdr_journal_follow_nested() {
   fm_backend_herdr_projection_journal_follow_workspace \
     "$STATE" "$ID" "$label_home" "$HERDR_SES" "$HERDR_WORKSPACE_ID" \
     "$HERDR_TAB_ID" "$HERDR_PANE_ID" "$FM_BACKEND_HERDR_NEST_PARENT_WS_ID" \
-    "$FM_BACKEND_HERDR_NEST_PARENT_LABEL" "$FM_BACKEND_HERDR_WS_TOKEN" "$tab_label" ||
-    echo "warning: herdr presentation journal for $ID could not follow its new workspace; finished-session cleanup will not match it" >&2
+    "$FM_BACKEND_HERDR_NEST_PARENT_LABEL" "$FM_BACKEND_HERDR_WS_TOKEN" "$tab_label" || follow=$?
+  case $follow in
+    0) ;;
+    2) echo "warning: herdr presentation journal for $ID still names an old workspace that is not proven gone; keeping it so restored-projection cleanup can match that workspace, and finished-session cleanup will not match the new one" >&2 ;;
+    *) echo "warning: herdr presentation journal for $ID could not follow its new workspace; finished-session cleanup will not match it" >&2 ;;
+  esac
   [ "$lock_here" -ne 1 ] || spawn_herdr_presentation_order_lock_release
 }
 

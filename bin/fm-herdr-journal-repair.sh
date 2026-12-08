@@ -18,7 +18,9 @@
 # one workspace with the recorded id, whose label is this task's own
 # "└ <concise-task> · p:<token>" and whose token no other workspace carries; the
 # recorded tab sits in it under this task's tab label; the recorded pane sits in
-# that tab; and the journal's parent workspace is still listed under its label.
+# that tab; no workspace still carries the journal's old token (the journal is the
+# only name restored-projection cleanup has for such a workspace); and the
+# journal's parent workspace is still listed under its label.
 # Anything unreadable or inconsistent skips that task with the reason; nothing is
 # guessed. The rewrite is the existing atomic writer
 # (fm_backend_herdr_projection_journal_write_v2) under the shared presentation
@@ -143,6 +145,10 @@ fm_herdr_repair_one() { # <journal> <id> <home-real>
     return 0
   }
   fm_herdr_repair_live_read "$id" "$session" "$workspace" "$tab" "$pane" || return 0
+  fm_backend_herdr_projection_token_workspace_gone "$session" "$journal" "$id" || {
+    fm_herdr_repair_skip "$id" "a workspace carrying the journal's old token $old_token is still listed or unreadable"
+    return 0
+  }
   printf '%s' "$FM_HERDR_REPAIR_LIVE_LIST" | jq -e --arg ws "$parent_ws" --arg label "$parent_label" \
     '[.result.workspaces[] | select(.workspace_id == $ws and .label == $label)] | length == 1' >/dev/null 2>&1 || {
     fm_herdr_repair_skip "$id" "journal parent workspace $parent_ws '$parent_label' is not listed"

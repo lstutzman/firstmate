@@ -27,7 +27,8 @@ STATE="$HOME_DIR/state"
 
 fake() { FM_FAKE_DIR="$TMP_ROOT/fake" python3 "$FAKE" "$@"; }
 
-# A task whose journal and record agree (seeded by the fake).
+# A task whose journal and record agree (seeded by the fake). Seeding leaves its
+# old workspace in place; relaunch_task's caller removes it where a park would have.
 seed_task() { fake seed "$1" "$HOME_DIR" "$HOME_DIR" "$2" >/dev/null; }
 
 # Move a seeded task to a fresh workspace under a new token, the way a relaunch
@@ -49,6 +50,17 @@ OLD_TOKEN=aaaaaaaaaaaaaaaaaaaaaa
 NEW_TOKEN=bbbbbbbbbbbbbbbbbbbbbb
 seed_task stale "$OLD_TOKEN"
 read -r NEW_WS NEW_TAB NEW_PANE < <(relaunch_task stale "$NEW_TOKEN")
+# The park closed stale's old workspace.
+python3 - "$TMP_ROOT/fake/model.json" <<'PYEOF'
+import json, sys
+path = sys.argv[1]
+state = json.load(open(path))
+for key in ("workspaces", "tabs", "panes"):
+    state[key] = [item for item in state[key] if item["workspace_id"] != "husk-stale"]
+json.dump(state, open(path, "w"))
+PYEOF
+seed_task survivor eeeeeeeeeeeeeeeeeeeeee
+relaunch_task survivor ffffffffffffffffffffff >/dev/null
 seed_task fine cccccccccccccccccccccc
 seed_task unreadable dddddddddddddddddddddd
 # Its record names a workspace that is not live, so nothing can be read for it.
@@ -57,6 +69,7 @@ sed -i -e 's|^window=.*|window=default:gone-pane|' -e 's|^herdr_workspace_id=.*|
 
 cp "$STATE/stale.herdr-presentation" "$TMP_ROOT/stale.before"
 cp "$STATE/fine.herdr-presentation" "$TMP_ROOT/fine.before"
+cp "$STATE/survivor.herdr-presentation" "$TMP_ROOT/survivor.before"
 cp "$STATE/unreadable.herdr-presentation" "$TMP_ROOT/unreadable.before"
 : > "$TMP_ROOT/fake/herdr-log"
 ls "$STATE" > "$TMP_ROOT/files.before"
@@ -65,6 +78,7 @@ out=$(repair); status=$?
 [ "$status" -eq 0 ] || fail "dry run failed ($status): $out"
 case "$out" in *"would rewrite stale: workspace_id husk-stale -> $NEW_WS"*) ;; *) fail "dry run did not report the stale journal: $out" ;; esac
 case "$out" in *"skip unreadable:"*) ;; *) fail "dry run did not skip the task with no live window: $out" ;; esac
+case "$out" in *"skip survivor:"*"old token"*) ;; *) fail "dry run did not skip the task whose old workspace survives: $out" ;; esac
 case "$out" in *fine*) fail "dry run mentioned the journal that already agrees: $out" ;; esac
 cmp "$TMP_ROOT/stale.before" "$STATE/stale.herdr-presentation" || fail "dry run changed a journal"
 pass "dry run reports the stale journal, skips the unreadable task, and changes nothing"
@@ -78,6 +92,7 @@ grep -Fxq "pane_id=$NEW_PANE" "$STATE/stale.herdr-presentation" || fail "journal
 grep -Fxq "projection_id=$NEW_TOKEN" "$STATE/stale.herdr-presentation" || fail "journal projection_id not repaired"
 cmp "$TMP_ROOT/fine.before" "$STATE/fine.herdr-presentation" || fail "apply changed a journal that already agreed"
 cmp "$TMP_ROOT/unreadable.before" "$STATE/unreadable.herdr-presentation" || fail "apply changed a task whose live window cannot be read"
+cmp "$TMP_ROOT/survivor.before" "$STATE/survivor.herdr-presentation" || fail "apply rewrote a journal whose old workspace survives"
 pass "apply rewrites only the confirmed stale journal"
 
 # Session cleanup now matches the finished task's workspace to its journal.

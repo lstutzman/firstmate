@@ -434,7 +434,8 @@ These cases fall back to a journal-free nested workspace without mutating the ol
 
 A live or unknown recorded or token-matched endpoint refuses duplicate launch.
 A relaunch that finds its endpoint gone builds the same fresh nested workspace.
-Whenever the task already has a journal, that fallback or relaunch rewrites it as a version 2 binding of the new workspace, tab, pane, and token through the atomic writer above.
+Whenever the task already has a journal, and the session confirms that no workspace still carries the journal's old token, that fallback or relaunch rewrites it as a version 2 binding of the new workspace, tab, pane, and token through the atomic writer above.
+While a workspace with the old token survives, or the list is unreadable, the journal stays and the spawn warns: it is the only name restored-projection cleanup has for that old workspace.
 Otherwise the finished task's workspace would carry a token no journal names, and cleanup would never match it.
 A task with no journal stays journal-free.
 
@@ -506,7 +507,7 @@ The pass closes only the recorded pane, which lets Herdr remove the emptied work
 A later relaunch or unpark proves the endpoint gone and builds a fresh one ([`agent-control.md`](agent-control.md#reclaiming-a-task-whose-endpoint-is-gone)).
 A live agent, including one idle at its prompt, keeps its workspace.
 `bin/fm-herdr-journal-repair.sh` fixes journals that a relaunch before this rule left naming a workspace the task no longer lives in.
-It is a dry run unless given `--apply`, reads Herdr only, and rewrites a journal only when a live read confirms the task record's workspace, tab, pane, and token, so it closes and deletes nothing.
+It is a dry run unless given `--apply`, reads Herdr only, and rewrites a journal only when a live read confirms the task record's workspace, tab, pane, and token and finds no workspace still carrying the old token, so it closes and deletes nothing.
 The script's header owns the exact conditions.
 
 ### Operational compromises
