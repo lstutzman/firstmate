@@ -704,7 +704,14 @@ else
      [.preferred_provider? | strings])
     | .[]' "$RULES" | fm_quota_read_providers)
   if [ -n "$QUOTA_PROVIDERS" ]; then
-    quota-axi --json --provider "$QUOTA_PROVIDERS" > "$QUOTA" 2>/dev/null || emit_error "quota-axi --json failed"
+    # quota-axi exits 1 yet prints a valid snapshot when a provider reader
+    # reports auth_required; that provider's own state carries the failure, so
+    # judge the output, not the exit status.
+    quota_rc=0
+    quota-axi --json --provider "$QUOTA_PROVIDERS" > "$QUOTA" 2>/dev/null || quota_rc=$?
+    if [ ! -s "$QUOTA" ]; then
+      emit_error "quota-axi --json failed"
+    fi
     fm_quota_json_valid < "$QUOTA" || emit_error "quota-axi --json returned an invalid snapshot"
   else
     printf '{"providers":[]}\n' > "$QUOTA"

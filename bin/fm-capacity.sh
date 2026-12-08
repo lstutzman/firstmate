@@ -1297,7 +1297,7 @@ if [ -n "$quota_provider" ]; then
     command -v quota-axi >/dev/null 2>&1; then
     # shellcheck source=bin/fm-timeout-lib.sh
     . "$SCRIPT_DIR/fm-timeout-lib.sh"
-    qout=$(fm_run_timed "$QUOTA_TIMEOUT" quota-axi --json --provider "$quota_provider" --max-age 15m 2>/dev/null) || qout=
+    qout=$(fm_run_timed "$QUOTA_TIMEOUT" quota-axi --json --provider "$quota_provider" --max-age 15m 2>/dev/null) || true
     v=$(printf '%s' "$qout" | jq -r --arg p "$quota_provider" '
       [.providers[]? | select(.provider == $p) | .quotaSemantics.effectiveAvailability[]?
        | select(.scope == "all_models") | .runway.status | strings] | first // empty' 2>/dev/null) || v=

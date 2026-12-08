@@ -139,14 +139,20 @@ quota_json() {
       if fm_timed_out "$rc"; then
         return 1
       fi
-      return 4
+      # A provider in auth_required makes quota-axi exit nonzero yet print a
+      # valid snapshot whose own state carries the failure; judge the output.
+      printf '%s\n' "$output" | fm_quota_json_valid || return 4
     fi
   else
     rc=0
     output=$(quota-axi --version 2>/dev/null </dev/null) || rc=$?
     [ "$rc" -eq 0 ] || return 4
     fm_quota_axi_version_compatible "$output" || return 3
-    output=$(quota-axi --json --provider "$providers" 2>/dev/null </dev/null) || return 4
+    rc=0
+    output=$(quota-axi --json --provider "$providers" 2>/dev/null </dev/null) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      printf '%s\n' "$output" | fm_quota_json_valid || return 4
+    fi
   fi
   printf '%s\n' "$output"
 }

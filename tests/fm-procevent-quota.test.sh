@@ -121,8 +121,11 @@ if [ "${QUOTA_AXI_SCHEMA5_PAIR:-0}" = 1 ]; then
   exit 0
 fi
 if [ "${QUOTA_AXI_EXHAUSTED_DETAIL:-0}" = 1 ]; then
+  # Real quota-axi exits 1 yet prints a valid snapshot when one provider reader
+  # reports auth_required; QUOTA_AXI_EXIT_CODE reproduces that exit status.
+  if [ "${QUOTA_AXI_EXIT_INVALID:-0}" = 1 ]; then printf 'not json\n'; exit "${QUOTA_AXI_EXIT_CODE:-0}"; fi
   printf '{"schemaVersion":5,"providers":[{"provider":"codex","quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":10,"runway":{"status":"exhausted_now"}},{"scope":"model:foo","status":"known","effectivePercentRemaining":5,"runway":{"status":"through_reset"}}]}}]}\n'
-  exit 0
+  exit "${QUOTA_AXI_EXIT_CODE:-0}"
 fi
 if [ "${QUOTA_AXI_UNKNOWN_EXHAUSTED:-0}" = 1 ]; then
   printf '{"schemaVersion":5,"providers":[{"provider":"codex","quotaSemantics":{"status":"known","effectiveAvailability":[{"scope":"all_models","status":"unknown","runway":{"status":"exhausted_now"}}]}}]}\n'
@@ -227,6 +230,20 @@ printf '%s\n' "$out" | grep -qx 'status: exhausted' \
 printf '%s\n' "$out" | grep -qx 'quota: quota' \
   || fail "default aggregate poll did not use the aggregate source"
 ok "poll accepts its documented defaults"
+
+# A nonzero exit that still prints a valid snapshot is a read, timed or not.
+for timeout_args in "" "--timeout 1"; do
+  # shellcheck disable=SC2086
+  out=$(QUOTA_AXI_EXHAUSTED_DETAIL=1 QUOTA_AXI_EXIT_CODE=1 QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider codex $timeout_args)
+  printf '%s\n' "$out" | grep -qx 'status: exhausted' \
+    || fail "exit 1 with a valid snapshot was not read (${timeout_args:-untimed}): $out"
+done
+out=$(QUOTA_AXI_EXHAUSTED_DETAIL=1 QUOTA_AXI_EXIT_CODE=1 QUOTA_AXI_EXIT_INVALID=1 QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+  "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider codex)
+printf '%s\n' "$out" | grep -qx 'status: error' \
+  || fail "exit 1 with invalid output did not error: $out"
+ok "exit 1 with a valid snapshot is a read; invalid output still errors"
 
 out=$(QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider codex --timeout 1)
 printf '%s\n' "$out" | grep -qx 'status: exhausted' || fail "provider watch did not report exhaustion"
