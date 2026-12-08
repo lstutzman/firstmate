@@ -3370,9 +3370,15 @@ status_agent_event_line() {  # <observed-status-log> <contract-path> <now-epoch>
   _status_agent_event_scan "$1" "$2" "$3" line
 }
 
+# Every nonblank line the task wrote itself, by the same rule as the age above, as
+# <line-number><TAB><line>. The fleet alarm reads its malformed-line runs from these.
+status_agent_authored_lines() {  # <observed-status-log> <contract-path>
+  _status_agent_event_scan "$1" "$2" 0 lines
+}
+
 _status_agent_event_scan() {  # <observed-status-log> <contract-path> <now-epoch> <age|line>
   local status_log=$1 path=$2 now=$3 mode=$4 ranges
-  [ -f "$status_log" ] || { [ "$mode" = line ] || printf 'null'; return 0; }
+  [ -f "$status_log" ] || { [ "$mode" != age ] || printf 'null'; return 0; }
   ranges=$(status_home_appends_ranges "$path") || ranges=
   # One pass: ledger ranges are ascending (status_home_appends_covers), so
   # merge them once and walk them alongside the lines; the stamp rule is
@@ -3394,6 +3400,7 @@ _status_agent_event_scan() {  # <observed-status-log> <contract-path> <now-epoch
       if (index($0, "blocked [key=pending-reply-") == 1 || index($0, "blocked [key=remote-reply-continuity-") == 1) next
       while (j <= n && hi[j] <= start) j++
       if (j <= n && lo[j] <= start && hi[j] >= end) next
+      if (mode == "lines") { print NR "\t" $0; next }
       colon = index($0, ":"); if (!colon) next
       head = substr($0, 1, colon - 1)
       at = index(head, "[at="); if (!at) next
@@ -3405,7 +3412,7 @@ _status_agent_event_scan() {  # <observed-status-log> <contract-path> <now-epoch
       if (value + 0 > now + 0) next
       age = now - value; last = $0
     }
-    END { if (mode == "line") printf "%s", last; else printf "%s", age }
+    END { if (mode == "line") printf "%s", last; else if (mode == "age") printf "%s", age }
   ' "$status_log"
 }
 

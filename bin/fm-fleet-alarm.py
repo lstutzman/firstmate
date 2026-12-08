@@ -622,7 +622,8 @@ malformed_epoch() {
 
 window=$(mktemp) || exit 1
 norm=$(mktemp) || exit 1
-trap 'rm -f "$window" "$norm"' EXIT
+authored=$(mktemp) || exit 1
+trap 'rm -f "$window" "$norm" "$authored"' EXIT
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     "- "*)
@@ -646,24 +647,30 @@ while IFS= read -r line || [ -n "$line" ]; do
       fi
       line=$(status_agent_event_line "$norm" "$3/$id.status" "$4") || exit 1
       bad_start= bad_at= bad_activity=
-      last_nonblank=$(LC_ALL=C awk '/[^[:space:]]/ { line = $0 } END { print line }' "$norm") || exit 1
+      # Lines this home appended itself neither start nor end a malformed run.
+      status_agent_authored_lines "$norm" "$3/$id.status" > "$authored" || exit 1
+      last_nonblank=$(LC_ALL=C tail -n 1 "$authored") || exit 1
+      last_no=${last_nonblank%%$'\t'*}
+      last_nonblank=${last_nonblank#*$'\t'}
       if [ -n "$last_nonblank" ] && ! has_state "$last_nonblank"; then
         # Unlike the decision fold, a malformed run can begin before the bounded tail.
-        lineno=0
-        while IFS= read -r entry || [ -n "$entry" ]; do
-          lineno=$((lineno + 1))
-          case "$entry" in *[![:space:]]*) ;; *) continue ;; esac
+        while IFS= read -r entry; do
+          lineno=${entry%%$'\t'*}
+          entry=${entry#*$'\t'}
           if has_state "$entry"; then
             bad_start=
           elif [ -z "$bad_start" ]; then
             bad_start=$lineno
             first_bad=$entry
           fi
-        done < "$norm"
+        done < "$authored"
         bad_at=$(malformed_epoch "$first_bad")
         bad_activity=$(malformed_epoch "$last_nonblank")
-        # A file update can show activity even when the line has no emission time.
-        [ -n "$bad_activity" ] || bad_activity=$(_fm_status_file_mtime "$3/$id.status") || exit 1
+        # A file update can show activity even when the line has no emission time, unless this home appended since.
+        if [ -z "$bad_activity" ] \
+          && [ "$last_no" = "$(LC_ALL=C awk '/[^[:space:]]/ { n = NR } END { print n }' "$norm")" ]; then
+          bad_activity=$(_fm_status_file_mtime "$3/$id.status") || exit 1
+        fi
       fi
       verb=$(status_line_verb "$line")
       state_age=$age

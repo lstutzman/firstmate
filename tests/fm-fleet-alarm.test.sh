@@ -1872,6 +1872,29 @@ assert_contains "$out" 'Malformed status line in mate: mate at unknown time' 'an
 mate 0 0 0
 run_alarm check >/dev/null
 pass 'malformed mate communication alerts once until the line format is corrected'
+mate 1 0 3601
+printf '%s\n' "$old_bad_at working: agent event" >> "$HOME_FIX/state/mate.status"
+assert_contains "$(run_alarm check)" "Malformed status line in mate: mate at $old_bad_at" 'a malformed run opens before the home appends'
+start=$(wc -c < "$HOME_FIX/state/mate.status")
+printf 'resolved [key=k1] [at=%s]: answered by the captain\n' "$(date +%s)" >> "$HOME_FIX/state/mate.status"
+bash -c '. "$1/bin/fm-wake-lib.sh" && . "$1/bin/fm-classify-lib.sh" && status_home_appends_record "$2" "$3" "$4"' _ \
+  "$ROOT" "$HOME_FIX/state/mate.status" "$start" "$(wc -c < "$HOME_FIX/state/mate.status")" || fail 'record the home append'
+printf 'blocked [key=pending-reply-k2] [at=%s]: mate stopped answering\n' "$(date +%s)" >> "$HOME_FIX/state/mate.status"
+assert_not_contains "$(run_alarm check)" 'Malformed status line' 'lines this home appended do not restart the malformed run'
+jq -e '.conditions | has("silent:mate")' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null ||
+  fail 'lines this home appended are not the mate communicating'
+jq -e '.conditions | has("malformed-status:mate:2")' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null ||
+  fail 'lines this home appended do not correct the mate format'
+printf '%s\n' "$bad_at working: agent event" >> "$HOME_FIX/state/mate.status"
+assert_not_contains "$(run_alarm check)" 'Malformed status line' 'the malformed run continues across lines this home appended'
+printf '%s\n' '- malformed registry entry' > "$HOME_FIX/data/secondmates.md"
+assert_contains "$(run_alarm check)" 'inventory unavailable' 'a failed roster read alerts'
+jq -e '.conditions | has("malformed-status:mate:2")' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null ||
+  fail 'a failed roster read does not clear the format finding'
+rm -f "$HOME_FIX/state/.mate.home-appends" "$HOME_FIX/state/.mate.home-appends.lock"
+mate 0 0 0
+run_alarm check >/dev/null
+pass 'lines this home appends and a failed roster read neither start, end nor clear a malformed run'
 
 mate 0 0 3601
 jq '.counts.in_flight=1' "$TMP_ROOT/mate/state/home-summary.json" > "$HOME_FIX/next-snapshot"
