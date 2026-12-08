@@ -188,15 +188,19 @@ fm_parent_channel_append_once() {  # <path> <line> [key]
 
 # The unstamped line that hands <pr-url> to merger home <home>, the one owner of
 # the handoff that bin/fm-pr-check.sh publishes and bin/fm-pr-merge.sh prints on
-# its merger refusal. It is a done line, never a needs-decision: a handoff waits
-# on another home, not on the captain, so it must not open a decision that
-# reads as a captain ask. The older needs-decision spelling
-# (needs-decision [key=merge-handoff-<n>] [cause=external]: [handoff=<home>] <url> ...)
-# is still accepted on input, by bin/fm-procevent-remote-reply.sh and the
-# status readers, for lines already in status files.
-fm_merge_handoff_line() {  # <home> <pr-url>
-  printf 'done [key=merge-handoff-%s] [handoff=%s]: %s is ready to merge' \
-    "${2##*/}" "$1" "$2"
+# its merger refusal; <suffix> is appended after "is ready to merge". It is an
+# open keyed blocked line, never a needs-decision: a handoff waits on another
+# home, not on the captain, so it must not read as a captain ask, yet a line
+# that stays on the parent channel stays open until the PR merges. For a GitHub
+# PR URL it carries [dep=pr/<owner>/<repo>/<n>], so bin/fm-decision-sweep.sh
+# settles it then; a delivered handoff is replaced by a silent working line.
+fm_merge_handoff_line() {  # <home> <pr-url> [suffix]
+  local dep='' rest=${2#https://github.com/}
+  if [ "$rest" != "$2" ] && [[ $rest =~ ^([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/([0-9]+)$ ]]; then
+    dep=" [dep=pr/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/${BASH_REMATCH[3]}]"
+  fi
+  printf 'blocked [key=merge-handoff-%s] [cause=external]%s: [handoff=%s] %s is ready to merge%s' \
+    "${2##*/}" "$dep" "$1" "$2" "${3:-}"
 }
 
 # Deliver merge handoff <line> straight into merger <merger>'s durable inbox,

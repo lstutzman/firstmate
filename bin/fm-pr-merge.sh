@@ -2096,7 +2096,7 @@ require_admission_answers() {  # <verified-head>
     else
       echo "error: PR merge refused: $URL changes $class, which is never merged from this home; hand the PR to home $home, which merges it only after a fresh reviewer who did not write it records on the PR that it loosens no check:" >&2
       print_merge_handoff "$home" \
-        "$(status_stamp_line "done [key=merge-handoff-$PR_NUMBER] [handoff=$home]: $URL is ready to merge once a fresh reviewer who did not write it records on the PR that its $class change loosens no check; a change that loosens one goes to the captain")"
+        "$(status_stamp_line "$(fm_merge_handoff_line "$home" "$URL" " once a fresh reviewer who did not write it records on the PR that its $class change loosens no check; a change that loosens one goes to the captain")")"
       # The PR now has another home's merger, so record it where bin/fm-pr-check.sh records a handoff:
       # an office then stops counting this task under wip (fm_office_task_landing).
       record_routed_handoff "$head"

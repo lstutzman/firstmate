@@ -590,23 +590,24 @@ stage_mirror_lines() { # <source> <rewritten> <source-record> <status> <status-a
 route_merge_handoffs() { # <status-additions> <mate-id>
   local additions=$1 mate=$2 out line merger url at message canonical budget=${FM_REMOTE_REPLY_HANDOFF_BUDGET:-10} routed=0 attempts=0
   local LC_ALL=C
-  local re='^done \[key=merge-handoff-([0-9]+)\] \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\]( \[at=([0-9]+)\])?: (https?://[^][[:space:][:cntrl:]]+) is ready to merge$'
+  local re='^blocked \[key=merge-handoff-([0-9]+)\] \[cause=external\]( \[dep=(pr/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+)\])?( \[at=([0-9]+)\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https?://[^][[:space:][:cntrl:]]+) is ready to merge$'
   # The older needs-decision spelling, still accepted for lines already in status files.
   local old_re='^needs-decision \[key=merge-handoff-([0-9]+)\] \[cause=external\]( \[at=([0-9]+)\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https?://[^][[:space:][:cntrl:]]+) is ready to merge$'
-  local pr
+  local pr dep
   out="$additions.routed"
   : > "$out" || return 1
   while IFS= read -r line || [ -n "$line" ]; do
-    pr='' at='' merger='' url=''
+    pr='' dep='' at='' merger='' url=''
     if [ "$attempts" -lt 3 ]; then
       if [[ $line =~ $re ]]; then
-        pr=${BASH_REMATCH[1]} merger=${BASH_REMATCH[2]} at=${BASH_REMATCH[4]} url=${BASH_REMATCH[5]}
+        pr=${BASH_REMATCH[1]} dep=${BASH_REMATCH[3]} at=${BASH_REMATCH[5]} merger=${BASH_REMATCH[6]} url=${BASH_REMATCH[7]}
       elif [[ $line =~ $old_re ]]; then
         pr=${BASH_REMATCH[1]} at=${BASH_REMATCH[3]} merger=${BASH_REMATCH[4]} url=${BASH_REMATCH[5]}
       fi
     fi
     if [ -n "$pr" ]; then
-      if [ "${url##*/}" = "$pr" ] && [ "$merger" != "$mate" ]; then
+      if [ "${url##*/}" = "$pr" ] && [ "$merger" != "$mate" ] \
+        && { [ -z "$dep" ] || [ "$(status_dep_pr_url "$dep")" = "$url" ]; }; then
         canonical=$(fm_merge_handoff_line "$merger" "$url")
         message=$canonical
         [ -z "$at" ] || message="${canonical%%": "*} [at=$at]: ${canonical#*": "}"

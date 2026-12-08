@@ -1067,6 +1067,15 @@ mate 1 0 7200
   printf 'paused [at=%s] [cause=external] [key=merge-wait-5948] [dep=pr/o/r/5948]: waiting on merge until %s\n' "$((now - 19000))" "$(date -u -d "@$((now - 7200))" +%Y-%m-%dT%H:%MZ)"
 } > "$HOME_FIX/state/mate.status"
 assert_contains "$(run_alarm check)" 'holding work silent' 'the same pause past its until plus the silence window alarms despite the handoff'
+# FLEET-539: the handoff line is now an open blocked line; it is not an unanswered decision either.
+mate 0 0 0
+run_alarm check >/dev/null
+mate 1 0 7200
+{
+  printf 'blocked [at=%s] [key=merge-handoff-5948] [cause=external] [dep=pr/o/r/5948]: [handoff=slarti] https://github.com/o/r/pull/5948 is ready to merge\n' "$((now - 9000))"
+  printf 'paused [at=%s] [cause=external] [key=merge-wait-5948] [dep=pr/o/r/5948]: waiting on merge until %s\n' "$((now - 7200))" "$(date -u -d "@$((now + 3000))" +%Y-%m-%dT%H:%MZ)"
+} > "$HOME_FIX/state/mate.status"
+[ -z "$(run_alarm check)" ] || fail 'a dated pause that has not cleared is healthy beside an open blocked merge handoff'
 mate 0 0 0
 run_alarm check >/dev/null
 mate 1 0 7200

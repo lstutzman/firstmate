@@ -285,6 +285,26 @@ EOF
   pass "--settle-only reads the forge only for decisions that could settle"
 }
 
+# FLEET-539: the merge handoff line fm_merge_handoff_line builds is an open
+# blocked wait, never a needs-decision, and the settle-only sweep closes it once
+# its PR merges.
+test_blocked_merge_handoff_settles_once_its_pr_merges() {
+  local h out line
+  line=$(bash -c '. "$1/bin/fm-parent-channel-lib.sh"; status_stamp_line "$(fm_merge_handoff_line slarti "$2")"' _ "$ROOT" "$(U 13)") \
+    || fail "the handoff line could not be built"
+  h=$(printf '%s\n' "$line" | mkhome blocked-handoff)
+  assert_equals "merge-handoff-13"$'\t'"blocked" "$(status_open_decisions "$h/state/t.status" | cut -f1,2)" \
+    "the handoff is not one open blocked wait"
+  pr 13 OPEN
+  out=$(sweep "$h" --settle-only --apply) || fail "settle-only apply exited nonzero: $out"
+  assert_equals "merge-handoff-13 " "$(open_keys "$h")" "the handoff closed while its PR is open"
+  pr 13 MERGED 2026-12-08T01:30:00Z
+  out=$(sweep "$h" --settle-only --apply) || fail "settle-only apply exited nonzero: $out"
+  assert_contains "$out" "key=merge-handoff-13 verdict=settled" "the handoff did not settle once its PR merged"
+  assert_equals "" "$(open_keys "$h")" "the settled handoff stayed open"
+  pass "a blocked merge handoff stays open until its PR merges, then settles"
+}
+
 # The live watcher runs the settle-only sweep on its own cadence, so a handed-off
 # wait clears with no one running the sweep by hand and the wake names it;
 # turning the cadence off leaves it open. Each watcher cycle ends at its first
@@ -352,4 +372,5 @@ test_truncated_note_is_never_trusted
 test_ledger_hook_runs_when_configured
 test_dependency_clears_the_wait_once_its_pr_merges
 test_settle_only_reads_only_settle_candidates
+test_blocked_merge_handoff_settles_once_its_pr_merges
 test_watcher_clears_settled_waits_on_its_own
