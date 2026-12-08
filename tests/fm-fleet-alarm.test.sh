@@ -1846,6 +1846,16 @@ mate 0 0 3601
 [ -z "$(run_alarm check)" ] || fail 'idle must clear silent condition'
 pass 'in-flight and decision work alarm after 60 minutes of agent silence; agent communication clears'
 
+mate 0 0 0
+printf '%s\n' 'ack [corr=b559459f0d62214e] [at=1796749193]: drain ON noted.' >> "$HOME_FIX/state/mate.status"
+assert_not_contains "$(run_alarm check)" 'Malformed status line' 'a correlated parent-channel acknowledgment is valid'
+mate 0 0 0
+printf '%s\n' 'reply [corr=b559459f0d62214e] [at=1796749193]: drain ON noted.' >> "$HOME_FIX/state/mate.status"
+assert_not_contains "$(run_alarm check)" 'Malformed status line' 'a correlated parent-channel reply is valid'
+mate 0 0 0
+printf '%s\n' 'resolved [corr=b559459f0d62214e] [at=1796749193]: request complete.' >> "$HOME_FIX/state/mate.status"
+assert_not_contains "$(run_alarm check)" 'Malformed status line' 'a correlated parent-channel resolution is valid'
+
 mate 1 0 3601
 old_bad_at=$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
 bad_at=$(python3 -c 'from datetime import datetime, timezone; print(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')
