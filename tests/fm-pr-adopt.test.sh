@@ -197,6 +197,42 @@ test_never_raises_the_registered_posture() {
   pass "adopt needs explicit --mode and --yolo and never records yolo on past a project's registered posture"
 }
 
+# Main merges an office's authority-class PR with no task record of its own
+# (FLEET-543): adopt it, then merge it, and the merge must start the post-merge
+# update of every home. The home's code root is a fixture copy of bin/ whose
+# fm-update.sh records each call, and the adopted project is a clone of that
+# root, so it shares firstmate's lineage exactly as the real firstmate clone does.
+test_adopted_firstmate_merge_starts_the_home_update() {
+  local case_dir root rc=0 i
+  case_dir=$(make_case home-update)
+  root=$case_dir/root
+  mkdir -p "$root"
+  cp -R "$ROOT/bin" "$root/bin"
+  git -C "$root" init -q -b main
+  git -C "$root" add bin
+  git -C "$root" commit -qm initial
+  cat > "$root/bin/fm-update.sh" <<SH
+#!/usr/bin/env bash
+echo "\$FM_HOME" >> "$case_dir/update-calls"
+SH
+  chmod +x "$root/bin/fm-update.sh"
+  git -C "$case_dir/home/projects/repo" fetch -q "$root" main
+  git -C "$case_dir/home/projects/repo" reset -q --hard FETCH_HEAD
+  git -C "$case_dir/home/projects/repo" remote set-url origin git@github.com:Example/Repo.git
+  : > "$case_dir/update-calls"
+
+  FM_ROOT_OVERRIDE="$root" FM_HOME="$case_dir/home" HOME="$case_dir/user-home" PATH="$case_dir/fakebin:$PATH" \
+    bash "$root/bin/fm-pr-adopt.sh" adopt-9 "$URL" --mode no-mistakes --yolo on > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+  expect_code 0 "$rc" "home-update: adopt: $(cat "$case_dir/err")"
+  rc=0
+  FM_ROOT_OVERRIDE="$root" FM_HOME="$case_dir/home" HOME="$case_dir/user-home" PATH="$case_dir/fakebin:$PATH" \
+    bash "$root/bin/fm-pr-merge.sh" adopt-9 "$URL" > "$case_dir/out" 2> "$case_dir/err" || rc=$?
+  expect_code 0 "$rc" "home-update: merge: $(cat "$case_dir/err")"
+  for i in $(seq 1 100); do [ -s "$case_dir/update-calls" ] && break; sleep 0.1; done
+  assert_equals "$case_dir/home" "$(cat "$case_dir/update-calls")" "home-update: the merge did not start one post-merge update of the home"
+  pass "an adopted firstmate PR merges under every guard and starts the post-merge home update"
+}
+
 test_adopt_merge_teardown_round_trip
 test_red_check_still_refuses_the_merge
 test_refuses_an_existing_record
@@ -204,3 +240,4 @@ test_refuses_a_pr_that_is_not_open
 test_refuses_another_repository
 test_refuses_an_unregistered_project
 test_never_raises_the_registered_posture
+test_adopted_firstmate_merge_starts_the_home_update

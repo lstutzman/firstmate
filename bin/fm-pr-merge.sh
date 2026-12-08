@@ -241,6 +241,7 @@
 # A route naming this home itself refuses with no handoff. In an office the
 # route is read from the same config its authority record's admission-sha256
 # pins, so an edited route refuses like any other edit.
+# In an office home the same refusal then prints the two commands the main home runs for the PR: bin/fm-pr-adopt.sh adopt-<pr-number> <pr-url> --mode no-mistakes --yolo on, then bin/fm-pr-merge.sh adopt-<pr-number> <pr-url>.
 # A project with no admission token merges exactly as before.
 #
 # In an office home (bin/fm-office-authority-lib.sh owns detection and the
@@ -2112,6 +2113,13 @@ require_admission_answers() {  # <verified-head>
     printf 'FM_HOME=%q %q answer %q --decision-file <file-with-the-captains-words>\n' \
       "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$ID-admit-$PR_NUMBER-$class" >&2
   done
+  if [ -n "$FM_OFFICE_ID" ]; then
+    # An office never admits these classes itself; the main home merges the PR
+    # through the same guards once it adopts the PR (bin/fm-pr-adopt.sh).
+    echo "after the captain's word, the main home merges it through every guard and starts the post-merge home update, from the main home's own checkout:" >&2
+    printf 'bin/fm-pr-adopt.sh %q %q --mode no-mistakes --yolo on\n' "adopt-$PR_NUMBER" "$URL" >&2
+    printf 'bin/fm-pr-merge.sh %q %q\n' "adopt-$PR_NUMBER" "$URL" >&2
+  fi
   return 1
 }
 
