@@ -803,7 +803,7 @@ test_overrides_drop_a_visual_defect() {
   run_surgeon "$home" >/dev/null || fail "surgeon run must succeed"
   json="$home/data/officers/surgeon/$DATE.json"
   assert_equals "" "$(row "$json" visual "$(vfp /deal-finder contradictory-numbers)" .key)" "a wont-fix override drops the visual defect"
-  assert_equals 0 "$(cat "$LINEAR_LOG" 2>/dev/null | grep -c '^issue create')" "and nothing is filed for it"
+  assert_equals 0 "$({ cat "$LINEAR_LOG" 2>/dev/null; } | grep -c '^issue create')" "and nothing is filed for it"
   assert_contains "$(cat "$home/data/officers/surgeon/$DATE.md")" "Overrides: 1 wont-fix, 0 fixed dropped; 0 tracked." "the visual drop is counted"
   pass "fm-officer surgeon: an override drops a visual defect too"
 }
