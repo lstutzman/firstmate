@@ -68,6 +68,9 @@ A secondmate whose every in-flight item (not waiting on merge) is a non-secondma
 endpoint named by the key of the mate's own open needs-decision (the item id, or
 captain-hold-<id>-<n>) is waiting on the captain too. A blocked line never exempts, and a
 truncated endpoint list or one uncovered in-flight item keeps the silence check live.
+A stale account whose newest two reads in the collector's `quota` table were HTTP 401 or 403 raises
+relogin:<account> instead of stale:<account>, worded "sign-in token rejected: <account> needs a re-login (a
+Lee step)", cause credential; it keeps the same key until a read succeeds. Missing reads keep stale:.
 The Claude quota context line shows the proxy's view: the accounts serving now (successful Claude
 traffic in the last 15 minutes, from `cpa-usage-axi models --hours 0.25`), pooled 7d headroom across
 non-stale accounts, and accounts at or above their own proxy threshold labelled rotated out. A
@@ -75,7 +78,7 @@ carrying account (successful traffic in the last 60 minutes) at or above its own
 quota decision only when no non-stale account below its own threshold is serving, and only after
 the finding persists for persist_polls polls (traffic failed to move); once the proxy has rotated,
 nothing needs the captain. The line is appended only to
-cards whose alarms include a quota alarm (quota:, stale:, pool, ignored:, quota-read); on other
+cards whose alarms include a quota alarm (quota:, stale:, relogin:, pool, ignored:, quota-read); on other
 alarms it is left off.
 A carrying-account finding alarms once. While its weekly reset is within carrying_reset_hours
 and mean remaining weekly capacity across non-stale readings stays above carrying_pool_floor,
@@ -174,7 +177,7 @@ STATE = Path(os.environ.get('FM_STATE_OVERRIDE', HOME / 'state'))
 CONFIG = Path(os.environ.get('FM_CONFIG_OVERRIDE', HOME / 'config'))
 ID = 'fleet-alarm'
 # First matching prefix of a current alarm names the cause on the timer's needs-decision line.
-CAUSES = (('quota:', 'decision'), ('pool', 'decision'), ('silent:', 'external'), ('stale:', 'tool'),
+CAUSES = (('quota:', 'decision'), ('pool', 'decision'), ('relogin:', 'credential'), ('silent:', 'external'), ('stale:', 'tool'),
           ('quota-read', 'tool'), ('mate-read', 'tool'), ('herdr-mate-unreachable', 'external'), ('config', 'tool'))
 
 
@@ -221,6 +224,35 @@ def run(argv, seconds):
 
 
 PROXY_CONFIG = '~/.config/cli-proxy-api/config.yaml'
+# FLEET-345: runs on the cpa-usage host. Prints "<account> <status,status>" per Claude account: the HTTP status
+# of its newest REJECT_READS quota reads, newest first, from the collector's own table. Never prints credentials.
+REJECT_READS = 2
+STATUS_READER = r"""
+import os, sqlite3, sys
+db = sqlite3.connect('file:' + os.path.expanduser('~/.local/share/cpa-usage/usage.db') + '?mode=ro', uri=True)
+for (account,) in db.execute("SELECT DISTINCT account FROM quota WHERE provider = 'claude'").fetchall():
+    rows = db.execute('SELECT status FROM quota WHERE account = ? ORDER BY ts DESC LIMIT ?',
+                      (account, int(sys.argv[1]))).fetchall()
+    print(account, ','.join(str(status) for (status,) in rows))
+"""
+
+
+def rejected_accounts(read, cpa):
+    # Accounts whose newest REJECT_READS reads were all 401 or 403: the proxy's sign-in token is rejected.
+    # An unreadable or missing database is no evidence of rejection, so the caller keeps its "stale" wording.
+    cmd = ['python3', '-I', '-c', STATUS_READER, str(REJECT_READS)]
+    if cpa[0] == 'ssh':
+        cmd = [*cpa[:-1], *(shlex.quote(a) for a in cmd)]
+    try:
+        text = read(cmd, 8)
+    except (ValueError, OSError):
+        return set()
+    names = set()
+    for line in text.splitlines():
+        account, _, statuses = line.rpartition(' ')
+        if account and statuses and all(status in ('401', '403') for status in statuses.split(',')):
+            names.add(account)
+    return names
 # Runs on the proxy host. Prints only the routing threshold numbers, never any other config text.
 PROXY_READER = r"""
 import json, math, os, re, sys
@@ -1098,6 +1130,7 @@ def collect(cfg):
                          f"rotated out (over {cfg['seven_day']:.0%} 7d): {', '.join(rotated) if rotated else 'none'}; "
                          f"threshold source: {source}"))
         pool, ignored, carrying_keys = [], 0, {}
+        rejected = None
         for row in rows:
             name = row['account']
             if row['age_min'] is None or row['used_7d'] is None:
@@ -1107,7 +1140,12 @@ def collect(cfg):
                 ignored += 1
                 continue
             if row['age_min'] >= cfg['stale_minutes']:
-                findings['stale:' + name] = f'Claude quota reading stale: {name}'
+                if rejected is None:
+                    rejected = rejected_accounts(read, cpa)
+                if name in rejected:
+                    findings['relogin:' + name] = f'sign-in token rejected: {name} needs a re-login (a Lee step)'
+                else:
+                    findings['stale:' + name] = f'Claude quota reading stale: {name}'
             else:
                 pool.append(row['used_7d'])
             if name in carrying and past(row) and not rotated_away:
@@ -1254,7 +1292,7 @@ def check(channel):
         preserved = {key: receipts for key, receipts in old.items()
                      if ((key in raw and key not in current)
                          or 'config' in raw
-                         or ('quota-read' in raw and key.startswith(('quota:', 'stale:', 'pool', 'ignored:')))
+                         or ('quota-read' in raw and key.startswith(('quota:', 'stale:', 'relogin:', 'pool', 'ignored:')))
                          or ('mate-read' in raw and key.startswith(('silent:', 'mate-read:')))
                          or (key.startswith('silent:') and 'mate-read:' + key[7:] in raw)
                          or (key.startswith(('silent:', 'mate-read:'))
@@ -1281,7 +1319,7 @@ def check(channel):
             if channel == 'timer':
                 details += [f'Secondmate holding work silent, inventory not currently readable: {key[7:]}'
                             for key in held_silent]
-            if quota_info and any(key.startswith(('quota:', 'stale:', 'pool', 'ignored:', 'quota-read'))
+            if quota_info and any(key.startswith(('quota:', 'stale:', 'relogin:', 'pool', 'ignored:', 'quota-read'))
                                   for key in shown):
                 details.append(quota_info)
             text = '; '.join(details).replace('\n', ' ')
