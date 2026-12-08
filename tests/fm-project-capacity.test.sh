@@ -2026,6 +2026,10 @@ test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero() {
   expect_code 0 "$rc" "a stale remote summary refused a spawn: $out"
   assert_contains "$out" "warning: remote home far has no current inventory (summary is older than 7200 seconds); its ships are not counted" \
     "a stale remote summary was not named"
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' FM_PROJECTS_OVERRIDE='' FM_CONFIG_OVERRIDE='' \
+    PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" --rows "$case_dir/project" 2>/dev/null)
+  assert_contains "$out" "unread: remote homes' ships (far (summary is older than 7200 seconds))" \
+    "fm-branch-cap.sh did not name a stale remote home as unread, so its rows read as a complete ownership answer: $out"
   write_live "$home" locked-a "$case_dir/project"
   chmod 000 "$home/state/locked-a.meta"
   rc=0

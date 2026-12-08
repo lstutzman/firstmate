@@ -2413,7 +2413,7 @@ branch_state 'branches o/r 16/16 open=9 parked=3 in_flight=4'
 assert_contains "$(run_alarm check)" 'Branch cap reached: o/r has 16 working branches against a cap of 16 (2 x the PR cap; open=9 parked=3 in_flight=4)' 'the cap reached must announce the count, its parts and the cap'
 for state in 'branches o/r 18/16 open=9 parked=3 in_flight=6' 'unknown r the cap cannot be derived' 'not-applicable r (not in config/pr-drain-projects)' 'branches o/r 4/16 open=3 parked=0 in_flight=4 unread: other homes task records (parent on another machine)'; do
   branch_state "$state"
-  out=$(run_alarm check)
+  out=$(run_alarm check | { grep -v '^Stuck-branch reader failed for o/r: fm-branch-cap.sh --rows: unknown r ' || true; })
   [ -z "$out" ] || fail "a poll in the same state, an unreadable count, or a partial count under the cap must be quiet ($state): $out"
 done
 branch_state 'branches o/r 15/16 open=9 parked=3 in_flight=3'
@@ -2459,8 +2459,7 @@ for channel in data.get('stuck', {}).values():
     for repo in channel.values():
         if repo.get('below_since'):
             repo['below_since'] -= seconds
-        for clock in ('parked_first', 'orphan_first'):
-            repo[clock] = {branch: at - seconds for branch, at in repo.get(clock, {}).items()}
+        repo['orphan_first'] = {branch: at - seconds for branch, at in repo.get('orphan_first', {}).items()}
 for entry in data.get('stuck_ahead', {}).values():
     entry['at'] -= seconds
 json.dump(data, open(path, 'w'))
@@ -2518,18 +2517,36 @@ stuck_poll >/dev/null
 [ "$(stuck_lines)" = "$((base + 2))" ] || fail 'a parked branch that waited through the drain must not alarm the moment the drain ends'
 pass 'a parked branch never alarms while the drain is on, and its clock starts when the count drops below 8'
 
-# The Navigator's auto-open record: a release 5 minutes ago restarts the clock and is named on the line; no file is no record.
-stuck_age 3000
-printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 300 ))" 2026-12-08T10:00:00Z task-b fm/b released 'slot open' > "$FM_PARKED_RELEASE_RECORD"
+# The Navigator's auto-open record is context only: the count dropped at T0 (the poll above), the Navigator released the
+# branch at T0+25m, and the alarm still fires at T0+31m, naming the release; a release never restarts the 30-minute clock.
+stuck_age 1500
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" 2026-12-08T10:00:00Z task-b fm/b released 'slot open' > "$FM_PARKED_RELEASE_RECORD"
 stuck_poll >/dev/null
-[ "$(stuck_lines)" = "$((base + 2))" ] || fail 'a branch the Navigator released minutes ago must not alarm yet'
-stuck_age 2000
-printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 2100 ))" 2026-12-08T10:00:00Z task-b fm/b released 'slot open' > "$FM_PARKED_RELEASE_RECORD"
+[ "$(stuck_lines)" = "$((base + 2))" ] || fail 'a parked branch must not alarm 25 minutes after the drop'
+stuck_age 360
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 360 ))" 2026-12-08T10:00:00Z task-b fm/b released 'slot open' > "$FM_PARKED_RELEASE_RECORD"
 stuck_poll >/dev/null
-tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q 'key=stuck-parked-o-r-fm-b\]: Stuck parked branch: o/r fm/b (task-b) has had no PR for 0h 3[0-9]m.*; Navigator record: released 0h 3[0-9]m ago (slot open)' \
-  || fail "a branch released but still without a PR must alarm 30 minutes after the release and name the record: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
+[ "$(stuck_lines)" = "$((base + 3))" ] || fail "a release 5 minutes before the 30-minute mark must not hold the alarm back: $(tail -n 2 "$HOME_FIX/state/fleet-alarm.status")"
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q 'key=stuck-parked-o-r-fm-b\]: Stuck parked branch: o/r fm/b (task-b) has had no PR for 0h 31m.*; Navigator record: released 0h 6m ago (slot open)' \
+  || fail "the alarm at T0+31m must name the Navigator's release: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
 rm -f "$FM_PARKED_RELEASE_RECORD"
-pass 'the Navigator record is named on the line, a release restarts the clock, and a missing record is no record'
+pass 'the Navigator record is named on the line, a release never restarts the clock, and a missing record is no record'
+
+# With no override, the record is found through the home that data/secondmates.md registers as navigator, whose
+# `home:` may carry no space after the colon, and a summary that mentions a home: path is not taken for it.
+nav_data="$TMP_ROOT/nav-data"
+mkdir -p "$nav_data" "$TMP_ROOT/nav-home/data/parked-release"
+printf -- '- navigator - auto-open (see home: %s) (home:%s; scope: drain; projects: r; added 2026-12-08)\n' "$TMP_ROOT/wrong" "$TMP_ROOT/nav-home" > "$nav_data/secondmates.md"
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 120 ))" 2026-12-08T10:00:00Z task-n fm/nav released 'from registry' > "$TMP_ROOT/nav-home/data/parked-release/releases.tsv"
+stuck_rows 'row parked fm/nav task-n'
+unset FM_PARKED_RELEASE_RECORD
+out=$(FM_DATA_OVERRIDE="$nav_data" run_alarm check)
+assert_contains "$out" 'Stuck parked branch: o/r fm/nav (task-n)' 'a parked branch past the clock must alarm on check'
+assert_contains "$out" 'Navigator record: released 0h 2m ago (from registry)' "the record must be read from the registered Navigator home: $out"
+export FM_PARKED_RELEASE_RECORD="$TMP_ROOT/releases.tsv"
+run_alarm check >/dev/null; run_alarm check >/dev/null
+stuck_rows 'row parked fm/b task-b'
+pass "the Navigator's record is found through its registry line"
 
 # Condition (b): ahead of staging with no owning home and no PR for 24 hours.
 stuck_rows 'row inflight fm/owned task-o in home-y'
@@ -2556,6 +2573,9 @@ pass 'a branch ahead of staging with no owner and no PR alarms after 24 hours, o
 read_failures() { grep -c 'Stuck-branch reader failed' "$HOME_FIX/state/fleet-alarm.status" || true; }
 stuck_ahead 'ahead o/r 1' 'branch fm/late 2'
 stuck_rows 'row parked fm/c task-c'
+printf '%s\n' 'on o/r 9' > "$HOME_FIX/state-line"
+stuck_poll >/dev/null
+printf '%s\n' 'off o/r 5' > "$HOME_FIX/state-line"
 stuck_poll >/dev/null
 # A refresh that fails inside the cache's trust window falls back to the last list: no finding, and (b) still judged.
 stuck_age_cache 660
@@ -2582,6 +2602,7 @@ stuck_poll >/dev/null; stuck_age $((30 * 3600)); stuck_poll >/dev/null
 [ "$(stuck_lines)" = "$before" ] || fail 'a rows answer without rows-end must raise no branch alarm and clear nothing'
 grep -q 'Stuck-branch reader failed for o/r: no complete answer from fm-branch-cap.sh' "$HOME_FIX/state/fleet-alarm.status" || fail 'a cut-short rows answer must be a finding'
 rm "$HOME_FIX/no-rows-end"
+stuck_rows
 branch_state 'branches o/r 1/16 open=unread parked=1 in_flight=0 unread: open PRs of o/r (GitHub unreadable: HTTP 502)'
 stuck_poll >/dev/null
 [ "$(stuck_lines)" = "$before" ] || fail 'unread open PRs must raise no branch alarm: a parked branch may already have its PR'
@@ -2593,6 +2614,45 @@ branch_state 'branches o/r 3/16 open=1 parked=1 in_flight=0'
 stuck_poll >/dev/null
 [ "$(stuck_lines)" = "$before" ] || fail 'a recovered ownership read with no new branch must not alarm again'
 pass 'a failed or cut-short reader raises no branch alarm, keeps its clocks and is an incomplete-inventory finding; a failed refresh inside the cache window is not'
+
+# A remote home whose summary is stale is a partial ownership read: its parked branch is neither cleared nor turned orphan.
+stuck_rows 'row parked fm/far task-far on far'
+stuck_ahead 'ahead o/r 0'
+branch_state 'branches o/r 2/16 open=1 parked=1 in_flight=0'
+before=$(stuck_lines)
+stuck_poll >/dev/null; stuck_age 3600; stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$((before + 1))" ] || fail 'the remote parked branch must alarm before its home goes stale'
+stuck_rows
+stuck_ahead 'ahead o/r 1' 'branch fm/far 2'
+branch_state "branches o/r 1/16 open=1 parked=0 in_flight=0 unread: remote homes' ships (far (summary is older than 7200 seconds))"
+stuck_poll >/dev/null; stuck_age $((30 * 3600)); out=$(stuck_poll)
+grep -q 'resolved .*key=stuck-parked-o-r-fm-far\]' "$HOME_FIX/state/fleet-alarm.status" && fail 'a stale remote home must not clear its parked branch'
+grep -q 'key=stuck-orphan-o-r-fm-far\]' "$HOME_FIX/state/fleet-alarm.status" && fail 'a stale remote home must not turn its branch into an orphan'
+printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | test("; stuck-branch unread: o/r$")' >/dev/null || fail "a stale remote home must be named in the run result: $out"
+stuck_rows 'row parked fm/far task-far on far'
+stuck_ahead 'ahead o/r 0'
+branch_state 'branches o/r 2/16 open=1 parked=1 in_flight=0'
+stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$((before + 1))" ] || fail 'a remote home back in date must not send its parked branch to the Navigator again'
+pass 'a stale remote home is a partial read: its parked branch is not cleared, not orphaned, and not sent again when it returns'
+
+# fm-branch-cap.sh answering unknown, or failing, for a project the drain lists is the stuck-read finding; not-applicable is quiet.
+reader_unknown() { grep -c 'Stuck-branch reader failed for o/r: fm-branch-cap.sh --rows' "$HOME_FIX/state/fleet-alarm.status" || true; }
+before=$(reader_unknown)
+branch_state 'unknown r its project identity cannot be resolved'
+stuck_poll >/dev/null; stuck_poll >/dev/null
+[ "$(reader_unknown)" = "$((before + 1))" ] || fail "an unknown answer for a drain-listed project must be one stuck-read finding: $(tail -n 2 "$HOME_FIX/state/fleet-alarm.status")"
+branch_state 'not-applicable r (not in config/pr-drain-projects)'
+stuck_poll >/dev/null; stuck_poll >/dev/null
+[ "$(reader_unknown)" = "$((before + 1))" ] || fail 'a not-applicable answer must stay quiet'
+cp "$BIN_FIX/fm-branch-cap.sh" "$TMP_ROOT/branch-cap-stub"
+printf '#!/usr/bin/env bash\nexit 3\n' > "$BIN_FIX/fm-branch-cap.sh"
+stuck_poll >/dev/null; stuck_poll >/dev/null
+[ "$(reader_unknown)" = "$((before + 2))" ] || fail "a failed fm-branch-cap.sh for a drain-listed project must be a stuck-read finding: $(tail -n 2 "$HOME_FIX/state/fleet-alarm.status")"
+cp "$TMP_ROOT/branch-cap-stub" "$BIN_FIX/fm-branch-cap.sh"
+branch_state 'branches o/r 2/16 open=1 parked=1 in_flight=0'
+stuck_poll >/dev/null
+pass 'an unknown or failed branch-cap read for a drain-listed project is a stuck-read finding, and not-applicable is quiet'
 # Screenshot and scratch branches are not code: no matching branch fires either condition, parked or ahead of staging.
 branch_state 'branches o/r 3/16 open=1 parked=1 in_flight=0'
 printf '%s\n' 'off o/r 5' > "$HOME_FIX/state-line"
