@@ -127,7 +127,7 @@ run_alarm() {
   local uptime=("FM_ORPHAN_UPTIME=${ORPHAN_UPTIME:-1000000}")
   [ "${ORPHAN_UPTIME:-}" != host ] || uptime=(-u FM_ORPHAN_UPTIME)
   env "${uptime[@]}" ROOT="$ROOT" FM_HOME="$HOME_FIX" HOME="$USER_FIX" PATH="$BIN_FIX:$PATH" TMPDIR="$TMP_ROOT" \
-    FM_ORPHAN_PS="${ORPHAN_PS:-$BIN_FIX/ps-fixture}" python3 "$BIN_FIX/fm-fleet-alarm.py" "$@"
+    FM_ORPHAN_PS="${ORPHAN_PS:-$BIN_FIX/ps-fixture}" python3 "${ALARM_ENTRY:-$BIN_FIX/fm-fleet-alarm.py}" "$@"
 }
 cat > "$HOME_FIX/models" <<'ROWS'
 models[1]{account,model,requests,failed}:
@@ -2352,7 +2352,14 @@ if sys.argv[1] == 'open':
 elif sys.argv[1] == 'branches-ahead':
     print(answer('ahead-state', 'ahead o/r 0'))
 else:
-    print(answer('state-line', 'off o/r 0'))
+    project = os.path.basename(sys.argv[2])
+    if os.environ.get('BRANCH_BUDGET_FIXTURE'):
+        with open(os.path.join(os.environ['FM_HOME'], 'clock'), 'a') as clock:
+            clock.write('0.55\n')
+    if project == 'r':
+        print(answer('state-line', 'off o/r 0'))
+    else:
+        print(f'off o/{project} 0 (not in config/pr-drain-projects)')
 PY
 slots_open() { printf '%s\n' "$1" > "$HOME_FIX/open-state"; }
 printf '%s\n' 'r 4' > "$HOME_FIX/config/ci-slots"
@@ -2401,6 +2408,15 @@ pass 'a clone with no slots, or a malformed declaration, is skipped quietly'
 cat > "$BIN_FIX/fm-branch-cap.sh" <<'SH'
 #!/usr/bin/env bash
 [ "$1" = --rows ] || exit 64
+if [ -n "${BRANCH_BUDGET_FIXTURE:-}" ]; then
+  printf '%s\n' "${2##*/}" >> "$FM_HOME/branch-reader-calls"
+  [ "${2##*/}" = r ] || exit 0
+  if [ "$FM_READER_SECONDS" -lt 2 ]; then
+    printf '%s\n' "$FM_READER_SECONDS" >> "$FM_HOME/clock"
+    exit 124
+  fi
+  printf '%s\n' 1.5 >> "$FM_HOME/clock"
+fi
 cat "$FM_HOME/branch-state"
 [ ! -f "$FM_HOME/branch-rows" ] || cat "$FM_HOME/branch-rows"
 [ -f "$FM_HOME/no-rows-end" ] || echo rows-end
@@ -2408,6 +2424,41 @@ SH
 chmod +x "$BIN_FIX/fm-branch-cap.sh"
 branch_state() { printf '%s\n' "$1" > "$HOME_FIX/branch-state"; }
 branch_state 'branches o/r 15/16 open=9 parked=3 in_flight=3'
+# The budget case runs the unchanged CLI on a virtual monotonic clock that only the fixtures advance:
+# each drain-state read costs 0.55 s, and the listed branch reader needs 1.5 s, so a bound under 2 s times out.
+cat > "$BIN_FIX/fake-clock-alarm.py" <<'PY'
+import os, runpy, subprocess, sys, time
+alarm = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fm-fleet-alarm.py')
+clock = os.path.join(os.environ['FM_HOME'], 'clock')
+def monotonic():
+    if not os.path.exists(clock):
+        return 0.0
+    with open(clock) as spent:
+        return sum(float(cost) for cost in spent.read().split())
+real_run = subprocess.run
+def bounded_run(argv, *args, **kwargs):
+    if argv[:2] == ['bash', '-c'] and 'fm_run_timed' in argv[2]:
+        os.environ['FM_READER_SECONDS'] = argv[5]
+    return real_run(argv, *args, **kwargs)
+time.monotonic = monotonic
+subprocess.run = bounded_run
+sys.argv = [alarm, *sys.argv[1:]]
+runpy.run_path(alarm, run_name='__main__')
+PY
+rm -f "$HOME_FIX/clock" "$HOME_FIX/branch-reader-calls"
+extra_projects=("$HOME_FIX/projects/z"{1,2,3,4,5,6})
+mkdir "${extra_projects[@]}"
+printf '%s\n' '{"budget_seconds":10,"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
+out=$(BRANCH_BUDGET_FIXTURE=1 ALARM_ENTRY="$BIN_FIX/fake-clock-alarm.py" run_alarm timer)
+lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status")
+assert_not_contains "$lines" 'Stuck-branch reader failed for o/r' 'earlier drain reads and unlisted clones must not starve the listed branch reader'
+assert_contains "$out" 'branch cap o/r 15/16' 'the timer must report the listed branch count'
+[ "$(cat "$HOME_FIX/branch-reader-calls")" = r ] || fail 'unlisted clones must not invoke the branch reader'
+rmdir "${extra_projects[@]}"
+rm -f "$HOME_FIX/clock"
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+pass 'the listed branch reader keeps its budget even when earlier reads are slow and most clones are unlisted'
 [ -z "$(run_alarm check)" ] || fail 'working branches under the cap must be silent'
 branch_state 'branches o/r 16/16 open=9 parked=3 in_flight=4'
 assert_contains "$(run_alarm check)" 'Branch cap reached: o/r has 16 working branches against a cap of 16 (2 x the PR cap; open=9 parked=3 in_flight=4)' 'the cap reached must announce the count, its parts and the cap'
