@@ -253,11 +253,11 @@
 # office=; for a project with no admission= binding; and when that admission
 # config or its rules no longer match the record's admission-sha256.
 # An office task without yolo=on also needs a recorded captain answer on
-# <task-id>-merge-<pr-number>-<head-sha-12> (or a -2 to -9 re-raise), held
+# <task-id>-merge-<pr-number> (or a -2 to -9 re-raise), held
 # with the title "Merge <pr-url> at <head-sha>", where <head-sha> is the full
 # head this run verifies just before the forge merge. A word for another PR or another head
-# refuses, and the refusal prints the hold and answer commands for the first
-# call id not yet closed, carrying the verified head. The office runs the merge
+# refuses. The refusal prints the hold and answer commands for the first
+# absent call or open call with the matching title. The office runs the merge
 # only on a yes. A home that is not an office never runs the office checks.
 #
 # Before either forge merge, the task's existing per-task control lock
@@ -2054,9 +2054,9 @@ record_routed_handoff() {  # <verified-head>
 
 # An office's yolo-off merge word, bound to this PR and <verified-head>.
 require_office_merge_answer() {  # <verified-head>
-  local head=$1 call="$ID-merge-$PR_NUMBER-${1:0:12}" suffix rc=0
+  local head=$1 call="$ID-merge-$PR_NUMBER" title="Merge $URL at $1" suffix rc=0 row shown_title
   [ "$OFFICE_MERGE_NEEDS_WORD" = true ] || return 0
-  captain_merge_call_answered "$call" "Merge $URL at $head" merge || rc=$?
+  captain_merge_call_answered "$call" "$title" merge || rc=$?
   [ "$rc" -eq 1 ] || return "$rc"
   echo "error: PR merge refused: office $FM_OFFICE_ID needs the captain's recorded word to merge $URL at $head. Hold the merge for the captain, then record the captain's exact words:" >&2
   for suffix in '' -2 -3 -4 -5 -6 -7 -8 -9; do
@@ -2064,19 +2064,35 @@ require_office_merge_answer() {  # <verified-head>
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
       "$SCRIPT_DIR/fm-captain-hold.sh" open "$call$suffix" --distinguish-absent >/dev/null 2>&1 || rc=$?
     case "$rc" in
-      0|3)
-        print_captain_merge_call "$call$suffix" "Merge $URL at $head" \
-          "$URL at $head needs the captain's word before it merges"
-        return 1
+      0)
+        # A hold for a different head keeps its title and occupies this ID.
+        # shellcheck source=bin/fm-tasks-axi-lib.sh
+        . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+        if ! row=$(fm_backlog_row_show "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$call$suffix" --full); then
+          echo "error: PR merge refused: could not read the title of merge call $call$suffix" >&2
+          return 1
+        fi
+        shown_title=$(printf '%s\n' "$row" | sed -n 's/^  title: //p' | head -n 1)
+        case "$shown_title" in
+          "$title" | \""$title"\") ;;
+          '')
+            echo "error: PR merge refused: merge call $call$suffix has no readable title" >&2
+            return 1
+            ;;
+          *) continue ;;
+        esac
         ;;
-      1) ;;
+      3) ;;
+      1) continue ;;
       *)
         echo "error: PR merge refused: whether merge call $call$suffix is closed could not be read" >&2
         return 1
         ;;
     esac
+    print_captain_merge_call "$call$suffix" "$title" "$URL at $head needs the captain's word before it merges"
+    return 1
   done
-  echo "error: PR merge refused: merge calls $call to $call-9 are all closed, so no call is left to hold for $URL at $head" >&2
+  echo "error: PR merge refused: merge calls $call to $call-9 have no available ID to hold for $URL at $head" >&2
   return 1
 }
 
