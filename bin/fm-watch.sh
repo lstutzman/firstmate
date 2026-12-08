@@ -4675,6 +4675,26 @@ decision_sweep_tick() {
   ) </dev/null >/dev/null 2>&1 &
 }
 
+# Live-work feed: refresh state/fleet-work.json (bin/fm-fleet-work.sh's header
+# owns the rules) at most once every FM_FLEET_WORK_INTERVAL_SECS (default 60; 0
+# turns it off). Detached and bounded like decision_sweep_tick, and it never
+# wakes anyone: a failure keeps the previous file and leaves one line in
+# state/.fleet-work.error. The stamp is touched at launch so a slow export is
+# not relaunched before its bound elapses.
+fleet_work_tick() {
+  local interval
+  interval=${FM_FLEET_WORK_INTERVAL_SECS:-60}
+  case "$interval" in '' | *[!0-9]*) interval=60 ;; esac
+  [ "$interval" -gt 0 ] || return 0
+  [ -x "$SCRIPT_DIR/fm-fleet-work.sh" ] || return 0
+  [ "$(age_of "$STATE/.fleet-work-last-run")" -ge "$interval" ] || return 0
+  touch "$STATE/.fleet-work-last-run"
+  (
+    fm_run_timed 120 env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-fleet-work.sh" export </dev/null >/dev/null 2>&1 || true
+  ) </dev/null >/dev/null 2>&1 &
+}
+
 # Declared external waits: re-check each dependency a paused or blocked
 # [cause=external] line names, report an overdue recovery time, and count
 # repeat outages per dependency (bin/fm-external-wait-recheck.sh's header owns
@@ -4934,6 +4954,7 @@ while :; do
 
   decision_sweep_tick
   external_wait_tick
+  fleet_work_tick
   remote_summary_tick
   office_unprovisioned_tick
 
