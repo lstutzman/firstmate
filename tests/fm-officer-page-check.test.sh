@@ -71,7 +71,12 @@ case "$1 $2" in
     esac ;;
   "issue update")
     if [ -f "$d/fail-update.$3" ]; then echo '{"ok":false,"error":{"code":"UNKNOWN","message":"move refused"}}'; exit 1; fi
-    case " $* " in *" --verify "*) echo "UPDATE $3" >> "$d/updates" ;; esac
+    case " $* " in
+      *" --verify "*)
+        echo "UPDATE $3" >> "$d/updates"
+        prev=
+        for a in "$@"; do [ "$prev" = "--state" ] && echo "$a" > "$d/state.$3"; prev=$a; done ;;
+    esac
     echo '{"ok":true,"data":{"issue":{"identifier":"'"$3"'"}}}' ;;
   "issue comment")
     case " $* " in *" --verify "*) echo "COMMENT $3" >> "$d/comments" ;; esac
@@ -163,6 +168,7 @@ case "\$2 \$3" in
 esac
 SH
   chmod +x "$fakebin/curl" "$fakebin/gh-axi"
+  fake_officer_graphql "$fakebin"
   printf '%s\n' "$home"
 }
 
@@ -409,6 +415,8 @@ test_findings_are_filed_in_linear_under_the_contract() {
   assert_equals "$b" "$(count_lines '^issue create --team FLEET --title Automated findings: .* (page check) .*--label Bug --verify' "$log")" \
     "each item is titled by its page, with one Type, in team FLEET"
   assert_equals "0" "$(count_lines '^issue create .*\(--label agent\|--label area:fleet\|--project\)' "$log")" "with no Source label, no area label and no project"
+  assert_equals "$b" "$(count_lines '^Location\(:\| unknown:\)' "$dir/bodies")" "every page item has a code location or a reason"
+  assert_equals 0 "$(count_lines '^issue create .*--estimate' "$log")" "a disabled FLEET scale leaves estimates unset"
   assert_equals "$n" "$(count_lines '^- \[ \] page-check-fp:' "$dir/bodies")" "every finding is one checklist line carrying its fingerprint"
   assert_equals "$b" "$(count_lines '^page-check-fp:' "$dir/bodies")" "and each bundle's own marker is alone on its line"
   assert_no_grep "Approve deleting 475" "$dir/bodies" "no card question reaches Linear"
@@ -512,7 +520,7 @@ raise_to_start() {
   printf '%s\n' "$LW_HOME/data/officers/page-check/$day2.json"
 }
 
-test_a_closed_item_is_bumped_and_never_started() {
+test_a_closed_item_reopens() {
   local home json dir fp n
   linear_world closedprobe
   officer closedprobe run page-check --date "$KEY" >/dev/null || fail "probe run must succeed"
@@ -531,22 +539,9 @@ test_a_closed_item_is_bumped_and_never_started() {
   assert_equals "$((n - 1))" "$(creates "$dir/log")" "and files no new item for it"
   assert_equals "UPDATE PC-55" "$(cat "$dir/updates")" "its Found line is raised"
   assert_equals "COMMENT PC-55" "$(cat "$dir/comments")" "with the day's one comment"
-  assert_equals 0 "$(grep '^issue update' "$dir/log" | grep -c -- '--state\|--priority')" "it is never reopened or re-prioritised"
-  assert_equals "0" "$(jq '[.start_requests[] | select(.linear_id == "PC-55" or .id == "page-old:Velocity audit:velocity-audit")] | length' "$json")" \
-    "a closed item is never started"
-  officer closedhit run page-check --date 2026-10-31T16 >/dev/null || fail "a same-day second slot must succeed"
-  assert_equals "0" "$(jq '[.start_requests[] | select(.linear_id == "PC-55")] | length' "$home/data/officers/page-check/2026-10-31T16.json")" \
-    "nor in a second slot the same day"
-  later_day closedhit 2026-11-01T14 >/dev/null || fail "a later-day run must succeed"
-  assert_equals "0" "$(jq '[.start_requests[] | select(.linear_id == "PC-55")] | length' "$home/data/officers/page-check/2026-11-01T14.json")" \
-    "nor on a later day, from the ledger"
-  echo Todo > "$dir/state.PC-55"
-  FM_OFFICER_NOW=$((NOW + 2 * 86400)) PATH="$TMP_ROOT/closedhit/fakebin:$PATH" FM_HOME="$home" "$OFFICER" run page-check --date 2026-11-02T14 >/dev/null \
-    || fail "a run after a person reopens the item must succeed"
-  assert_equals "1" "$(jq '[.start_requests[] | select(.linear_id == "PC-55")] | length' "$home/data/officers/page-check/2026-11-02T14.json")" \
-    "once a person reopens it, the item starts like any open item"
-  assert_equals 0 "$(grep -cF -- "page-check-fp:$fp" "$dir/bodies")" "and no run re-files it"
-  pass "fm-officer page-check: a closed item that recurs is bumped, never re-filed or started"
+  assert_equals 1 "$(grep '^issue update PC-55 .*--verify' "$dir/log" | grep -c -- '--state Todo')" "the match is reopened in place"
+  assert_equals 0 "$(grep -cF -- "page-check-fp:$fp" "$dir/bodies")" "the recurrence never creates another item"
+  pass "fm-officer page-check: a recurring closed finding reopens its existing item"
 }
 
 test_a_settled_production_card_shown_again_starts_its_page_fix() {
@@ -1081,6 +1076,31 @@ test_a_commitment_item_closes_once_its_row_is_retired_but_not_while_unread() {
   pass "fm-officer page-check: a commitment item closes after two readable checks without its finding, never on an unread register"
 }
 
+test_daily_linear_sample_reports_only_incomplete_new_items() {
+  local home json
+  home=$(make_world linearsample)
+  cat > "$TMP_ROOT/linearsample/fakebin/linear-issues.json" <<'JSON'
+[
+  {"identifier":"FLEET-1","createdAt":"2026-10-31T12:00:00Z","priority":0,"description":"Location unknown: no stack trace","estimate":null,"team":{"key":"FLEET","issueEstimationType":"notUsed"}},
+  {"identifier":"PC-2","createdAt":"2026-10-31T12:00:00Z","priority":2,"description":"Location: ","estimate":null,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
+  {"identifier":"PC-3","createdAt":"2026-10-31T12:00:00Z","priority":3,"description":"Code location: bin/example.py:42","estimate":0,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
+  {"identifier":"PC-4","createdAt":"2026-10-29T12:00:00Z","priority":0,"description":"","estimate":null,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
+  {"identifier":"OTHER-5","createdAt":"2026-10-31T12:00:00Z","priority":0,"description":"","estimate":null,"team":{"key":"OTHER","issueEstimationType":"fibonacci"}}
+]
+JSON
+  officer linearsample run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$home/data/officers/page-check/$KEY.json"
+  assert_equals 'linear-new-item-incomplete:Linear:FLEET-1 linear-new-item-incomplete:Linear:PC-2' "$(ids "$json" linear-new-item-incomplete)" "only incomplete recent FLEET and PC items are reported"
+  assert_equals 'Missing priority
+Missing code location, estimate' "$(jq -r '.findings[] | select(.kind == "linear-new-item-incomplete") | .evidence' "$json")" "name the missing fields and honor disabled estimates"
+  assert_equals 1 "$(jq '.linear_calls' "$json")" "charge one read to the existing budget"
+  officer linearsample run page-check --date 2026-10-31T16 >/dev/null || fail "later slot must run"
+  assert_equals 1 "$(wc -l < "$TMP_ROOT/linearsample/fakebin/linear-reads" | tr -d ' ')" "only one sample each day"
+  pass "fm-officer page-check: the daily Linear sample reports incomplete items with one read"
+}
+
+test_daily_linear_sample_reports_only_incomplete_new_items
+
 test_registry_needs_an_https_app
 test_findings_of_every_kind
 test_a_new_hold_on_the_same_task_is_not_shown_after_done
@@ -1092,7 +1112,7 @@ test_scheduled_slot_and_read_only_boundary
 test_findings_are_filed_in_linear_under_the_contract
 test_page_defects_start_and_settled_cards_do_not
 test_no_writes_a_missing_label_and_the_cap
-test_a_closed_item_is_bumped_and_never_started
+test_a_closed_item_reopens
 test_a_settled_production_card_shown_again_starts_its_page_fix
 test_a_fix_in_a_reserved_class_is_held_for_lee
 test_a_page_defect_pattern_is_remembered_once

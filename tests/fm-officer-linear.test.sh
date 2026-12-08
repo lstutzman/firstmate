@@ -2,16 +2,11 @@
 # Behavior tests for bin/fm-officer-linear.py, the library every officer files through, driven by a fixture
 # officer ("fixture") against a fake linear-axi that keeps a small issue store and logs every call, and a fake local-jev.
 #
-# Covers: an exact fingerprint match and a local-jev near match above 0.85 both becoming duplicates that raise the
-# one Found line in place, with one comment a day; a match at or below 0.85 filing a new item that names the near
-# match; the score the found count gives (severity weight x log2(1 + found)); the per-run create cap and the Linear
-# call budget leaving a named overflow and nothing dropped; a reserved class becoming one keyed needs-decision and
-# never a start, whatever the rubric lists; a rubric only narrowing; fleet findings filed in team FLEET with one Type label
-# (lookups and bundles reading that team too) and their start requests and patterns going to the Quartermaster; --dry-run before --verify on every write; a closed item never edited, reopened or re-prioritised
-# (a new item names it), or with bump_closed bumped and never started; and no call that closes or deletes.
+# Covers: open and closed fingerprint matches, related findings that raise priority, new-item estimates and
+# locations, dry-run and verify, create and call budgets, reserved classes, and team routing for singles and bundles.
 set -u
-# shellcheck source=tests/lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/officer-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/officer-helpers.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-officer-linear)
 LIB="$ROOT/bin/fm-officer-linear.py"
@@ -81,7 +76,7 @@ if args[:2] == ["issue", "search"]:
 if args[:2] == ["issue", "view"]:
     v = issues[args[2]]
     out({"issue": {"identifier": args[2], "title": v["title"], "description": v["description"],
-                   "state": v["state"], "project": v.get("project"), "stateType": state_type(v["state"])}})
+                   "state": v["state"], "project": v.get("project"), "stateType": state_type(v["state"]), "priority": v.get("priority")}})
 dry = "--dry-run" in args
 if args[:2] == ["issue", "create"]:
     if dry: out({"dryRun": True})
@@ -89,7 +84,7 @@ if args[:2] == ["issue", "create"]:
     n = "%s-%d" % (flag("--team") or "PC", 101 + len(issues))
     issues[n] = {"title": flag("--title"), "description": open(flag("--body-file")).read(), "state": "Todo", "team": flag("--team"),
                  "labels": [args[k + 1] for k, a in enumerate(args) if a == "--label"], "project": flag("--project"),
-                 "priority": flag("--priority")}
+                 "priority": flag("--priority"), "estimate": flag("--estimate")}
     if "--verify" in args and os.environ.get("FAKE_DOUBLE"):  # linear-axi re-ran the create: two items, one title
         issues["%s-%d" % (flag("--team") or "PC", 102 + len(issues) - 1)] = dict(issues[n])
     save(); written(n)
@@ -97,6 +92,7 @@ if args[:2] == ["issue", "update"]:
     if dry: out({"dryRun": True})
     failing()
     if flag("--state"): issues[args[2]]["state"] = flag("--state")
+    if flag("--priority"): issues[args[2]]["priority"] = flag("--priority")
     if flag("--body-file"): issues[args[2]]["description"] = open(flag("--body-file")).read()
     save(); written(args[2])
 if args[:2] == ["issue", "comment"]:
@@ -135,12 +131,13 @@ world() {
   printf 'Bug\nFeature\nImprovement\nChore\nIdea\nStanding\n' > "$LDIR/labels-FLEET"  # team FLEET: workspace labels only
   : > "$LDIR/calls"
   fake_linear "$FAKEBIN"
+  fake_officer_graphql "$FAKEBIN"
   fake_jev "$W/jev.py"
 }
 
 # drive <scenario>: runs the python driver below against the world; prints the result json.
 drive() {
-  PATH="$FAKEBIN:$PATH" LDIR="$LDIR" W="$W" LIB="$LIB" DATE="$DATE" NOW="$NOW" python3 -I - "$1" <<'PY'
+  FM_OFFICER_GRAPHQL_STDIN_FIXTURE=1 PATH="$FAKEBIN:$PATH" LDIR="$LDIR" W="$W" LIB="$LIB" DATE="$DATE" NOW="$NOW" python3 -I - "$1" <<'PY'
 import importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("lib", os.environ["LIB"])
 lib = importlib.util.module_from_spec(spec)
@@ -165,15 +162,15 @@ def describe(f, near=None, recurrence=None):
     if near: lines.append("Near match (not treated as the same issue): %s, local-jev %.2f." % near)
     return "\n".join(lines) + "\nfixture-fp:%s" % f["fingerprint"]
 
-def filer(max_creates=100, budget=450, bump_closed=False):
+def filer(max_creates=100, budget=450):
     lin = lib.Linear(budget)
     ledger, found = {}, {}
-    return lib.Filer(officer, lin, "PC", date, W, ledger, found, lib.Jev(os.path.join(W, "jev.py")), max_creates, bump_closed), lin
+    return lib.Filer(officer, lin, "PC", date, W, ledger, found, lib.Jev(os.path.join(W, "jev.py")), max_creates), lin
 
 def run(fl, findings):
     for f in findings:
         fl.file_single(f, labels, describe)
-    fl.settle_bumps(labels, describe)
+    fl.settle_bumps()
 
 res = {}
 if scenario == "dedupe":
@@ -199,7 +196,7 @@ elif scenario == "cap":
     res = {"filings": [f["filing"]["action"] + ":" + f["filing"].get("reason", "") for f in items], "lines": lib.not_filed_lines(items)}
 elif scenario == "budget":
     items = [find(str(i), "Another distinct problem %s" % ["alpha", "bravo", "charlie"][i]) for i in range(3)]
-    fl, lin = filer(budget=4)
+    fl, lin = filer(budget=5)
     try:
         run(fl, items)
         res = {"raised": None}
@@ -268,7 +265,7 @@ elif scenario in ("closed", "released"):
     res = {"filing": f["filing"]}
 elif scenario == "closed-bump":
     f = find("old", "Previously closed finding", severity="high")
-    fl, lin = filer(bump_closed=True)
+    fl, lin = filer()
     run(fl, [f])
     f["score"] = lib.score_of(f)
     rub = lib.load_rubric(rubric_file, officer)
@@ -430,7 +427,7 @@ elif scenario == "bundle":
     found = lib.read_json(os.path.join(W, "found.json"), {})
     fl = lib.Filer(officer, lib.Linear(450), "PC", os.environ.get("RUN_DATE", date), W, ledger, found,
                    lib.Jev(os.path.join(W, "jev.py")), int(os.environ.get("MAX_CREATES", "100")))
-    bundles = lib.Bundles(fl, int(os.environ.get("CAP", "15")), recur_closed=os.environ.get("RECUR_CLOSED", "1") == "1")
+    bundles = lib.Bundles(fl, int(os.environ.get("CAP", "15")))
     fs = []
     for key, title, severity, location, area, *single in rows:
         f = find(key, title, severity, location)
@@ -460,7 +457,7 @@ dedupe_world() {
   world "$1" "$(jq -n --arg fp "$EXISTING_FP" '{
     "PC-50": {title: "Exact one", state: "Todo", description: ("Filed earlier.\nFound: 1 times (first 2026-10-01, last 2026-10-01, by fixture)\nTail evidence kept\nfixture-fp:" + $fp)},
     "PC-51": {title: "Older save crash", state: "Todo", description: "Older report.\nFound: 1 times (first 2026-10-02, last 2026-10-02, by fixture)"},
-    "PC-52": {title: "Older odd total", state: "Todo", description: "A different report."},
+    "PC-52": {title: "Older odd total", state: "Todo", priority: 3, description: "A different report."},
     "PC-53": {title: "Edge total report", state: "Todo", description: "Edge report."}}')"
 }
 
@@ -471,18 +468,23 @@ test_dedupe_exact_and_near_match() {
   assert_equals "exists PC-50" "$(jq -r '.filings.a | [.action, .issue] | join(" ")' <<<"$out")" "the fingerprint finds the item whatever the title search says"
   assert_equals "duplicate PC-51 0.91" "$(jq -r '.filings.b | [.action, .issue, (.confidence | tostring)] | join(" ")' <<<"$out")" "local-jev above 0.85 is a duplicate"
   assert_equals 0 "$(sort -u "$W/jev-env")" "jev.py runs with LOCAL_JEV_RECEIPTS=0 so officer calls are not recorded twice"
-  assert_equals created "$(jq -r '.filings.c.action' <<<"$out")" "exactly 0.85 is not above 0.85, so it is filed new"
-  assert_equals "PC-52" "$(jq -r '.filings.c.near_match.issue' <<<"$out")" "and the first best near match is named"
+  assert_equals "combined PC-52" "$(jq -r '.filings.c | [.action, .issue] | join(" ")' <<<"$out")" "a strong related finding is combined"
+  assert_equals 2 "$(issue PC-52 .priority)" "the extra instance raises priority one step"
+  assert_contains "$(issue PC-52 .description)" "Combined related finding" "the existing item carries the added detail"
   assert_equals "PC-52 0.6" "$(jq -r '.filings.d.near_match | [.issue, (.confidence | tostring)] | join(" ")' <<<"$out")" "a 0.6 match is recorded as near"
   assert_equals created "$(jq -r '.filings.e.action' <<<"$out")" "an unrelated finding is created"
-  assert_contains "$(issue PC-106 .description)" "Near match (not treated as the same issue): PC-52, local-jev 0.60" "the near match is in the new item"
-  assert_equals 3 "$(grep -c '^issue create .*--verify' "$LDIR/calls")" "only the three that are not duplicates are created"
+  local unrelated
+  unrelated=$(jq -r '.filings.e.issue' <<<"$out")
+  assert_equals 1 "$(issue "$unrelated" .estimate)" "a new PC single has an estimate"
+  assert_contains "$(issue "$unrelated" .description)" "Location" "a new single discloses the code location or why it is unknown"
+  assert_contains "$(issue "$(jq -r '.filings.d.issue' <<<"$out")" .description)" "Near match (not treated as the same issue): PC-52, local-jev 0.60" "a weaker match is noted in the new item"
+  assert_equals 2 "$(grep -c '^issue create .*--verify' "$LDIR/calls")" "only the two unrelated findings get items"
   assert_not_contains "$(calls)" "--project" "a PropertyCompass2 officer files into no Linear project"
   assert_equals officer:linear "$(sort -u "$LDIR/jobs")" "every linear-axi call is attributed to the Linear filer"
   : > "$LDIR/jobs"
   LINEAR_JOB=fleet:caller drive dedupe >/dev/null || fail "driver must succeed under a caller's LINEAR_JOB"
   assert_equals fleet:caller "$(sort -u "$LDIR/jobs")" "a LINEAR_JOB the caller set is kept"
-  pass "fm-officer-linear: an exact fingerprint and a local-jev match above 0.85 are duplicates, a lower near match is filed new and noted"
+  pass "fm-officer-linear: exact matches deduplicate, strongly related findings combine, and unrelated findings are filed"
 }
 
 # Every local-jev duplicate check is a call receipt and the filer's use of it a decision receipt
@@ -591,14 +593,14 @@ test_found_count_is_raised_in_place_once_a_day() {
   assert_contains "$(issue PC-50 .description)" "Tail evidence kept" "the rest of the description survives the edit"
   assert_equals 1 "$(grep -c '^Found: ' <<<"$(issue PC-50 .description)")" "there is still one Found line"
   assert_contains "$(issue PC-51 .description)" "Found: 2 times (first 2026-10-02, last $DATE, by fixture)" "a local-jev duplicate is raised too"
-  assert_equals 2 "$(wc -l < "$LDIR/comments" | tr -d ' ')" "one comment per bumped item"
+  assert_equals 3 "$(wc -l < "$LDIR/comments" | tr -d ' ')" "one comment per updated item"
   assert_contains "$(calls)" "issue update PC-50 --body-file" "the edit goes through issue update"
   # A second pass on the same day, with the first pass's found.json carried over, adds nothing.
   jq -n --arg d "$DATE" '{issues: {"PC-50": {count: 2, last: $d}, "PC-51": {count: 2, last: $d}}}' > "$W/found.json"
   : > "$LDIR/calls"
   out=$(drive rerun) || fail "rerun must succeed"
   assert_equals 0 "$(grep -c '^issue update\|^issue comment\|^issue create' "$LDIR/calls")" "the same day never edits or comments twice"
-  assert_equals 2 "$(wc -l < "$LDIR/comments" | tr -d ' ')" "still two comments"
+  assert_equals 3 "$(wc -l < "$LDIR/comments" | tr -d ' ')" "the same day adds no more comments"
   assert_equals 2 "$(jq -r '.filing.found' <<<"$out")" "the count reported is the one already raised"
   pass "fm-officer-linear: a duplicate raises the one Found line in place and comments once a day"
 }
@@ -622,7 +624,8 @@ test_cap_overflow_is_listed_and_budget_stops_the_run() {
   out=$(drive budget) || fail "driver must succeed"
   assert_equals CALL_BUDGET "$(jq -r '.raised' <<<"$out")" "the call budget is raised to the caller"
   assert_equals "created failed null" "$(jq -r '.filings | map(tostring) | join(" ")' <<<"$out")" "the finding it stopped on is marked failed, not dropped"
-  assert_equals 4 "$(wc -l < "$LDIR/calls" | tr -d ' ')" "and no call was made past the budget"
+  assert_equals 4 "$(wc -l < "$LDIR/calls" | tr -d ' ')" "four CLI calls leave one read for the team settings"
+  assert_equals 1 "$(wc -l < "$FAKEBIN/linear-reads" | tr -d ' ')" "the settings read counts toward the same budget"
   pass "fm-officer-linear: the create cap and the call budget leave a named overflow"
 }
 
@@ -666,6 +669,8 @@ test_fleet_findings_file_in_team_fleet_with_one_type_label() {
   assert_equals "not-filed area:fleet is only for fleet work" "$(jq -r '.pc_filing | [.action, .reason] | join(" ")' <<<"$out")" "a PropertyCompass2 finding labelled area:fleet is not filed"
   assert_equals '[["Bug","scan","area:fleet"],[]]' "$(drive fleet-labels | jq -c .)" "fleet_labels still names one Type, one Source and area:fleet, and any missing label"
   assert_equals 3 "$(issue FLEET-101 .priority)" "medium is Linear priority 3"
+  assert_equals null "$(issue FLEET-101 .estimate)" "estimates stay unset while the FLEET scale is disabled"
+  assert_contains "$(issue FLEET-101 .description)" "Location unknown: " "a finding without a source explains the gap"
   assert_contains "$(grep '^issue create' "$LDIR/calls" | sed -n 1p)" "--dry-run" "the dry run comes first"
   assert_contains "$(grep '^issue create' "$LDIR/calls" | sed -n 2p)" "--verify" "then the verify"
   assert_equals 0 "$(grep -c -- '--project' "$LDIR/calls")" "no call names a Linear project"
@@ -742,7 +747,7 @@ test_the_first_run_after_the_move_keeps_every_line_of_the_fleet_bundle() {
   assert_equals 1 "$(jq -r '.fleet_body' <<<"$out" | grep -c "fixture-fp:$other")" "the line of a finding not seen tonight is still on FLEET-73"
   assert_equals 1 "$(jq -r '.fleet_body' <<<"$out" | grep -c "fixture-fp:$known")" "and the one seen tonight is there once"
   assert_not_contains "$(jq -r '.fleet_body' <<<"$out" | grep "fixture-fp:$other")" "recurred" "the unseen finding's line carries no recurrence note"
-  assert_contains "$(jq -r '.fleet_body' <<<"$out" | grep "fixture-fp:$known")" "recurred, was in PC-4753" "the one seen tonight names the closed PC item it came from"
+  assert_equals Canceled "$(issue PC-4753 .state)" "the former PC item stays closed when the canonical FLEET issue already tracks the recurrence"
   assert_equals "FLEET-73 FLEET-73" "$(jq -r --arg a "$known" --arg b "$other" '"\(.saved[$a]) \(.saved[$b])"' <<<"$out")" "the lane's state now names FLEET-73 for both findings"
   pass "fm-officer-linear: the first run after the move keeps every line of the FLEET bundle"
 }
@@ -851,54 +856,33 @@ test_surgeon_bundles_split_fleet_from_propertycompass2() {
   pass "fm-officer-linear: the Surgeon bundles fleet findings apart, in team FLEET with one Type label"
 }
 
-test_closed_item_is_never_touched() {
-  local out before
-  world closed "$(jq -n --arg fp "$(printf '%s\0%s\0%s' scan job old | sha256sum | cut -d' ' -f1)" \
-    '{"PC-60": {title: "Previously closed finding", state: "Done", description: ("Closed by a person.\nfixture-fp:" + $fp)}}')"
-  before=$(issue PC-60 .description)
-  out=$(drive closed) || fail "driver must succeed"
-  assert_equals "created PC-102 PC-60" "$(jq -r '.filing | [.action, .issue, .recurrence_of] | join(" ")' <<<"$out")" "a repeat of a closed item is a recurrence in a new item"
-  assert_contains "$(issue PC-102 .description)" "Recurrence of PC-60 (closed as Done)." "which names the old one"
-  assert_equals "$before" "$(issue PC-60 .description)" "the closed item is not edited"
-  assert_equals 0 "$(grep -c '^issue update PC-60\|^issue comment PC-60' "$LDIR/calls")" "no update or comment reaches it"
-  assert_equals "PC-102 --related PC-60 --verify" "$(cat "$LDIR/relations")" "it is linked as related"
-  pass "fm-officer-linear: a closed item is never reopened or edited; a recurrence names it"
-}
-
-test_released_item_is_closed() {
-  local out before
-  world released "$(jq -n --arg fp "$(printf '%s\0%s\0%s' scan job old | sha256sum | cut -d' ' -f1)" \
-    '{"PC-60": {title: "Previously closed finding", state: "Released", description: ("Live in Production.\nfixture-fp:" + $fp)}}')"
-  before=$(issue PC-60 .description)
-  out=$(drive released) || fail "driver must succeed"
-  assert_equals "created PC-102 PC-60" "$(jq -r '.filing | [.action, .issue, .recurrence_of] | join(" ")' <<<"$out")" "a repeat of a Released item is a recurrence in a new item"
-  assert_contains "$(issue PC-102 .description)" "Recurrence of PC-60 (closed as Released)." "which names the old one"
-  assert_equals "$before" "$(issue PC-60 .description)" "the Released item is not edited"
-  assert_equals 0 "$(grep -c '^issue update PC-60\|^issue comment PC-60' "$LDIR/calls")" "no update or comment reaches it"
-  assert_equals "closed closed open" "$(python3 -I - "$LIB" <<'PY'
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("lin", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-r = lambda i: "closed" if m.is_closed(i) else "open"
-print(r({"state": "Released"}), r({"state": "Released", "stateType": "completed"}), r({"state": "In Review"}))
-PY
-)" "Released is closed by state name when stateType is missing, and by completed type"
-  pass "fm-officer-linear: a Released item is closed like Done: never reopened or edited; a recurrence names it"
-}
-
-test_closed_item_is_bumped_not_replaced() {
+test_estimation_setting_is_read_from_the_team() {
   local out
-  world closedbump "$(jq -n --arg fp "$(printf '%s\0%s\0%s' scan job old | sha256sum | cut -d' ' -f1)" \
-    '{"PC-60": {title: "Previously closed finding", state: "Done", description: ("Closed by a person.\nfixture-fp:" + $fp)}}')"
-  printf '# Fixture rubric\n\n## Settings the code reads\n\n- start-severities: high\n- start-min-score: 1\n' > "$W/fixture-rubric.md"
-  out=$(drive closed-bump) || fail "driver must succeed"
-  assert_equals "exists PC-60" "$(jq -r '.filing | [.action, .issue] | join(" ")' <<<"$out")" "a repeat of a closed item matches it and files nothing new"
-  assert_equals 0 "$(grep -c '^issue create' "$LDIR/calls")" "no new item is created"
-  assert_contains "$(issue PC-60 .description)" "Found: 2 times" "the closed item's Found line goes up"
-  assert_equals 1 "$(grep '^issue comment PC-60' "$LDIR/calls" | grep -c -- '--verify')" "with one comment"
-  assert_equals 0 "$(grep -c -- '--state\|--priority' "$LDIR/calls")" "it is not reopened or re-prioritised"
-  assert_equals "true 0" "$(jq -r '[.filing.closed, (.starts | length)] | join(" ")' <<<"$out")" "and a closed match never starts"
-  assert_equals 1 "$(jq '.open_starts | length' <<<"$out")" "though the same finding on an open item would"
-  pass "fm-officer-linear: with bump_closed a closed item is bumped, never reopened, replaced or started"
+  world fleet-estimates '{}'
+  printf '%s\n' '[{"key":"FLEET","issueEstimationType":"linear"}]' > "$FAKEBIN/linear-teams.json"
+  out=$(drive fleet) || fail "driver must succeed"
+  assert_equals 1 "$(issue FLEET-101 .estimate)" "the FLEET item gets an estimate when the team enables them"
+  world team-settings-missing '{}'
+  printf '%s\n' '[]' > "$FAKEBIN/linear-teams.json"
+  out=$(drive fleet) || fail "driver must succeed"
+  assert_equals 0 "$(grep -c '^issue create' "$LDIR/calls")" "no issue is filed without the team's estimate setting"
+  assert_contains "$out" "could not read Linear estimation settings for team FLEET" "the run names the missing configuration"
+  pass "fm-officer-linear: estimates follow the team's live setting and an unread setting is reported"
+}
+
+test_closed_item_reopens_in_place() {
+  local out state
+  for state in Done Released Canceled; do
+    world "closed-$state" "$(jq -n --arg fp "$(printf '%s\0%s\0%s' scan job old | sha256sum | cut -d' ' -f1)" --arg state "$state" \
+      '{"PC-60": {title: "Previously closed finding", state: $state, description: ("Earlier evidence.\nfixture-fp:" + $fp)}}')"
+    out=$(drive closed) || fail "driver must succeed"
+    assert_equals PC-60 "$(jq -r '.filing.issue' <<<"$out")" "the recurrence stays in the $state item"
+    assert_equals Todo "$(issue PC-60 .state)" "the $state item returns to the team's open default"
+    assert_contains "$(issue PC-60 .description)" "Earlier evidence." "the original evidence remains"
+    assert_contains "$(issue PC-60 .description)" "Reopened after recurrence" "the item's description records why it reopened"
+    assert_equals 0 "$(grep -c '^issue create' "$LDIR/calls")" "reopening makes no create call"
+  done
+  pass "fm-officer-linear: completed, released, and canceled matches reopen with recurrence details"
 }
 
 test_failed_verify_is_taken_as_written() {
@@ -1021,7 +1005,7 @@ test_no_call_closes_or_deletes() {
   all=$(calls)
   assert_not_contains "$all" "issue close" "nothing is closed"
   assert_not_contains "$all" "delete" "nothing is deleted"
-  assert_equals 0 "$(grep '^issue update' "$LDIR/calls" | grep -c -- '--state\|--priority\|label')" "an update never changes state, priority or labels"
+  assert_equals 0 "$(grep '^issue update' "$LDIR/calls" | grep -c -- '--state\|label')" "an open bundle update leaves state and labels intact"
   pass "fm-officer-linear: only search, view, create, update (the Found line), comment and relation are ever called"
 }
 
@@ -1192,43 +1176,22 @@ test_bundle_keeps_single_items_single() {
   pass "fm-officer-linear: a finding the officer keeps single is filed alone, never bundled"
 }
 
-test_bundle_never_writes_a_closed_or_started_bundle() {
+test_bundle_reopens_and_keeps_started_parts_separate() {
   local out
   world bundle-closed '{}'
   bundle '[["a","Alpha","low","api/a.cs","api"]]' >/dev/null || fail "first run must succeed"
   jq '."PC-101".state = "Done"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
   out=$(bundle '[["a","Alpha","low","api/a.cs","api"],["b","Beta","low","api/b.cs","api"]]' RUN_DATE=2026-11-06) || fail "second run must succeed"
-  assert_equals "PC-102 PC-102" "$(jq -r '[.filings.a.issue, .filings.b.issue] | join(" ")' <<<"$out")" "a closed bundle is never reopened: its finding goes to a new open bundle"
-  assert_equals "PC-101" "$(jq -r .filings.a.recurrence_of <<<"$out")" "naming the closed one"
-  assert_contains "$(body_of PC-102)" "Alpha (low); recurred, was in PC-101" "and the line says so"
-  assert_equals 0 "$(grep -c '^issue update PC-101' "$LDIR/calls")" "the closed item is never written"
-  jq '."PC-102".state = "In Progress"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+  assert_equals "PC-101 PC-101" "$(jq -r '[.filings.a.issue, .filings.b.issue] | join(" ")' <<<"$out")" "the recurring and related finding share the same bundle"
+  assert_equals Todo "$(issue PC-101 .state)" "the closed bundle is reopened"
+  assert_equals 2 "$(issue PC-101 .priority)" "the related finding raises priority one step"
+  assert_contains "$(body_of PC-101)" "Reopened after recurrence on 2026-11-06" "the bundle records why it reopened"
+  assert_contains "$(body_of PC-101)" "Location: api/a.cs, api/b.cs" "the bundle includes both code locations"
+  jq '."PC-101".state = "In Progress"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
   out=$(bundle '[["a","Alpha","low","api/a.cs","api"],["b","Beta","low","api/b.cs","api"],["c","Gamma","low","api/c.cs","api"]]' RUN_DATE=2026-11-07) || fail "third run must succeed"
-  assert_equals "PC-103" "$(jq -r .filings.c.issue <<<"$out")" "a bundle a worker has started takes no new line: the next part does"
-  assert_equals "Automated findings: api (code review) part 2" "$(issue PC-103 .title)" "as part 2"
-  pass "fm-officer-linear: a closed bundle is never reopened and a started one takes no new line"
-}
-
-test_a_finding_back_after_its_bundle_closed() {
-  local out
-  world bundle-back '{}'
-  bundle '[["a","Alpha","low","api/a.cs","api"],["b","Beta","low","api/b.cs","api"]]' >/dev/null || fail "first run must succeed"
-  jq '."PC-101".state = "Done"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
-  bundle '[["b","Beta","low","api/b.cs","api"]]' RUN_DATE=2026-11-06 >/dev/null || fail "second run must succeed"
-  out=$(bundle '[["a","Alpha","low","api/a.cs","api"],["b","Beta","low","api/b.cs","api"]]' RUN_DATE=2026-11-07) || fail "third run must succeed"
-  assert_equals "PC-102 PC-101" "$(jq -r '.filings.a | [.issue, .recurrence_of] | join(" ")' <<<"$out")" \
-    "a finding back on a later run, after its bundle closed, goes to the area's open bundle naming the closed one"
-  assert_contains "$(body_of PC-102)" "Alpha (low); recurred, was in PC-101" "and its line says so"
-  assert_equals 0 "$(grep -c '^issue update PC-101' "$LDIR/calls")" "the closed bundle is never written"
-  world bundle-keep '{}'
-  bundle '[["a","Alpha","low","api/a.cs","api"]]' RECUR_CLOSED=0 >/dev/null || fail "first run must succeed"
-  jq '."PC-101".state = "Done"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
-  out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]' RECUR_CLOSED=0 RUN_DATE=2026-11-06) || fail "second run must succeed"
-  assert_equals "PC-101 true" "$(jq -r '.filings.a | [.issue, .closed] | map(tostring) | join(" ")' <<<"$out")" "with recurrence off, a finding of a closed bundle stays with it"
-  out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]' RECUR_CLOSED=0 RUN_DATE=2026-11-07) || fail "third run must succeed"
-  assert_equals "PC-101 true" "$(jq -r '.filings.a | [.issue, .closed] | map(tostring) | join(" ")' <<<"$out")" "on every later run too"
-  assert_equals 1 "$(grep -c '^issue create .*--verify' "$LDIR/calls")" "and is never filed again"
-  pass "fm-officer-linear: a finding back after its bundle closed recurs into the open bundle, or with recurrence off stays closed"
+  assert_equals "PC-102" "$(jq -r .filings.c.issue <<<"$out")" "a started part takes no new line"
+  assert_equals "Automated findings: api (code review) part 2" "$(issue PC-102 .title)" "the next part keeps the existing bundle rules"
+  pass "fm-officer-linear: a recurrence reopens its bundle and a started part takes no new line"
 }
 
 test_bundle_lost_state_adopts_the_open_item_by_title() {
@@ -1248,9 +1211,8 @@ test_duplicate_items_are_closed() {
   world bundle-legacy '{"PC-7": {"title": "Alpha", "description": "x", "state": "Duplicate", "labels": [], "project": null}}'
   printf '{"%s": "PC-7"}\n' "$(printf 'scan\0job\0a' | sha256sum | cut -d' ' -f1)" > "$W/ledger.json"
   out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]') || fail "bundle run must succeed"
-  assert_equals "bundled PC-102 PC-7" "$(jq -r '.filings.a | [.action, .issue, .recurrence_of] | join(" ")' <<<"$out")" \
-    "an older single item marked Duplicate counts as closed: the finding goes to its area bundle, naming it"
-  assert_equals 0 "$(grep -c '^issue update PC-7' "$LDIR/calls")" "the duplicate is never written"
+  assert_equals "exists PC-7" "$(jq -r '.filings.a | [.action, .issue] | join(" ")' <<<"$out")" "the ledger still identifies the prior item"
+  assert_equals Todo "$(issue PC-7 .state)" "the recurrence reopens the known item"
   world dup-title '{"PC-7": {"title": "Automated findings: api (code review)", "description": "x", "state": "Duplicate", "labels": [], "project": null}}'
   out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]') || fail "bundle run must succeed"
   assert_equals "PC-102" "$(jq -r .filings.a.issue <<<"$out")" "an exact-title lookup never adopts a Duplicate item"
@@ -1372,6 +1334,21 @@ test_fold_appends_to_an_existing_fleet_app_bundle_and_is_idempotent() {
   pass "fm-officer-surgeon fold --apply: an open fleet-app bundle is appended to, never duplicated, and a re-run is a no-op"
 }
 
+test_fold_reopens_the_existing_fleet_app_bundle() {
+  local out
+  fold_more_world
+  jq '. + {"PC-30": {title: "Automated findings: calculators (nightly E2E)", state: "Canceled", priority: 3,
+        description: "Failing tests in calculators.\n\nBundle: nightly-e2e/calculators/nightly-E2E\nPart: 1\n\n### other.spec.ts\n- [ ] e2e-111111111111 — older test"}}' \
+    "$LDIR/issues.json" > "$W/i" && mv "$W/i" "$LDIR/issues.json"
+  out=$(fold_more --apply) || fail "fold --apply must succeed: $out"
+  assert_equals Todo "$(issue PC-30 .state)" "the closed fleet-app bundle reopens"
+  assert_equals 2 "$(issue PC-30 .priority)" "the additional test raises the priority one step"
+  assert_contains "$(issue PC-30 .description)" "older test" "the old evidence stays"
+  assert_contains "$(issue PC-30 .description)" "e2e-aaaaaaaaaaaa" "the related test is added to the same item"
+  assert_equals 1 "$(jq '[.[] | select(.title == "Automated findings: calculators (nightly E2E)")] | length' "$LDIR/issues.json")" "the fold creates no replacement"
+  pass "fm-officer-surgeon fold: a closed fleet-app bundle reopens with both findings"
+}
+
 test_fold_apply_without_a_lane_directory_folds_nothing_for_that_officer() {
   local out
   fold_more_world
@@ -1445,6 +1422,7 @@ test_fold_apply_keeps_an_item_whose_findings_are_not_all_written
 test_fold_dry_run_plans_friction_page_check_and_fleet_app_bundles
 test_fold_apply_writes_fleet_app_bundles_in_fleet_apps_own_format
 test_fold_appends_to_an_existing_fleet_app_bundle_and_is_idempotent
+test_fold_reopens_the_existing_fleet_app_bundle
 test_fold_apply_without_a_lane_directory_folds_nothing_for_that_officer
 test_fold_apply_without_a_lane_directory_passes_when_that_officer_has_no_items
 test_fold_queues_a_fingerprint_once_and_marks_every_item_that_carried_it
@@ -1456,8 +1434,7 @@ test_a_bundle_starts_once_and_a_reserved_line_holds_it
 test_bundle_appends_to_the_open_bundle_and_starts_part_2_at_the_cap
 test_bundle_groups_by_area_then_by_file
 test_bundle_keeps_single_items_single
-test_bundle_never_writes_a_closed_or_started_bundle
-test_a_finding_back_after_its_bundle_closed
+test_bundle_reopens_and_keeps_started_parts_separate
 test_bundle_lost_state_adopts_the_open_item_by_title
 test_duplicate_items_are_closed
 test_dedupe_exact_and_near_match
@@ -1478,9 +1455,8 @@ test_fleet_finding_starts_and_patterns_go_to_the_quartermaster
 test_fleet_patterns_route_without_linear_writes
 test_pattern_lines_are_whole_recurring_and_have_a_safe_form
 test_surgeon_bundles_split_fleet_from_propertycompass2
-test_closed_item_is_never_touched
-test_released_item_is_closed
-test_closed_item_is_bumped_not_replaced
+test_estimation_setting_is_read_from_the_team
+test_closed_item_reopens_in_place
 test_failed_verify_is_taken_as_written
 test_mismatched_create_is_adopted_when_title_search_misses
 test_a_create_the_tool_wrote_twice_is_adopted_once

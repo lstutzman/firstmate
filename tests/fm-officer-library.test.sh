@@ -69,6 +69,7 @@ SH
 LINEAR_BIN="$TMP_ROOT/linear-bin"
 mkdir -p "$LINEAR_BIN"
 fake_linear "$LINEAR_BIN"
+fake_officer_graphql "$LINEAR_BIN"
 export PATH="$LINEAR_BIN:$PATH"
 
 finding() {  # <kind> <path> <title> <disposition> [severity]
@@ -274,6 +275,8 @@ test_findings_are_filed_capped_per_audit_run_and_found_raised() {
   assert_equals 3 "$(count_lines '^issue create .*--label Chore --label scheduled-review --label developer-tools --verify' "$log")" \
     "each item is a Chore with the scheduled-review Source and an area label, in no Linear project"
   assert_no_grep "--project" "$log" "PropertyCompass2 work goes in no Fleet project"
+  assert_equals 3 "$(count_lines '^Location\(:\| unknown:\)' "$dir/bodies")" "each library bundle includes a location"
+  assert_equals 3 "$(count_lines '^issue create .*--estimate .*--verify' "$log")" "a PC bundle has an estimate when the team enables it"
   assert_equals 3 "$(count_lines '^librarian-fp:' "$dir/bodies")" "every body carries its bundle's librarian-fp marker alone on its line"
   assert_equals 5 "$(count_lines '^- \[ \] librarian-fp:' "$dir/bodies")" "and one checklist line per finding, the findings of one audit kind sharing a bundle"
   assert_no_grep "Brief among scripts" "$dir/bodies" "an on-hold finding is never filed"

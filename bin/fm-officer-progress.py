@@ -444,14 +444,14 @@ class LinearDiscovery:
         raise RuntimeError(label + ": page cap reached (100 pages)")
 
 
-def usage_record(status, headers):
+def usage_record(status, headers, job="officer:progress", operation="OfficerLabels"):
     """Best-effort Linear usage line for one direct call (bin/fm-linear-usage.py); never raises."""
     try:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fm-linear-usage.py")
         spec = importlib.util.spec_from_file_location("fm_linear_usage", path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        mod.record("officer:progress", "firstmate/bin/fm-officer-progress.py", "OfficerLabels", status, headers, "linear-token")
+        mod.record(job, "firstmate/bin/fm-officer-progress.py", operation, status, headers, "linear-token")
     except Exception:  # noqa: BLE001
         pass
 
@@ -514,21 +514,23 @@ def linear_header():
         raise RuntimeError("linear-token could not be executed") from None
     header = auth.stdout.decode("utf-8", "replace").strip()
     if auth.returncode or not header:
+        if b"RATE_LIMITED" in auth.stderr:
+            raise RuntimeError("Linear credential is rate limited")
         raise RuntimeError("linear-token gave no credential (exit %d)" % auth.returncode)
     return header
 
 
-def graphql(header, query, variables, deadline):
+def graphql(header, query, variables, deadline, job="officer:progress", operation="OfficerLabels"):
     """One Linear GraphQL answer's data object; raises RuntimeError naming the cause, never the credential."""
     body = json.dumps({"query": query, "variables": variables}).encode()
     request = urllib.request.Request(LABEL_API, data=body, method="POST",
                                      headers={"Authorization": header, "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=remaining(deadline)) as response:
-            usage_record(getattr(response, "status", None), getattr(response, "headers", None))
+            usage_record(getattr(response, "status", None), getattr(response, "headers", None), job, operation)
             doc = json.load(response)
     except urllib.error.HTTPError as exc:
-        usage_record(exc.code, getattr(exc, "headers", None))
+        usage_record(exc.code, getattr(exc, "headers", None), job, operation)
         raise RuntimeError("Linear GraphQL answered HTTP %d%s" % (exc.code, " (rate limited)" if exc.code == 429 else "")) from None
     except (OSError, ValueError, http.client.HTTPException):
         raise RuntimeError("Linear GraphQL read failed") from None

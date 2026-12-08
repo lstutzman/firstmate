@@ -12,17 +12,13 @@ how it finds things. This file owns the mechanics every officer shares:
 
   finding     make_finding(): one finding dict (source, job, severity, class, fingerprint, found, score ...). A finding
               with no source key is fingerprinted from its normalised title plus location (digits dropped).
-  filing      Filer: search before create, in order the fingerprint (`<officer>-fp:<sha256>` in the description and the
-              lane's filed-fingerprints.json ledger), then a text search of the title whose candidates local-jev judges
-              ("same issue?"): a duplicate only above JEV_SAME (0.85), a lower near match is noted in the new item.
-              A duplicate raises the item's one `Found: N times (first <date>, last <date>, by <officer>)` line in place
-              (`issue update --dry-run`, then `--verify`) and adds one comment, on the day's first sighting only.
-              Every write is `--dry-run` then `--verify`. A failed verify is never retried; the item is taken as written when the
-              error's data.issue.identifier names it, else when the team's issue list holds one new open item of exactly its title (Linear's full-text search matches
-              neither fingerprints nor these titles, so no exact-title lookup uses it; see title_index()), and only then recorded failed (tried again next run). open_by_title() also lets a bundle adopt
-              the oldest open item of its title. A Duplicate item counts as closed (is_closed()). An item a person closed (completed or canceled) is never reopened,
-              edited or re-prioritised: a repeat finding files a new item that names it (`Recurrence of <id>`), unless
-              the Filer is built with bump_closed (the page-check officer), when it bumps the closed item and starts nothing.
+  filing      Filer: consult the filing ledger and search fingerprints and titles across open and closed items.
+              Local-jev checks for the same defect, then checks related candidates for one combined fix.
+              Exact duplicates update the Found line and add at most one comment per item per day.
+              Reopen closed matches with the latest evidence and raise priority one step for a distinct related instance.
+              New items carry priority, the team's estimate when enabled, and a code location or the reason it is unknown.
+              Every write uses --dry-run then --verify; a create with a body mismatch is recovered from the returned
+              identifier or the team's title index, never by submitting the create again.
               An item gets exactly one Type, one Source and one area label; fleet work
               (is_fleet: a finding's repository, else its Officer's project) files in team FLEET instead of the Filer's
               own team (FLEET_TEAM, Filer.team_for), with exactly one Type label and no Source, area or project
@@ -37,13 +33,10 @@ how it finds things. This file owns the mechanics every officer shares:
               is never lost. place() (no Linear call) keeps a finding on its open bundle, keeps one already filed alone on that
               older item (legacy, bumped until closed), or queues it; dedupe() bumps a queued finding an existing single item
               tracks (fingerprint, then local-jev, never matching a bundle); write() appends the queue to the area's open part
-              with room (at most bundle-cap open lines, none on a started part), else adopts an open item of the part's exact
-              title (a lane that lost its state, or whose closed bundle moved to team FLEET; every line on it is kept), else creates the next part, and reads each bundle it touches (and every
-              bundle with a finding still reported, once a day): a closed one is never written again and its reported findings
-              are queued again naming it (with recur_closed off, the page-check officer's case, they stay with it). Each
-              bundled finding keeps its own found count in found.json `members`. file_bundled() and file_in_bundles() are the
-              filing passes; plan_starts() gives a bundle one start (BUNDLE_START) and holds it whole on any reserved line.
-  budget      Linear counts every linear-axi call against the officer's registry `max-linear-calls`, and Filer stops
+              with room (at most bundle-cap open lines, none on a started part), adopts an existing exact-title item,
+              or creates the next part. A matching closed bundle is reopened with its checklist intact. Each finding keeps
+              its own found count in found.json; plan_starts() gives a bundle one start and holds it on any reserved line.
+  budget      Linear counts every linear-axi call and direct read against the officer's registry `max-linear-calls`, and Filer stops
               creating at its `max-creates`; whatever is left is reported by not_filed_lines() and filed by the next run
               from the ledger. One RATE_LIMITED answer stops every Linear call and pauses later runs for an hour.
   rubric      load_rubric(): reads docs/officers/<id>-rubric.md "Settings the code reads" on every run. A rubric can only
@@ -106,6 +99,7 @@ DEFAULT_MAX_CREATES = 100
 DEFAULT_MAX_LINEAR_CALLS = 450
 JEV_SAME = 0.85
 JEV_NEAR = 0.5
+JEV_COMBINE = 0.7
 JEV_CANDIDATES = 3
 JEV_CALLS_MAX = 300
 JEV_TIMEOUT = 20
@@ -358,18 +352,42 @@ class LinearError(RuntimeError):
 
 
 class Linear:
-    """linear-axi calls, counted against a budget; every call asks for JSON and raises LinearError on a failure."""
+    """Budgeted Linear CLI calls and reads that need fields the CLI does not expose."""
 
     def __init__(self, budget=DEFAULT_MAX_LINEAR_CALLS, job=None):
         self.n, self.budget, self.job = 0, budget, job
+        self.teams = {}
 
     def reset(self, budget):
         self.n, self.budget = 0, budget
 
-    def __call__(self, args):
+    def reserve(self):
         if self.n >= self.budget:
             raise LinearError("CALL_BUDGET", "Linear call budget of %d reached" % self.budget)
         self.n += 1
+
+    def read_graphql(self, query, variables, operation):
+        self.reserve()
+        job = os.environ.get("LINEAR_JOB") or self.job or "officer:linear"
+        try:
+            return progress.graphql(progress.linear_header(), query, variables, time.monotonic() + 30, job, operation)
+        except RuntimeError as exc:
+            code = "RATE_LIMITED" if "rate limited" in str(exc) else "READ_ERROR"
+            raise LinearError(code, str(exc)) from None
+
+    def filing_team(self, team):
+        if team not in self.teams:
+            query = ("query OfficerFilingTeams($keys:[String!]){teams(first:20,filter:{key:{in:$keys}})"
+                     "{nodes{key issueEstimationType defaultIssueState{name type}}}}")
+            data = self.read_graphql(query, {"keys": sorted({team, "PC", "FLEET"})}, "OfficerFilingTeams")
+            self.teams.update({t["key"]: t for t in dicts((data.get("teams") or {}).get("nodes"))})
+        settings = self.teams.get(team, {})
+        if not settings.get("issueEstimationType"):
+            raise LinearError("TEAM_SETTINGS", "could not read Linear estimation settings for team " + team)
+        return settings
+
+    def __call__(self, args):
+        self.reserve()
         job = os.environ.get("LINEAR_JOB") or self.job or "officer:linear"
         proc = subprocess.run(["linear-axi"] + args + ["--output", "json"], env=dict(os.environ, LINEAR_JOB=job), capture_output=True, check=False)
         try:
@@ -385,6 +403,27 @@ class Linear:
         return doc.get("data") or {}
 
 
+
+LOCATION_LINE = re.compile(r"^[^\S\r\n]*(?:[-*] +)?(?:\*\*)?(?:code )?location(?: unknown)?:(?:\*\*)?[^\S\r\n]*[^\s*][^\r\n]*$", re.I | re.M)
+
+
+def has_location(body):
+    return bool(LOCATION_LINE.search(body or ""))
+
+
+def location_line(locations):
+    known = sorted({text(loc, 200) for loc in locations if text(loc, 200)})
+    return "Location: " + ", ".join(known) if known else "Location unknown: the finding did not identify a source file or code area"
+
+
+def estimate_for(scale, size):
+    scales = {"notUsed": (), "fibonacci": (1, 2, 3, 5, 8), "exponential": (1, 2, 4, 8),
+              "linear": (1, 2, 3, 4, 5), "tShirt": (1, 2, 3, 4, 5)}
+    if scale not in scales:
+        raise LinearError("TEAM_SETTINGS", "unknown Linear estimation scale")
+    points = scales[scale]
+    return next((n for n in points if size <= n), points[-1] if points else None)
+
 def issue_id(data):
     issue = data.get("issue") if isinstance(data.get("issue"), dict) else data
     return text(issue.get("identifier"), 20) or "unknown"
@@ -394,10 +433,6 @@ def is_closed(issue):
     """Done, canceled or a duplicate (Linear reports a duplicate's stateType as `duplicate`); else the state name."""
     kind = text(issue.get("stateType")).lower()
     return kind in CLOSED_TYPES if kind else text(issue.get("state")) in CLOSED_STATES
-
-
-def recurrence_line(old, issue):
-    return "Recurrence of %s (closed as %s)." % (old, text(issue.get("state"), 40) or "closed")
 
 
 def fleet_labels(source_label, names, type_label="Bug"):
@@ -448,7 +483,10 @@ class Jev:
             self.source = "fallback:call-cap"
             return None
         self.calls += 1
-        question, yes, no = "Is report B the same %s as report A (the same defect in the same place)?" % what, "same %s" % what, "different %s" % what
+        question = "Is report B the same %s as report A (the same defect in the same place)?" % what
+        if what == "filing group":
+            question = "Are these findings closely related enough to fix in one item, because they affect the same code area or show the same code smell?"
+        yes, no = "same %s" % what, "different %s" % what
         state = {"report_a": a[:900], "report_b": b[:900]}
         call = {"caller": caller, "subject": subject, "model": None, "route": "jev.py:noul", "served_adapter": None,
                 "request": {"state": state, "question": question, "criteria": {"true": yes, "false": no}},
@@ -521,9 +559,8 @@ def not_filed_lines(findings):
 class Filer:
     """Files findings in one team under the contract; one per officer run (the cache lasts a run)."""
 
-    def __init__(self, officer, lin, team, date, out, ledger, found, jev, max_creates, bump_closed=False):
+    def __init__(self, officer, lin, team, date, out, ledger, found, jev, max_creates):
         self.officer, self.lin, self.team, self.date, self.out = officer, lin, team, date, out
-        self.bump_closed = bump_closed
         self.ledger, self.found, self.jev, self.max_creates = ledger, found, jev, max_creates
         self.cache, self.creates, self.bumps = {}, 0, []
         self.titles = {}  # team -> its newest items for exact-title lookups, read once a run (title_index)
@@ -553,8 +590,6 @@ class Filer:
     def existing_issue(self, fp, team=None):
         """(open, closed): the open Linear item of `team` (default: this Filer's) whose description carries the fingerprint, and the first closed one.
 
-        A closed item is never reused; it only lets the caller file a recurrence that names it, or bump it (bump_closed).
-
         Linear's search is fuzzy and returns no descriptions, so a hit counts only once its
         description holds the marker; the first EXISTING_VIEWS hits are read (once a run each).
         """
@@ -581,8 +616,12 @@ class Filer:
                 return None, 0.0, None
             if confidence > JEV_SAME:
                 return ident, confidence, None
-            if confidence > best[1]:
-                best = (ident, confidence)
+            related = self.jev.same(finding_text(f), "%s\n%s" % (issue.get("title") or "", str(issue.get("description") or "")[:600]),
+                                    what="filing group", subject=f["fingerprint"])
+            self.jev.decide("true" if related is not None and related >= JEV_COMBINE else "false", f["fingerprint"],
+                            candidate=ident, officer=self.officer.id)
+            if related is not None and related > best[1]:
+                best = (ident, related)
         return None, 0.0, (best[0], best[1]) if best[0] and best[1] >= JEV_NEAR else None
 
     # writing
@@ -592,12 +631,20 @@ class Filer:
             fh.write(body)
         return path
 
-    def create(self, fp, title, body, labels, priority, project=""):
+    def create(self, fp, title, body, labels, priority, project="", locations=(), size=1):
         """(issue, created, verify error): a new item; the caller has already searched for the fingerprint."""
+        if str(priority) not in ("1", "2", "3", "4"):
+            raise LinearError("MISSING_PRIORITY", "new Linear item needs a priority")
+        if not has_location(body):
+            opening, _, rest = body.partition("\n")
+            body = "\n".join(part for part in (opening, location_line(locations), rest) if part)
+        team = self.team_for(project)
+        estimate = estimate_for(self.lin.filing_team(team)["issueEstimationType"], size)
         path = self._write_body(fp, body)
         try:
-            team = self.team_for(project)
             cmd = ["issue", "create", "--team", team, "--title", title, "--body-file", path, "--priority", priority]
+            if estimate is not None:
+                cmd += ["--estimate", str(estimate)]
             for label in labels:
                 cmd += ["--label", label]
             self.lin(cmd + ["--dry-run"])
@@ -640,15 +687,25 @@ class Filer:
             if os.path.exists(path):
                 os.remove(path)
 
-    def update_body(self, ident, fp, body):
+    def update_body(self, ident, fp, body, *, state=None, priority=None):
         path = self._write_body(fp, body)
         try:
-            self.lin(["issue", "update", ident, "--body-file", path, "--dry-run"])
+            cmd = ["issue", "update", ident, "--body-file", path]
+            if state:
+                cmd += ["--state", state]
+            if priority is not None:
+                cmd += ["--priority", str(priority)]
+            self.lin(cmd + ["--dry-run"])
             try:
-                self.lin(["issue", "update", ident, "--body-file", path, "--verify"])
+                self.lin(cmd + ["--verify"])
             except LinearError as exc:
                 # Linear rewrites a stored body (auto-links, escapes), so a mismatch means written, not failed.
-                if not (exc.written_ident() or exc.code == "VERIFY_MISMATCH"):
+                if exc.code == "VERIFY_MISMATCH" and (state or priority is not None):
+                    self.cache.pop(ident, None)
+                    actual = self.view_issue(ident)
+                    if (state and is_closed(actual)) or (priority is not None and str(actual.get("priority")) != str(priority)):
+                        raise
+                elif not (exc.written_ident() or exc.code == "VERIFY_MISMATCH"):
                     raise
         finally:
             if os.path.exists(path):
@@ -674,10 +731,8 @@ class Filer:
         if team in self.titles and ident not in {h["identifier"] for h in self.titles[team]}:
             self.titles[team].append({"identifier": ident, "title": title, "project": None})
 
-    def open_titles(self, title, fleet=None, refresh=False, exclude=()):
-        """Every open item whose title equals `title` (case-insensitive), lowest number first.
-
-        A closed item is never listed (stateType, else state, as is_closed reads it).
+    def open_titles(self, title, fleet=None, refresh=False, exclude=(), closed=False):
+        """Open exact-title matches, or closed matches with closed=True, lowest number first.
         `fleet` True reads team FLEET, so a fleet cluster never shares an item with a PropertyCompass2 one; False reads
         this Filer's own team and skips any item still in the Fleet project (filed there before fleet work moved to
         team FLEET); None reads the own team without that filter.
@@ -688,7 +743,7 @@ class Filer:
         hits = []
         for h in self.title_index(refresh, FLEET_TEAM if fleet else None):
             ident = text(h.get("identifier"), 20)
-            if text(h.get("title"), 300).lower() != want or is_closed(h) or ident in exclude:
+            if text(h.get("title"), 300).lower() != want or is_closed(h) != closed or ident in exclude:
                 continue
             if fleet or fleet is None or text(h.get("project"), 80).lower() != FLEET_PROJECT.lower():
                 hits.append(ident)
@@ -700,46 +755,54 @@ class Filer:
         hits = self.open_titles(title, fleet, refresh, exclude)
         return hits[0] if hits and (oldest or len(hits) == 1) else None
 
-    def relate(self, ident, old):
-        """Links a recurrence to the closed item it repeats; the error text, or None."""
-        try:
-            self.lin(["issue", "relation", "add", ident, "--related", old, "--dry-run"])
-            self.lin(["issue", "relation", "add", ident, "--related", old, "--verify"])
-        except LinearError as exc:
-            if exc.code in RATE_OR_BUDGET:
-                raise
-            return str(exc)
-        return None
+    def reopen_state(self, ident):
+        team = ident.rsplit("-", 1)[0]
+        default = self.lin.filing_team(team).get("defaultIssueState") or {}
+        if default.get("type") in ("unstarted", "backlog") and default.get("name"):
+            return default["name"]
+        states = dicts(self.lin(["status", "--team", team]).get("states"))
+        for kind in ("unstarted", "backlog", "triage"):
+            for state in states:
+                if state.get("type") == kind and state.get("name"):
+                    return state["name"]
+        raise LinearError("NO_REOPEN_STATE", "no open workflow state for team " + team)
+
+    @staticmethod
+    def raised_priority(issue, additions=1):
+        current = int(issue.get("priority") or 0)
+        return max(1, (current or 5) - additions)
 
     def bump(self, ident, f):
-        """The first sighting of the day: the Found line up by one, plus one comment; None when the item is closed,
-        unless bump_closed, when a closed item is bumped (never reopened) and marked closed for the day."""
+        """Record the recurrence or combine the new instance on the existing item."""
         today = self.found.setdefault("issues", {}).setdefault(ident, {})
-        if today.get("last") == self.date:
-            return today.get("count", 1)
         issue = self.view_issue(ident)
-        if is_closed(issue):
-            if not self.bump_closed:
-                return None
-            today["closed"] = True
-        else:
-            today.pop("closed", None)
+        closed = is_closed(issue)
         desc = str(issue.get("description") or "")
+        marker = "%s:%s" % (self.officer.marker, f["fingerprint"])
+        combined = f["filing"]["action"] == "combined" and marker not in desc
         match = self.officer.found_re.search(desc)
-        if match and match.group(3) == self.date:
-            today.update(count=int(match.group(1)), last=self.date)
-            return today["count"]
-        if match:
-            count, first = int(match.group(1)) + 1, match.group(2)
-            new = desc[:match.start()] + self.officer.found_line(count, first, self.date) + desc[match.end():]
-        else:
-            count, first = 2, self.date
-            new = desc.rstrip("\n") + "\n" + self.officer.found_line(count, first, self.date)
-        self.update_body(ident, f["fingerprint"], new)
+        same_day = match and match.group(3) == self.date
+        if not closed and not combined and (same_day or today.get("last") == self.date):
+            count = int(match.group(1)) if same_day else today.get("count", 1)
+            today.update(count=count, last=self.date)
+            today.pop("closed", None)
+            return count
+        count, first = (int(match.group(1)) + int(not same_day or combined), match.group(2)) if match else (2, self.date)
+        found_line = self.officer.found_line(count, first, self.date)
+        new = desc[:match.start()] + found_line + desc[match.end():] if match else desc.rstrip("\n") + "\n" + found_line
+        if closed or combined:
+            lead = "Reopened after recurrence" if closed else "Combined related finding"
+            new += "\n\n%s (%s): %s. %s\n%s" % (lead, self.date, f["title"], f["summary"], location_line([f["location"]]))
+            if marker not in desc:
+                new += "\n" + marker
+        self.update_body(ident, f["fingerprint"], new, state=self.reopen_state(ident) if closed else None,
+                         priority=self.raised_priority(issue) if combined else None)
         today.update(count=count, last=self.date)
-        body = "Seen again on %s by the %s (found %d times)." % (self.date, self.officer.label, count)
-        self.lin(["issue", "comment", ident, "--body", body, "--dry-run"])
-        self.lin(["issue", "comment", ident, "--body", body, "--verify"])
+        today.pop("closed", None)
+        if not same_day:
+            body = "Seen again on %s by the %s (found %d times)." % (self.date, self.officer.label, count)
+            self.lin(["issue", "comment", ident, "--body", body, "--dry-run"])
+            self.lin(["issue", "comment", ident, "--body", body, "--verify"])
         return count
 
     def fleet_label_names(self):
@@ -769,27 +832,12 @@ class Filer:
         return wanted, None
 
     # one finding, one item
-    def recur(self, f, old, label_set, describe, priority=None):
-        """A finding whose item a person closed: never reopened; a new item names the old one."""
-        wanted, reason = self.item_labels(f, label_set)
-        if reason or self.over_cap():
-            reason = reason or "over max-creates for this run"
-            f["filing"] = {"action": "not-filed", "reason": "%s is closed; %s" % (old, reason)}
-            return
-        self.ledger.pop(f["fingerprint"], None)
-        recurrence = recurrence_line(old, self.view_issue(old))
-        f["filing"] = {"action": "failed", "reason": "recurrence of closed %s not filed" % old}
-        ident, created, verify = self.create(f["fingerprint"], f["title"], describe(f, recurrence=recurrence), wanted,
-                                             priority or PRIORITY[f["severity"]], f["project"])
+    def queue_match(self, f, ident, action="exists", confidence=None):
         self.ledger[f["fingerprint"]] = ident
-        self.found.setdefault("issues", {})[ident] = {"count": 1, "last": self.date}
-        f["filing"] = {"action": "created" if created else "exists", "issue": ident, "recurrence_of": old}
-        f["issue_hint"] = ident
-        if verify:
-            f["filing"]["verify"] = verify
-        error = self.relate(ident, old)
-        if error:
-            f["filing"]["relation_error"] = error
+        f["filing"], f["issue_hint"] = {"action": action, "issue": ident}, ident
+        if confidence is not None:
+            f["filing"]["confidence"] = round(confidence, 2)
+        self.bumps.append(f)
 
     def file_single(self, f, label_set, describe, priority=None):
         """Searches for the finding (fingerprint, then local-jev), then files it or queues a Found bump.
@@ -802,33 +850,24 @@ class Filer:
             if reason:
                 f["filing"] = {"action": "not-filed", "reason": reason}
                 return
-            if self.over_cap():
-                f["filing"] = {"action": "not-filed", "reason": "over max-creates for this run"}
-                return
             ident, closed = self.existing_issue(f["fingerprint"], self.team_for(f["project"]))
-            if ident:
-                self.ledger[f["fingerprint"]] = ident
-                f["filing"], f["issue_hint"] = {"action": "exists", "issue": ident}, ident
-                self.bumps.append(f)
-                return
-            if closed and not self.bump_closed:
-                self.recur(f, closed, label_set, describe, priority)
-                return
-            if closed:
-                self.ledger[f["fingerprint"]] = closed
-                f["filing"], f["issue_hint"] = {"action": "exists", "issue": closed, "closed": True}, closed
-                self.bumps.append(f)
+            if ident or closed:
+                self.queue_match(f, ident or closed)
                 return
             near = None
             if not self.jev.dead:
                 ident, confidence, near = self.similar_issue(f)
                 if ident:
-                    self.ledger[f["fingerprint"]] = ident
-                    f["filing"], f["issue_hint"] = {"action": "duplicate", "issue": ident, "confidence": round(confidence, 2)}, ident
-                    self.bumps.append(f)
+                    self.queue_match(f, ident, "duplicate", confidence)
                     return
+                if near and near[1] >= JEV_COMBINE:
+                    self.queue_match(f, near[0], "combined", near[1])
+                    return
+            if self.over_cap():
+                f["filing"] = {"action": "not-filed", "reason": "over max-creates for this run"}
+                return
             ident, created, verify = self.create(f["fingerprint"], f["title"], describe(f, near=near), wanted,
-                                                 priority or PRIORITY[f["severity"]], f["project"])
+                                                 priority or PRIORITY[f["severity"]], f["project"], [f["location"]])
             self.ledger[f["fingerprint"]] = ident
             self.found.setdefault("issues", {})[ident] = {"count": 1, "last": self.date} if created else self.found.get("issues", {}).get(ident, {})
             f["filing"] = {"action": "created" if created else "exists", "issue": ident}
@@ -842,28 +881,20 @@ class Filer:
             if exc.code in RATE_OR_BUDGET:
                 raise
 
-    def settle_bumps(self, label_set, describe, on_closed=None):
-        """Raises the Found line of every duplicate found this run; an item closed meanwhile files a recurrence
-        (unless on_closed(f, item), when given, takes it: a bundled finding goes to its area bundle), or with bump_closed
-        is bumped and marked closed."""
+    def settle_bumps(self):
+        """Apply queued recurrence and duplicate updates before filing bundles."""
         for f in self.bumps:
             ident = f["filing"]["issue"]
             try:
-                count = self.bump(ident, f)
-                if count is None:
-                    if not (on_closed and on_closed(f, ident)):
-                        self.recur(f, ident, label_set, describe)
-                    continue
-                if self.found["issues"][ident].get("closed"):
-                    f["filing"]["closed"] = True
-                else:
-                    f["filing"].pop("closed", None)
-                f["filing"]["found"] = count
+                f["filing"]["found"] = self.bump(ident, f)
+                f["filing"].pop("closed", None)
                 f["issue_hint"] = ident
             except LinearError as exc:
+                if f["filing"]["action"] == "combined":
+                    self.ledger.pop(f["fingerprint"], None)
+                f["filing"].update(action="failed", reason=str(exc), closed=True)
                 if exc.code in RATE_OR_BUDGET:
                     raise
-                f["filing"]["found_error"] = str(exc)
 
 
 # ---- bundles ------------------------------------------------------------------------------
@@ -900,8 +931,8 @@ class Bundles:
     resolved, then write() (the Linear calls), then save().
     """
 
-    def __init__(self, filer, cap=DEFAULT_BUNDLE_CAP, recur_closed=True, area=None):
-        self.filer, self.cap, self.recur_closed, self.area = filer, max(1, cap), recur_closed, area
+    def __init__(self, filer, cap=DEFAULT_BUNDLE_CAP, area=None):
+        self.filer, self.cap, self.area = filer, max(1, cap), area
         self.path = os.path.join(filer.out, BUNDLE_FILE)
         self.state = read_json(self.path, {})
         self.bundles = self.state.setdefault("bundles", {})
@@ -943,8 +974,11 @@ class Bundles:
         self.seen[fp] = f
         self.count(f)
         b = self.bundles.get(self.member_of.get(fp, ""))
-        if b and not b.get("closed"):
+        if b:
             m = b["members"][fp]
+            if m["state"] == "fixed" and b.get("closed"):
+                m["state"] = "open"
+                self.dirty.add(b["fp"])
             if (m["title"], m["file"], m["severity"]) != (f["title"], f["location"], f["severity"]):
                 m.update(title=f["title"], file=f["location"], severity=f["severity"])
                 self.dirty.add(b["fp"])
@@ -952,19 +986,10 @@ class Bundles:
                 self.filing(f, b, False)
                 if not self.written(b):
                     self.dirty.add(b["fp"])
-                if b.get("checked") != self.filer.date:
+                if b.get("closed") or b.get("checked") != self.filer.date:
                     self.due.add(b["fp"])  # read once a day, so a bundle a person closed or started is noticed
                 return "bundled"
             self.dirty.add(b["fp"])
-            return "queued"
-        if b and b.get("closed"):
-            # Its bundle was closed by a person on an earlier run: never written again. The finding goes to the area's open
-            # bundle naming it, or (recur_closed off, the page check) stays with the closed one and is never filed again.
-            if not self.recur_closed:
-                f["filing"], f["issue_hint"] = {"action": "bundled", "issue": b["issue"], "closed": True}, b["issue"]
-                return "bundled"
-            del self.member_of[fp]
-            self.unkeyed.append((f, RECUR + b["issue"]))
             return "queued"
         if fp in self.filer.ledger and not b:
             ident = self.filer.ledger[fp]
@@ -976,19 +1001,8 @@ class Bundles:
         self.unkeyed.append((f, ""))
         return "queued"
 
-    def requeue(self, f, old):
-        """A bundled finding whose older single item a person closed: it goes to its area bundle, naming that item."""
-        if not f.get("bundle"):
-            return False
-        self.filer.ledger.pop(f["fingerprint"], None)
-        f["filing"] = None
-        self.unkeyed.append((f, RECUR + "%s" % old))
-        return True
-
     def dedupe(self, label_set):
-        """A finding whose labels are missing is named not filed, with no Linear call. A new finding an existing single item already tracks (its fingerprint, or local-jev's "same issue") is bumped
-        there as before, never bundled; one whose item a person closed goes to the bundle naming it. Bundle items are never
-        matched. Linear calls; run before settle_bumps."""
+        """Match existing single items before sending unmatched findings to bundles."""
         keep = []
         for f, note in self.unkeyed:
             _, reason = self.filer.item_labels(f, label_set)
@@ -999,24 +1013,19 @@ class Bundles:
                 keep.append((f, note))
                 continue
             ident, closed = self.filer.existing_issue(f["fingerprint"], self.filer.team_for(f["project"]))
-            if not ident and closed and self.filer.bump_closed:
-                ident = closed
+            ident = ident or closed
             if ident:
-                self.filer.ledger[f["fingerprint"]] = ident
-                f["filing"], f["issue_hint"] = {"action": "exists", "issue": ident}, ident
-                self.filer.bumps.append(f)
-                continue
-            if closed:
-                keep.append((f, RECUR + "%s" % closed))
+                self.filer.queue_match(f, ident)
                 continue
             if not self.filer.jev.dead:
                 ident, confidence, near = self.filer.similar_issue(f)
                 if near:
                     f["bundle"]["near"] = "near match %s, local-jev %.2f" % near
                 if ident:
-                    self.filer.ledger[f["fingerprint"]] = ident
-                    f["filing"], f["issue_hint"] = {"action": "duplicate", "issue": ident, "confidence": round(confidence, 2)}, ident
-                    self.filer.bumps.append(f)
+                    self.filer.queue_match(f, ident, "duplicate", confidence)
+                    continue
+                if near and near[1] >= JEV_COMBINE:
+                    self.filer.queue_match(f, near[0], "combined", near[1])
                     continue
             keep.append((f, note))
         self.unkeyed = keep
@@ -1041,7 +1050,10 @@ class Bundles:
                  "Epic: not assigned; whoever triages this picks one.", "",
                  "Severity: %s. Area: %s. Open: %d of %d. A new finding is added here until %d are open, then it starts the next part." % (
                      worst, b["area"], open_n, len(members), self.cap),
-                 "A ticked box is a finding marked resolved; a line is never removed.", ""]
+                 "A ticked box is a finding marked resolved; a line is never removed.",
+                 location_line(m["file"] for m in members.values()), ""]
+        if b.get("last_reopened"):
+            lines.extend(["Reopened after recurrence on %s." % b["last_reopened"], ""])
         by_file = collections.OrderedDict()
         for fp, m in sorted(members.items(), key=lambda kv: (kv[1]["file"] or "￿", kv[1]["title"], kv[0])):
             by_file.setdefault(m["file"] or NO_FILE, []).append((fp, m))
@@ -1079,40 +1091,59 @@ class Bundles:
         return 0 if b.get("started") else self.cap - sum(1 for m in b["members"].values() if m["state"] == "open")
 
     def check(self, b):
-        """Reads the bundle's item: a closed one is never written again (its findings seen this run go back to the queue,
-        or stay with it when recur_closed is off); a started one takes no new line."""
+        """Check whether a bundle is writable and mark recurrences for reopening with the next body update."""
         issue = self.filer.view_issue(b["issue"])
         b["checked"] = self.filer.date
         self.due.discard(b["fp"])
-        if is_closed(issue):
-            b["closed"] = True
-            self.dirty.discard(b["fp"])
-            for fp, m in list(b["members"].items()):
-                f = self.seen.get(fp)
-                if f is None or m["state"] != "open":
-                    continue
-                if self.recur_closed:
-                    del self.member_of[fp]
-                    self.pending.setdefault(self.key(f), []).append((f, RECUR + "%s" % b["issue"]))
-                else:
-                    f["filing"] = {"action": "bundled", "issue": b["issue"], "closed": True}
-            return False
+        closed = is_closed(issue)
+        b["closed"] = closed
+        if closed:
+            recurring = [fp for fp in b["members"] if fp in self.seen]
+            if b["fleet"] and not b["issue"].startswith(FLEET_TEAM + "-") and recurring:
+                canonical = self.filer.open_by_title(bundle_title(b["area"], b["family"], b["part"]), fleet=True)
+                if canonical:
+                    actual = self.filer.view_issue(canonical)
+                    members = bundle_lines(actual.get("description"))
+                    if all(fp in members for fp in recurring):
+                        for fp, member in members.items():
+                            b["members"].setdefault(fp, member)
+                            self.member_of.setdefault(fp, b["fp"])
+                        b.update(issue=canonical, closed=False, started=actual.get("stateType") == "started")
+                        self.dirty.add(b["fp"])
+                        return True
+            if not recurring:
+                self.dirty.discard(b["fp"])
+                return False
+            for fp in recurring:
+                b["members"][fp]["state"] = "open"
+            b["last_reopened"] = self.filer.date
+            self.dirty.add(b["fp"])
         b["started"] = text(issue.get("stateType")).lower() == "started"
         return True
 
     def adopt(self, key, part):
-        """An open item of the part's exact title that this lane lost track of: its checklist becomes the state."""
+        """Adopt an existing exact-title bundle and recover its checklist."""
         family, area, fleet = key
-        ident = self.filer.open_by_title(bundle_title(area, family, part), fleet=fleet)
-        if not ident or any(b.get("issue") == ident for b in self.bundles.values()):
+        title = bundle_title(area, family, part)
+        held = {b["issue"] for b in self.bundles.values() if b.get("issue")}
+        ident = self.filer.open_by_title(title, fleet=fleet, exclude=held)
+        if not ident:
+            for candidate in self.filer.open_titles(title, fleet=fleet, exclude=held, closed=True):
+                stored = self.filer.view_issue(candidate)
+                if bundle_lines(stored.get("description")):
+                    ident = candidate
+                    break
+        if not ident:
             return None
         issue = self.filer.view_issue(ident)
         b = self.new_bundle(key, part, None, "")
         b["issue"] = ident
+        b["closed"] = is_closed(issue)
+        if b["closed"]:
+            b["last_reopened"] = self.filer.date
         b["started"] = text(issue.get("stateType")).lower() == "started"
         for fp, m in bundle_lines(issue.get("description")).items():
-            # A line whose saved bundle is gone or closed (a finding not seen this run, still pointing at the closed
-            # item this one replaces) is taken over too, so the rewrite never drops it.
+            # Recover lines even if the lane only remembers a previous closed bundle.
             held = self.bundles.get(self.member_of.get(fp, ""))
             if fp not in self.member_of or held is None or held.get("closed"):
                 b["members"][fp] = m
@@ -1129,16 +1160,22 @@ class Bundles:
     def flush(self, b):
         body = self.body(b)
         sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
-        if b["issue"] and sha == b.get("sha"):
+        if b["issue"] and sha == b.get("sha") and not b.get("closed"):
             self.dirty.discard(b["fp"])
             return None
         verify = None
+        worst = min((m["severity"] for m in b["members"].values()), key=lambda s: RANK[s], default="low")
         if b["issue"]:
-            self.filer.update_body(b["issue"], b["fp"], body)
+            issue = self.filer.view_issue(b["issue"])
+            previous = bundle_lines(issue.get("description"))
+            additions = len(b["members"].keys() - previous.keys()) if previous else 0
+            priority = self.filer.raised_priority(issue, additions) if additions else None
+            state = self.filer.reopen_state(b["issue"]) if b.get("closed") else None
+            self.filer.update_body(b["issue"], b["fp"], body, state=state, priority=priority)
+            b["closed"] = False
         else:
-            worst = min((m["severity"] for m in b["members"].values()), key=lambda s: RANK[s], default="low")
             b["issue"], _, verify = self.filer.create(b["fp"], bundle_title(b["area"], b["family"], b["part"]), body, b["labels"],
-                                                      PRIORITY[worst], b["project"])
+                                                      PRIORITY[worst], b["project"], size=len(b["members"]))
         self.filer.ledger[b["fp"]] = b["issue"]
         b["sha"] = sha
         self.dirty.discard(b["fp"])
@@ -1161,13 +1198,16 @@ class Bundles:
                 self.write_key(key, queue, label_set)
             except LinearError as exc:
                 for f in [f for f, _ in queue] + list(self.seen.values()):
-                    if not f["filing"] or "pending" in f["filing"]:
+                    holding = self.bundles.get(self.member_of.get(f["fingerprint"]))
+                    if not f["filing"] or "pending" in f["filing"] or (holding and holding.get("closed")):
                         f["filing"] = {"action": "failed", "reason": str(exc)}
                 if exc.code in RATE_OR_BUDGET:
                     raise
 
     def write_key(self, key, queue, label_set):
-        for b in self.open_parts(key):
+        candidates = [b for b in self.bundles.values() if self.key_of(b) == key
+                      and (not b.get("closed") or b["fp"] in self.due)]
+        for b in sorted(candidates, key=lambda b: b["part"]):
             if b["fp"] not in self.dirty and b["fp"] not in self.due and not queue:
                 continue
             if not b["issue"] and self.filer.over_cap():
@@ -1177,7 +1217,9 @@ class Bundles:
                         f["filing"] = {"action": "not-filed", "reason": "over max-creates for this run"}
                 continue
             if b["issue"] and not self.check(b):
-                queue.extend(self.pending.pop(key, []))
+                for fp in b["members"]:
+                    if fp in self.seen:
+                        self.seen[fp]["filing"]["closed"] = True
                 continue
             self.fill(b, queue)
             if b["issue"] or b["members"]:
@@ -1190,7 +1232,7 @@ class Bundles:
         tries = 0
         while queue and tries < BUNDLE_PARTS_MAX:
             tries += 1
-            used = {b["part"] for b in self.open_parts(key)}
+            used = {b["part"] for b in self.bundles.values() if self.key_of(b) == key}
             part = next(p for p in range(1, len(used) + 2) if p not in used)
             b = self.adopt(key, part)
             if b is None:
@@ -1244,7 +1286,7 @@ def file_bundled(filer, todo, label_set, describe, bundles):
         if not f.get("bundle") and not f["filing"]:
             filer.file_single(f, label_set, describe)
     bundles.dedupe(label_set)
-    filer.settle_bumps(label_set, describe, on_closed=bundles.requeue)
+    filer.settle_bumps()
     bundles.write(label_set)
     return True
 
@@ -1405,7 +1447,7 @@ def plan_starts(officer, findings, rubric, date, writes, main_home, start_homes,
     rerun repeats the same request and a later day never asks twice. Only an emitted start or hold marks
     it handled. A finding whose Found count has lifted its score to the minimum (a medium at found 3)
     starts like a new finding, which is how the found count reaches the start decision.
-    A finding matched to a closed item (`closed`, set only by a bump_closed Filer) never starts.
+    A finding whose item is still closed never starts.
     A bundled finding starts its bundle: one request per bundle item (BUNDLE_START, unless the finding carries its own wording).
     A finding may carry `start_what` (the request's wording, in place of "Start this Linear item.") and `start_row`
     (extra fields for the request's evidence); `start_generation` (the merged fix it follows) gives a restart its own request id.

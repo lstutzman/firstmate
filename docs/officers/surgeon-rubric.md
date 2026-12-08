@@ -69,13 +69,7 @@ The reserved classes below are fixed in the code, so no line here can admit one.
 
 ## Duplicates and the found count
 
-- Before filing, the Surgeon searches for the finding's fingerprint, then searches the title and asks local-jev "is this the same issue?" about each candidate.
-  Only a confidence above 0.85 counts as a duplicate.
-  Below that the finding is filed and the near match is noted on its line.
-  Without local-jev, only the fingerprint decides, and the digest says so.
-- A duplicate of an existing single item raises that item's one machine-maintained line, `Found: N times (first <date>, last <date>, by surgeon)`, in place, and adds one comment, on the item's first sighting of the day, and never a second the same day.
-  The Surgeon never reopens an item a person closed (its state type is completed, canceled or duplicate): the finding is a recurrence, so it goes to its area bundle with a line noting `recurred, was in <old id>`; a closed invalid-E2E item gets a new single item with the line `Recurrence of <old id> (closed as <state>)` and a related link to the old item.
-  A closed bundle is treated the same way: it is never updated again, and its findings still reported go to the area's open bundle naming it.
+- Duplicates, recurrences, and new items follow the shared [filing rules](contract.md#file).
 - A finding already on its bundle is not a new sighting of the bundle, but it keeps its own found count, which rises once a day it is seen.
 - The found count is a priority lever: score = severity weight x log2(1 + found), with weights critical 8, high 4, medium 2, low 1.
   The score orders what is filed and started (highest first), and the digest shows it.

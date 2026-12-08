@@ -316,6 +316,7 @@ linear_world() {
   bosun "$W/hosts/slartibartfast" 2026-11-05 2 1
   sed -i.bak "s|; model: none;|; writes: linear; jev: /nonexistent/jev.py${2:-}; model: none;|" "$HOME_DIR/data/officers.md"
   fake_linear "$FAKEBIN"
+  fake_officer_graphql "$FAKEBIN"
   export FAKE_LINEAR_DIR="$W/linear"
   mkdir -p "$FAKE_LINEAR_DIR"
   printf '%s\n' Bug Chore agent area:fleet triage > "$FAKE_LINEAR_DIR/labels.txt"
@@ -332,13 +333,15 @@ test_findings_are_filed_in_team_fleet_with_counts_only() {
   log=$dir/log
   json="$(lane)/$DATE.json"
   run_corpus >/dev/null || fail "a writing run must succeed"
-  assert_equals 6 "$(count_lines '^issue create .*--verify' "$log")" "each of the six open findings is filed once"
+  assert_equals 6 "$(count_lines '^issue create .*--verify' "$log")" "each of the six open findings is filed once ($(jq -c '.writes_blocked, .not_filed' "$json"))"
   assert_equals 6 "$(count_lines '^issue create .*--dry-run' "$log")" "every create is a dry run first"
   assert_equals 6 "$(count_lines '^issue create --team FLEET .*--label Chore --dry-run' "$log")" \
     "each item is a Chore filed in team FLEET"
   assert_equals 0 "$(count_lines '^issue create .*\(--label agent\|--label area:fleet\|--project\)' "$log")" "with no Source label, no area label and no project"
   assert_equals 0 "$(count_lines '^issue create --team PC' "$log")" "and nothing fleet in team PC"
   assert_equals 6 "$(count_lines '^Automated findings: ' <(grep '^issue create .*--verify' "$log" | sed 's/.*--title //'))" "each finding class is its own bundle"
+  assert_equals 6 "$(count_lines '^Location\(:\| unknown:\)' "$dir/bodies")" "each corpus item has a code location or a reason"
+  assert_equals 0 "$(count_lines '^issue create .*--estimate' "$log")" "the disabled FLEET scale omits estimates"
   assert_equals 6 "$(count_lines '^corpus-fp:' "$dir/bodies")" "every body carries the bundle's corpus-fp marker alone on its line"
   assert_equals 6 "$(count_lines '^- \[ \] corpus-fp:[0-9a-f]* .*; repository: ' "$dir/bodies")" "and one checklist line per finding, naming its repository"
   assert_no_grep "SESSION-TEXT" "$dir/bodies" "no session text, error text or list item reaches a Linear item"
@@ -448,6 +451,7 @@ test_no_writes_and_a_missing_label_file_nothing() {
   local dir
   make_world nowrites
   fake_linear "$FAKEBIN"
+  fake_officer_graphql "$FAKEBIN"
   export FAKE_LINEAR_DIR="$W/linear"
   mkdir -p "$FAKE_LINEAR_DIR"
   printf '{"backend": "memory-service", "listed": 100, "written": 4, "withheld": 0, "deleted": 0, "superseded": 2, "tier_total": 100, "superseded_listable": true, "scrubber_version": "1", "started_at": "2026-11-05T03:00:00Z", "finished_at": "2026-11-05T03:00:09Z", "result": "failed"}\n' > "$W/corpus/memory-harvest/last-result.json"
@@ -613,10 +617,11 @@ if [ -f "$W/drop" ] && [[ "\$*" == *__host-pass* ]]; then
 fi
 HOME="$W/hosts/\$host" exec bash -c "\$*"
 SH
+  mv "$FAKEBIN/python3" "$FAKEBIN/python3-with-linear-fixture"
   cat > "$FAKEBIN/python3" <<SH
 #!/usr/bin/env bash
 case "\$*" in *fm-officer-corpus.py\ run*) [ ! -f "$W/slow" ] || { rm -f "$W/slow"; sleep 4; } ;; esac
-exec /usr/bin/python3 "\$@"
+exec "$FAKEBIN/python3-with-linear-fixture" "\$@"
 SH
   chmod +x "$FAKEBIN/ssh" "$FAKEBIN/python3"
   touch "$W/drop" "$W/slow"
@@ -658,6 +663,7 @@ test_preflight_checks_the_run_host_read_only() {
   make_world preflight
   add_fields "writes: linear; run-host: deepthought; run-host-code: $ROOT; "
   fake_linear "$FAKEBIN"
+  fake_officer_graphql "$FAKEBIN"
   export FAKE_LINEAR_DIR="$W/linear"
   mkdir -p "$FAKE_LINEAR_DIR"
   printf '%s\n' Chore agent area:fleet > "$FAKE_LINEAR_DIR/labels.txt"

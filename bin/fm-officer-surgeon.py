@@ -109,20 +109,8 @@ team PC, highest score first:
      area_for(..., feature_first=True), grouped by file inside, at most --bundle-cap open lines a part. A finding
      on the reviewer's resolved list is ticked. The one single item is an invalid nightly E2E run, which blocks
      promotion: it keeps its own item (special e2e-invalid) and the steps below.
-  3. dedupe, in order: the fingerprint (`issue search "surgeon-fp:<sha256>"`, read
-     with `issue view`, plus the lane's filed-fingerprints.json); then a text
-     search of the title, each candidate asked of local-jev ("same issue?"), a
-     duplicate only at confidence > JEV_SAME. A lower near match is noted on the
-     finding's line. Without local-jev, only the fingerprint decides. A bundle is never a match.
-  4. a duplicate bumps the existing single item's one machine-maintained line
-     `Found: N times (first <date>, last <date>, by surgeon)` in place
-     (`issue update --dry-run`, then `--verify`), at most once a day per item, and
-     adds one comment on that first sighting. A finding already on its bundle is
-     not a new sighting; it keeps its own found count.
-  5. `issue create --dry-run`, then `--verify`, with exactly one Type (Bug), one
-     Source and one area label. A failed verify is never retried; the item counts as created (and is ledgered)
-     when the error names it (data.issue.identifier) or the team's issue list holds one new open item of exactly its title, else it is logged failed
-     and tried again next run. A bundle with no ledgered item first adopts the oldest open item of exactly its title.
+  3. Existing matches, related findings, and new items follow docs/officers/contract.md "File"
+     through the shared library. A finding on a bundle keeps its own found count.
 It never deletes an item. It marks Duplicate (relation, then state, then one comment, each dry-run first)
 only a single item it filed itself (the ledger names it and its body opens with the Surgeon's own line) once a written bundle
 lists its finding, never a started, assigned, closed, person-authored or reserved-class one; the lane's `folded` map keeps
@@ -1047,15 +1035,15 @@ def lane_specs(args, names):
 
     return [
         {"key": "surgeon", "maker": "Surgeon", "opening": FOLD_OPENING, "out": args.out, "officer": OFFICER, "parse": fold_findings,
-         "area": surgeon_area, "labels": surgeon_labels, "recur_closed": True, "bump_closed": False, "in_hand": False},
+         "area": surgeon_area, "labels": surgeon_labels, "in_hand": False},
         {"key": "friction", "maker": "friction officer", "opening": FRICTION_OPENING, "out": args.friction_out, "flag": "--friction-out",
          "officer": friction.officer(lib), "parse": fold_friction, "area": lambda f: f["bundle"]["area"],
          "labels": lambda f: lib.fleet_labels(friction.SOURCE_LABEL, names, friction.TYPE_LABEL),
-         "recur_closed": True, "bump_closed": False, "in_hand": True},
+         "in_hand": True},
         {"key": "page-check", "maker": "page-check officer", "opening": PAGE_CHECK_OPENING, "out": args.page_check_out,
          "flag": "--page-check-out", "officer": page_check.officer(lib), "parse": fold_page_check, "area": lambda f: f["bundle"]["area"],
          "labels": lambda f: lib.fleet_labels(page_check.SOURCE_LABEL, names, page_check.TYPE_LABEL),
-         "recur_closed": False, "bump_closed": True, "in_hand": True},
+         "in_hand": True},
     ]
 
 
@@ -1215,8 +1203,8 @@ def fold_lane(args, lane, idents, names, date, apply_ok=True):
         os.makedirs(out, exist_ok=True)
     ledger = read_json(os.path.join(out, LEDGER_FILE), {})
     found = read_json(os.path.join(out, FOUND_FILE), {})
-    filer = lib.Filer(lane["officer"], LIN, args.team, date, out, ledger, found, lib.Jev(None), args.max_creates, bump_closed=lane["bump_closed"])
-    bundles = lib.Bundles(filer, args.bundle_cap, recur_closed=lane["recur_closed"], area=lane["area"])
+    filer = lib.Filer(lane["officer"], LIN, args.team, date, out, ledger, found, lib.Jev(None), args.max_creates)
+    bundles = lib.Bundles(filer, args.bundle_cap, area=lane["area"])
     folded = bundles.state.setdefault("folded", {})
     items, kept, findings = [], [], []
     for ident in idents:
@@ -1366,7 +1354,10 @@ def fa_render(b):
     for where in sorted({ln["file"] for ln in b["lines"]}):
         rows += ["", "### %s" % where] + ["- [%s] %s — %s" % ("x" if ln["done"] else " ", ln["fingerprint"], ln["text"])
                                           for ln in sorted((ln for ln in b["lines"] if ln["file"] == where), key=lambda ln: ln["fingerprint"])]
-    return "\n".join(b["head"] + rows + b["tail"])
+    head = b["head"]
+    if not lib.has_location("\n".join(head)):
+        head = head + [lib.location_line(ln["file"] for ln in b["lines"])]
+    return "\n".join(head + rows + b["tail"])
 
 
 def fa_new(key, part, cap, app_url):
@@ -1447,12 +1438,13 @@ def fa_load(filer, key):
         if part is None:
             continue
         seen.append(part)
-        if lib.is_closed(h):
+        issue = filer.view_issue(ident)
+        if in_hand(issue):
             continue
-        desc = str(filer.view_issue(ident).get("description") or "")
+        desc = str(issue.get("description") or "")
         if marker in [row.strip() for row in desc.split("\n")]:
             b = fa_parse(desc)
-            b.update(id=ident, dirty=False, items=[], new=False)
+            b.update(id=ident, dirty=False, items=[], new=False, closed=lib.is_closed(issue), additions=0)
             seen.append(b["part"])
             open_bundles.append(b)
     return sorted(open_bundles, key=lambda b: b["part"]), seen
@@ -1493,9 +1485,17 @@ def fold_fleet_app(args, names, idents, date, titles):
         added, appended_to, news = 0, [], []
         for f in fs:
             if f["fingerprint"] in listed:
-                homes[f["fold_from"]] = listed[f["fingerprint"]]
+                target = listed[f["fingerprint"]]
+                if target["closed"]:
+                    for line in target["lines"]:
+                        if line["fingerprint"] == f["fingerprint"]:
+                            line.update(done=False, text=f["text"], file=f["file"])
+                    target["dirty"] = True
+                    target["items"].append(f["fold_from"])
+                homes[f["fold_from"]] = target
                 continue
-            target = next((b for b in bundles if fa_open_count(b) < args.bundle_cap), None)
+            target = next((b for b in sorted(bundles, key=lambda b: b.get("closed", False))
+                           if fa_open_count(b) < args.bundle_cap), None)
             if target is None:
                 target = dict(fa_new(key, max(seen + [0]) + 1, args.bundle_cap, app_url), id=None, dirty=True, items=[], new=True)
                 seen.append(target["part"])
@@ -1504,6 +1504,7 @@ def fold_fleet_app(args, names, idents, date, titles):
             target["lines"].append({"fingerprint": f["fingerprint"], "done": False, "text": f["text"], "file": f["file"]})
             target["items"].append(f["fold_from"])
             target["dirty"] = True
+            target["additions"] = target.get("additions", 0) + 1
             if target["id"] and target["id"] not in appended_to:
                 appended_to.append(target["id"])
             listed[f["fingerprint"]] = target
@@ -1526,7 +1527,14 @@ def fold_fleet_app(args, names, idents, date, titles):
             title, body, fp = fa_title(key[1], key[2], b["part"]), fa_render(b), "fold:%s:%s:%s:%d" % (key[0], key[1], key[2], b["part"])
             try:
                 if b["id"]:
-                    filer.update_body(b["id"], fp, body)
+                    issue = filer.view_issue(b["id"])
+                    state = filer.reopen_state(b["id"]) if b.get("closed") else None
+                    if state:
+                        b["head"].append("Reopened after recurrence on %s." % date)
+                        body = fa_render(b)
+                    additions = b["additions"]
+                    priority = filer.raised_priority(issue, additions) if additions else None
+                    filer.update_body(b["id"], fp, body, state=state, priority=priority)
                 else:
                     wanted = fa_labels(key)
                     missing = [w for w in wanted if w.lower() not in names]
@@ -1534,7 +1542,8 @@ def fold_fleet_app(args, names, idents, date, titles):
                         raise LinearError("LABELS", "label(s) missing in team %s: %s" % (args.team, ", ".join(missing)))
                     if filer.over_cap():
                         raise LinearError("CAP", "over max-creates for this run")
-                    b["id"], _, _ = filer.create(fp, title, body, wanted, "2" if key[0] == "dependency-major" or any(f["high"] for f in fs) else "3")
+                    priority = "2" if key[0] == "dependency-major" or any(f["high"] for f in fs) else "3"
+                    b["id"], _, _ = filer.create(fp, title, body, wanted, priority, size=fa_open_count(b))
                 written[id(b)] = b
             except LinearError as exc:
                 print("- not written: %s (%s)" % (title, exc))
