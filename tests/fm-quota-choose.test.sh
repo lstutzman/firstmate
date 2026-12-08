@@ -179,10 +179,7 @@ fail() {
 
 # Check runnable shell examples, script invocations, and instructions to run
 # the CLI. Bare tool names in prose are also used as ordinary references.
-audit_quota_calls() {
-  local matches rc=0
-  matches=$(git -C "$FM_ROOT" grep -nI 'quota-axi' -- ':!bin/fm-quota-axi-lib.sh') || rc=$?
-  [ "$rc" -le 1 ] || return "$rc"
+audit_quota_lines() {
   awk '
     function check(call, line,    provider) {
       sub(/^quota-axi[[:space:]]*/, "", call)
@@ -225,7 +222,10 @@ audit_quota_calls() {
         rest = substr(rest, RSTART + RLENGTH)
         check(call, $0)
       }
-      if (tolower(body) ~ /(^|[^[:alpha:]])(run|running|use|execute|invoke|call)[[:space:]]+`?quota-axi`?([[:space:]]|[.,;:]|$)/ &&
+      lower = tolower(body)
+      if ((lower ~ /(^|[^[:alpha:]])(run|running|use|execute|invoke|call)[[:space:]]+`?quota-axi`?([[:space:]]|[.,;:]|$)/ ||
+           lower ~ /(^|[^[:alpha:]])(begin|start)s?[[:space:]]+with[^.]*quota-axi/ ||
+           lower ~ /(^|[^[:alpha:]])(read|use|consult|take|check)[[:alpha:]]*[[:space:]]+(from[[:space:]]+)?(the[[:space:]]+)?`?quota-axi`?\047s[[:space:]]+(default[[:space:]]+|own[[:space:]]+)?`?(--)?(toon|json|output|snapshot)/) &&
           body !~ /never (run|execute|invoke|call)s?[[:space:]]+/ &&
           body !~ /`quota-axi[[:space:]]/ &&
           body !~ /quota-axi --provider /) {
@@ -233,8 +233,26 @@ audit_quota_calls() {
       }
     }
     END { exit bad }
-  ' <<<"$matches"
+  '
 }
+
+audit_quota_calls() {
+  local matches rc=0
+  matches=$(git -C "$FM_ROOT" grep -nI 'quota-axi' -- ':!bin/fm-quota-axi-lib.sh') || rc=$?
+  [ "$rc" -le 1 ] || return "$rc"
+  audit_quota_lines <<<"$matches"
+}
+
+while IFS= read -r unsafe; do
+  unsafe=${unsafe//@CLI@/quota-axi}
+  if audit_quota_lines <<<"$unsafe" > /dev/null; then
+    fail "quota audit missed an unfiltered call: $unsafe"
+  fi
+done <<'LINES'
+AGENTS.md:100:Firstmate alone resolves a matched profile array: begin with `@CLI@`'s default TOON at that intake, using the skill's narrow TOON-then-`--json` fallback only for genuine ambiguity, evaluate every configured candidate against that current output, and choose under the skill's `preferred_provider` procedure with inspectable `spendPriority` as the one quota-perspective ranker after its eligibility, reasoning-class, and runway-feasibility gates.
+.agents/skills/quota-array-dispatch/SKILL.md:58:Start each intake by running `@CLI@` once with no `--json`, and reuse that TOON for every candidate.
+LINES
+printf 'ok - quota audit rejects the original unfiltered dispatch instructions\n'
 
 audit_quota_calls || fail "tracked quota commands must name providers that exclude agy"
 printf 'ok - tracked quota commands name providers that exclude agy\n'
