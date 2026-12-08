@@ -1070,7 +1070,15 @@ test_list_scheduled_non_lane_selections_use_serial_weights() {
   mkdir -p "$repo/bin" "$repo/tests"
   cp "$RUNNER" "$repo/bin/fm-test-run.sh"
   mkdir -p "$repo/tests"
-  cp "$ROOT/tests/fm-test-ci-timings.tsv" "$repo/tests/fm-test-ci-timings.tsv"
+  # Fixture-owned hints, so a CI timings refresh cannot reorder the oracle.
+  # fm-brief and fm-operational-input stay unhinted: both take the default
+  # serial weight, and their tie must break by path.
+  printf 'path\tduration_ms\n%s\t%s\n%s\t%s\n%s\t%s\n%s\t%s\n' \
+    tests/fm-captain-hold-lifecycle.test.sh 453585 \
+    tests/fm-lint.test.sh 428516 \
+    tests/fm-kimi-harness.test.sh 106617 \
+    tests/fm-muse-harness.test.sh 76477 \
+    >"$repo/tests/fm-test-ci-timings.tsv"
   for script in "${scripts[@]}"; do
     printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/$script"
     chmod +x "$repo/$script"
