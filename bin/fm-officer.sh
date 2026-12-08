@@ -98,8 +98,9 @@
 # checkout, default fm-homes/<run-host> under its home). run then executes the role's pass on that host and
 # nowhere else: the lane (except runs.log, digest and the check records) goes there as a scratch copy, the host
 # runs the same role script from its own checkout (it must be at this code root's commit, else the attempt
-# fails "host code mismatch"; a checkout that is behind is first brought forward, see below), and the changed lane files and the pass's output come back and are written
-# into this lane under .run.lock, so runs.log, digest and the check records mean what they always meant. A pass that
+# fails "host code mismatch"; a checkout that is behind is first brought forward, see below), and the lane files the pass changed or removed and the pass's output come back and are written
+# into this lane under .run.lock (a lane file edited here during the pass, such as the surgeon's overrides.json, is
+# kept unless the pass changed it too), so runs.log, digest and the check records mean what they always meant. A pass that
 # fails or times out still returns the lane files it wrote, as a local one leaves them. Every bound comes from the
 # time left of the run's own FM_OFFICER_RUN_TIMEOUT (a scheduled run's deadline is set before it starts): the host
 # ends the pass a margin (a twentieth of the time left, 2 to 30 s) before the ssh call's bound, which is that margin
