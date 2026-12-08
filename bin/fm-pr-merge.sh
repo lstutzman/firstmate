@@ -249,10 +249,16 @@
 # before any forge command, when the home's office signals disagree or its
 # published authority record is missing or unproven; for a stack, for
 # --attended-override, --allow-red, or --allow-missing; for a project not in the
-# record's merge=; for a task whose record lacks yolo=on or names another
+# record's merge=; for a task whose record names a different office= or lacks
 # office=; for a project with no admission= binding; and when that admission
-# config or its rules no longer match the record's admission-sha256. These
-# checks only refuse, and a home that is not an office never runs them.
+# config or its rules no longer match the record's admission-sha256.
+# An office task without yolo=on also needs a recorded captain answer on
+# <task-id>-merge-<pr-number> (or a -2 to -9 re-raise), held
+# with the title "Merge <pr-url> at <head-sha>", where <head-sha> is the full
+# head this run verifies just before the forge merge. A word for another PR or another head
+# refuses. The refusal prints the hold and answer commands for the first
+# absent call or open call with the matching title. The office runs the merge
+# only on a yes. A home that is not an office never runs the office checks.
 #
 # Before either forge merge, the task's existing per-task control lock
 # serializes the captain-hold check through the forge command. A still-held or
@@ -952,12 +958,41 @@ if [ -n "$MERGE_PROJECT" ]; then
   fi
 fi
 
+captain_merge_call_answered() {  # <call-id> <title> <call-kind>
+  local call=$1 title=$2 kind=$3 suffix rc
+  # A closed call cannot be held again. Re-raises keep the same title.
+  for suffix in '' -2 -3 -4 -5 -6 -7 -8 -9; do
+    rc=0
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-captain-hold.sh" answered "$call$suffix" --title "$title" || rc=$?
+    case "$rc" in
+      0) return 0 ;;
+      1) ;;
+      *)
+        echo "error: PR merge refused: whether the captain answered $kind call $call$suffix could not be read" >&2
+        return 2
+        ;;
+    esac
+  done
+  return 1
+}
+
+print_captain_merge_call() {  # <call-id> <title> <reason>
+  printf 'FM_HOME=%q %q hold %q --title %q --reason %q --repo %q\n' \
+    "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$1" "$2" "$3" "$(basename "$MERGE_PROJECT")" >&2
+  printf 'FM_HOME=%q %q answer %q --decision-file <file-with-the-captains-words>\n' \
+    "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$1" >&2
+}
+
+OFFICE_MERGE_NEEDS_WORD=
+
 # Office authority: in an office home (bin/fm-office-authority-lib.sh owns
 # detection and the record), a merge is refused unless the office's published
-# authority names this project in merge=, the task was spawned by this office
-# with yolo on, and no captain-only override or stack is asked for. It only
-# refuses; a home that is not an office skips it entirely. merge-via projects
-# already stopped at the merger= handoff above.
+# authority names this project in merge=, the task was spawned by this office,
+# and no captain-only override or stack is requested. An office needs yolo on
+# or a recorded captain answer for this PR at its verified head
+# (require_office_merge_answer). Other homes skip these checks.
+# merge-via projects already stopped at the merger= handoff above.
 # shellcheck source=bin/fm-office-authority-lib.sh
 . "$SCRIPT_DIR/fm-office-authority-lib.sh"
 if ! fm_office_resolve "$FM_HOME" "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"; then
@@ -977,10 +1012,9 @@ if [ -n "$FM_OFFICE_ID" ]; then
   MERGE_OFFICE_PROJECT=$(basename "${MERGE_PROJECT:-}")
   { [ -n "$MERGE_PROJECT" ] && fm_office_in "$MERGE_OFFICE_PROJECT" "$FM_OFFICE_MERGE"; } \
     || office_refuse "may merge only ${FM_OFFICE_MERGE:-no project} (its authority record's merge=), not ${MERGE_OFFICE_PROJECT:-a task with no recorded project}"
-  [ "$(sed -n 's/^yolo=//p' "$META" | head -n 1)" = on ] \
-    || office_refuse "merges only a task spawned with yolo on, and task $ID was not"
   [ "$(sed -n 's/^office=//p' "$META" | head -n 1)" = "$FM_OFFICE_ID" ] \
     || office_refuse "merges only a task it spawned itself, and task $ID's record does not name office=$FM_OFFICE_ID"
+  [ "$(sed -n 's/^yolo=//p' "$META" | head -n 1)" = on ] || OFFICE_MERGE_NEEDS_WORD=true
 fi
 
 # Admission: read and validate the project's admission binding and config
@@ -2018,6 +2052,50 @@ record_routed_handoff() {  # <verified-head>
     || echo "warning: the routed handoff of $URL could not be recorded, so an office keeps counting task $ID" >&2
 }
 
+# An office's yolo-off merge word, bound to this PR and <verified-head>.
+require_office_merge_answer() {  # <verified-head>
+  local head=$1 call="$ID-merge-$PR_NUMBER" title="Merge $URL at $1" suffix rc=0 row shown_title
+  [ "$OFFICE_MERGE_NEEDS_WORD" = true ] || return 0
+  captain_merge_call_answered "$call" "$title" merge || rc=$?
+  [ "$rc" -eq 1 ] || return "$rc"
+  echo "error: PR merge refused: office $FM_OFFICE_ID needs the captain's recorded word to merge $URL at $head. Hold the merge for the captain, then record the captain's exact words:" >&2
+  for suffix in '' -2 -3 -4 -5 -6 -7 -8 -9; do
+    rc=0
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-captain-hold.sh" open "$call$suffix" --distinguish-absent >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0)
+        # A hold for a different head keeps its title and occupies this ID.
+        # shellcheck source=bin/fm-tasks-axi-lib.sh
+        . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+        if ! row=$(fm_backlog_row_show "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$call$suffix" --full); then
+          echo "error: PR merge refused: could not read the title of merge call $call$suffix" >&2
+          return 1
+        fi
+        shown_title=$(printf '%s\n' "$row" | sed -n 's/^  title: //p' | head -n 1)
+        case "$shown_title" in
+          "$title" | \""$title"\") ;;
+          '')
+            echo "error: PR merge refused: merge call $call$suffix has no readable title" >&2
+            return 1
+            ;;
+          *) continue ;;
+        esac
+        ;;
+      3) ;;
+      1) continue ;;
+      *)
+        echo "error: PR merge refused: whether merge call $call$suffix is closed could not be read" >&2
+        return 1
+        ;;
+    esac
+    print_captain_merge_call "$call$suffix" "$title" "$URL at $head needs the captain's word before it merges"
+    return 1
+  done
+  echo "error: PR merge refused: merge calls $call to $call-9 have no available ID to hold for $URL at $head" >&2
+  return 1
+}
+
 # The admission check for the selected pull request, bound to <verified-head>:
 # the header owns the contract. Reads the changed files, then the head again,
 # so the list is the verified head's.
@@ -2066,21 +2144,11 @@ require_admission_answers() {  # <verified-head>
     fi
     rc=0
     call="$ID-admit-$PR_NUMBER-$class"
-    # A closed call cannot be held again, so a re-raise takes <call>-2 to <call>-9.
-    # Each is read under the same title, which names this PR and class.
-    for suffix in '' -2 -3 -4 -5 -6 -7 -8 -9; do
-      rc=0
-      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-        "$SCRIPT_DIR/fm-captain-hold.sh" answered "$call$suffix" --title "Admit $URL: $class" || rc=$?
-      [ "$rc" -eq 1 ] || break
-    done
+    captain_merge_call_answered "$call" "Admit $URL: $class" admission || rc=$?
     case "$rc" in
       0) ;;
       1) missing="$missing $class" ;;
-      *)
-        echo "error: PR merge refused: whether the captain answered admission call $call$suffix could not be read" >&2
-        return 1
-        ;;
+      *) return 1 ;;
     esac
   done <<< "$flagged"
   [ -n "$missing" ] || [ -n "$routed" ] || return 0
@@ -2106,12 +2174,8 @@ require_admission_answers() {  # <verified-head>
   [ -n "$missing" ] || return 1
   echo "error: PR merge refused: $URL changes${missing}, which need the captain's recorded word for this PR before merging; hold each class for the captain, then record the captain's exact words:" >&2
   for class in $missing; do
-    printf 'FM_HOME=%q %q hold %q --title %q --reason %q --repo %q\n' \
-      "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$ID-admit-$PR_NUMBER-$class" \
-      "Admit $URL: $class" "$URL changes $class, which needs the captain's word before it merges" \
-      "$(basename "$MERGE_PROJECT")" >&2
-    printf 'FM_HOME=%q %q answer %q --decision-file <file-with-the-captains-words>\n' \
-      "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$ID-admit-$PR_NUMBER-$class" >&2
+    print_captain_merge_call "$ID-admit-$PR_NUMBER-$class" "Admit $URL: $class" \
+      "$URL changes $class, which needs the captain's word before it merges"
   done
   if [ -n "$FM_OFFICE_ID" ]; then
     # An office never admits these classes itself; the main home merges the PR
@@ -2897,6 +2961,7 @@ case "$PROVIDER" in
     github_merge_explicit=false
     [ -z "$FM_PR_GITHUB_CALLER_METHOD" ] || github_merge_explicit=true
     github_guard_merge_commits "${FM_PR_GITHUB_CALLER_METHOD:-$github_default_method}" "$github_merge_explicit" || exit 1
+    require_office_merge_answer "$FM_PR_MERGE_HEAD" || exit 1
     require_admission_answers "$FM_PR_MERGE_HEAD" || exit 1
     # The away record is locked first, so this last presence and authority read
     # and the forge command below share one live-owner critical section.
