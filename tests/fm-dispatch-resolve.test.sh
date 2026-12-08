@@ -195,6 +195,7 @@ fi
 printf '%s\n' "$*" >> "${QUOTA_AXI_CALLS:?}"
 printf '%s\n' "$*" >> "${QUOTA_AXI_ALL_CALLS:?}"
 [ "${FAKE_QUOTA_FAIL:-0}" = 1 ] && exit 1
+if [ "${FAKE_QUOTA_EXIT1_INVALID:-0}" = 1 ]; then printf 'not json\n'; exit 1; fi
 [ "${1:-}" = --json ] || exit 2
 # Real quota-axi runs `agy -p /quota` for the agy provider, and for every
 # provider when none is named. Lee bars agy quota reads for good, so neither
@@ -211,6 +212,10 @@ for id in "${ids[@]}"; do
   case " claude codex cursor copilot grok kimi zai agy alibaba opencode-go commandcode minimax mimo deepseek openrouter elevenlabs devin muse higgsfield " in *" $id "*) ;; *) printf 'quota-axi: unsupported provider %s\n' "$id" >&2; exit 2 ;; esac
 done
 jq -c --arg list "$3" '.providers |= map(select(.provider as $p | ($list | split(",") | index($p)) != null))' "${QUOTA_AXI_FIXTURE:?}"
+# Real quota-axi exits 1 yet still prints a valid snapshot when a provider's
+# reader reports auth_required (Claude behind CLIProxyAPI on slartibartfast).
+[ "${FAKE_QUOTA_EXIT1_VALID:-0}" = 1 ] && exit 1
+exit 0
 SH
 chmod +x "$FAKEBIN/quota-axi"
 
@@ -2174,6 +2179,25 @@ expect_code 0 "$code" "quota-axi failure exits 0"
 assert_contains "$out" '  status: error' "quota-axi failure is an error outcome"
 assert_contains "$out" '  reason: quota-axi --json failed' "quota-axi failure is named"
 pass "quota evidence comes from one quota-axi --json read, and its failure is an error outcome"
+
+# --- quota-axi exits 1 with a valid snapshot (FLEET-542) -------------------------
+# A provider in auth_required makes quota-axi exit 1 but print a valid snapshot;
+# its own state carries the failure, so the read stands as disclosed uncertainty.
+AUTH_QUOTA="$TMP_ROOT/auth-required-quota.json"
+jq '(.providers[] | select(.provider == "claude") | .state) = {"status": "auth_required"}
+    | (.providers[] | select(.provider == "claude") | .quotaSemantics) = {"status": "unknown", "effectiveAvailability": []}' "$QUOTA" > "$AUTH_QUOTA"
+write_response "$RESPONSE" rule_4 0.9
+reset_log
+TYPESAFE_API_KEY=$KEY FAKE_QUOTA_EXIT1_VALID=1 QUOTA_AXI_FIXTURE="$AUTH_QUOTA" run code out err "$BRIEF"
+expect_code 0 "$code" "exit 1 with a valid snapshot exits 0"
+assert_not_contains "$out" '  status: error' "exit 1 with a valid snapshot is not an error outcome"
+assert_not_contains "$out" 'quota-axi --json failed' "exit 1 with a valid snapshot is not reported as a failure"
+assert_contains "$out" 'candidate: claude:sonnet  provider=claude  -> eligible, unranked: provider claude unmeasured' "claude's own state is named as disclosed uncertainty"
+reset_log
+TYPESAFE_API_KEY=$KEY FAKE_QUOTA_EXIT1_INVALID=1 run code out err "$BRIEF"
+assert_contains "$out" '  status: error' "exit 1 with invalid output is still an error outcome"
+assert_contains "$out" '  reason: quota-axi --json returned an invalid snapshot' "invalid output is named"
+pass "quota-axi exit 1 with a valid snapshot is accepted; invalid output still errors"
 
 # --- API and response failures are error outcomes, exit 0 ----------------------
 reset_log

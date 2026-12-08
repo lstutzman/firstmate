@@ -513,6 +513,14 @@ SH
   printf '%s\n' "$doc" > "$TMP_ROOT/captain-doc.json"
   assert_no_grep 900000 "$TMP_ROOT/captain-doc.json" "raw idle time must never be published"
   assert_no_grep HIDIdleTime "$TMP_ROOT/captain-doc.json" "raw idle input must never be published"
+  # quota-axi exits 1 yet prints a valid snapshot when a provider is auth_required.
+  cat > "$fakebin/quota-axi" <<'SH'
+#!/usr/bin/env bash
+echo '{"providers":[{"provider":"claude","quotaSemantics":{"effectiveAvailability":[{"scope":"all_models","runway":{"status":"projected_exhaustion"}}]}}]}'
+exit 1
+SH
+  doc=$(capacity_doc "$home" "$fakebin")
+  assert_equals projected_exhaustion "$(printf '%s\n' "$doc" | jq -r .quota.runway)" "exit 1 with a valid snapshot must still read its runway"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/quota-axi"
   rm -f "$home/state/.afk-contract"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/ioreg"
