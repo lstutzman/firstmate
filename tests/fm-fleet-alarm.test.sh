@@ -1895,6 +1895,28 @@ rm -f "$HOME_FIX/state/.mate.home-appends" "$HOME_FIX/state/.mate.home-appends.l
 mate 0 0 0
 run_alarm check >/dev/null
 pass 'lines this home appends and a failed roster read neither start, end nor clear a malformed run'
+home_append() {
+  local start
+  start=$(wc -c < "$HOME_FIX/state/mate.status")
+  printf 'resolved [key=k1] [at=%s]: answered by the captain\n' "$(date +%s)" >> "$HOME_FIX/state/mate.status"
+  bash -c '. "$1/bin/fm-wake-lib.sh" && . "$1/bin/fm-classify-lib.sh" && status_home_appends_record "$2" "$3" "$4"' _ \
+    "$ROOT" "$HOME_FIX/state/mate.status" "$start" "$(wc -c < "$HOME_FIX/state/mate.status")" || fail 'record the home append'
+}
+mate 1 0 3601
+printf '%s\n' 'untimed malformed status' >> "$HOME_FIX/state/mate.status"
+home_append
+out=$(run_alarm check)
+assert_not_contains "$out" 'holding work silent' 'an untimed malformed line is the mate communicating even when this home appended after it'
+assert_contains "$out" 'Malformed status line in mate: mate at unknown time' 'the untimed line raises its own finding'
+# .fleet-alarm.json is the alarm's persisted state; moving the first sighting back stands in for two hours passing.
+jq '.malformed_seen.mate[1] -= 7200' "$HOME_FIX/state/.fleet-alarm.json" > "$HOME_FIX/aged-alarm.json"
+mv "$HOME_FIX/aged-alarm.json" "$HOME_FIX/state/.fleet-alarm.json"
+home_append
+assert_contains "$(run_alarm check)" 'holding work silent' 'a later home append does not make an old untimed line recent'
+rm -f "$HOME_FIX/state/.mate.home-appends" "$HOME_FIX/state/.mate.home-appends.lock"
+mate 0 0 0
+run_alarm check >/dev/null
+pass 'an untimed malformed line counts from its first sighting, never from a later home append'
 
 mate 0 0 3601
 jq '.counts.in_flight=1' "$TMP_ROOT/mate/state/home-summary.json" > "$HOME_FIX/next-snapshot"

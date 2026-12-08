@@ -36,7 +36,7 @@ other incomplete inventories alert with their reason, but only after the same
 inventory finding appears in persist_polls consecutive polls of a channel, so
 an item missing on one poll and back on the next raises nothing.
 Recent malformed lines in the parent channel count as activity for the silence
-check. An uninterrupted run of malformed lines raises one finding naming its
+check; a line without its own time counts from the poll that first saw it. An uninterrupted run of malformed lines raises one finding naming its
 first line's time when known, and a well-formed line ends the run.
 The timer's needs-decision line carries a [cause=...] tag (bin/fm-classify-lib.sh
 status_line_cause owns the vocabulary): decision for quota pressure, tool for an
@@ -590,8 +590,9 @@ def queue_findings(name, counts, cfg):
     return findings
 
 
-def mate_findings(read, cfg, not_collected):
+def mate_findings(read, cfg, not_collected, malformed_seen):
     findings = {}
+    first_seen = {}
     registry = Path(os.environ.get('FM_DATA_OVERRIDE', HOME / 'data')) / 'secondmates.md'
     if not registry.exists():
         return findings
@@ -646,7 +647,7 @@ while IFS= read -r line || [ -n "$line" ]; do
           | LC_ALL=C tail -n 200 > "$window" || exit 1
       fi
       line=$(status_agent_event_line "$norm" "$3/$id.status" "$4") || exit 1
-      bad_start= bad_at= bad_activity=
+      bad_start= bad_at= bad_activity= bad_ref=
       # Lines this home appended itself neither start nor end a malformed run.
       status_agent_authored_lines "$norm" "$3/$id.status" > "$authored" || exit 1
       last_nonblank=$(LC_ALL=C tail -n 1 "$authored") || exit 1
@@ -666,11 +667,8 @@ while IFS= read -r line || [ -n "$line" ]; do
         done < "$authored"
         bad_at=$(malformed_epoch "$first_bad")
         bad_activity=$(malformed_epoch "$last_nonblank")
-        # A file update can show activity even when the line has no emission time, unless this home appended since.
-        if [ -z "$bad_activity" ] \
-          && [ "$last_no" = "$(LC_ALL=C awk '/[^[:space:]]/ { n = NR } END { print n }' "$norm")" ]; then
-          bad_activity=$(_fm_status_file_mtime "$3/$id.status") || exit 1
-        fi
+        # A line without an emission time is named by position and content; the alarm dates it when first seen.
+        [ -n "$bad_activity" ] || bad_ref=$last_no:$(printf '%s' "$last_nonblank" | LC_ALL=C cksum | cut -d ' ' -f 1) || exit 1
       fi
       verb=$(status_line_verb "$line")
       state_age=$age
@@ -714,7 +712,7 @@ while IFS= read -r line || [ -n "$line" ]; do
       if [ "$verb" = paused ] && [ -n "$until" ] && key=$(_fm_decision_key "$line" "") && [ -n "$key" ]; then
         covered=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k && $2 == "blocked" && $3 !~ /^\[handoff=/' | LC_ALL=C wc -l | tr -d ' ')
       fi
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain" "$covered" "$bad_start" "$bad_at" "$bad_activity"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain" "$covered" "$bad_start" "$bad_at" "$bad_activity" "$bad_ref"
       ;;
   esac
 done < "$2"
@@ -748,12 +746,16 @@ done < "$2"
         refresh_left[0] -= time.monotonic() - started
     for index, row in enumerate(routes):
         (name, host, home, age, open_decisions, last_verb, paused_until, asks, cause,
-         state_age, latest_ask, plain_asks, covered_blocked, bad_start, bad_at, bad_activity) = row
+         state_age, latest_ask, plain_asks, covered_blocked, bad_start, bad_at, bad_activity, bad_ref) = row
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name) or name in seen or not Path(home).is_absolute():
             raise ValueError('invalid or duplicate secondmate route')
         seen.add(name)
         if len(seen) > 40:
             raise ValueError('secondmate inventory incomplete: too many records')
+        if bad_ref:
+            prior = malformed_seen.get(name)
+            first_seen[name] = prior if isinstance(prior, list) and prior[:1] == [bad_ref] else [bad_ref, now]
+            bad_activity = str(first_seen[name][1])
         if bad_start:
             when = (datetime.fromtimestamp(int(bad_at), timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
                     if bad_at and int(bad_at) <= now else 'unknown time')
@@ -859,6 +861,8 @@ done < "$2"
                 not_collected[name] = f'remote summary not collected: {error}'
             else:
                 findings['mate-read:' + name] = f'Secondmate work inventory unavailable: {name}: {error}'
+    malformed_seen.clear()
+    malformed_seen.update(first_seen)
     return findings
 
 
@@ -1232,7 +1236,7 @@ def stuck_update(state, obs, now, cfg, record):
     return changes
 
 
-def collect(cfg, relogin=frozenset(), ahead_cache=None):
+def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
     findings = {}
     not_collected = {}
     eased = set()
@@ -1353,7 +1357,7 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None):
     except (ValueError, KeyError, OSError) as error:
         findings['quota-read'] = f'Claude quota unavailable; reading may be stale: {type(error).__name__}: {error}'
     try:
-        findings.update(mate_findings(read, cfg, not_collected))
+        findings.update(mate_findings(read, cfg, not_collected, {} if malformed_seen is None else malformed_seen))
     except (ValueError, KeyError, TypeError, OSError) as error:
         findings['mate-read'] = f'Secondmate work inventory unavailable: {type(error).__name__}: {error}'
     findings.update(herdr_findings(herdr))
@@ -1478,12 +1482,13 @@ def check(channel):
             return
         record = STATE / '.fleet-alarm.json'
         stored = json.loads(record.read_text()) if record.exists() else {}
+        malformed_seen = dict(stored.get('malformed_seen', {}))
         old = stored.get('conditions', {})
         timer_open = stored.get('timer_open', False)
         try:
             cfg = settings()
             ahead_cache = dict(stored.get('stuck_ahead', {}))
-            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches, stuck, stuck_unread), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')}, ahead_cache)
+            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches, stuck, stuck_unread), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')}, ahead_cache, malformed_seen)
         except (ValueError, OSError) as error:
             drain, drain_unread, slots, branches, stuck, stuck_unread, orphans, strays = {}, [], {}, {}, {}, [], None, ([], None)
             ahead_cache = dict(stored.get('stuck_ahead', {}))
@@ -1725,6 +1730,7 @@ def check(channel):
                        'ci_slots': {**stored.get('ci_slots', {}), channel: slots_announced},
                        'branch_cap': {**stored.get('branch_cap', {}), channel: branches_announced},
                        'stuck': {**stored.get('stuck', {}), channel: stuck_state}, 'stuck_ahead': ahead_cache,
+                       'malformed_seen': malformed_seen,
                        'queue': {**stored.get('queue', {}), channel: queue_reported},
                        'stray_first': stray_first, 'stray_seen': {**stored.get('stray_seen', {}), channel: stray_seen},
                        'stray': {**stored.get('stray', {}), channel: stray_reported},
