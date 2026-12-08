@@ -590,18 +590,26 @@ stage_mirror_lines() { # <source> <rewritten> <source-record> <status> <status-a
 route_merge_handoffs() { # <status-additions> <mate-id>
   local additions=$1 mate=$2 out line merger url at message canonical budget=${FM_REMOTE_REPLY_HANDOFF_BUDGET:-10} routed=0 attempts=0
   local LC_ALL=C
-  local re='^needs-decision \[key=merge-handoff-([0-9]+)\] \[cause=external\]( \[at=([0-9]+)\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https?://[^][[:space:][:cntrl:]]+) is ready to merge$'
+  local re='^done \[key=merge-handoff-([0-9]+)\] \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\]( \[at=([0-9]+)\])?: (https?://[^][[:space:][:cntrl:]]+) is ready to merge$'
+  # The older needs-decision spelling, still accepted for lines already in status files.
+  local old_re='^needs-decision \[key=merge-handoff-([0-9]+)\] \[cause=external\]( \[at=([0-9]+)\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https?://[^][[:space:][:cntrl:]]+) is ready to merge$'
+  local pr
   out="$additions.routed"
   : > "$out" || return 1
   while IFS= read -r line || [ -n "$line" ]; do
-    if [ "$attempts" -lt 3 ] && [[ $line =~ $re ]]; then
-      at=${BASH_REMATCH[3]}
-      merger=${BASH_REMATCH[4]}
-      url=${BASH_REMATCH[5]}
-      if [ "${url##*/}" = "${BASH_REMATCH[1]}" ] && [ "$merger" != "$mate" ]; then
+    pr='' at='' merger='' url=''
+    if [ "$attempts" -lt 3 ]; then
+      if [[ $line =~ $re ]]; then
+        pr=${BASH_REMATCH[1]} merger=${BASH_REMATCH[2]} at=${BASH_REMATCH[4]} url=${BASH_REMATCH[5]}
+      elif [[ $line =~ $old_re ]]; then
+        pr=${BASH_REMATCH[1]} at=${BASH_REMATCH[3]} merger=${BASH_REMATCH[4]} url=${BASH_REMATCH[5]}
+      fi
+    fi
+    if [ -n "$pr" ]; then
+      if [ "${url##*/}" = "$pr" ] && [ "$merger" != "$mate" ]; then
         canonical=$(fm_merge_handoff_line "$merger" "$url")
         message=$canonical
-        [ -z "$at" ] || message="${canonical%%": [handoff="*} [at=$at]: ${canonical#*": "}"
+        [ -z "$at" ] || message="${canonical%%": "*} [at=$at]: ${canonical#*": "}"
         attempts=$((attempts + 1))
         if fm_merge_handoff_deliver "$FM_HOME" "$merger" "$message" "$line" "$budget" "$SCRIPT_DIR/fm-send.sh"; then
           status_stamp_line "working: merge handoff delivered to home $merger inbox: $url" >> "$out" || return 1

@@ -2146,8 +2146,10 @@ test_ready_pr_is_handed_to_its_merger_once_per_head() {
     || fail "merger-handoff: registering a merger=slarti project failed: $(cat "$dir/err")"
   [ "$(handoffs)" -eq 1 ] || fail "merger-handoff: expected one handoff line, got: $(cat "$replies")"
   bash -c '. "$1/bin/fm-classify-lib.sh"; status_open_decisions "$2"' _ "$ROOT" "$replies" > "$dir/open"
-  assert_grep $'merge-handoff-41\tneeds-decision\t[handoff=slarti] '"$url"' is ready to merge' "$dir/open" \
-    "merger-handoff: the handoff did not open a keyed decision for the merger"
+  assert_no_grep 'merge-handoff' "$dir/open" \
+    "merger-handoff: the handoff opened a decision, which reads as a captain ask"
+  assert_grep "done [key=merge-handoff-41] [handoff=slarti] [at=" "$replies" \
+    "merger-handoff: the handoff is not a keyed done line on the channel"
 
   BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" task-a "$url" >/dev/null 2>&1 \
     || fail "merger-handoff: re-registering the same head failed"
@@ -2184,7 +2186,7 @@ SH
   [ "$(sed -n 1p "$dir/send.log")" = 2 ] && [ "$(sed -n 2p "$dir/send.log")" = fm-slarti ] \
     || fail "merger-handoff: a home with no parent did not send to fm-slarti: $(cat "$dir/send.log" 2>/dev/null)"
   case "$(sed -n 3p "$dir/send.log")" in
-    "needs-decision [key=merge-handoff-41] [cause=external] [at="*"]: [handoff=slarti] $url is ready to merge") ;;
+    "done [key=merge-handoff-41] [handoff=slarti] [at="*"]: $url is ready to merge") ;;
     *) false ;;
   esac \
     || fail "merger-handoff: a home with no parent sent the wrong handoff line: $(cat "$dir/send.log")"
@@ -2262,7 +2264,7 @@ test_ready_pr_handoff_goes_straight_to_the_merger_inbox() {
     FM_TEST_SEND_RC=${2:-0} FM_TEST_SEND_LOG="$dir/send.log" FM_TEST_SEND_ENV_LOG="$dir/send-env.log" FM_TEST_GH_HEAD=$1 \
       BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" task-a "$url" >/dev/null 2>"$dir/err"
   }
-  wakes() { grep -c 'needs-decision.*merge-handoff-51' "$chan" 2>/dev/null || true; }
+  wakes() { grep -c 'done.*merge-handoff-51' "$chan" 2>/dev/null || true; }
 
   register "$head2" || fail "merger-direct: registering failed: $(cat "$dir/err")"
   [ "$(sends)" -eq 1 ] || fail "merger-direct: expected one direct send, got: $(cat "$dir/send.log" 2>/dev/null)"
@@ -2276,7 +2278,7 @@ test_ready_pr_handoff_goes_straight_to_the_merger_inbox() {
   id1=$(sed -n 5p "$dir/send.log")
   printf '%s' "$id1" | grep -Eq '^[a-f0-9]{16}$' || fail "merger-direct: delivery id is not 16 hex: $id1"
   case "$(sed -n 6p "$dir/send.log")" in
-    "needs-decision [key=merge-handoff-51] [cause=external] [at="*"]: [handoff=slarti] $url is ready to merge") ;;
+    "done [key=merge-handoff-51] [handoff=slarti] [at="*"]: $url is ready to merge") ;;
     *) fail "merger-direct: wrong handoff line: $(cat "$dir/send.log")" ;;
   esac
   [ "$(wakes)" -eq 0 ] || fail "merger-direct: a delivered handoff still woke the parent: $(cat "$chan")"
@@ -2333,7 +2335,7 @@ test_scan_handoff_to_a_hung_merger_falls_back_inside_the_bound() {
     case "$(cut -d' ' -f1 "$dir/send-env.log")" in unset) ;; *) fail "merger-scan-hang: the send kept the child state override: $(cat "$dir/send-env.log")" ;; esac
     [ "$budget" -ge 1 ] && [ "$budget" -lt 10 ] || fail "merger-scan-hang: the send budget was not bounded by the scan: $budget"
   fi
-  [ "$(grep -c 'needs-decision.*merge-handoff-52' "$chan" 2>/dev/null || true)" -eq 1 ] \
+  [ "$(grep -c 'done.*merge-handoff-52' "$chan" 2>/dev/null || true)" -eq 1 ] \
     || fail "merger-scan-hang: a hung merger send did not fall back to waking the parent: $(cat "$chan" 2>/dev/null)"
   [ "$(cat "$dir/home/state/task-a.merge-handoff" 2>/dev/null)" = "$url 6666666666666666666666666666666666666666" ] \
     || fail "merger-scan-hang: the handoff record was not written inside the bound"

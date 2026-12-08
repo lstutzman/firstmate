@@ -188,9 +188,14 @@ fm_parent_channel_append_once() {  # <path> <line> [key]
 
 # The unstamped line that hands <pr-url> to merger home <home>, the one owner of
 # the handoff that bin/fm-pr-check.sh publishes and bin/fm-pr-merge.sh prints on
-# its merger refusal.
+# its merger refusal. It is a done line, never a needs-decision: a handoff waits
+# on another home, not on the captain, so it must not open a decision that
+# reads as a captain ask. The older needs-decision spelling
+# (needs-decision [key=merge-handoff-<n>] [cause=external]: [handoff=<home>] <url> ...)
+# is still accepted on input, by bin/fm-procevent-remote-reply.sh and the
+# status readers, for lines already in status files.
 fm_merge_handoff_line() {  # <home> <pr-url>
-  printf 'needs-decision [key=merge-handoff-%s] [cause=external]: [handoff=%s] %s is ready to merge' \
+  printf 'done [key=merge-handoff-%s] [handoff=%s]: %s is ready to merge' \
     "${2##*/}" "$1" "$2"
 }
 
