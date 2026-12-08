@@ -1512,9 +1512,9 @@ test_enrichment_preserves_all_unread_lines_and_status_file_failures() {
   pass "every readable unread status line is annotated in full while invalid status files preserve their raw wakes"
 }
 
-wait_for_file_text() {  # <file> <fixed-text>
-  local file=$1 expected=$2 i=0
-  while [ "$i" -lt 100 ]; do
+wait_for_file_text() {  # <file> <fixed-text> [polls]
+  local file=$1 expected=$2 limit=${3:-100} i=0
+  while [ "$i" -lt "$limit" ]; do
     grep -F "$expected" "$file" >/dev/null 2>&1 && return 0
     sleep 0.05
     i=$((i + 1))
@@ -4009,7 +4009,10 @@ SH
   : > "$dir/ssh.log"
 
   run_liveness_leg "$dir" unreachable FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log"; pid=$LIVENESS_PID
-  sleep 4
+  # The tick logs its verdict once the probe has returned, so wait for that line, not for a fixed time:
+  # a watcher on a loaded host reaches its first liveness tick late. The poll ceiling only bounds a hang.
+  wait_for_file_text "$state/.watch-triage.log" 'secondmate rsm1 liveness: remote host unavailable or endpoint state unknown; route preserved on lab-host' 1200 \
+    || fail "the unreachable remote's probe verdict never reached the triage log: $(cat "$state/.watch-triage.log" "$dir/watch-unreachable.out" "$dir/watch-unreachable.err" 2>&1)"
   is_live_non_zombie "$pid" \
     || fail "the watcher exited against an unreachable remote secondmate: $(cat "$dir/watch-unreachable.out" "$dir/watch-unreachable.err")"
   kill_liveness_leg "$pid"
