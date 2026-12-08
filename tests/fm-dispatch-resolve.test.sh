@@ -2397,7 +2397,7 @@ cp "$BASE_RULES" "$RULES"
 if grep -v -- '^--json --provider [a-z0-9,-]*$' "$TMP_ROOT/quota-axi.all-calls" | grep -q .; then
   fail "a quota-axi call lacked an explicit --provider list: $(cat "$TMP_ROOT/quota-axi.all-calls")"
 fi
-if tr ', ' '\n\n' < "$TMP_ROOT/quota-axi.all-calls" | grep -qx agy; then
+if tr ', ' '\n' < "$TMP_ROOT/quota-axi.all-calls" | grep -qx agy; then
   fail "a quota-axi call named agy: $(cat "$TMP_ROOT/quota-axi.all-calls")"
 fi
 pass "no quota-axi call names agy or omits --provider"
