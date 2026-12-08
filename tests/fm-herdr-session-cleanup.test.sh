@@ -337,6 +337,49 @@ assert_finished_closed "done task waiting only on its merge handoff" no-agent
 reset_finished; write_v1 "$ID"
 assert_finished_closed "version 1 journal" no-agent
 
+# Journal-less finished task: the record's exact binding is the ownership proof.
+assert_journalless_closed() { # <case>
+  fm_herdr_finished_cleanup >/dev/null 2>&1
+  [ "$(wc -l < "$CLOSE_LOG" | tr -d ' ')" = 1 ] || fail "journal-less: $1 did not close exactly once"
+  [ -f "$META" ] && [ -f "$STATUS" ] || fail "journal-less: $1 did not keep the task record"
+  pass "journal-less: $1 closes the exact pane"
+}
+assert_journalless_preserved() { # <case>
+  fm_herdr_finished_cleanup >/dev/null 2>&1
+  [ ! -s "$CLOSE_LOG" ] || fail "journal-less: $1 closed the pane"
+  pass "journal-less: $1 preserves the workspace"
+}
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf '%s\n' "$TITLE" > "$FIXTURE_DIR/title"
+assert_journalless_closed "exact record binding"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf '%s\n' "$TITLE" > "$FIXTURE_DIR/title"
+write_finished_meta ship w9 w9:p1; assert_journalless_preserved "record binding names another workspace"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf 'Terminal\n' > "$FIXTURE_DIR/title"
+assert_journalless_preserved "Lee's Terminal workspace"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf 'build shell\n' > "$FIXTURE_DIR/title"
+assert_journalless_preserved "Lee's own labeled shell"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf '%s\n' "└ other-task · p:$TOKEN" > "$FIXTURE_DIR/title"
+assert_journalless_preserved "title of a different task"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf '%s\n' "└ $ID" > "$FIXTURE_DIR/title"
+assert_journalless_preserved "task name without a projection token"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf '%s\n' "$TITLE" > "$FIXTURE_DIR/title"
+sed 's/^window=.*/window=test:w2:p9/' "$META" > "$META.x" && mv "$META.x" "$META"; assert_journalless_preserved "window target disagrees with the binding"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf '%s\n' "$TITLE" > "$FIXTURE_DIR/title"
+cp "$META" "$FM_STATE_OVERRIDE/other.meta"; assert_journalless_preserved "workspace named by another record"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf '%s\n' "$TITLE" > "$FIXTURE_DIR/title"
+printf 'live\n' > "$FIXTURE_DIR/agent"; printf 'agent\n' > "$FIXTURE_DIR/process-state"; assert_journalless_preserved "live agent"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf '%s\n' "$TITLE" > "$FIXTURE_DIR/title"
+: > "$FIXTURE_DIR/process-unsafe"; assert_journalless_preserved "non-idle shell"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf '%s\n' "$TITLE" > "$FIXTURE_DIR/title"
+printf '2\n' > "$FIXTURE_DIR/panes"; assert_journalless_preserved "extra pane"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; write_cross_home_v2
+mv "$FM_STATE_OVERRIDE/$ID.herdr-presentation" "$FM_STATE_OVERRIDE/other.herdr-presentation"
+assert_journalless_preserved "title matched by another journal"
+reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; printf '%s\n' "└ other-home-task · p:BbCdEfGhIjKlMnOpQrStUv" > "$FIXTURE_DIR/title"
+assert_journalless_preserved "another home's worker reusing the workspace id"
+reset_finished; mv "$FM_STATE_OVERRIDE/$ID.herdr-presentation" "$TMP_ROOT/real-journal"
+ln -s "$TMP_ROOT/real-journal" "$FM_STATE_OVERRIDE/$ID.herdr-presentation"
+assert_finished_preserved "symlinked presentation journal"
+
 reset_finished; printf 'live\n' > "$FIXTURE_DIR/agent"; printf 'agent\n' > "$FIXTURE_DIR/process-state"; assert_finished_preserved "live agent"
 [ ! -s "$LOCK_LOG" ] || fail "finished pass took a lock for a task whose agent is still live"
 pass "finished pass never touches the locks of a task whose agent is still live"
@@ -354,7 +397,21 @@ assert_finished_closed "steer handled before done" no-agent
 reset_finished; write_finished_meta secondmate; assert_finished_preserved "secondmate"
 reset_finished; write_finished_meta ship "$WS" "$PANE" tmux; assert_finished_preserved "non-Herdr backend"
 reset_finished; write_finished_meta ship w9 w9:p1; assert_finished_preserved "record names another workspace"
-reset_finished; : > "$FM_STATE_OVERRIDE/$ID.control-relaunch"; assert_finished_preserved "relaunch in progress"
+reset_finished; : > "$FM_STATE_OVERRIDE/$ID.control-relaunch"; assert_finished_preserved "relaunch journal unreadable phase"
+reset_finished; printf 'v1\ntask=%s\nphase=launching\n' "$ID" > "$FM_STATE_OVERRIDE/$ID.control-relaunch"; assert_finished_preserved "relaunch in progress"
+reset_finished; printf 'v1\ntask=%s\nphase=failed:launching\n' "$ID" > "$FM_STATE_OVERRIDE/$ID.control-relaunch"; assert_finished_preserved "failed relaunch without a rollback"
+reset_finished; printf 'v1\ntask=%s\nphase=complete\n' "$ID" > "$FM_STATE_OVERRIDE/$ID.control-relaunch"
+assert_finished_closed "relaunch journal at phase complete" no-agent
+reset_finished; printf 'v1\ntask=%s\nphase=failed:launching\nrollback=prior-record-kept\n' "$ID" > "$FM_STATE_OVERRIDE/$ID.control-relaunch"
+assert_finished_closed "failed relaunch whose rollback kept the prior record" no-agent
+reset_finished; printf 'v1\ntask=%s\nphase=failed:launching\nrollback=prior-record-kept-agent-dead\n' "$ID" > "$FM_STATE_OVERRIDE/$ID.control-relaunch"
+assert_finished_closed "failed relaunch whose rollback kept the prior record with the agent dead" no-agent
+reset_finished; printf 'v1\ntask=%s\nphase=failed:launching\nrollback=none-new-record-kept\n' "$ID" > "$FM_STATE_OVERRIDE/$ID.control-relaunch"
+assert_finished_preserved "failed relaunch kept for reconciliation"
+reset_finished; printf 'v1\ntask=%s\nphase=failed:launching\nrollback=instructions-restored-agent-state-unknown\n' "$ID" > "$FM_STATE_OVERRIDE/$ID.control-relaunch"
+assert_finished_preserved "failed relaunch with the old agent unproven"
+reset_finished; printf 'v1\ntask=%s\nphase=failed:launching\nrollback=something-new\n' "$ID" > "$FM_STATE_OVERRIDE/$ID.control-relaunch"
+assert_finished_preserved "failed relaunch with an unknown rollback"
 reset_finished; mkdir "$FM_STATE_OVERRIDE/.control-$ID.lock"; assert_finished_preserved "busy control lock"
 reset_finished; mkdir "$(fm_meta_lock_path "$META")"; assert_finished_preserved "busy record lock"
 reset_finished; rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"; write_cross_home_v2; assert_finished_preserved "another home's journal"

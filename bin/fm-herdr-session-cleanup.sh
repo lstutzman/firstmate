@@ -23,7 +23,10 @@
 # Finished-task pass: it starts from this home's own task records, not from a
 # workspace list, and reads the Herdr session each record names. A record is a
 # candidate only when it is a non-secondmate herdr task with no relaunch in
-# progress, its latest status event (ignoring merge-handoff lines) is a stamped
+# progress (no state/<id>.control-relaunch journal, or one whose phase is
+# complete, or failed:<phase> with rollback=prior-record-kept or
+# prior-record-kept-agent-dead; any other rollback, or an unreadable or unknown
+# phase, counts as in progress), its latest status event (ignoring merge-handoff lines) is a stamped
 # done line, its only open decision is at most its own merge-handoff wait, and
 # its steering inbox holds no unhandled message and no handled one written after
 # that done line. A parked task (bin/fm-tree-park.sh) meets this too. Its
@@ -31,7 +34,13 @@
 # check above except absent metadata: its title must match exactly one journal
 # in this home and that journal must be the task's own, a version 2 binding must
 # equal the recorded workspace and pane, and the recorded pane must be the
-# workspace's only pane. The pane's agent must already be gone (no-agent, or a
+# workspace's only pane. A task with no presentation journal (a relaunched or
+# journal-less worker) is proven another way: the record's exact herdr_session,
+# herdr_workspace_id and herdr_pane_id binding, a title exactly equal to the
+# label the spawner derives from this task id and the title's own token, no
+# journal in this state directory (any home) carrying that token, and no other
+# record naming the workspace; the title alone never proves ownership. A journal path that
+# exists but is not a regular journal still preserves the workspace. The pane's agent must already be gone (no-agent, or a
 # stale registration over a shell) and the idle-shell proof must hold. The task's
 # control and record locks join the spawn and presentation locks, all try-only,
 # so a relaunch, unpark, park, or teardown under way is never raced.
@@ -50,7 +59,7 @@
 # and only after the exact pane is confirmed gone; a finished task's journal is
 # retired under bin/fm-teardown.sh's orphan rule (a version 2 binding of exactly
 # that pane, or a version 1 token whose workspace is confirmed gone), since it
-# names nothing left to close. Every error warns on stderr and returns
+# names nothing left to close; a journal-less task has none to retire. Every error warns on stderr and returns
 # success, and a successful close prints nothing, so neither session startup nor
 # the watcher's check pass is interrupted or woken by it.
 set -u
@@ -209,14 +218,18 @@ fm_herdr_cleanup_revalidate() { # <session> <workspace> <tab> <pane> <title> <to
   else
     [ ! -e "$STATE/$id.meta" ] && [ ! -L "$STATE/$id.meta" ] || return 1
   fi
-  fm_herdr_cleanup_unique_match "$title" "$session" "$home_real" || return 1
-  [ "$FM_HERDR_CLEANUP_JOURNAL" = "$journal" ] \
-    && [ "$FM_HERDR_CLEANUP_ID" = "$id" ] \
-    && [ "$FM_HERDR_CLEANUP_TOKEN" = "$token" ] \
-    && [ "$FM_HERDR_CLEANUP_VERSION" = "$version" ] \
-    && [ "$FM_HERDR_CLEANUP_BOUND_WORKSPACE" = "$bound_workspace" ] \
-    && [ "$FM_HERDR_CLEANUP_BOUND_TAB" = "$bound_tab" ] \
-    && [ "$FM_HERDR_CLEANUP_BOUND_PANE" = "$bound_pane" ] || return 1
+  if [ -n "$journal" ]; then
+    fm_herdr_cleanup_unique_match "$title" "$session" "$home_real" || return 1
+    [ "$FM_HERDR_CLEANUP_JOURNAL" = "$journal" ] \
+      && [ "$FM_HERDR_CLEANUP_ID" = "$id" ] \
+      && [ "$FM_HERDR_CLEANUP_TOKEN" = "$token" ] \
+      && [ "$FM_HERDR_CLEANUP_VERSION" = "$version" ] \
+      && [ "$FM_HERDR_CLEANUP_BOUND_WORKSPACE" = "$bound_workspace" ] \
+      && [ "$FM_HERDR_CLEANUP_BOUND_TAB" = "$bound_tab" ] \
+      && [ "$FM_HERDR_CLEANUP_BOUND_PANE" = "$bound_pane" ] || return 1
+  else
+    fm_herdr_cleanup_journalless_ok "$id" "$title" "$token" "$workspace" || return 1
+  fi
 
   workspaces=$(fm_backend_herdr_cli "$session" workspace list 2>/dev/null) || return 1
   printf '%s' "$workspaces" | jq -e --arg workspace "$workspace" --arg title "$title" --arg token "$token" '
@@ -354,6 +367,48 @@ fm_herdr_cleanup_meta_one() { # <meta> <key>
   printf '%s' "$values"
 }
 
+# True when no relaunch is in progress for <task-id>: no journal, or a journal
+# whose phase is complete, or failed:<phase> whose rollback is prior-record-kept
+# or prior-record-kept-agent-dead (bin/fm-control.sh: the prior record was kept
+# and no unproven old agent survived). Any other rollback, or an unreadable or
+# unknown phase, counts as in progress.
+fm_herdr_cleanup_relaunch_settled() { # <task-id>
+  local journal="$STATE/$1.control-relaunch" phase rollback
+  [ -e "$journal" ] || [ -L "$journal" ] || return 0
+  [ -f "$journal" ] && [ ! -L "$journal" ] && [ -r "$journal" ] || return 1
+  phase=$(fm_herdr_cleanup_meta_one "$journal" phase) || return 1
+  case "$phase" in
+    complete) return 0 ;;
+    failed:*)
+      rollback=$(fm_herdr_cleanup_meta_one "$journal" rollback) || return 1
+      case "$rollback" in
+        prior-record-kept|prior-record-kept-agent-dead) return 0 ;;
+        *) return 1 ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+}
+
+# Journal-less ownership proof beyond the task record's binding: this task has
+# no presentation journal, the title is exactly the label the spawner derives
+# from this task id and the title's own token, no journal in this state
+# directory carries that token, and no other record names the workspace.
+fm_herdr_cleanup_journalless_ok() { # <task-id> <title> <token> <workspace>
+  local id=$1 title=$2 token=$3 workspace=$4 meta n=0
+  [ ! -e "$STATE/$id$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" ] \
+    && [ ! -L "$STATE/$id$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" ] || return 1
+  [ -n "$token" ] \
+    && [ "$(fm_backend_herdr_projection_workspace_label "$id" "$token")" = "$title" ] || return 1
+  grep -q -x -F -s -e "projection_id=$token" -- \
+    "$STATE"/*"$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" && return 1
+  for meta in "$STATE"/*.meta; do
+    [ -f "$meta" ] || continue
+    [ "$(fm_herdr_cleanup_meta_one "$meta" herdr_workspace_id 2>/dev/null)" = "$workspace" ] \
+      && n=$((n + 1))
+  done
+  [ "$n" -eq 1 ]
+}
+
 # The finished-task predicate from the header, from local records only.
 fm_herdr_cleanup_task_finished() { # <task-id>
   local id=$1 meta="$STATE/$1.meta" status="$STATE/$1.status" kind url open key _verb _note last verb done_at msg
@@ -362,7 +417,7 @@ fm_herdr_cleanup_task_finished() { # <task-id>
   kind=$(fm_office_meta_value "$meta" kind)
   kind=${kind:-ship}
   [ "$kind" != secondmate ] || return 1
-  [ ! -e "$STATE/$id.control-relaunch" ] && [ ! -L "$STATE/$id.control-relaunch" ] || return 1
+  fm_herdr_cleanup_relaunch_settled "$id" || return 1
   [ -f "$status" ] && [ ! -L "$status" ] && [ -r "$status" ] || return 1
   url=$(fm_office_meta_value "$meta" pr)
   open=$(status_open_decisions "$status" "$kind") || return 1
@@ -448,15 +503,23 @@ fm_herdr_cleanup_finished_one() { # <task-id> <home-real>
     | select(type == "string" and length > 0)
   ' 2>/dev/null) || return 0
   token=$(fm_herdr_cleanup_title_token "$title") || return 0
-  fm_herdr_cleanup_unique_match "$title" "$session" "$home_real" || return 0
-  [ "$FM_HERDR_CLEANUP_ID" = "$id" ] && [ "$FM_HERDR_CLEANUP_TOKEN" = "$token" ] || return 0
-  journal=$FM_HERDR_CLEANUP_JOURNAL
-  version=$FM_HERDR_CLEANUP_VERSION
-  bound_workspace=$FM_HERDR_CLEANUP_BOUND_WORKSPACE
-  bound_tab=$FM_HERDR_CLEANUP_BOUND_TAB
-  bound_pane=$FM_HERDR_CLEANUP_BOUND_PANE
-  if [ "$version" = 2 ]; then
-    [ "$bound_workspace" = "$workspace" ] && [ "$bound_pane" = "$pane" ] || return 0
+  journal='' version='' bound_workspace='' bound_tab='' bound_pane=''
+  if [ -e "$STATE/$id$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" ] \
+    || [ -L "$STATE/$id$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" ]; then
+    fm_herdr_cleanup_unique_match "$title" "$session" "$home_real" || return 0
+    [ "$FM_HERDR_CLEANUP_ID" = "$id" ] && [ "$FM_HERDR_CLEANUP_TOKEN" = "$token" ] || return 0
+    journal=$FM_HERDR_CLEANUP_JOURNAL
+    version=$FM_HERDR_CLEANUP_VERSION
+    bound_workspace=$FM_HERDR_CLEANUP_BOUND_WORKSPACE
+    bound_tab=$FM_HERDR_CLEANUP_BOUND_TAB
+    bound_pane=$FM_HERDR_CLEANUP_BOUND_PANE
+    if [ "$version" = 2 ]; then
+      [ "$bound_workspace" = "$workspace" ] && [ "$bound_pane" = "$pane" ] || return 0
+    fi
+  else
+    # No presentation journal: the task record's exact binding and this task's
+    # own exact title are the ownership proof.
+    fm_herdr_cleanup_journalless_ok "$id" "$title" "$token" "$workspace" || return 0
   fi
 
   state=$(fm_backend_herdr_pane_agent_state "$session" "$pane")
@@ -502,7 +565,7 @@ fm_herdr_cleanup_finished_one() { # <task-id> <home-real>
     "$session" "$pane" "$state" || close_status=$?
   if [ "$(fm_backend_herdr_pane_agent_state "$session" "$pane")" = dead ]; then
     # bin/fm-teardown.sh's orphan rule: the journal now names nothing to close.
-    if [ -f "$journal" ] && [ ! -L "$journal" ] \
+    if [ -n "$journal" ] && [ -f "$journal" ] && [ ! -L "$journal" ] \
       && fm_herdr_cleanup_unique_match "$title" "$session" "$home_real" \
       && [ "$FM_HERDR_CLEANUP_JOURNAL" = "$journal" ] \
       && [ "$FM_HERDR_CLEANUP_ID" = "$id" ] \
@@ -516,7 +579,9 @@ fm_herdr_cleanup_finished_one() { # <task-id> <home-real>
         retire=1
       fi
     fi
-    if [ "$retire" = 1 ]; then
+    if [ -z "$journal" ]; then
+      :
+    elif [ "$retire" = 1 ]; then
       rm -f -- "$journal" || fm_herdr_cleanup_warn "$id pane closed but its journal could not be retired"
     else
       fm_herdr_cleanup_warn "$id pane closed but its journal was preserved for teardown"
@@ -547,8 +612,6 @@ fm_herdr_finished_cleanup() {
     [ -f "$meta" ] && [ ! -L "$meta" ] || continue
     id=$(basename "$meta" .meta)
     fm_task_id_creation_valid "$id" || continue
-    [ -f "$STATE/$id$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" ] \
-      && [ ! -L "$STATE/$id$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX" ] || continue
     fm_herdr_cleanup_finished_one "$id" "$home_real"
   done
   return 0
