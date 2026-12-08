@@ -74,6 +74,8 @@ if args[:2] == ["issue", "search"]:
             if (q in v["description"].lower() if "-fp:" in q else words & set(v["title"].lower().split()))]
     out({"issues": [{"identifier": i} for i in hits[:int(flag("--limit") or 20)]]})
 if args[:2] == ["issue", "view"]:
+    if args[2] not in issues:
+        print(json.dumps({"ok": False, "error": {"code": "NOT_FOUND", "message": "no issue " + args[2]}})); sys.exit(1)
     v = issues[args[2]]
     out({"issue": {"identifier": args[2], "title": v["title"], "description": v["description"],
                    "state": v["state"], "project": v.get("project"), "stateType": state_type(v["state"]), "priority": v.get("priority")}})
@@ -98,6 +100,11 @@ if args[:2] == ["issue", "update"]:
 if args[:2] == ["issue", "comment"]:
     if not dry: open(os.path.join(d, "comments"), "a").write(args[2] + "\n")
     out({"dryRun": True})
+if args[:3] == ["issue", "relation", "list"]:
+    # as linear-sdk-axi prints it: the related item as "<identifier> <title>", an outgoing duplicate as duplicate-of
+    v = issues[args[3]]
+    out({"relations": [{"id": "rel-" + args[3], "relation": "duplicate-of", "issue": "%s %s" % (v["duplicate_of"], issues.get(v["duplicate_of"], {}).get("title", "")),
+                        "state": issues.get(v["duplicate_of"], {}).get("state")}] if v.get("duplicate_of") else []})
 if args[:2] == ["issue", "relation"]:
     if not dry: open(os.path.join(d, "relations"), "a").write(" ".join(args[3:]) + "\n")
     out({"dryRun": True})
@@ -489,6 +496,31 @@ test_dedupe_exact_and_near_match() {
 
 # Every local-jev duplicate check is a call receipt and the filer's use of it a decision receipt
 # (docs/local-jev-receipts.md), with the pick unchanged.
+test_duplicate_match_resolves_to_its_canonical_item() {
+  local out fp
+  fp=$(printf '%s\0%s\0%s' scan job old | sha256sum | cut -d' ' -f1)
+  world dup-fingerprint "$(jq -n --arg fp "$fp" '{
+    "PC-60": {title: "Previously closed finding", state: "Duplicate", duplicate_of: "PC-61", description: ("Earlier evidence.\nfixture-fp:" + $fp)},
+    "PC-61": {title: "Canonical report", state: "Done", priority: 3, description: "The canonical evidence."}}')"
+  out=$(drive closed) || fail "driver must succeed"
+  assert_equals "exists PC-61" "$(jq -r '.filing | [.action, .issue] | join(" ")' <<<"$out")" "a fingerprint match on a Duplicate item is its canonical item"
+  assert_equals "Duplicate Todo" "$(issue PC-60 .state) $(issue PC-61 .state)" "the Duplicate is never reopened; the closed canonical item is"
+  assert_contains "$(issue PC-61 .description)" "fixture-fp:$fp" "the canonical item now carries the fingerprint"
+  assert_equals 0 "$(grep -c '^issue create' "$LDIR/calls")" "and nothing is created"
+  world dup-unreadable "$(jq -n --arg fp "$fp" '{
+    "PC-60": {title: "Previously closed finding", state: "Duplicate", duplicate_of: "PC-99", description: ("Earlier evidence.\nfixture-fp:" + $fp)}}')"
+  out=$(drive closed) || fail "driver must succeed"
+  assert_equals created "$(jq -r '.filing.action' <<<"$out")" "a Duplicate whose canonical item cannot be read is no match"
+  assert_equals Duplicate "$(issue PC-60 .state)" "and it stays closed"
+  dedupe_world dup-similar
+  jq '."PC-51" += {state: "Duplicate", duplicate_of: "PC-54"} | . + {"PC-54": {title: "Editor crash", state: "Canceled", description: "Older save crash report."}}' \
+    "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+  out=$(drive dedupe) || fail "driver must succeed"
+  assert_equals "duplicate PC-54" "$(jq -r '.filings.b | [.action, .issue] | join(" ")' <<<"$out")" "a local-jev match on a Duplicate item is judged on its canonical item"
+  assert_equals "Duplicate Todo" "$(issue PC-51 .state) $(issue PC-54 .state)" "only the canonical item reopens"
+  pass "fm-officer-linear: a Duplicate match follows its duplicate-of relation to the canonical item and is never reopened"
+}
+
 test_dedupe_writes_receipts() {
   local out r
   dedupe_world dedupe-receipts
@@ -1194,6 +1226,44 @@ test_bundle_reopens_and_keeps_started_parts_separate() {
   pass "fm-officer-linear: a recurrence reopens its bundle and a started part takes no new line"
 }
 
+line_of() { printf 'fixture-fp:%s' "$(printf 'scan\0job\0%s' "$1" | sha256sum | cut -d' ' -f1)"; }
+
+test_reopened_bundle_keeps_resolved_lines_ticked() {
+  local out
+  world bundle-reopen-ticks '{}'
+  bundle '[["a","Alpha","low","api/a.cs","api"],["b","Beta","low","api/b.cs","api"],["c","Gamma","low","api/c.cs","api"],["d","Delta","low","api/d.cs","api"]]' >/dev/null \
+    || fail "first run must succeed"
+  jq '."PC-101".state = "Done"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+  bundle '[]' RUN_DATE=2026-11-06 TICK='["b"]' >/dev/null || fail "the run that notices the close must succeed"
+  assert_equals Done "$(issue PC-101 .state)" "a resolved line alone does not reopen the closed bundle"
+  bundle '[]' RUN_DATE=2026-11-07 TICK='["a"]' >/dev/null || fail "the tick run on the closed bundle must succeed"
+  jq --arg c "$(line_of c)" '."PC-101".description |= gsub("- \\[ \\] " + $c; "- [x] " + $c)' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+  out=$(bundle '[["b","Beta","low","api/b.cs","api"]]' RUN_DATE=2026-11-08) || fail "the recurrence run must succeed"
+  assert_equals Todo "$(issue PC-101 .state)" "the recurrence reopens the bundle"
+  assert_contains "$(body_of PC-101)" "- [ ] $(line_of b) Beta" "the recurring line is open again"
+  assert_contains "$(body_of PC-101)" "- [x] $(line_of a) Alpha" "a line marked resolved while the bundle was closed stays ticked"
+  assert_contains "$(body_of PC-101)" "- [x] $(line_of c) Gamma" "a line a person ticked before closing stays ticked"
+  assert_contains "$(body_of PC-101)" "- [ ] $(line_of d) Delta" "a line nobody resolved stays open: absence is not proof of a fix"
+  pass "fm-officer-linear: a reopened bundle keeps every resolved line ticked and reopens only the recurring one"
+}
+
+test_lost_state_reopens_a_closed_bundle_only_for_its_own_finding() {
+  local out
+  world bundle-lost-closed '{}'
+  bundle '[["a","Alpha","low","api/a.cs","api"]]' >/dev/null || fail "first run must succeed"
+  jq '."PC-101".state = "Canceled"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+  /usr/bin/trash "$W/bundles.json" "$W/ledger.json"
+  out=$(bundle '[["c","Gamma","low","api/c.cs","api"]]' RUN_DATE=2026-11-06) || fail "the new-finding run must succeed"
+  assert_equals "PC-102" "$(jq -r .filings.c.issue <<<"$out")" "a new finding never reopens a closed bundle"
+  assert_equals "Canceled|Automated findings: api (code review) part 2" "$(issue PC-101 .state)|$(issue PC-102 .title)" "it opens the next part and the closed one stays closed"
+  /usr/bin/trash "$W/bundles.json" "$W/ledger.json"
+  out=$(bundle '[["a","Alpha","low","api/a.cs","api"],["e","Epsilon","low","api/e.cs","api"]]' RUN_DATE=2026-11-07) || fail "the recurrence run must succeed"
+  assert_equals "PC-101" "$(jq -r .filings.a.issue <<<"$out")" "the recurring finding reopens the closed bundle that lists it"
+  assert_equals Todo "$(issue PC-101 .state)" "which is reopened"
+  assert_not_contains "$(body_of PC-101)" "Epsilon" "a new finding in the same run does not ride on that reopen"
+  pass "fm-officer-linear: with lost lane state, a closed bundle is reopened only by a finding it already lists"
+}
+
 test_bundle_lost_state_adopts_the_open_item_by_title() {
   local out
   world bundle-lost '{}'
@@ -1207,12 +1277,26 @@ test_bundle_lost_state_adopts_the_open_item_by_title() {
 }
 
 test_duplicate_items_are_closed() {
-  local out
-  world bundle-legacy '{"PC-7": {"title": "Alpha", "description": "x", "state": "Duplicate", "labels": [], "project": null}}'
-  printf '{"%s": "PC-7"}\n' "$(printf 'scan\0job\0a' | sha256sum | cut -d' ' -f1)" > "$W/ledger.json"
+  local out fp
+  fp=$(printf 'scan\0job\0a' | sha256sum | cut -d' ' -f1)
+  world bundle-legacy '{"PC-5": {"title": "Alpha canonical", "description": "Earlier evidence.", "state": "Done", "labels": [], "project": null},
+    "PC-7": {"title": "Alpha", "description": "x", "state": "Duplicate", "duplicate_of": "PC-5", "labels": [], "project": null}}'
+  printf '{"%s": "PC-7"}\n' "$fp" > "$W/ledger.json"
   out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]') || fail "bundle run must succeed"
-  assert_equals "exists PC-7" "$(jq -r '.filings.a | [.action, .issue] | join(" ")' <<<"$out")" "the ledger still identifies the prior item"
-  assert_equals Todo "$(issue PC-7 .state)" "the recurrence reopens the known item"
+  assert_equals "exists PC-5" "$(jq -r '.filings.a | [.action, .issue] | join(" ")' <<<"$out")" "a ledgered Duplicate item resolves to its canonical item"
+  assert_equals "Duplicate Todo" "$(issue PC-7 .state) $(issue PC-5 .state)" "the Duplicate stays closed and the closed canonical item reopens"
+  assert_contains "$(issue PC-5 .description)" "Reopened after recurrence" "the canonical item records the recurrence"
+  assert_equals PC-5 "$(jq -r --arg fp "$fp" '.[$fp]' "$W/ledger.json")" "the ledger now names the canonical item"
+  world bundle-legacy-lost '{"PC-7": {"title": "Alpha", "description": "x", "state": "Duplicate", "duplicate_of": "PC-99", "labels": [], "project": null}}'
+  printf '{"%s": "PC-7"}\n' "$fp" > "$W/ledger.json"
+  out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]') || fail "bundle run must succeed"
+  assert_equals "bundled PC-102" "$(jq -r '.filings.a | [.action, .issue] | join(" ")' <<<"$out")" "an unreadable canonical item is no match, so the search goes on to the bundle"
+  assert_equals Duplicate "$(issue PC-7 .state)" "and the Duplicate item stays closed"
+  world bundle-dedupe-dup "$(jq -n --arg fp "$fp" '{"PC-5": {title: "Alpha canonical", description: "Earlier evidence.", state: "Canceled", labels: [], project: null},
+    "PC-7": {title: "Alpha", description: ("x\nfixture-fp:" + $fp), state: "Duplicate", duplicate_of: "PC-5", labels: [], project: null}}')"
+  out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]') || fail "bundle run must succeed"
+  assert_equals "exists PC-5" "$(jq -r '.filings.a | [.action, .issue] | join(" ")' <<<"$out")" "a fingerprint match on a Duplicate item resolves to its canonical item"
+  assert_equals "Duplicate Todo" "$(issue PC-7 .state) $(issue PC-5 .state)" "only the canonical item reopens"
   world dup-title '{"PC-7": {"title": "Automated findings: api (code review)", "description": "x", "state": "Duplicate", "labels": [], "project": null}}'
   out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]') || fail "bundle run must succeed"
   assert_equals "PC-102" "$(jq -r .filings.a.issue <<<"$out")" "an exact-title lookup never adopts a Duplicate item"
@@ -1341,12 +1425,21 @@ test_fold_reopens_the_existing_fleet_app_bundle() {
         description: "Failing tests in calculators.\n\nBundle: nightly-e2e/calculators/nightly-E2E\nPart: 1\n\n### other.spec.ts\n- [ ] e2e-111111111111 — older test"}}' \
     "$LDIR/issues.json" > "$W/i" && mv "$W/i" "$LDIR/issues.json"
   out=$(fold_more --apply) || fail "fold --apply must succeed: $out"
-  assert_equals Todo "$(issue PC-30 .state)" "the closed fleet-app bundle reopens"
-  assert_equals 2 "$(issue PC-30 .priority)" "the additional test raises the priority one step"
-  assert_contains "$(issue PC-30 .description)" "older test" "the old evidence stays"
-  assert_contains "$(issue PC-30 .description)" "e2e-aaaaaaaaaaaa" "the related test is added to the same item"
-  assert_equals 1 "$(jq '[.[] | select(.title == "Automated findings: calculators (nightly E2E)")] | length' "$LDIR/issues.json")" "the fold creates no replacement"
-  pass "fm-officer-surgeon fold: a closed fleet-app bundle reopens with both findings"
+  assert_equals Canceled "$(issue PC-30 .state)" "a new finding never reopens a closed fleet-app bundle"
+  assert_equals 1 "$(jq '[.[] | select(.title == "Automated findings: calculators (nightly E2E) part 2")] | length' "$LDIR/issues.json")" "it opens the next part"
+  assert_not_contains "$(issue PC-30 .description)" "e2e-aaaaaaaaaaaa" "and the closed bundle is unchanged"
+  fold_more_world
+  jq '. + {"PC-30": {title: "Automated findings: calculators (nightly E2E)", state: "Done", priority: 3,
+        description: "Failing tests in calculators.\n\nBundle: nightly-e2e/calculators/nightly-E2E\nPart: 1\n\n### calculator-stamp.spec.ts\n- [ ] e2e-aaaaaaaaaaaa — earlier failure\n\n### other.spec.ts\n- [x] e2e-111111111111 — older test"}}' \
+    "$LDIR/issues.json" > "$W/i" && mv "$W/i" "$LDIR/issues.json"
+  out=$(fold_more --apply) || fail "fold --apply must succeed: $out"
+  assert_equals Todo "$(issue PC-30 .state)" "a recurring test reopens the closed fleet-app bundle that lists it"
+  assert_equals 3 "$(issue PC-30 .priority)" "a recurrence is not an extra instance, so the priority stays"
+  jq -r '."PC-30".description' "$LDIR/issues.json" > "$W/b.md"
+  assert_contains "$(fleet_app_parse "$W/b.md")" "calculator-stamp.spec.ts|e2e-aaaaaaaaaaaa|open" "the recurring line is open again"
+  assert_contains "$(fleet_app_parse "$W/b.md")" "other.spec.ts|e2e-111111111111|done" "a ticked line stays ticked"
+  assert_equals 1 "$(jq '[.[] | select(.title | startswith("Automated findings: calculators (nightly E2E)"))] | length' "$LDIR/issues.json")" "the fold creates no replacement"
+  pass "fm-officer-surgeon fold: only a recurring finding reopens a closed fleet-app bundle, and its ticked lines stay ticked"
 }
 
 test_fold_apply_without_a_lane_directory_folds_nothing_for_that_officer() {
@@ -1437,6 +1530,8 @@ test_bundle_keeps_single_items_single
 test_bundle_reopens_and_keeps_started_parts_separate
 test_bundle_lost_state_adopts_the_open_item_by_title
 test_duplicate_items_are_closed
+test_reopened_bundle_keeps_resolved_lines_ticked
+test_lost_state_reopens_a_closed_bundle_only_for_its_own_finding
 test_dedupe_exact_and_near_match
 test_dedupe_writes_receipts
 test_dedupe_fallbacks_write_their_source
@@ -1457,6 +1552,7 @@ test_pattern_lines_are_whole_recurring_and_have_a_safe_form
 test_surgeon_bundles_split_fleet_from_propertycompass2
 test_estimation_setting_is_read_from_the_team
 test_closed_item_reopens_in_place
+test_duplicate_match_resolves_to_its_canonical_item
 test_failed_verify_is_taken_as_written
 test_mismatched_create_is_adopted_when_title_search_misses
 test_a_create_the_tool_wrote_twice_is_adopted_once

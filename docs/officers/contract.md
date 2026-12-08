@@ -27,6 +27,8 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
   A bundle a worker has started (Linear state type `started`) takes no new line, so its next finding opens the next part too.
 - A finding marked resolved is ticked, never removed.
 - A recurring finding reopens its closed bundle and updates the existing checklist, retaining its earlier evidence.
+  The reopen keeps each other line's state: a line ticked in the closed item or marked resolved while it was closed stays ticked.
+  A finding never seen before goes to an open bundle with room or the next part; it never reopens a closed bundle.
 - Each finding keeps its own found count, so its score still rises as it is seen again; a finding already on its bundle is not a new sighting, and a bundle has no Found line.
 - An open bundle with a finding still reported is read once a day, so a bundle a person closed or started is noticed.
 - A bundle starts as one item: one start request, which asks for every open line in one pull request.
@@ -44,6 +46,8 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
 - Search before creating, including Done, canceled, and other closed states.
   Check the lane's `filed-fingerprints.json`, then search for the fingerprint and the title.
 - Reopen a closed match in the team's open workflow and update its description with the recurrence, retaining earlier evidence.
+- Never reopen an item in the Duplicate state: follow its duplicate-of relation to the canonical item and treat that item as the match.
+  When the canonical item cannot be read, or is a bundle, the Duplicate item is not a match and the search goes on.
 - Combine a closely related finding in the same code area or with the same code smell into the existing item, and raise the item's priority by one step for each additional instance, up to Urgent.
   Use local-jev to judge text-search candidates and keep its confidence and the matching item in the filing record.
   Without local-jev, the digest reports the reduced coverage and the officer uses fingerprints and established bundle groups.

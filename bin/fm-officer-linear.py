@@ -16,6 +16,7 @@ how it finds things. This file owns the mechanics every officer shares:
               Local-jev checks for the same defect, then checks related candidates for one combined fix.
               Exact duplicates update the Found line and add at most one comment per item per day.
               Reopen closed matches with the latest evidence and raise priority one step for a distinct related instance.
+              A Duplicate match is never reopened: canonical() follows its duplicate-of relation to the item that stands for it.
               New items carry priority, the team's estimate when enabled, and a code location or the reason it is unknown.
               Every write uses --dry-run then --verify; a create with a body mismatch is recovered from the returned
               identifier or the team's title index, never by submitting the create again.
@@ -34,7 +35,7 @@ how it finds things. This file owns the mechanics every officer shares:
               older item (legacy, bumped until closed), or queues it; dedupe() bumps a queued finding an existing single item
               tracks (fingerprint, then local-jev, never matching a bundle); write() appends the queue to the area's open part
               with room (at most bundle-cap open lines, none on a started part), adopts an existing exact-title item,
-              or creates the next part. A matching closed bundle is reopened with its checklist intact. Each finding keeps
+              or creates the next part. Only a recurring finding reopens a closed bundle, with its checklist intact. Each finding keeps
               its own found count in found.json; plan_starts() gives a bundle one start and holds it on any reserved line.
   budget      Linear counts every linear-axi call and direct read against the officer's registry `max-linear-calls`, and Filer stops
               creating at its `max-creates`; whatever is left is reported by not_filed_lines() and filed by the next run
@@ -113,6 +114,7 @@ OFFICER_FILED = re.compile(r"\b([a-z][a-z-]*)-fp:[0-9a-f]{64}\b")
 SEVERITY_LINE = re.compile(r"\bSeverity: (critical|high|medium|low)\b")
 FOUND_ANY = re.compile(r"^Found: (\d+) times \(first \d{4}-\d{2}-\d{2}, last \d{4}-\d{2}-\d{2}, by [a-z-]+\)$", re.M)
 EXISTING_VIEWS = 3
+DUPLICATE_HOPS = 3  # duplicate-of links followed from a Duplicate match to its canonical item
 VERIFY_SEARCH_WAITS = (0, 0.5, 1.0)
 TITLE_INDEX_ITEMS = 600  # newest items of the team read for an exact-title lookup (the list is newest first)
 TITLE_INDEX_PAGE = 100
@@ -435,6 +437,12 @@ def is_closed(issue):
     return kind in CLOSED_TYPES if kind else text(issue.get("state")) in CLOSED_STATES
 
 
+def is_duplicate(issue):
+    """A person (or a fold) marked the item Duplicate: it is never reopened; its duplicate-of item stands for it."""
+    kind = text(issue.get("stateType")).lower()
+    return kind == "duplicate" if kind else text(issue.get("state")) == "Duplicate"
+
+
 def fleet_labels(source_label, names, type_label="Bug"):
     """(labels, missing) an officer offers for a fleet finding: one Type, one Source and the area:fleet label, checked
     against its own team's labels. Filer.item_labels keeps only the Type (team FLEET has no Source or area labels)."""
@@ -562,7 +570,7 @@ class Filer:
     def __init__(self, officer, lin, team, date, out, ledger, found, jev, max_creates):
         self.officer, self.lin, self.team, self.date, self.out = officer, lin, team, date, out
         self.ledger, self.found, self.jev, self.max_creates = ledger, found, jev, max_creates
-        self.cache, self.creates, self.bumps = {}, 0, []
+        self.cache, self.creates, self.bumps, self.dups = {}, 0, [], {}
         self.titles = {}  # team -> its newest items for exact-title lookups, read once a run (title_index)
         self.fleet_names = None  # the lower-cased label names of team FLEET, read once a run, only when fleet work is filed
 
@@ -587,6 +595,28 @@ class Filer:
     def is_bundle(self, ident):
         return text(self.view_issue(ident).get("title"), 300).startswith(BUNDLE_PREFIX)
 
+    def canonical(self, ident):
+        """The single item a match on `ident` stands for: `ident` itself, or for an item in the Duplicate state the item
+        its duplicate-of relation names (followed to the end); None when that item cannot be read or is a bundle."""
+        hops = []
+        while is_duplicate(self.view_issue(ident)):
+            if ident in hops or len(hops) >= DUPLICATE_HOPS:
+                return None
+            hops.append(ident)
+            try:
+                if ident not in self.dups:
+                    rels = self.lin(["issue", "relation", "list", ident]).get("relations")
+                    self.dups[ident] = next((text(r.get("issue"), 300).split(" ")[0] for r in dicts(rels)
+                                             if r.get("relation") == "duplicate-of" and text(r.get("issue"))), None)
+                ident = self.dups[ident]
+                if not ident or not self.view_issue(ident):
+                    return None
+            except LinearError as exc:
+                if exc.code in RATE_OR_BUDGET:
+                    raise
+                return None
+        return None if hops and self.is_bundle(ident) else ident
+
     def existing_issue(self, fp, team=None):
         """(open, closed): the open Linear item of `team` (default: this Filer's) whose description carries the fingerprint, and the first closed one.
 
@@ -598,15 +628,22 @@ class Filer:
         for ident in self.search_hits(marker, 5, team)[:EXISTING_VIEWS]:
             issue = self.view_issue(ident)
             if ident and marker in str(issue.get("description") or "") and not self.is_bundle(ident):
-                if not is_closed(issue):
+                ident = self.canonical(ident)
+                if not ident:
+                    continue
+                if not is_closed(self.view_issue(ident)):
                     return ident, closed
                 closed = closed or ident
         return None, closed
 
     def similar_issue(self, f):
         """(issue, confidence, near): a duplicate above JEV_SAME, else the best near match (or None)."""
-        best = (None, 0.0)
+        best, compared = (None, 0.0), set()
         for ident in [i for i in self.search_hits(f["title"], 5, self.team_for(f["project"])) if not self.is_bundle(i)][:JEV_CANDIDATES]:
+            ident = self.canonical(ident)
+            if not ident or ident in compared:
+                continue
+            compared.add(ident)
             issue = self.view_issue(ident)
             confidence = self.jev.same(finding_text(f), "%s\n%s" % (issue.get("title") or "", str(issue.get("description") or "")[:600]),
                                        subject=f["fingerprint"])
@@ -1033,9 +1070,10 @@ class Bundles:
     def tick(self, fp):
         """Marks a finding resolved: its box is ticked, never removed."""
         b = self.bundles.get(self.member_of.get(fp, ""))
-        if b and not b.get("closed") and b["members"][fp]["state"] != "fixed":
+        if b and b["members"][fp]["state"] != "fixed":
             b["members"][fp]["state"] = "fixed"
-            self.dirty.add(b["fp"])
+            if not b.get("closed"):
+                self.dirty.add(b["fp"])
 
     def needs_linear(self):
         return bool(self.pending or self.unkeyed or self.due) or any(fp in self.bundles for fp in self.dirty)
@@ -1111,11 +1149,15 @@ class Bundles:
                         b.update(issue=canonical, closed=False, started=actual.get("stateType") == "started")
                         self.dirty.add(b["fp"])
                         return True
-            if not recurring:
+            if not recurring or is_duplicate(issue):
                 self.dirty.discard(b["fp"])
                 return False
-            for fp in recurring:
-                b["members"][fp]["state"] = "open"
+            ticked = {fp for fp, m in bundle_lines(issue.get("description")).items() if m["state"] == "fixed"}
+            for fp, m in b["members"].items():
+                if fp in recurring:
+                    m["state"] = "open"
+                elif fp in ticked:
+                    m["state"] = "fixed"
             b["last_reopened"] = self.filer.date
             self.dirty.add(b["fp"])
         b["started"] = text(issue.get("stateType")).lower() == "started"
@@ -1130,7 +1172,7 @@ class Bundles:
         if not ident:
             for candidate in self.filer.open_titles(title, fleet=fleet, exclude=held, closed=True):
                 stored = self.filer.view_issue(candidate)
-                if bundle_lines(stored.get("description")):
+                if not is_duplicate(stored) and bundle_lines(stored.get("description")):
                     ident = candidate
                     break
         if not ident:
@@ -1139,8 +1181,6 @@ class Bundles:
         b = self.new_bundle(key, part, None, "")
         b["issue"] = ident
         b["closed"] = is_closed(issue)
-        if b["closed"]:
-            b["last_reopened"] = self.filer.date
         b["started"] = text(issue.get("stateType")).lower() == "started"
         for fp, m in bundle_lines(issue.get("description")).items():
             # Recover lines even if the lane only remembers a previous closed bundle.
@@ -1241,7 +1281,17 @@ class Bundles:
                 b = self.new_bundle(key, part, labels, queue[0][0]["project"])
             elif not b["labels"]:
                 b["labels"], b["project"] = labels, queue[0][0]["project"]
-            self.fill(b, queue)
+            if b.get("closed"):
+                back = [entry for entry in queue if entry[0]["fingerprint"] in b["members"]]
+                if not back:
+                    continue
+                queue[:] = [entry for entry in queue if entry[0]["fingerprint"] not in b["members"]]
+                b["last_reopened"] = self.filer.date
+                for f, note in back:
+                    self.add(b, f, note)
+                    f["filing"] = {"pending": b["fp"]}
+            else:
+                self.fill(b, queue)
             self.flush_into(b)
         for f, _ in queue:
             f["filing"] = {"action": "not-filed", "reason": "over max-creates for this run" if self.filer.over_cap()
@@ -1282,6 +1332,25 @@ def file_bundled(filer, todo, label_set, describe, bundles):
                 filer.bumps.append(f)
         due = [f for f in filer.bumps if filer.found.get("issues", {}).get(f["filing"]["issue"], {}).get("last") != filer.date]
         return not any(not f["filing"] for f in todo if not f.get("bundle")) and not due and not bundles.needs_linear()
+    for f in list(filer.bumps):
+        ident = f["filing"]["issue"]
+        try:
+            target = filer.canonical(ident)
+        except LinearError as exc:
+            if exc.code in RATE_OR_BUDGET:
+                raise
+            continue
+        if target == ident:
+            continue
+        filer.bumps.remove(f)
+        if target:
+            filer.queue_match(f, target)
+            continue
+        filer.ledger.pop(f["fingerprint"], None)
+        f["filing"] = None
+        f.pop("issue_hint", None)
+        if f.get("bundle"):
+            bundles.unkeyed.append((f, ""))
     for f in todo:
         if not f.get("bundle") and not f["filing"]:
             filer.file_single(f, label_set, describe)

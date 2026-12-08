@@ -1439,7 +1439,7 @@ def fa_load(filer, key):
             continue
         seen.append(part)
         issue = filer.view_issue(ident)
-        if in_hand(issue):
+        if in_hand(issue) or lib.is_duplicate(issue):
             continue
         desc = str(issue.get("description") or "")
         if marker in [row.strip() for row in desc.split("\n")]:
@@ -1494,8 +1494,7 @@ def fold_fleet_app(args, names, idents, date, titles):
                     target["items"].append(f["fold_from"])
                 homes[f["fold_from"]] = target
                 continue
-            target = next((b for b in sorted(bundles, key=lambda b: b.get("closed", False))
-                           if fa_open_count(b) < args.bundle_cap), None)
+            target = next((b for b in bundles if not b.get("closed") and fa_open_count(b) < args.bundle_cap), None)
             if target is None:
                 target = dict(fa_new(key, max(seen + [0]) + 1, args.bundle_cap, app_url), id=None, dirty=True, items=[], new=True)
                 seen.append(target["part"])
