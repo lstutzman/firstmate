@@ -1263,6 +1263,15 @@ test_recurrence_on_a_duplicate_bundle_goes_to_its_canonical_item() {
   assert_equals "Duplicate Todo" "$(issue PC-101 .state) $(issue PC-102 .state)" "the canonical bundle reopens and the Duplicate stays closed"
   assert_contains "$(body_of PC-102)" "- [ ] $(line_of a) Alpha" "the canonical bundle lists the recurring finding"
   assert_contains "$(body_of PC-102)" "$(line_of z) Zeta" "and keeps its own lines"
+  local foreign
+  foreign=$(printf 'Filed by the Other Officer.\n### api/x.cs\n- [ ] other-fp:%s Foreign line (low)\nother-fp:%s' "$(printf 'x%.0s' {1..64} | sha256sum | cut -d' ' -f1)" "$(printf 'y' | sha256sum | cut -d' ' -f1)")
+  world bundle-dup-foreign "$(jq -n --arg d "$foreign" '{"PC-200": {title: "Automated findings: api (other review)", description: $d, state: "Done", priority: 4, labels: [], project: null}}')"
+  bundle '[["a","Alpha","low","api/a.cs","api"]]' >/dev/null || fail "first run must succeed"
+  jq '."PC-102" += {state: "Duplicate", duplicate_of: "PC-200"}' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+  out=$(bundle '[["a","Alpha","low","api/a.cs","api"]]' RUN_DATE=2026-11-06) || fail "the recurrence run must succeed"
+  assert_equals "bundled PC-103" "$(jq -r '.filings.a | [.action, .issue] | join(" ")' <<<"$out")" "a canonical bundle this lane does not track is no home: the recurrence is filed as usual"
+  assert_equals "Duplicate|Automated findings: api (code review) part 2" "$(issue PC-102 .state)|$(issue PC-103 .title)" "in the next part, never in the Duplicate"
+  assert_equals "$foreign|Done|4" "$(issue PC-200 .description)|$(issue PC-200 .state)|$(issue PC-200 .priority)" "the other lane's bundle keeps its body, markers, state and priority"
   world bundle-dup-lost '{}'
   bundle '[["a","Alpha","low","api/a.cs","api"]]' >/dev/null || fail "first run must succeed"
   jq '."PC-101" += {state: "Duplicate", duplicate_of: "PC-999"}' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"

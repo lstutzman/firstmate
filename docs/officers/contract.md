@@ -29,7 +29,7 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
 - A recurring finding reopens its closed bundle and updates the existing checklist, retaining its earlier evidence.
   The reopen keeps each other line's state: a line ticked in the closed item or marked resolved while it was closed stays ticked.
   A finding never seen before goes to an open bundle with room or the next part; it never reopens a closed bundle.
-  A recurrence on a bundle a person marked Duplicate goes to the item its duplicate-of relation names (a bundle or a single item); when that cannot be read, it is filed as usual. The Duplicate bundle is never reopened.
+  A recurrence on a bundle a person marked Duplicate goes to the item its duplicate-of relation names: a single item, or a bundle the same lane tracks. When that item is another lane's bundle or cannot be read, the recurrence is filed as usual and that item is left untouched. The Duplicate bundle is never reopened.
 - Each finding keeps its own found count, so its score still rises as it is seen again; a finding already on its bundle is not a new sighting, and a bundle has no Found line.
 - An open bundle with a finding still reported is read once a day, so a bundle a person closed or started is noticed.
 - A bundle starts as one item: one start request, which asks for every open line in one pull request.

@@ -1074,8 +1074,9 @@ class Bundles:
 
     def resolve_duplicates(self):
         """A recurrence on a bundle a person marked Duplicate goes where its duplicate-of relation points, never to the
-        Duplicate itself: onto the canonical bundle, as a match of the canonical single item, or, when that cannot be
-        read, back to the queue for the usual search and filing."""
+        Duplicate itself: onto the canonical bundle when this lane tracks it, as a match of the canonical single item,
+        or otherwise (another lane's bundle, or an item that cannot be read) back to the queue for the usual search and
+        filing, leaving that item untouched."""
         for bfp in sorted(self.due):
             b = self.bundles.get(bfp)
             recurring = [fp for fp in (b or {}).get("members", {}) if fp in self.seen]
@@ -1088,12 +1089,7 @@ class Bundles:
                 holder = None
                 if target and self.filer.is_bundle(target):
                     holder = next((h for h in self.bundles.values() if h is not b and h.get("issue") == target), None)
-                    if holder is None:
-                        holder = self.new_bundle(self.key_of(b), b["part"], b["labels"], b["project"])
-                        holder["issue"] = target
-                        for fp, m in bundle_lines(self.filer.view_issue(target).get("description")).items():
-                            holder["members"][fp] = m
-                            self.member_of.setdefault(fp, holder["fp"])
+                    target = None
             except LinearError as exc:
                 if exc.code in RATE_OR_BUDGET:
                     raise
