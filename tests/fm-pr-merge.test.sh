@@ -1260,6 +1260,25 @@ test_office_merge_reraises_past_an_open_call_for_an_older_head() {
   pass "an office re-raises past an open merge call that names an older head"
 }
 
+test_office_yolo_off_merge_refuses_outside_github() {
+  local case_dir
+  case_dir=$(make_office_case office-yolo-off-gitlab 'code docs')
+  sed -i.bak 's/^yolo=on$/yolo=off/' "$case_dir/state/task-x1.meta"
+  add_glab_mock "$case_dir"
+  : > "$case_dir/glab.log"
+  write_mr_json "$case_dir/mr.json"
+  write_mr_json "$case_dir/mr-post.json" state=merged
+  set +e
+  FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$MR_URL" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  RC=$?
+  set -e
+  [ "$RC" -ne 0 ] || fail "office-yolo-off-gitlab: an office merged a yolo-off task on GitLab"
+  assert_grep 'only from GitHub' "$case_dir/stderr" "office-yolo-off-gitlab: the refusal did not explain the GitHub-only check"
+  [ ! -s "$case_dir/glab.log" ] || fail "office-yolo-off-gitlab: glab ran before the refusal"
+  pass "an office's yolo-off merge refuses on a forge where the captain's word is not checked"
+}
+
 test_office_refuses_outside_its_record() {
   local case_dir label
   case_dir=$(make_office_case office-no-record 'code docs')
@@ -6992,6 +7011,7 @@ test_office_requires_a_recorded_merge_answer_for_yolo_off
 test_office_requires_the_merge_answer_to_name_the_same_pr
 test_office_merge_answer_binds_to_the_verified_head
 test_office_merge_reraises_past_an_open_call_for_an_older_head
+test_office_yolo_off_merge_refuses_outside_github
 test_office_refuses_outside_its_record
 test_office_flagged_class_refuses_like_any_home
 test_alchemist_scan_gate_flag_is_refused

@@ -1015,8 +1015,6 @@ if [ -n "$FM_OFFICE_ID" ]; then
   [ "$(sed -n 's/^office=//p' "$META" | head -n 1)" = "$FM_OFFICE_ID" ] \
     || office_refuse "merges only a task it spawned itself, and task $ID's record does not name office=$FM_OFFICE_ID"
   [ "$(sed -n 's/^yolo=//p' "$META" | head -n 1)" = on ] || OFFICE_MERGE_NEEDS_WORD=true
-  [ "$OFFICE_MERGE_NEEDS_WORD" != true ] || [ "$PROVIDER" = github ] \
-    || office_refuse "checks the captain's merge word for a task without yolo on only on GitHub, not $PROVIDER"
 fi
 
 # Admission: read and validate the project's admission binding and config
