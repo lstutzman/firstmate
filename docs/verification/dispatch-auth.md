@@ -52,6 +52,7 @@ attention[N]{provider,scope,kind,detail,remedy}:
 ```
 
 `exhaustion[]` and `attention[]` are sparse, so an empty table is rendered with count zero and no row fields.
+This recorded run is historical; any re-run must pass an explicit provider list without agy, for example `--provider claude,codex`, because fleet tooling never reads agy quota (Lee, 2026-12-08T01:13:12Z, FLEET-538).
 The command below records the JSON fallback shape without persisting account-specific quota values:
 
 ```sh

@@ -1291,7 +1291,10 @@ fi
 quota_json=null
 if [ -n "$quota_provider" ]; then
   runway=unknown
-  if command -v quota-axi >/dev/null 2>&1; then
+  # shellcheck source=bin/fm-quota-axi-lib.sh
+  . "$SCRIPT_DIR/fm-quota-axi-lib.sh"
+  if [ -n "$(printf '%s\n' "$quota_provider" | fm_quota_read_providers)" ] &&
+    command -v quota-axi >/dev/null 2>&1; then
     # shellcheck source=bin/fm-timeout-lib.sh
     . "$SCRIPT_DIR/fm-timeout-lib.sh"
     qout=$(fm_run_timed "$QUOTA_TIMEOUT" quota-axi --json --provider "$quota_provider" --max-age 15m 2>/dev/null) || qout=
