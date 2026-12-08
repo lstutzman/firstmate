@@ -492,6 +492,8 @@ STUB
     awk '/^# Definition of done$/ { emit=1 } emit' "$payload" > "$delivered_dod"
     cmp -s "$brief_dod" "$delivered_dod" \
       || fail "$mode: promotion and ordinary brief generation delivered different Definitions of done"
+    assert_grep "If your change reads or updates durable state, before the first validation run exercise the changed entry point with unavailable or stale input followed by valid input to verify recovery, record what the operation preserves, clears, or reports, and cite the regression assertion that would fail if missing data were treated as authoritative empty data." \
+      "$brief_dod" "$mode: ship delivery contract omitted the durable state recovery instruction"
   done
 
   payload="$TMP_ROOT/promote-dod/payload-promote-dod-no-mistakes"
