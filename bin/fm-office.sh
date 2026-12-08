@@ -76,7 +76,8 @@
 # trust the record exactly as a local office's do. publish also arms feed-sweep
 # in this home (arm-feed). publish refuses in a second-mate home. It prints one
 # line, "office <id>: <pushed|unchanged|error> [reason]", and exits non-zero on
-# an error. When a remote office's feed or one of its lanes is over its size
+# an error; on a local route an error leaves the previously published record and
+# receipt in force, unchanged. When a remote office's feed or one of its lanes is over its size
 # limit, publish sends the record alone, keeps the remote office's last feed,
 # prints "office <id>: feed not pushed: <why>" and exits non-zero. Every convergence point (secondmate spawn, the bootstrap secondmate
 # sweep, bin/fm-config-push.sh) publishes the same record, and the feed too.
