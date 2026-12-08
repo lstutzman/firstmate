@@ -160,7 +160,11 @@ home task that holds it, bin/fm-pr-drain.py branches-ahead lists the remote bran
 vehicles, staging and the default branch left out), and the eligible count comes from the same drain read. Three conditions:
 (a) a repository has a free PR place unused for more than stuck_parked_minutes (30). Free places are the drain threshold
 (half the branch cap) minus the eligible PR count. Each place starts aging when a complete poll first sees it free. A Navigator
-release between complete polls can account for a newly observed place. The repository finding clears when no place is overdue.
+release between complete polls can account for a newly observed place. A place a release used is free again from the time of
+a later returned or expired record for that branch. It is retired once a branches-ahead read newer than the release no longer
+lists the branch and no home holds it; a place the count still shows free then starts a new clock. Overdue places count only up
+to the parked branches that could still be released (not scratch, not excluded, latest action not released). The repository
+finding clears when no place is overdue.
 (b) a branch ahead of staging with no open PR has a latest Navigator action of released older than stuck_released_hours (3).
 (c) a branch ahead of staging has no owning home and no open PR for more than stuck_orphan_hours (24), measured from the first
 complete poll that saw it in that state. Screenshot and scratch branches and tasks in the Navigator's exclude.tsv raise no branch finding.
@@ -1202,13 +1206,24 @@ def releases_by_repo(entries, observations, default_repo):
     return grouped
 
 
-def unused_places(state, free, entries, now):
+def unused_places(state, free, entries, now, latest, gone):
     """Match each release to the oldest unused place that was free when it happened."""
     places = state.setdefault('free_places', [])
-    existing = len(places)
     observed = int(now)
     previous_poll = state.get('place_poll', observed)
-    places.extend([[observed, False] for _ in range(free - existing)])
+    for place in places:
+        if place[1]:
+            at, _, branch = place[1]
+            last = latest.get(branch)
+            if last and last[0] > at and last[2] in ('released', 'returned', 'expired'):
+                place[:] = [last[0], None]
+    # A place whose branch left the no-PR inventory is retired. When PRs fill places between polls,
+    # retire released places first, then the oldest unused ones.
+    places[:] = [place for place in places if not (place[1] and gone(place[1][0], place[1][2]))]
+    if len(places) > free:
+        places[:] = sorted(places, key=lambda place: (not place[1], place[0]))[len(places) - free:]
+    existing = len(places)
+    places.extend([[observed, None] for _ in range(free - existing)])
     cursor_at, cursor_ids = state.get('release_cursor', [0, []])
     processed = {tuple(identity) for identity in cursor_ids}
     releases = sorted({(at, task, branch) for at, task, branch, action, _ in entries
@@ -1224,13 +1239,10 @@ def unused_places(state, free, entries, now):
             # A journal entry can confirm a new place before the alarm's next count read.
             available_since = place[0] if index < existing else previous_poll
             if available_since <= at and not place[1]:
-                place[1] = True
+                place[1] = [at, task, branch]
                 break
     state['release_cursor'] = [cursor_at, sorted(processed)]
     state['place_poll'] = observed
-    # When PRs fill places between polls, retire released places first, then the oldest unused ones.
-    if len(places) > free:
-        places[:] = sorted(places, key=lambda place: (not place[1], place[0]))[len(places) - free:]
     return [since for since, used in places if not used]
 
 
@@ -1259,15 +1271,21 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
 
     latest = {branch: (at, task, action, detail) for at, task, branch, action, detail in entries if at <= now}
     owned = {branch: label for _, branch, label in rows}
-    candidates = {branch: n for branch, n in ahead.items()
-                  if not non_code(branch) and owned.get(branch, '').split(' ', 1)[0] not in excluded
-                  and (branch not in latest or latest[branch][1] not in excluded)}
+
+    def kept(branch):
+        return (not non_code(branch) and owned.get(branch, '').split(' ', 1)[0] not in excluded
+                and (branch not in latest or latest[branch][1] not in excluded))
+
+    candidates = {branch: n for branch, n in ahead.items() if kept(branch)}
+    releasable = sum(1 for part, branch, _ in rows
+                     if part == 'parked' and kept(branch) and latest.get(branch, (0, '', ''))[2] != 'released')
     changes, fired = [], state.setdefault('fired', {})
     state.pop('below_since', None)
     for key in [key for key in fired if key.startswith('stuck-parked:')]:
         del fired[key]
-    waits = unused_places(state, max(0, threshold - count), entries, now)
-    overdue = [since for since in waits if now - since > cfg['stuck_parked_minutes'] * 60]
+    waits = unused_places(state, max(0, threshold - count), entries, now, latest,
+                          lambda at, branch: branch not in ahead and branch not in owned and obs['ahead_at'] > at)
+    overdue = sorted(since for since in waits if now - since > cfg['stuck_parked_minutes'] * 60)[:releasable]
     key = f'stuck-free-place:{repo}'
     if overdue and key not in fired:
         fired[key] = now
@@ -1541,7 +1559,7 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
             except (ValueError, IndexError):
                 pass
         if cached and 0 <= time.time() - cached['at'] < STUCK_AHEAD_MAX_AGE:
-            obs['ahead'] = cached['ahead']
+            obs['ahead'], obs['ahead_at'] = cached['ahead'], cached['at']
         else:
             ahead_cache.pop(repo, None)
             findings['stuck-read:' + repo] = (f'Stuck-branch reader failed for {repo}: bin/fm-pr-drain.py branches-ahead gave no '

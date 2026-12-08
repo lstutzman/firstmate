@@ -2669,6 +2669,61 @@ stuck_tick 1
 [ "$(stuck_events resolved "$free_key")" -eq 2 ] || fail 'returning to the drain threshold must clear the repository alert'
 pass 'each vacancy ages independently, one release uses one place, and a repository change sends once'
 
+# Free places with no parked branch left to release stay quiet: only excluded or in-flight work, then an empty queue.
+stuck_rows 'row parked fm/excluded-parked pc-6360-osm-credit on slarti' 'row inflight fm/busy task-busy on slarti'
+printf 'pc-6360-osm-credit\tsuperseded by the spec-locator fix\n' > "$TMP_ROOT/exclude.tsv"
+rm -f "$HOME_FIX/send-fm-navigator"
+before=$(stuck_events working "$free_key")
+stuck_count 6
+stuck_tick 1
+stuck_tick 3600
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail 'free places with only excluded or in-flight work must stay quiet'
+stuck_rows
+stuck_tick 1
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail 'free places with an empty parked queue must stay quiet'
+stuck_rows 'row parked fm/waiting task-waiting on slarti' 'row parked fm/excluded-parked pc-6360-osm-credit on slarti'
+stuck_tick 1
+[ "$(stuck_events working "$free_key")" -eq "$((before + 1))" ] || fail 'a releasable parked branch must let overdue places alert'
+assert_contains "$(cat "$HOME_FIX/send-fm-navigator")" 'Unused PR places: o/r has 1 overdue' 'two overdue places with one releasable branch must count one'
+rm "$TMP_ROOT/exclude.tsv"
+stuck_count 8
+stuck_tick 1
+pass 'free places count as overdue only up to the parked branches that can still be released'
+
+# A release that returns frees its place again from the return, with the eligible count unchanged.
+# fm/next is parked locally, so no branch list names it.
+stuck_rows 'row parked fm/back task-back on slarti' 'row parked fm/next task-next on slarti'
+stuck_ahead 'ahead o/r 1' 'branch fm/back 1'
+before=$(stuck_events working "$free_key")
+stuck_count 7
+stuck_tick 1
+stuck_record "$((at + 60))" task-back fm/back released
+stuck_tick 120
+stuck_tick 1800
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail 'a place used by a release must stay quiet'
+stuck_record "$at" task-back fm/back returned
+stuck_tick 1800
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail 'a returned place at the 30-minute boundary must be quiet'
+stuck_tick 1
+[ "$(stuck_events working "$free_key")" -eq "$((before + 1))" ] || fail 'a returned release must free its place with a clock from the return'
+stuck_record "$at" task-next fm/next released
+stuck_tick 1
+[ "$(stuck_events resolved "$free_key")" -eq "$((before + 1))" ] || fail 'a new release must use the returned place'
+
+# fm/next opens its PR while another PR merges, so the count stays 7. The cached branch list was read
+# before the release, so its absence proves nothing until the next read retires the used place.
+stuck_rows 'row parked fm/back task-back on slarti'
+stuck_tick 2
+stuck_tick 1801
+[ "$(stuck_events working "$free_key")" -eq "$((before + 1))" ] || fail 'a branch list read before the release must not free its place'
+stuck_tick 1800
+[ "$(stuck_events working "$free_key")" -eq "$((before + 1))" ] || fail 'a turned-over place at the 30-minute boundary must be quiet'
+stuck_tick 1
+[ "$(stuck_events working "$free_key")" -eq "$((before + 2))" ] || fail 'a place freed by count-stable turnover must alarm on its own clock'
+stuck_count 8
+stuck_tick 1
+pass 'a returned or turned-over release frees its place with a new clock while the eligible count is unchanged'
+
 # Source records are resolved through the registered Navigator home unless a fixture override is set.
 nav_data="$TMP_ROOT/nav-data"
 nav_record="$TMP_ROOT/nav-home/data/parked-release/releases.tsv"
