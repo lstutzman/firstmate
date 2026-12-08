@@ -648,7 +648,7 @@ pass "remote spawn serializes inheritance through launch publication"
 # ONE record; the send reports itself unconfirmed with a correlation-preserving
 # resend command, and the expectation resolves only after the correlated remote log
 # delta is ingested.
-ssh_before_send=$(cat "$SSH_COUNT")
+ssh_before_send=$(ssh_calls)
 records_before_send=$(find "$PARENT_ROUTE_INBOX" -maxdepth 1 -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
 set +e
 FM_FAKE_SSH_MODE=ambiguous remote_env "$ROOT/bin/fm-send.sh" fm-ios \
@@ -658,7 +658,7 @@ set -e
 [ "$send_rc" -ne 0 ] || fail "ambiguous remote send claimed definite delivery"
 assert_grep 'Only the correlation-reusing resend below is idempotent' "$TMP_ROOT/send.err" "ambiguous remote send did not state the correlation-preserving resend boundary"
 assert_no_grep 'do not resend' "$TMP_ROOT/send.err" "ambiguous remote send kept the deleted do-not-resend trap"
-ssh_after_send=$(cat "$SSH_COUNT")
+ssh_after_send=$(ssh_calls)
 [ "$ssh_after_send" -eq $((ssh_before_send + 2)) ] \
   || fail "ambiguous remote send was not retried exactly once (ssh calls: $((ssh_after_send - ssh_before_send)))"
 records_after_send=$(find "$PARENT_ROUTE_INBOX" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')
@@ -964,7 +964,7 @@ WATCH_STATE_UNREACHABLE="$TMP_ROOT/watch-liveness-unreachable"
 mkdir -p "$WATCH_STATE_UNREACHABLE"
 cp "$WATCH_STATE/ios.meta" "$WATCH_STATE_UNREACHABLE/ios.meta"
 touch "$WATCH_STATE_UNREACHABLE/home-summary.json"
-ssh_before=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
+ssh_before=$(ssh_calls)
 FM_FAKE_SSH_MODE=unreachable FM_STATE_OVERRIDE="$WATCH_STATE_UNREACHABLE" \
   FM_SECONDMATE_LIVENESS_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
   FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
@@ -994,13 +994,13 @@ kill "$watch_pid" 2>/dev/null || true
 wait "$watch_pid" 2>/dev/null || true
 watch_pid=''
 sleep 1
-ssh_after=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
+ssh_after=$(ssh_calls)
 [ "$ssh_after" -gt "$ssh_before" ] || fail "the unreachable remote endpoint was never probed"
 # A watcher that survives this stop keeps probing into the fixture root until
 # the EXIT trap races its removal, so prove nothing polls past a few cycles.
 touch "$TMP_ROOT/watch-unreachable.stopped"
 sleep 3
-[ "$(cat "$SSH_COUNT" 2>/dev/null || printf '0')" = "$ssh_after" ] \
+[ "$(ssh_calls)" = "$ssh_after" ] \
   || fail "the stopped unreachable watcher kept probing the remote endpoint"
 [ -z "$(find "$WATCH_STATE_UNREACHABLE" -newer "$TMP_ROOT/watch-unreachable.stopped" -print)" ] \
   || fail "the stopped unreachable watcher kept writing its state"
