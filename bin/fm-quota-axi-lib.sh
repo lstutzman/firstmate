@@ -2,6 +2,8 @@
 # Shared quota-axi compatibility floor for the bootstrap diagnostic, the
 # --json snapshot validator, and the provider-row join dispatch consumers use.
 # Usage: . bin/fm-quota-axi-lib.sh
+#        bash bin/fm-quota-axi-lib.sh [--json]
+# Run directly to read TOON (default) or JSON for the allowed providers.
 #
 # FM_QUOTA_AXI_MIN follows the axi-family floor policy owned beside the floor
 # constants in bin/fm-bootstrap.sh.
@@ -246,3 +248,19 @@ fm_quota_provider_for_harness() {
     *)            return 1 ;;
   esac
 }
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  case "$#:${1:-}" in
+    0:|1:--json)
+      [ -n "$FM_QUOTA_READ_PROVIDERS" ] || exit 1
+      exec quota-axi --provider "${FM_QUOTA_READ_PROVIDERS// /,}" "$@"
+      ;;
+    1:--help)
+      printf '%s\n' 'Usage: bash bin/fm-quota-axi-lib.sh [--json]'
+      ;;
+    *)
+      printf '%s\n' 'Usage: bash bin/fm-quota-axi-lib.sh [--json]' >&2
+      exit 2
+      ;;
+  esac
+fi

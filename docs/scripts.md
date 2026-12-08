@@ -161,7 +161,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-tasks-axi.sh`        | Run `tasks-axi` against this home's backlog from any working directory, guarding note edits |
 | `fm-tasks-axi-lib.sh`    | Shared backlog-backend selector and `tasks-axi` compatibility probe                  |
 | `fm-backlog-transition-lib.sh` | Pair task-record changes with their backlog transitions and replay interrupted closes |
-| `fm-quota-axi-lib.sh`    | Shared `quota-axi` compatibility floor and quota snapshot schema validation           |
+| `fm-quota-axi-lib.sh`    | Shared `quota-axi` compatibility floor and quota snapshot schema validation; run directly (`[--json]`) for the agy-free provider-filtered quota read |
 | `fm-credential-source-lib.sh` | Single owner of the declared credential-source schema and its adapters, read by `fm-dispatch-resolve.sh` and checked by `fm-bootstrap.sh` |
 | `fm-jev-receipts.py` | Single owner of the local-jev receipt writer: appends `local-jev-receipt.v1` lines to the machine's receipt stream ([schema](local-jev-receipts.md)) |
 | `fm-jev-receipt-lib.sh` | The bash side of `fm-jev-receipts.py`, used by `fm-dispatch-resolve.sh`, `fm-spawn.sh` and `fm-teardown.sh` |

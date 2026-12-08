@@ -150,7 +150,7 @@ JSON
 
 cat > "$FAKEBIN/quota-axi" <<'SH'
 #!/usr/bin/env bash
-printf 'called\n' >> "${QUOTA_AXI_CALLS:?}"
+printf '%s\n' "$*" >> "${QUOTA_AXI_CALLS:?}"
 if [ "${1:-}" = "--version" ]; then
   echo "quota-axi 0.1.70"
   exit 0
@@ -177,9 +177,106 @@ fail() {
   exit 1
 }
 
+# Check runnable shell examples, script invocations, and instructions to run
+# the CLI. Bare tool names in prose are also used as ordinary references.
+audit_quota_lines() {
+  awk '
+    function check(call, line,    provider) {
+      sub(/^quota-axi[[:space:]]*/, "", call)
+      if (call ~ /^(auth|update|help|--help|--version)([[:space:]]|$)/) return
+      if (match(call, /(^|[[:space:]])--provider(=|[[:space:]]+)[^[:space:]]+/)) {
+        provider = substr(call, RSTART, RLENGTH)
+        if (substr(call, RSTART + RLENGTH) ~ /[[:space:]]--provider(=|[[:space:]]|$)/) {
+          print line
+          bad = 1
+          return
+        }
+        sub(/^.*--provider[=[:space:]]+/, "", provider)
+        if ((provider == "\"$harness\"" && line ~ /^bin\/fm-account-quota-lib\.sh:/) ||
+            (provider == "\"$quota_provider\"" && line ~ /^bin\/fm-capacity\.sh:/) ||
+            (provider == "\"$QUOTA_PROVIDERS\"" && line ~ /^bin\/fm-dispatch-resolve\.sh:/) ||
+            (provider == "\"$providers\"" && line ~ /^bin\/fm-procevent-quota\.sh:/) ||
+            (provider == "\"$PROVIDER\"" && line ~ /^bin\/fm-usage-warner\.sh:/)) return
+        gsub(/^[\042\047]|[\042\047,]$/, "", provider)
+        if (provider ~ /^[a-z0-9-]+(,[a-z0-9-]+)*$/ && provider !~ /(^|,)agy(,|$)/) return
+        # These placeholders describe providers filtered by the library.
+        if (provider ~ /^<(p|list|harness)>$/ &&
+            line ~ /^(bin\/fm-(account-quota-lib|capacity|dispatch-resolve|procevent-quota)\.sh|docs\/configuration\/dispatch\.md):/) return
+      }
+      print line
+      bad = 1
+    }
+    {
+      body = $0
+      sub(/^[^:]+:[0-9]+:/, "", body)
+      if (match(body, /(^[[:space:]]*|\$\([[:space:]]*|[;|&][[:space:]]+|(^|[[:space:]])(command|exec|if|then)[[:space:]]+|fm_run_timed[[:space:]]+[^[:space:]]+[[:space:]]+)([^[:space:]]*\/)?quota-axi([[:space:]]|[|;<>]|$|\)$)/)) {
+        call = substr(body, RSTART)
+        call = substr(call, index(call, "quota-axi"))
+        sub(/[|;)](.*)$/, "", call)
+        check(call, $0)
+      }
+      if ($0 ~ /^tests\// && body ~ /Run .quota-axi --full. for windows, pace, reserve, and account evidence/) next
+      rest = body
+      while (match(rest, /`quota-axi[[:space:]][^`]+`/)) {
+        call = substr(rest, RSTART + 1, RLENGTH - 2)
+        rest = substr(rest, RSTART + RLENGTH)
+        check(call, $0)
+      }
+      lower = tolower(body)
+      if ((lower ~ /(^|[^[:alpha:]])(run|running|use|execute|invoke|call)[[:space:]]+`?quota-axi`?([[:space:]]|[.,;:]|$)/ ||
+           lower ~ /(^|[^[:alpha:]])(begin|start)s?[[:space:]]+with[^.]*quota-axi/ ||
+           lower ~ /(^|[^[:alpha:]])(read|use|consult|take|check)[[:alpha:]]*[[:space:]]+(from[[:space:]]+)?(the[[:space:]]+)?`?quota-axi`?\047s[[:space:]]+(default[[:space:]]+|own[[:space:]]+)?`?(--)?(toon|json|output|snapshot)/) &&
+          body !~ /never (run|execute|invoke|call)s?[[:space:]]+/ &&
+          body !~ /`quota-axi[[:space:]]/ &&
+          body !~ /quota-axi --provider /) {
+        check("quota-axi", $0)
+      }
+    }
+    END { exit bad }
+  '
+}
+
+audit_quota_calls() {
+  local matches rc=0
+  matches=$(git -C "$FM_ROOT" grep -nI 'quota-axi' -- ':!bin/fm-quota-axi-lib.sh') || rc=$?
+  [ "$rc" -le 1 ] || return "$rc"
+  audit_quota_lines <<<"$matches"
+}
+
+while IFS= read -r unsafe; do
+  unsafe=${unsafe//@CLI@/quota-axi}
+  if audit_quota_lines <<<"$unsafe" > /dev/null; then
+    fail "quota audit missed an unfiltered call: $unsafe"
+  fi
+done <<'LINES'
+AGENTS.md:100:Firstmate alone resolves a matched profile array: begin with `@CLI@`'s default TOON at that intake, using the skill's narrow TOON-then-`--json` fallback only for genuine ambiguity, evaluate every configured candidate against that current output, and choose under the skill's `preferred_provider` procedure with inspectable `spendPriority` as the one quota-perspective ranker after its eligibility, reasoning-class, and runway-feasibility gates.
+.agents/skills/quota-array-dispatch/SKILL.md:58:Start each intake by running `@CLI@` once with no `--json`, and reuse that TOON for every candidate.
+LINES
+printf 'ok - quota audit rejects the original unfiltered dispatch instructions\n'
+
+audit_quota_calls || fail "tracked quota commands must name providers that exclude agy"
+printf 'ok - tracked quota commands name providers that exclude agy\n'
+
 ok() {
   printf 'ok - %s\n' "$1"
 }
+
+snapshot_calls="$LAB/snapshot.calls"
+read_snapshot() {
+  PATH="$FAKEBIN:$PATH" QUOTA_AXI_CALLS="$snapshot_calls" QUOTA_AXI_FIXTURE="$FIXTURE" \
+    bash "$BIN/fm-quota-axi-lib.sh" "$@"
+}
+read_snapshot > "$LAB/toon.out" || fail "default quota snapshot failed"
+read_snapshot --json > "$LAB/json.out" || fail "JSON quota snapshot failed"
+if read_snapshot --provider agy > /dev/null 2>&1; then
+  fail "quota snapshot accepted a provider override"
+fi
+providers='claude,codex,cursor,copilot,grok,kimi,zai,alibaba,opencode-go,commandcode,minimax,mimo,deepseek,openrouter,elevenlabs,devin,muse,higgsfield'
+expected_calls=$(printf '%s\n' "--provider $providers" "--provider $providers --json")
+[ "$(cat "$snapshot_calls")" = "$expected_calls" ] || fail "quota snapshots must use the same agy-free list in both formats"
+cmp -s "$FIXTURE" "$LAB/toon.out" || fail "default quota snapshot must pass through output"
+cmp -s "$FIXTURE" "$LAB/json.out" || fail "JSON quota snapshot must pass through output"
+ok "TOON and JSON use the same agy-free providers and reject overrides"
 
 if help=$("$BIN/fm-quota-choose.sh" --help 2>&1); then
   fail "help unexpectedly exited zero"
