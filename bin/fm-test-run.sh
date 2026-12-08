@@ -195,9 +195,9 @@ MAX_WALL_MS=
 PER_SCRIPT_TIMEOUT_SECS=0
 # Bound applied automatically on the automatic --changed path, derived from
 # measured healthy runtimes with margin rather than picked: the slowest measured
-# script is tests/fm-watch-triage.test.sh at about 900s under CI load (the
+# script is tests/fm-pr-merge.test.sh at about 1279s under CI load (the
 # committed timings file records that loaded figure). 1500s keeps every
-# measured script under the bound with headroom, and it stays under the
+# measured script under the bound, and it stays under the
 # 30-minute normal CI tier so a wedged script fails here,
 # with its output, before the job cap
 # cancels the lane. It is a guard, not a speed control: a HUNG script becomes a
