@@ -12,7 +12,7 @@ Local timings are not interchangeable with CI timings: platform and machine load
 
 `tests/fm-test-ci-timings.tsv` is the committed table the packer reads; the 2026-11-25 upstream sync moved the hints there from heredocs in `bin/fm-test-run.sh`.
 It keeps this fork's own measured value for every script the fork measured, and upstream's value only for scripts the fork never measured (mostly real-Herdr members the portable lanes do not run).
-The fork's measured durations are higher than upstream's for most shared scripts (for example `tests/fm-test-run.test.sh` 536229 ms against 328204 ms), so upstream's 15-minute packing target was not adopted; the budget is 1260000 ms (see the 2026-12-05 refresh below).
+The fork's measured durations are higher than upstream's for most shared scripts (for example `tests/fm-test-run.test.sh` 536229 ms against 328204 ms at that sync), so upstream's 15-minute packing target was not adopted; the budget is 1260000 ms (see the 2026-12-05 refresh below).
 Failed or cancelled scripts are ignored, so a timeout does not become a packing weight.
 Upstream split `tests/fm-captain-hold-lifecycle.test.sh` into itself and `tests/fm-captain-hold-teardown.test.sh`, and `tests/fm-watch-triage.test.sh` into itself and `tests/fm-watch-triage-busy.test.sh`.
 The four split-member rows are the fork's measured parent duration divided in upstream's split proportions, pending a refresh from green CI.
@@ -20,12 +20,15 @@ The 2026-12-04 upstream sync adopted upstream's median hints (main CI runs 47097
 `tests/fm-mail-check.test.sh` carries upstream's 24500 ms, its measured sample plus the budget timeouts its new `.env` cases wait out, pending a refresh from green CI.
 Every other value stays this fork's own measurement.
 
+The current hints come from the 2026-12-08 refresh: the slowest successful `duration_ms` per script from the portable timing artifacts of four successful full main CI runs on `lstutzman/firstmate` (47516926315, 47646100196, 47829719653, 48080845652), covering 424 measured portable scripts (397 serial, 27 parallel); unmeasured rows keep their earlier values, and the refreshes described below are historical.
+With these hints `--check-coverage` packs the serial lane into 21 shards with the slowest modeled at 1220810 ms (20.3 minutes), which `tests/fm-watch-triage.test.sh` sets alone, under the unchanged 1260000 ms budget; the largest parallel lane sums to 1595253 ms of script time, which is not its job wall time because each lane runs with `--jobs 2`.
+
 The portable serial hint table was refreshed again on 2026-12-05 from twelve green runs on `lstutzman/firstmate` (47447627249, 47447581652, 47377862941, 47365347512, 47348165805, 47342596512, 47337375723, 47336954670, 47333406709, 47326824250, 47323975759, 47265184673), covering all 387 serial members.
 It holds the slowest successful `duration_ms` per script from those runs' `fm-test-timing-portable-serial-*` artifacts, and it replaces the split-file, `tests/fm-mail-check.test.sh` and unhinted rows that were still estimates.
 The previous hints modeled every one of the nineteen shards at 1127 s, but the same twelve runs summed the real script time of the slowest shard to 1285 to 1557 s, so the slowest shard ran 2.5 to 7 minutes above its model, and "Behavior portable serial 14" was cancelled at the 30-minute job limit in run 47379136824 (PR 437).
 Job time is script time plus about 30 s of setup (measured on run 47447627249: 22 to 36 s over 19 jobs).
-The lane moved from nineteen to twenty-one shards and the packing budget from 1400000 to 1260000 ms: re-packing the refreshed hints models the slowest shard at 1212 s (20.2 minutes), so every shard keeps at least 9 minutes of margin under the 30-minute limit, and the budget keeps that margin at 8 minutes or more even when a hint grows.
-A twenty-second shard would gain only 49 s, because `tests/fm-watch-triage.test.sh` (1161 s) sets the floor.
+The lane moved from nineteen to twenty-one shards and the packing budget from 1400000 to 1260000 ms: re-packing those hints modeled the slowest shard at 1212 s (20.2 minutes), so every shard keeps at least 9 minutes of margin under the 30-minute limit, and the budget keeps that margin at 8 minutes or more even when a hint grows.
+A twenty-second shard would then have gained only 49 s, because `tests/fm-watch-triage.test.sh` (1161 s) set the floor.
 `bin/fm-ci-select.sh` copies the budget as `CHANGED_MAX_EST_MS`, so a narrow pull request selection is capped at the same 21 minutes of script time.
 Replaying each run's real durations against the 21-shard packing puts the slowest shard at 1207 s in the worst run and 1118 s at the median across runs; those figures share their samples with the hints, so they show the packing, not an out-of-sample forecast.
 The portable serial hint table was refreshed on 2026-11-11 from eight green Ubuntu CI runs on `lstutzman/firstmate` (43033498585, 43035551247, 43040775586, 43048626902, 43054650715, 43060395564, 43065245021, 43071495585), covering all 349 serial members.
@@ -38,7 +41,7 @@ Nineteen is the smallest count whose slowest shard falls below the longest indiv
 The earlier 2026-11-06 refresh used five runs (42259522502, 42252576912, 42249761061, 42243881424, 42238131810) and the 2026-11-02 refresh eight (41056282922, 41207534722, 41207547671, 41210211924, 41211333584, 41214986542, 41218007432, 41220570713).
 The packing budget moved from 1200000 to 1400000 ms because `tests/fm-watch-triage.test.sh` alone once ran 1174-1351 s.
 
-The parallel hint table was refreshed on 2026-11-07 from three green Ubuntu CI runs on `lstutzman/firstmate` (42307116729, 42306871627, 42300071367), using the slowest successful `duration_ms` per script from their `fm-test-timing-portable-parallel-*` artifacts, covering all 26 parallel members.
+Before the 2026-12-08 refresh, the parallel hint table was last refreshed on 2026-11-07 from three green Ubuntu CI runs on `lstutzman/firstmate` (42307116729, 42306871627, 42300071367), using the slowest successful `duration_ms` per script from their `fm-test-timing-portable-parallel-*` artifacts, covering all 26 parallel members.
 The 2026-09-30 hints had drifted: lane 2 ran about 25 minutes against lane 1's 19 while the hint sums matched within 0.1 percent, so lane 2 was the slowest job of the whole CI run.
 The serial table before the 2026-11-02 refresh was refreshed on 2026-09-30 from five Ubuntu CI runs: [36583881812](https://github.com/kunchenguid/firstmate/actions/runs/36583881812), [36658498535](https://github.com/kunchenguid/firstmate/actions/runs/36658498535), [36663947738](https://github.com/kunchenguid/firstmate/actions/runs/36663947738), [36664663190](https://github.com/kunchenguid/firstmate/actions/runs/36664663190), and [36669175457](https://github.com/kunchenguid/firstmate/actions/runs/36669175457).
 Use the slowest successful `duration_ms` per script across their uploaded portable timing artifacts and completed `FM_TEST_END` log markers, with two version/platform exceptions: the Windows hint below and the then pre-optimization session-start maximum.
@@ -59,9 +62,9 @@ The native-Windows-only `tests/fm-pi-windows-shell-invocation.test.sh` capabilit
 `tests/fm-park.test.sh` and `tests/fm-arm-pretool-check.test.sh` are portable parallel members; their lane follows the packing.
 The coverage-guard test owns modeled real-hint headroom under that budget.
 Do not discount a local speedup from CI packing weights; refresh from CI artifacts instead.
-`tests/fm-backend-t3code.test.sh` and `tests/fm-t3-mcp.test.sh` run in the portable parallel lanes, so their hints sit in `tests/fm-test-ci-timings.tsv` and follow the 2026-11-07 parallel refresh above: every case id the backend suite spawns carries a per-run suffix and its cleanup removes only the `$TMPDIR/fm-<id>` directories that run created, and both suites passed running concurrently with each other and beside another parallel suite (see [`fm-test-isolation-proof.md`](fm-test-isolation-proof.md)).
+`tests/fm-backend-t3code.test.sh` and `tests/fm-t3-mcp.test.sh` run in the portable parallel lanes, so their hints sit in `tests/fm-test-ci-timings.tsv` and follow the 2026-12-08 refresh above: every case id the backend suite spawns carries a per-run suffix and its cleanup removes only the `$TMPDIR/fm-<id>` directories that run created, and both suites passed running concurrently with each other and beside another parallel suite (see [`fm-test-isolation-proof.md`](fm-test-isolation-proof.md)).
 
-The new `tests/fm-ask-freshness.test.sh` serial hint is provisionally 1000 ms, above the slowest of five successful local macOS arm64 `bin/fm-test-run.sh` samples (613-635 ms) on 2026-11-13, until the next CI refresh replaces it with an Ubuntu timing-artifact median.
+The `tests/fm-ask-freshness.test.sh` serial hint was provisionally 1000 ms, from local macOS arm64 samples on 2026-11-13, until the 2026-12-08 refresh replaced it with its Ubuntu CI measurement.
 
 ## Parallel lanes
 
