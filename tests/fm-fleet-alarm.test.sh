@@ -1845,6 +1845,79 @@ assert_contains "$(run_alarm check)" 'holding work silent' 'open decisions count
 mate 0 0 3601
 [ -z "$(run_alarm check)" ] || fail 'idle must clear silent condition'
 pass 'in-flight and decision work alarm after 60 minutes of agent silence; agent communication clears'
+
+mate 1 0 3601
+old_bad_at=$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+bad_at=$(python3 -c 'from datetime import datetime, timezone; print(datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+printf '%s\n' "$old_bad_at working: older agent event" >> "$HOME_FIX/state/mate.status"
+out=$(run_alarm check)
+assert_contains "$out" 'holding work silent' 'an old malformed event does not become recent when its log is read'
+assert_contains "$out" "Malformed status line in mate: mate at $old_bad_at (does not start with a state word)" 'the finding identifies the first malformed line'
+printf '%s\n' "$bad_at working: agent event" >> "$HOME_FIX/state/mate.status"
+out=$(run_alarm check)
+assert_not_contains "$out" 'holding work silent' 'a timestamp-prefixed line is recent communication'
+assert_not_contains "$out" 'Malformed status line' 'subsequent malformed lines do not repeat the finding'
+printf 'done [at=%s]: corrected format\n' "$(date +%s)" >> "$HOME_FIX/state/mate.status"
+printf '%s\n' "$bad_at done: malformed again" >> "$HOME_FIX/state/mate.status"
+assert_contains "$(run_alarm check)" "Malformed status line in mate: mate at $bad_at (does not start with a state word)" 'a corrected line starts a new episode even between polls'
+printf 'done [at=%s]: corrected format\n' "$(date +%s)" >> "$HOME_FIX/state/mate.status"
+run_alarm check >/dev/null
+jq -e '.conditions | keys | all(startswith("malformed-status:") | not)' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null ||
+  fail 'a corrected line clears the format finding'
+mate 1 0 3601
+printf '%s\n' 'untimed malformed status' >> "$HOME_FIX/state/mate.status"
+out=$(run_alarm check)
+assert_not_contains "$out" 'holding work silent' 'an untimed malformed append shows activity'
+assert_contains "$out" 'Malformed status line in mate: mate at unknown time' 'an untimed line has unknown emission time'
+mate 0 0 0
+run_alarm check >/dev/null
+pass 'malformed mate communication alerts once until the line format is corrected'
+mate 1 0 3601
+printf '%s\n' "$old_bad_at working: agent event" >> "$HOME_FIX/state/mate.status"
+assert_contains "$(run_alarm check)" "Malformed status line in mate: mate at $old_bad_at" 'a malformed run opens before the home appends'
+start=$(wc -c < "$HOME_FIX/state/mate.status")
+printf 'resolved [key=k1] [at=%s]: answered by the captain\n' "$(date +%s)" >> "$HOME_FIX/state/mate.status"
+bash -c '. "$1/bin/fm-wake-lib.sh" && . "$1/bin/fm-classify-lib.sh" && status_home_appends_record "$2" "$3" "$4"' _ \
+  "$ROOT" "$HOME_FIX/state/mate.status" "$start" "$(wc -c < "$HOME_FIX/state/mate.status")" || fail 'record the home append'
+printf 'blocked [key=pending-reply-k2] [at=%s]: mate stopped answering\n' "$(date +%s)" >> "$HOME_FIX/state/mate.status"
+assert_not_contains "$(run_alarm check)" 'Malformed status line' 'lines this home appended do not restart the malformed run'
+jq -e '.conditions | has("silent:mate")' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null ||
+  fail 'lines this home appended are not the mate communicating'
+jq -e '.conditions | has("malformed-status:mate:2")' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null ||
+  fail 'lines this home appended do not correct the mate format'
+printf '%s\n' "$bad_at working: agent event" >> "$HOME_FIX/state/mate.status"
+assert_not_contains "$(run_alarm check)" 'Malformed status line' 'the malformed run continues across lines this home appended'
+printf '%s\n' '- malformed registry entry' > "$HOME_FIX/data/secondmates.md"
+assert_contains "$(run_alarm check)" 'inventory unavailable' 'a failed roster read alerts'
+jq -e '.conditions | has("malformed-status:mate:2")' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null ||
+  fail 'a failed roster read does not clear the format finding'
+rm -f "$HOME_FIX/state/.mate.home-appends" "$HOME_FIX/state/.mate.home-appends.lock"
+mate 0 0 0
+run_alarm check >/dev/null
+pass 'lines this home appends and a failed roster read neither start, end nor clear a malformed run'
+home_append() {
+  local start
+  start=$(wc -c < "$HOME_FIX/state/mate.status")
+  printf 'resolved [key=k1] [at=%s]: answered by the captain\n' "$(date +%s)" >> "$HOME_FIX/state/mate.status"
+  bash -c '. "$1/bin/fm-wake-lib.sh" && . "$1/bin/fm-classify-lib.sh" && status_home_appends_record "$2" "$3" "$4"' _ \
+    "$ROOT" "$HOME_FIX/state/mate.status" "$start" "$(wc -c < "$HOME_FIX/state/mate.status")" || fail 'record the home append'
+}
+mate 1 0 3601
+printf '%s\n' 'untimed malformed status' >> "$HOME_FIX/state/mate.status"
+home_append
+out=$(run_alarm check)
+assert_not_contains "$out" 'holding work silent' 'an untimed malformed line is the mate communicating even when this home appended after it'
+assert_contains "$out" 'Malformed status line in mate: mate at unknown time' 'the untimed line raises its own finding'
+# .fleet-alarm.json is the alarm's persisted state; moving the first sighting back stands in for two hours passing.
+jq '.malformed_seen.mate[1] -= 7200' "$HOME_FIX/state/.fleet-alarm.json" > "$HOME_FIX/aged-alarm.json"
+mv "$HOME_FIX/aged-alarm.json" "$HOME_FIX/state/.fleet-alarm.json"
+home_append
+assert_contains "$(run_alarm check)" 'holding work silent' 'a later home append does not make an old untimed line recent'
+rm -f "$HOME_FIX/state/.mate.home-appends" "$HOME_FIX/state/.mate.home-appends.lock"
+mate 0 0 0
+run_alarm check >/dev/null
+pass 'an untimed malformed line counts from its first sighting, never from a later home append'
+
 mate 0 0 3601
 jq '.counts.in_flight=1' "$TMP_ROOT/mate/state/home-summary.json" > "$HOME_FIX/next-snapshot"
 mv "$HOME_FIX/next-snapshot" "$TMP_ROOT/mate/state/home-summary.json"
