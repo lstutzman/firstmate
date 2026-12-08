@@ -70,7 +70,8 @@ captain-hold-<id>-<n>) is waiting on the captain too. A blocked line never exemp
 truncated endpoint list or one uncovered in-flight item keeps the silence check live.
 A stale account whose newest two reads in the collector's `quota` table were HTTP 401 or 403 raises
 relogin:<account> instead of stale:<account>, worded "sign-in token rejected: <account> needs a re-login (a
-Lee step)", cause credential; it keeps the same key until a read succeeds. Missing reads keep stale:.
+Lee step)", cause credential; it keeps the same key until a read succeeds, and an unreadable status table
+keeps an existing relogin: call rather than downgrading it. Missing reads keep stale:.
 The Claude quota context line shows the proxy's view: the accounts serving now (successful Claude
 traffic in the last 15 minutes, from `cpa-usage-axi models --hours 0.25`), pooled 7d headroom across
 non-stale accounts, and accounts at or above their own proxy threshold labelled rotated out. A
@@ -237,16 +238,17 @@ for (account,) in db.execute("SELECT DISTINCT account FROM quota WHERE provider 
 """
 
 
-def rejected_accounts(read, cpa):
+def rejected_accounts(read, cpa, held):
     # Accounts whose newest REJECT_READS reads were all 401 or 403: the proxy's sign-in token is rejected.
-    # An unreadable or missing database is no evidence of rejection, so the caller keeps its "stale" wording.
+    # An unreadable or missing database proves nothing new: accounts in held (already called for a re-login)
+    # keep that call, and every other account keeps its "stale" wording.
     cmd = ['python3', '-I', '-c', STATUS_READER, str(REJECT_READS)]
     if cpa[0] == 'ssh':
         cmd = [*cpa[:-1], *(shlex.quote(a) for a in cmd)]
     try:
         text = read(cmd, 8)
     except (ValueError, OSError):
-        return set()
+        return set(held)
     names = set()
     for line in text.splitlines():
         account, _, statuses = line.rpartition(' ')
@@ -1057,7 +1059,7 @@ def stray_findings(rows, read_hosts, first, seen, now, cfg):
     return found
 
 
-def collect(cfg):
+def collect(cfg, relogin=frozenset()):
     findings = {}
     not_collected = {}
     eased = set()
@@ -1141,7 +1143,7 @@ def collect(cfg):
                 continue
             if row['age_min'] >= cfg['stale_minutes']:
                 if rejected is None:
-                    rejected = rejected_accounts(read, cpa)
+                    rejected = rejected_accounts(read, cpa, relogin)
                 if name in rejected:
                     findings['relogin:' + name] = f'sign-in token rejected: {name} needs a re-login (a Lee step)'
                 else:
@@ -1263,7 +1265,7 @@ def check(channel):
         timer_open = stored.get('timer_open', False)
         try:
             cfg = settings()
-            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches), orphans, strays = collect(cfg)
+            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')})
         except (ValueError, OSError) as error:
             drain, drain_unread, slots, branches, orphans, strays = {}, [], {}, {}, None, ([], None)
             cfg = {'persist_polls': 1}

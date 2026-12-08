@@ -1779,6 +1779,10 @@ out=$(run_alarm check)
 assert_contains "$out" 'sign-in token rejected: member@example.invalid needs a re-login (a Lee step)' '401 reads word the re-login call'
 assert_not_contains "$out" 'quota reading stale' '401 reads are not worded stale'
 [ -z "$(run_alarm check)" ] || fail 'the re-login call is one stable key, not re-raised each run'
+printf '%s\n' 'not a database' > "$QUOTA_DB"
+[ -z "$(run_alarm check)" ] || fail 'an unreadable status table keeps the re-login call, not a fresh stale alarm'
+quota_reads member@example.invalid 200 401 401
+[ -z "$(run_alarm check)" ] || fail 'the re-login call survives a failed status read without re-alarming'
 quota 0.2
 run_alarm check >/dev/null
 quota 0.2 121
