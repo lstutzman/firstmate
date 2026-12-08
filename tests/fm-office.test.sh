@@ -335,16 +335,27 @@ test_local_edits_refuse_until_republished() {
   pass 'a local record edit refuses until republished, and an office-local admission edit stays reported'
 }
 
-test_publish_errors_leave_no_authority() {
-  local w out
+test_refused_publish_preserves_authority() {
+  local w out home
   w=$(make_world pub-error)
-  mv "$w/config/admission/sk" "$w/config/admission/sk.gone"
-  if out=$(publish "$w" quartermaster 2>&1); then fail "publish succeeded without the master admission config"; fi
-  assert_contains "$out" "office quartermaster: error - cannot publish office quartermaster's authority record: the main home's master admission config" "publish error"
-  assert_absent "$w/quartermaster/config/.fm-inherit-office-authority.generation"
-  assert_contains "$(resolve "$w/quartermaster")" "no published authority record" "the gate after a failed publish"
+  home="$w/quartermaster"
+  cp "$home/config/office-authority" "$w/previous-authority" || fail "could not snapshot the published authority"
+  cp "$home/config/.fm-inherit-office-authority.generation" "$w/previous-receipt" || fail "could not snapshot the receipt"
+  printf -- '- trial [direct-PR] - trial (added 2026-12-08)\n' >> "$home/data/projects.md"
+  edit_file "$w/data/offices.md" sed 's/firstmate,skills/firstmate,skills,trial/g'
+  if out=$(publish "$w" quartermaster 2>&1); then fail "publish succeeded without an admission binding"; fi
+  assert_contains "$out" "office quartermaster: error - cannot publish office quartermaster's authority record: merge project trial has no admission=" "publish error"
+  # Exercise the real spawn guard without launching a worker. This office-only
+  # refusal comes after verifying that the published authority is usable.
+  if out=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" FM_STATE_OVERRIDE="$home/state" \
+    bash "$ROOT/bin/fm-spawn.sh" test-mate --secondmate 2>&1); then
+    fail "spawn unexpectedly accepted an office secondmate launch"
+  fi
+  assert_contains "$out" "office quartermaster never creates or relaunches a second mate" "spawn accepts the previous record"
+  cmp -s "$w/previous-authority" "$home/config/office-authority" || fail "refused publish changed the authority"
+  cmp -s "$w/previous-receipt" "$home/config/.fm-inherit-office-authority.generation" || fail "refused publish changed the receipt"
   assert_contains "$(ensure "$w")" "OFFICE: office quartermaster: cannot publish" "ensure reports it"
-  pass 'a publish that cannot pin admission writes nothing and leaves the office with no authority'
+  pass 'a publish that cannot pin admission preserves usable authority and its receipt'
 }
 
 test_publish_refusals() {
@@ -1669,7 +1680,7 @@ test_publish_reaches_only_the_named_office
 test_record_copied_to_another_office_refuses
 test_publish_follows_registry_changes
 test_local_edits_refuse_until_republished
-test_publish_errors_leave_no_authority
+test_refused_publish_preserves_authority
 test_publish_refusals
 test_remote_push_carries_the_record
 test_status_working_lane
