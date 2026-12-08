@@ -2411,7 +2411,7 @@ branch_state 'branches o/r 15/16 open=9 parked=3 in_flight=3'
 [ -z "$(run_alarm check)" ] || fail 'working branches under the cap must be silent'
 branch_state 'branches o/r 16/16 open=9 parked=3 in_flight=4'
 assert_contains "$(run_alarm check)" 'Branch cap reached: o/r has 16 working branches against a cap of 16 (2 x the PR cap; open=9 parked=3 in_flight=4)' 'the cap reached must announce the count, its parts and the cap'
-for state in 'branches o/r 18/16 open=9 parked=3 in_flight=6' 'unknown r the cap cannot be derived' 'not-applicable r (not in config/pr-drain-projects)' 'branches o/r 4/16 open=unread parked=0 in_flight=4 unread: open PRs of o/r (GitHub unreadable: HTTP 502)'; do
+for state in 'branches o/r 18/16 open=9 parked=3 in_flight=6' 'unknown r the cap cannot be derived' 'not-applicable r (not in config/pr-drain-projects)' 'branches o/r 4/16 open=3 parked=0 in_flight=4 unread: other homes task records (parent on another machine)'; do
   branch_state "$state"
   out=$(run_alarm check)
   [ -z "$out" ] || fail "a poll in the same state, an unreadable count, or a partial count under the cap must be quiet ($state): $out"
@@ -2461,11 +2461,23 @@ for channel in data.get('stuck', {}).values():
             repo['below_since'] -= seconds
         for clock in ('parked_first', 'orphan_first'):
             repo[clock] = {branch: at - seconds for branch, at in repo.get(clock, {}).items()}
+for entry in data.get('stuck_ahead', {}).values():
+    entry['at'] -= seconds
 json.dump(data, open(path, 'w'))
 PY
 }
+stuck_age_cache() {  # <seconds>: only the cached ahead list gets older
+  python3 -I - "$HOME_FIX/state/.fleet-alarm.json" "$1" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+for entry in data.get('stuck_ahead', {}).values():
+    entry['at'] -= int(sys.argv[2])
+json.dump(data, open(sys.argv[1], 'w'))
+PY
+}
 stuck_rows() { printf '%s\n' "$@" > "$HOME_FIX/branch-rows"; }
-stuck_ahead() { printf '%s\n' "$@" > "$HOME_FIX/ahead-state"; }
+# A new answer is only read once the cached list is due for a refresh (ten minutes), so setting one ages the cache past that.
+stuck_ahead() { printf '%s\n' "$@" > "$HOME_FIX/ahead-state"; [ ! -f "$HOME_FIX/state/.fleet-alarm.json" ] || stuck_age_cache 700; }
 stuck_lines() { grep -c "^working .*key=stuck-" "$HOME_FIX/state/fleet-alarm.status" || true; }
 stuck_poll() { run_alarm timer; }
 branch_state 'branches o/r 3/16 open=1 parked=1 in_flight=0'
@@ -2540,35 +2552,47 @@ tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved .*key=stuck-
   || fail 'a branch that got a PR or was deleted must resolve its key'
 pass 'a branch ahead of staging with no owner and no PR alarms after 24 hours, once, and not when a home owns it'
 
-# A failed or cut-short reader raises no branch alarm, keeps every clock and is named in the run result.
+# A failed or cut-short reader raises no branch alarm, keeps every clock, and is an incomplete-inventory finding (stuck-read:).
+read_failures() { grep -c 'Stuck-branch reader failed' "$HOME_FIX/state/fleet-alarm.status" || true; }
 stuck_ahead 'ahead o/r 1' 'branch fm/late 2'
 stuck_rows 'row parked fm/c task-c'
 stuck_poll >/dev/null
+# A refresh that fails inside the cache's trust window falls back to the last list: no finding, and (b) still judged.
+stuck_age_cache 660
+stuck_ahead 'unknown o/r GitHub unreadable: HTTP 502'
+stuck_poll >/dev/null
+[ "$(read_failures)" = 0 ] || fail 'a failed refresh inside the cache window must not be a finding'
+# Past the trust window, the clocks and the list are old: the parked branch alarms, the failed list is a finding, and (b) is not judged.
 stuck_age $((30 * 3600))
 before=$(stuck_lines)
-stuck_ahead 'unknown o/r GitHub unreadable: HTTP 502'
-out=$(stuck_poll)
+stuck_poll >/dev/null
 [ "$(stuck_lines)" = "$((before + 1))" ] || fail "an unreadable ahead list must not stop the parked condition: $(tail -n 2 "$HOME_FIX/state/fleet-alarm.status")"
-printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | test("; stuck-branch unread: o/r$")' >/dev/null || fail "the run result must name the unread clone: $out"
+[ "$(read_failures)" = 1 ] || fail "an ahead list unreadable past the cache window must be one incomplete-inventory finding: $(tail -n 3 "$HOME_FIX/state/fleet-alarm.status")"
+grep 'Stuck-branch reader failed' "$HOME_FIX/state/fleet-alarm.status" | grep -q 'needs-decision .*\[cause=tool\].*Stuck-branch reader failed for o/r' || fail 'the finding must be a tool needs-decision naming the clone'
+stuck_ahead 'ahead o/r 1' 'branch fm/late 2'
+stuck_poll >/dev/null
+# The recovered list alarms the branch whose 24-hour clock ran through the failure, after the finding.
+failed_at=$(grep -n 'Stuck-branch reader failed' "$HOME_FIX/state/fleet-alarm.status" | head -n 1 | cut -d: -f1)
+late_at=$(grep -n '^working .*key=stuck-orphan-o-r-fm-late\]' "$HOME_FIX/state/fleet-alarm.status" | tail -n 1 | cut -d: -f1)
+[ -n "$late_at" ] && [ "$late_at" -gt "$failed_at" ] || fail "a recovered reader must alarm the branch whose clock ran through the failure: $(tail -n 3 "$HOME_FIX/state/fleet-alarm.status")"
 touch "$HOME_FIX/no-rows-end"
 before=$(stuck_lines)
-stuck_ahead 'ahead o/r 1' 'branch fm/late 2'
 stuck_rows 'row parked fm/d task-d'
-stuck_poll >/dev/null; stuck_age $((30 * 3600)); out=$(stuck_poll)
+stuck_poll >/dev/null; stuck_age $((30 * 3600)); stuck_poll >/dev/null
 [ "$(stuck_lines)" = "$before" ] || fail 'a rows answer without rows-end must raise no branch alarm and clear nothing'
-printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | test("; stuck-branch unread: o/r$")' >/dev/null || fail "a cut-short rows answer must be named: $out"
+grep -q 'Stuck-branch reader failed for o/r: no complete answer from fm-branch-cap.sh' "$HOME_FIX/state/fleet-alarm.status" || fail 'a cut-short rows answer must be a finding'
 rm "$HOME_FIX/no-rows-end"
 branch_state 'branches o/r 1/16 open=unread parked=1 in_flight=0 unread: open PRs of o/r (GitHub unreadable: HTTP 502)'
 stuck_poll >/dev/null
 [ "$(stuck_lines)" = "$before" ] || fail 'unread open PRs must raise no branch alarm: a parked branch may already have its PR'
 branch_state 'branches o/r 1/16 open=1 parked=1 in_flight=0 unread: other homes task records (parent on another machine)'
-stuck_poll >/dev/null
+out=$(stuck_poll)
 [ "$(stuck_lines)" = "$before" ] || fail 'a partial ownership read must not judge condition (b)'
+printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | test("; stuck-branch unread: o/r$")' >/dev/null || fail "a partial read must be named in the run result: $out"
 branch_state 'branches o/r 3/16 open=1 parked=1 in_flight=0'
 stuck_poll >/dev/null
-[ "$(stuck_lines)" -gt "$before" ] || fail "a recovered reader must alarm the branch whose clock ran through the failure: $(tail -n 2 "$HOME_FIX/state/fleet-alarm.status")"
-tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q 'key=stuck-' || fail 'the recovered alarm must be a stuck-branch line'
-pass 'a failed or cut-short reader raises no branch alarm, keeps its clocks and is named in the run result'
+[ "$(stuck_lines)" = "$before" ] || fail 'a recovered ownership read with no new branch must not alarm again'
+pass 'a failed or cut-short reader raises no branch alarm, keeps its clocks and is an incomplete-inventory finding; a failed refresh inside the cache window is not'
 # Screenshot and scratch branches are not code: no matching branch fires either condition, parked or ahead of staging.
 branch_state 'branches o/r 3/16 open=1 parked=1 in_flight=0'
 printf '%s\n' 'off o/r 5' > "$HOME_FIX/state-line"
