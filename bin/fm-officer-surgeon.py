@@ -423,6 +423,52 @@ def judge_sweeper(doc, history=None, bundle=None):
     return out
 
 
+OVERRIDES_FILE = "overrides.json"
+OVERRIDE_VERDICTS = ("wont-fix", "fixed", "tracked")
+
+
+def load_overrides(out):
+    """({fingerprint or sweeper key: entry}, gaps) from <out>/overrides.json, the operator-written verdict file.
+
+    Missing file: no overrides, no note. Unreadable or malformed file: ignored with one gap. A bad entry is skipped with its own gap.
+    """
+    path = os.path.join(out, OVERRIDES_FILE)
+    if not os.path.exists(path):
+        return {}, []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return {}, ["%s ignored: unreadable or not JSON (%s)" % (path, type(exc).__name__)]
+    rows = doc.get("overrides") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return {}, ["%s ignored: expected an object with an \"overrides\" list" % path]
+    found, gaps = {}, []
+    for n, row in enumerate(rows, 1):
+        fp = text(row.get("fingerprint"), 100) if isinstance(row, dict) else ""
+        verdict = text(row.get("verdict"), 20) if isinstance(row, dict) else ""
+        linear = text(row.get("linear"), 20) if isinstance(row, dict) else ""
+        if not fp or verdict not in OVERRIDE_VERDICTS or (verdict == "tracked" and not linear):
+            gaps.append("%s entry %d skipped: needs a fingerprint, a verdict of %s, and a linear id for tracked" % (path, n, "/".join(OVERRIDE_VERDICTS)))
+            continue
+        found[fp] = {"verdict": verdict, "linear": linear or None, "decided_by": text(row.get("decided_by"), 80), "source": text(row.get("source"), 200)}
+    return found, gaps
+
+
+def apply_overrides(findings, overrides):
+    """Findings without the wont-fix and fixed ones; a tracked override sets the finding's Linear id. Matches the sweeper key or the fingerprint."""
+    kept = []
+    for f in findings:
+        o = overrides.get(f.get("key") or "") or overrides.get(f.get("fingerprint") or "")
+        if o is None:
+            kept.append(f)
+            continue
+        if o["verdict"] == "tracked":
+            f["tracked"] = o["linear"]
+            kept.append(f)
+    return kept
+
+
 def sweeper_history(app, sweeps, state, gaps):
     """{fp: Linear id} the sweeper filed or updated in earlier runs, kept in the lane state so each run reads only new ones.
 
@@ -457,7 +503,7 @@ def sweeper_history(app, sweeps, state, gaps):
     return items
 
 
-def intake(app, staging_repo, lane=None, runs_dir=""):
+def intake(app, staging_repo, lane=None, runs_dir="", overrides=None):
     """(findings, coverage gaps, fingerprints the reviewer marked resolved); every read is a GET.
 
     lane: the lane state, where the sweeper's earlier Linear items are kept. runs_dir: the sweeper's run directory (sweeper_runs_dir).
@@ -513,7 +559,7 @@ def intake(app, staging_repo, lane=None, runs_dir=""):
             gaps.append("sweeper environment and last-seen: /api/sweeper-results carries neither field and %s/%s/bundle.json is unreadable, "
                         "so no cluster is rated by environment or judged stale" % (runs_dir or sweeper_runs_dir(""), text(run.get("run_id"), 64)))
         findings += judge_sweeper(sweeps, history, bundle)
-    return findings, gaps, resolved
+    return apply_overrides(findings, overrides or {}), gaps, resolved
 
 def visual_severity(row):
     return VISUAL_SEVERITY.get(text(row.get("severity"), 10).lower(), "medium")
@@ -1610,14 +1656,16 @@ def main(argv):
     archive_md = triage.render_md(doc)
     out = args.out
     state = read_json(os.path.join(out, STATE_FILE), {})
-    findings, gaps, resolved = intake(args.app, args.staging_repo, state, args.sweeper_runs)
+    overrides, override_gaps = load_overrides(out)
+    findings, gaps, resolved = intake(args.app, args.staging_repo, state, args.sweeper_runs, overrides)
+    gaps = gaps + override_gaps
     rubric = lib.load_rubric(args.rubric, OFFICER)
     jev = lib.Jev(args.jev)
     found = read_json(os.path.join(out, FOUND_FILE), {})
     store = read_json(os.path.join(out, PATTERN_FILE), {})
     visual, visual_held, visual_gaps = visual_intake(args.visual_findings, args.visual_captures, state,
                                                      read_json(os.path.join(out, LEDGER_FILE), {}), args.date, args.writes)
-    findings, gaps = findings + visual, gaps + visual_gaps
+    findings, gaps = findings + apply_overrides(visual, overrides), gaps + visual_gaps
     update_review_state(state, findings, resolved, args.date)
     apply_found(findings, found, read_json(os.path.join(out, LEDGER_FILE), {}))
     marks = {"marked": [], "would_mark": [], "skipped": [], "stopped": None, "noted": False}

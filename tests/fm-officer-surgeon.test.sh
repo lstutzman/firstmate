@@ -771,6 +771,46 @@ test_sweeper_environment_and_tracked_come_from_the_bundle_and_earlier_runs() {
   pass "fm-officer surgeon: a sweeper cluster's environment and earlier Linear item are joined"
 }
 
+write_overrides() {  # <home> <json text>
+  mkdir -p "$1/data/officers/surgeon" && printf '%s' "$2" > "$1/data/officers/surgeon/overrides.json"
+}
+
+test_overrides_drop_wont_fix_and_fixed_and_track() {
+  local home json out
+  sweeper_world ovr; home=$WORLD_HOME
+  write_overrides "$home" '{"overrides": [
+    {"fingerprint": "fp-minio", "verdict": "wont-fix", "decided_by": "lee", "source": "triage"},
+    {"fingerprint": "fp-fresh", "verdict": "fixed", "linear": "PC-1", "decided_by": "lee", "source": "triage"},
+    {"fingerprint": "fp-stage", "verdict": "tracked", "linear": "PC-6270", "decided_by": "lee", "source": "triage"}]}'
+  out=$(PC_SWEEPER_RUNS="$TMP_ROOT/ovr/sweeper-runs" run_surgeon "$home") || fail "surgeon run must succeed"
+  json="$home/data/officers/surgeon/$DATE.json"
+  assert_equals "" "$(row "$json" sweeper fp-minio .key)" "a wont-fix override drops the finding"
+  assert_equals "" "$(row "$json" sweeper fp-fresh .key)" "a fixed override drops the finding"
+  assert_equals "PC-6270" "$(row "$json" sweeper fp-stage .tracked)" "a tracked override records its Linear id"
+  assert_not_contains "$out" "overrides.json" "a valid file leaves no coverage gap"
+  pass "fm-officer surgeon: overrides drop wont-fix and fixed findings and track the rest"
+}
+
+test_overrides_missing_is_silent_and_malformed_is_a_gap() {
+  local home json out
+  sweeper_world ovm; home=$WORLD_HOME
+  out=$(PC_SWEEPER_RUNS="$TMP_ROOT/ovm/sweeper-runs" run_surgeon "$home") || fail "surgeon run must succeed"
+  assert_equals "fp-fresh" "$(row "$home/data/officers/surgeon/$DATE.json" sweeper fp-fresh .key)" "no file, no overrides"
+  assert_not_contains "$out" "overrides.json" "a missing file is not a gap"
+  sweeper_world ovb; home=$WORLD_HOME
+  write_overrides "$home" '{not json'
+  out=$(PC_SWEEPER_RUNS="$TMP_ROOT/ovb/sweeper-runs" run_surgeon "$home") || fail "a malformed overrides file must not crash the run"
+  assert_contains "$out" "overrides.json ignored" "a malformed file is named as a coverage gap"
+  assert_equals "fp-minio" "$(row "$home/data/officers/surgeon/$DATE.json" sweeper fp-minio .key)" "and no finding is dropped"
+  sweeper_world ove; home=$WORLD_HOME
+  write_overrides "$home" '{"overrides": [{"fingerprint": "fp-minio", "verdict": "maybe"}, {"fingerprint": "fp-fresh", "verdict": "tracked"}]}'
+  out=$(PC_SWEEPER_RUNS="$TMP_ROOT/ove/sweeper-runs" run_surgeon "$home") || fail "surgeon run must succeed"
+  assert_contains "$out" "entry 1 skipped" "a bad verdict is skipped with a gap"
+  assert_contains "$out" "entry 2 skipped" "a tracked entry with no Linear id is skipped with a gap"
+  assert_equals "fp-minio" "$(row "$home/data/officers/surgeon/$DATE.json" sweeper fp-minio .key)" "skipped entries drop nothing"
+  pass "fm-officer surgeon: a missing overrides file is silent and a malformed one is a named gap"
+}
+
 test_sweeper_stale_cluster_is_not_offered_as_fresh() {
   local home json
   sweeper_world stale; home=$WORLD_HOME
@@ -1563,3 +1603,5 @@ test_run_host_joins_sessions_through_the_home_mirror
 test_preflight_checks_what_the_surgeon_needs_on_the_run_host
 test_absorbed_singles_are_marked_duplicate_of_their_bundle
 test_writes_none_marks_nothing_and_rate_limit_stops_marking
+test_overrides_drop_wont_fix_and_fixed_and_track
+test_overrides_missing_is_silent_and_malformed_is_a_gap
