@@ -161,6 +161,8 @@ case "${1:-} ${2:-}" in
             [ "${FM_TEST_GH_FAIL:-0}" = 0 ] || exit 1
             [ -z "${FM_TEST_GH_STATE_STARTED:-}" ] || : > "$FM_TEST_GH_STATE_STARTED"
             [ "${FM_TEST_GH_SLEEP:-0}" = 0 ] || sleep "$FM_TEST_GH_SLEEP"
+            # FM_TEST_GH_HOLD: stay inside the poll until the case creates this file.
+            [ -z "${FM_TEST_GH_HOLD:-}" ] || while [ ! -e "$FM_TEST_GH_HOLD" ]; do sleep 0.02; done
             [ -n "${FM_TEST_JQ:-}" ] || exit 1
             rollup=${FM_TEST_GH_ROLLUP:-'[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]'}
             printf '%s' "{\"state\":\"${FM_TEST_GH_POLL_STATE:-${FM_TEST_GH_STATE:-OPEN}}\",\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"statusCheckRollup\":$rollup}" \
@@ -217,6 +219,7 @@ case " $* " in
     [ "${FM_TEST_GH_FAIL:-0}" = 0 ] || exit 1
     [ -z "${FM_TEST_GH_STATE_STARTED:-}" ] || : > "$FM_TEST_GH_STATE_STARTED"
     [ "${FM_TEST_GH_SLEEP:-0}" = 0 ] || sleep "$FM_TEST_GH_SLEEP"
+    [ -z "${FM_TEST_GH_HOLD:-}" ] || while [ ! -e "$FM_TEST_GH_HOLD" ]; do sleep 0.02; done
     printf '%s\n' "${FM_TEST_GH_STATE:-OPEN}"
     ;;
 esac
@@ -5786,8 +5789,10 @@ test_teardown_cannot_race_authority_consumption() {
     || fail "teardown race: could not arm the merge poll"
   queue_merge "$dir" "$url"
   archive_away_record "$dir"
+  # The poll stays open until the case releases it, so teardown meets the poll's
+  # control lock however slowly it starts; the check timeout only bounds a hang.
   FM_TEST_GH_STATE_STARTED="$dir/poll-started" FM_TEST_GH_STATE=MERGED \
-    FM_TEST_GH_SLEEP=0.5 FM_TEST_CHECK_TIMEOUT=3 \
+    FM_TEST_GH_HOLD="$dir/poll-release" FM_TEST_CHECK_TIMEOUT=60 \
     run_watcher_bounded "$dir/home" "$dir/fakebin" \
       > "$dir/watch.out" 2> "$dir/watch.err" &
   watcher_pid=$!
@@ -5810,6 +5815,7 @@ test_teardown_cannot_race_authority_consumption() {
   [ "$rc" -ne 0 ] || fail "teardown race: cleanup crossed the active poll transaction"
   [ -f "$state/task-a.merge-authority" ] \
     || fail "teardown race: refused cleanup removed persisted authority"
+  : > "$dir/poll-release"
   rc=0
   wait "$watcher_pid" || rc=$?
   [ "$rc" -eq 0 ] || fail "teardown race: watcher failed with $rc: $(cat "$dir/watch.err")"
