@@ -2552,17 +2552,19 @@ pass 'the alarm raises an office feed build failure and drops it once cleared'
 # is the workspace holding an agent whose working directory is the mate's home.
 mate 0 0 9000
 NODE=$(uname -n | cut -d. -f1)
+# The Deep Thought machine of the fixture is a remote one; on a host that is itself named deepthought, a literal would make it local.
+DTH=deepthought; [ "$DTH" != "$NODE" ] || DTH=$NODE-remote
 GIL=/Users/lee/firstmate-gilligan DT=/home/lee/fm-homes/deepthought DT2=/home/lee/fm-homes/deepthought-b MM=/Users/lee/firstmate-macmini LIB=/home/lee/fm-homes/librarian
 cat > "$HOME_FIX/data/secondmates.md" <<EOF
 - local-mate - lives here, has no host (home: $TMP_ROOT/mate; scope: test; projects: alpha; added 2026-10-26)
 - slarti - on the local machine (host: $NODE; root: /r; home: /home/lee/fm-homes/slarti; scope: test; projects: alpha; added 2026-10-26)
 - gilligan - the MacBook mate (host: macbook; root: /r; home: $GIL; scope: test; projects: alpha; added 2026-10-26)
-- deepthought - the Deep Thought mate (host: deepthought; root: /r; home: $DT; scope: test; projects: alpha; added 2026-10-26)
-- deepthought-b - a second Deep Thought mate (host: deepthought; root: /r; home: $DT2; scope: test; projects: alpha; added 2026-10-26)
-- librarian - an office, not its machine's mate (host: deepthought; root: /r; home: $LIB; scope: test; projects: alpha; added 2026-10-26)
+- deepthought - the Deep Thought mate (host: $DTH; root: /r; home: $DT; scope: test; projects: alpha; added 2026-10-26)
+- deepthought-b - a second Deep Thought mate (host: $DTH; root: /r; home: $DT2; scope: test; projects: alpha; added 2026-10-26)
+- librarian - an office, not its machine's mate (host: $DTH; root: /r; home: $LIB; scope: test; projects: alpha; added 2026-10-26)
 - macmini - the Mac mini mate (host: mac-mini-herdr; root: /r; home: $MM; scope: test; projects: alpha; added 2026-10-26)
 EOF
-printf '%s\n' '# Offices' '' '- librarian - an office (role: librarian; runs-on: deepthought; dispatch: x)' > "$HOME_FIX/data/offices.md"
+printf '%s\n' '# Offices' '' "- librarian - an office (role: librarian; runs-on: $DTH; dispatch: x)" > "$HOME_FIX/data/offices.md"
 herdr_ws() { # <fixture-id> <home-of-agent|-> <tabs> [label]
   local agents='[]'
   [ "$2" = - ] || agents=$(printf '[{"agent":"claude","workspace_id":"w1","pane_id":"w1:p1","cwd":"%s","foreground_cwd":"%s"},{"agent":"claude","workspace_id":"w9","pane_id":"w9:p1","cwd":"%s/projects/x"}]' "$2" "$2" "$2")
@@ -2584,7 +2586,7 @@ assert_not_contains "$out" 'Herdr' 'a machine whose mate has its own one-tab wor
 pass 'a healthy fleet raises no Herdr alarm: the local firstmate, and each remote 2ndmate found by its home, whatever the label'
 
 herdr_ws deepthought - 1
-assert_contains "$(run_alarm check)" 'No visible Herdr workspace runs the 2ndmate deepthought or the 2ndmate deepthought-b on deepthought' \
+assert_contains "$(run_alarm check)" 'No visible Herdr workspace runs the 2ndmate deepthought or the 2ndmate deepthought-b on '"$DTH" \
   'a machine with no workspace running any of its mates must alarm once, naming the expected mates and the machine'
 assert_not_contains "$(run_alarm check)" 'librarian' 'an office is not its machine mate and is never probed for'
 herdr_ws deepthought "$DT" 1 2ndmate-deepthought
@@ -2639,7 +2641,7 @@ pass 'an unreachable or unreadable machine has its own alarm line'
 
 # A machine without Herdr is never skipped: it raises its own line.
 : > "$HOME_FIX/herdr-missing.deepthought"
-assert_contains "$(run_alarm check)" 'Herdr is not installed on deepthought (herdr or jq missing), so no visible workspace runs the 2ndmate deepthought or the 2ndmate deepthought-b' \
+assert_contains "$(run_alarm check)" "Herdr is not installed on $DTH (herdr or jq missing), so no visible workspace runs the 2ndmate deepthought or the 2ndmate deepthought-b" \
   'a machine without Herdr must alarm'
 rm -f "$HOME_FIX/herdr-missing.deepthought"; run_alarm check >/dev/null
 : > "$HOME_FIX/herdr-missing.local"
@@ -2652,7 +2654,7 @@ pass 'a machine without Herdr raises its own line'
 herdr_ws deepthought "$DT2" 1 2ndmate-deepthought-b
 assert_not_contains "$(run_alarm check)" 'Herdr' 'the second mate alone satisfies its machine'
 herdr_ws deepthought "$DT2" 2 2ndmate-deepthought-b
-assert_contains "$(run_alarm check)" 'Herdr workspace 2ndmate-deepthought-b for the 2ndmate deepthought-b on deepthought has 2 tabs' \
+assert_contains "$(run_alarm check)" "Herdr workspace 2ndmate-deepthought-b for the 2ndmate deepthought-b on $DTH has 2 tabs" \
   'the only running mate with two tabs alarms'
 herdr_fleet; run_alarm check >/dev/null
 pass 'a machine passes when at least one of its mates has a one-tab workspace'
@@ -2770,7 +2772,7 @@ herdr_reset; herdr_fleet; : > "$HOME_FIX/state/fleet-alarm.status"; rm -f "$HOME
 stray_ws deepthought "$DT" working yes dt-job "$TOK_B" "$(child "$DT" dt-job "$TOK_B" true true)"
 run_alarm timer >/dev/null
 assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" "working [at=" 'the timer appends a working line for a remote child'
-assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" 'on deepthought: task dt-job, owned by deepthought;' 'the remote report names the host and owner'
+assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" "on $DTH: task dt-job, owned by deepthought;" 'the remote report names the host and owner'
 assert_contains "$(cat "$HOME_FIX/send-calls")" 'fm-deepthought ' 'the owning home is woken through fm-send, matched by its registered home'
 n=$(wc -l < "$HOME_FIX/send-calls")
 run_alarm timer >/dev/null
@@ -2786,7 +2788,7 @@ out=$(run_alarm timer; cat "$HOME_FIX/state/fleet-alarm.status")
 assert_contains "$out" 'task lib-job, owned by librarian;' 'the report names the office as the owning home'
 assert_contains "$(cat "$HOME_FIX/send-calls")" 'fm-librarian ' 'an office that owns the child is woken through fm-send'
 herdr_ws deepthought "$LIB" 1 librarian
-assert_contains "$(run_alarm check)" 'No visible Herdr workspace runs the 2ndmate deepthought or the 2ndmate deepthought-b on deepthought' \
+assert_contains "$(run_alarm check)" 'No visible Herdr workspace runs the 2ndmate deepthought or the 2ndmate deepthought-b on '"$DTH" \
   'an office workspace still does not count as its machine mate'
 pass 'an office-owned child wakes the office, and the mate check still ignores offices'
 # With persist_polls 2 a torn-down child is quiet on its first poll and reported on the second.

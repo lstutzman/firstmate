@@ -363,7 +363,10 @@ fm_project_records() {  # <project-lock> <project-dir> <first-state> <own-id>
       FM_PROJECT_CAPACITY_ERROR="local Firstmate state directory $state cannot be read"
       return 1
     fi
-    for meta in "$state"/*.meta; do
+    # The glob sorts by the locale's collation, which sets the order the
+    # deferral names ships in; sort it in the C locale so that order is the
+    # same everywhere (LC_ALL beats LC_COLLATE, so the subshell sets LC_ALL).
+    while IFS= read -r -d '' meta; do
       [ -f "$meta" ] && [ ! -L "$meta" ] || continue
       [ "$meta" != "$first/$self.meta" ] || continue
       [ -r "$meta" ] || {
@@ -394,7 +397,7 @@ fm_project_records() {  # <project-lock> <project-dir> <first-state> <own-id>
       [ "$state" = "$first" ] || label="$id in $(dirname "$state")"
       FM_PROJECT_RECORDS+=("$meta")
       FM_PROJECT_RECORD_LABELS+=("$label")
-    done
+    done < <(LC_ALL=C; printf '%s\0' "$state"/*.meta)
   done
   return 0
 }

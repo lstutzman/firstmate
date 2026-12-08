@@ -26,6 +26,11 @@ REMOTE_HOME="$TMP_ROOT/remote-home"
 LOCAL_HOME="$TMP_ROOT/local-home"
 FAKEBIN=$(fm_fakebin "$TMP_ROOT/fake")
 SSH_COUNT="$TMP_ROOT/ssh.count"
+ssh_calls() { # the fake ssh's call count: one appended line per call
+  local n=0
+  [ ! -f "$SSH_COUNT" ] || n=$(wc -l < "$SSH_COUNT")
+  printf '%s\n' "$((n))"
+}
 DOCTOR_LOG="$TMP_ROOT/doctor.log"
 HERDR_STATE="$TMP_ROOT/remote-herdr.state"
 HERDR_LOG="$TMP_ROOT/remote-herdr.log"
@@ -159,8 +164,7 @@ printf 'primary harness defaults\n' > "$PARENT/config/crew-harness"
 
 cat > "$FAKEBIN/fake-ssh" <<'SH'
 #!/usr/bin/env bash
-count=$(cat "$FM_FAKE_SSH_COUNT" 2>/dev/null || echo 0)
-printf '%s\n' "$((count + 1))" > "$FM_FAKE_SSH_COUNT"
+printf 'call\n' >> "$FM_FAKE_SSH_COUNT"  # one appended line per call: overlapping calls cannot lose or corrupt a count
 # A held call waits for the test to release it, but a test that dies or loses
 # the release must fail the call by name instead of hanging the job.
 hold_until_released() { # <release-file> <what>

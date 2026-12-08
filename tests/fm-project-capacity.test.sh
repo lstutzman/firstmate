@@ -203,6 +203,34 @@ spawn_ship() {  # <case-dir> <id> [pane-path]
   run_spawn "$case_dir" "$case_dir/home" "$pane" "$id" "$case_dir/project" --mode no-mistakes --yolo off
 }
 
+# Pick a locale whose collation sorts live1.meta before live-z.meta, as
+# en_GB.UTF-8 does and C does not: the first installed en_*.UTF-8 locale, else
+# en_GB.UTF-8 compiled into <case-dir> with localedef, else the ambient locale.
+# Sets COLLATE_LOCPATH, COLLATE_LC_ALL and COLLATE_SOURCE.
+collating_locale() {  # <case-dir>
+  local case_dir=$1 probe=$1/collate-probe first
+  COLLATE_LOCPATH=${LOCPATH:-}
+  COLLATE_LC_ALL=$(locale -a 2>/dev/null | grep -E -m 1 '^en_[A-Z]+\.(UTF-8|utf8)$') || COLLATE_LC_ALL=
+  COLLATE_SOURCE="installed locale $COLLATE_LC_ALL"
+  if [ -z "$COLLATE_LC_ALL" ] && command -v localedef >/dev/null 2>&1 && [ -f /usr/share/i18n/locales/en_GB ] &&
+    localedef -i en_GB -f UTF-8 "$case_dir/en_GB.UTF-8" >/dev/null 2>&1; then
+    COLLATE_LOCPATH=$case_dir
+    COLLATE_LC_ALL=en_GB.UTF-8
+    COLLATE_SOURCE="en_GB.UTF-8 compiled by localedef in $case_dir"
+  fi
+  if [ -z "$COLLATE_LC_ALL" ]; then
+    COLLATE_LC_ALL=${LC_ALL:-}
+    COLLATE_SOURCE="the ambient locale (no en_*.UTF-8 locale installed or compilable)"
+    return 0
+  fi
+  mkdir -p "$probe"
+  : > "$probe/live-z.meta"
+  : > "$probe/live1.meta"
+  first=$(LOCPATH="$COLLATE_LOCPATH" LC_ALL="$COLLATE_LC_ALL" bash -c 'for f in "$1"/*.meta; do printf "%s\n" "${f##*/}"; break; done' _ "$probe" 2>&1)
+  [ "$first" = live1.meta ] ||
+    fail "$COLLATE_SOURCE does not collate live1.meta before live-z.meta (first: $first)"
+}
+
 # Everything a deferred spawn must not have created for <id>; <worktrees-before>
 # is worktree_list taken before the spawn.
 assert_nothing_created() {  # <case-dir> <home> <id> <calls-before> <worktrees-before>
@@ -2039,7 +2067,9 @@ test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries() 
   assert_equals "branches o/r 15/16 open=9 parked=1 in_flight=5" "$(FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project")" \
     "a remote home's ships with no PR were not counted, or one with a PR or a scout was"
   write_live "$root" live-z "$case_dir/project"
-  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  collating_locale "$case_dir"
+  printf '# the deferral runs under %s\n' "$COLLATE_SOURCE"
+  out=$(LOCPATH="$COLLATE_LOCPATH" LC_ALL="$COLLATE_LC_ALL" spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "ships in other homes did not count toward the branch cap: $out"
   assert_contains "$out" "9 open PRs, 1 parked branches with no PR (far-b on far) and 6 ships in flight (live-z, live1, live2, live3, mate-a in $mate, far-a on far)" \
     "the deferral did not name the other homes' ships"
