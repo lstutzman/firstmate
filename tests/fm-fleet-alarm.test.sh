@@ -1752,6 +1752,66 @@ assert_contains "$(run_alarm check)" 'pool near empty' 'pool threshold'
 quota 0.2 121
 assert_contains "$(run_alarm check)" 'reading stale' 'stale account snapshot'
 [ -z "$(run_alarm check)" ] || fail 'stale reading must deduplicate'
+# FLEET-345: a stale reading whose newest reads were rejected (401 or 403) is a Lee re-login call, not "stale".
+# The fixture usage.db sits under the fixture HOME; the live one is never read.
+QUOTA_DB="$USER_FIX/.local/share/cpa-usage/usage.db"
+quota_reads() {  # <account> <status>... (oldest first; status 200 is an ok read)
+  local account=$1; shift
+  mkdir -p "${QUOTA_DB%/*}"
+  rm -f "$QUOTA_DB"
+  python3 -I - "$QUOTA_DB" "$account" "$@" <<'PY_DB'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('CREATE TABLE quota(ts REAL, account TEXT, auth_index TEXT, provider TEXT, ok INT, status INT, '
+           'u5h REAL, r5h INT, u7d REAL, r7d INT, fable_u7d REAL, fable_r7d INT, x_enabled INT, x_reason TEXT, '
+           'x_limit REAL, x_used REAL, x_currency TEXT, x_places INT, PRIMARY KEY(account, ts))')
+for n, status in enumerate(sys.argv[3:]):
+    db.execute('INSERT INTO quota(ts, account, provider, ok, status) VALUES (?, ?, ?, ?, ?)',
+               (1000 + n, sys.argv[2], 'claude', int(status == '200'), int(status)))
+db.commit()
+PY_DB
+}
+quota 0.2
+run_alarm check >/dev/null
+quota 0.2 121
+quota_reads member@example.invalid 200 401 401
+out=$(run_alarm check)
+assert_contains "$out" 'sign-in token rejected: member@example.invalid needs a re-login (a Lee step)' '401 reads word the re-login call'
+assert_not_contains "$out" 'quota reading stale' '401 reads are not worded stale'
+[ -z "$(run_alarm check)" ] || fail 'the re-login call is one stable key, not re-raised each run'
+printf '%s\n' 'not a database' > "$QUOTA_DB"
+[ -z "$(run_alarm check)" ] || fail 'an unreadable status table keeps the re-login call, not a fresh stale alarm'
+quota_reads member@example.invalid 200 401 401
+[ -z "$(run_alarm check)" ] || fail 'the re-login call survives a failed status read without re-alarming'
+quota 0.2
+run_alarm check >/dev/null
+quota 0.2 121
+quota_reads member@example.invalid 200 403 401
+assert_contains "$(run_alarm check)" 'sign-in token rejected: member@example.invalid needs a re-login (a Lee step)' '403 reads word the re-login call'
+quota 0.2
+run_alarm check >/dev/null
+quota 0.2 121
+quota_reads member@example.invalid 401 401 500
+assert_contains "$(run_alarm check)" 'reading stale: member@example.invalid' 'a newest read that is neither 401 nor 403 stays stale'
+quota 0.2
+run_alarm check >/dev/null
+quota 0.2 121
+rm -f "$QUOTA_DB"
+out=$(run_alarm check)
+assert_contains "$out" 'reading stale: member@example.invalid' 'missing reads keep the stale wording'
+assert_not_contains "$out" 're-login' 'missing reads never ask for a re-login'
+quota 0.2
+run_alarm check >/dev/null
+quota 0.2 121
+quota_reads member@example.invalid 401 401 200
+assert_contains "$(run_alarm check)" 'reading stale: member@example.invalid' 'a later ok read ends the re-login call'
+quota 0.2
+quota_reads member@example.invalid 401 401 200
+out=$(run_alarm check)
+assert_not_contains "$out" 're-login' 'a fresh reading with an ok read raises no re-login'
+rm -f "$QUOTA_DB"
+pass 'FLEET-345: rejected sign-in reads word a keyed re-login call; missing reads stay stale'
+
 quota 0.2
 run_alarm check >/dev/null
 printf '%s\n' bad > "$HOME_FIX/accounts"
