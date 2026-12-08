@@ -1239,6 +1239,9 @@ test_office_flagged_class_refuses_like_any_home() {
   assert_not_merged "$case_dir" office-flagged
   assert_grep 'hold task-x1-admit-9-payments' "$case_dir/stderr" "office-flagged: the refusal did not name the hold"
   assert_grep 'answer task-x1-admit-9-payments' "$case_dir/stderr" "office-flagged: the refusal did not name the answer"
+  assert_grep 'bin/fm-pr-adopt.sh adopt-9 ' "$case_dir/stderr" "office-flagged: the refusal did not name main's adopt command"
+  assert_grep ' --mode no-mistakes --yolo on' "$case_dir/stderr" "office-flagged: main's adopt command lacks its mode and posture"
+  assert_grep 'bin/fm-pr-merge.sh adopt-9 ' "$case_dir/stderr" "office-flagged: the refusal did not name main's merge command"
   pass "an office's flagged class refuses with the same hold and answer commands as any home"
 }
 
