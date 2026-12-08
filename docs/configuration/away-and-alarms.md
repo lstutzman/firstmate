@@ -121,11 +121,15 @@ Each one is a report, not a question: the check prints one line, and the timer a
 Nothing is closed; `bin/fm-herdr-session-cleanup.sh --finished-only` stays the closer, and `bin/fm-fleet-alarm.py`'s header owns the exit clock and ownership rules.
 
 Each poll also looks for stuck branches (FLEET-547) in every project the PR drain lists, read-only.
-A parked branch with no PR is reported once it has waited more than `stuck_parked_minutes` (default 30) since the eligible PR count dropped below the drain threshold, and a branch with commits ahead of `staging` that no home's task record names and no open PR carries is reported once it has been in that state more than `stuck_orphan_hours` (default 24).
-Both thresholds sit in `config/fleet-alarm.json` next to the others.
-Neither condition is a question for the captain: the timer appends one `working [key=stuck-<kind>-<repo>-<branch>]` line per branch (and a `resolved` line when its PR opens, it merges, it is deleted or a home picks it up) and sends the new lines in one message to the Navigator, which owns opening the PR.
-A reader that fails or answers short raises no branch alarm and becomes the `stuck-read:<owner/repo>` tool finding; a partial ownership read (a home's records unread, or a remote home's summary stale) clears nothing and the timer's `RUN-RESULT` summary names the project as `stuck-branch unread`.
-The Navigator's auto-open record (`data/parked-release/releases.tsv` in its home) is read when it exists and named on the alarm line as context; it never moves the 30-minute clock, and a missing file is no record.
+Three conditions are reported:
+(a) a repository has a free PR place (the drain threshold minus the eligible PR count) that no Navigator release has used for more than `stuck_parked_minutes` (default 30), counted only while a parked branch could still be released;
+(b) a branch the Navigator released has no open PR more than `stuck_released_hours` (default 3) after the release;
+(c) a branch with commits ahead of `staging` that no home's task record names and no open PR carries has been in that state more than `stuck_orphan_hours` (default 24).
+The thresholds sit in `config/fleet-alarm.json` next to the others.
+Screenshot and scratch branches, and tasks in the Navigator's `data/parked-release/exclude.tsv`, raise no branch finding.
+No condition is a question for the captain: the timer appends one keyed `working` line when a finding opens (and a `resolved` line when it clears) and sends the new findings to the owning home, or to the Navigator for free places and orphans.
+A reader that fails or answers short raises no branch alarm and becomes the `stuck-read:<owner/repo>` tool finding; a partial ownership read (a home's records unread, or a remote home's summary stale) freezes the findings and the timer's `RUN-RESULT` summary names the project as `stuck-branch unread`.
+The Navigator's release record (`data/parked-release/releases.tsv` in its home) supplies the releases, returns and expiries the free-place and released-branch clocks use; a missing file is no record.
 `bin/fm-fleet-alarm.py`'s header owns the clocks, the exclusions and the delivery rules.
 
 `bin/fm-fleet-alarm.py` owns the configuration keys, defaults, command syntax, reader budget, deduplication receipts, and timer-file generation.
