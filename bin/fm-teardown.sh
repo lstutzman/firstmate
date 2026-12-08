@@ -34,7 +34,10 @@
 # deliverable recorded while the backlog item is still an open captain call
 # (bin/fm-captain-hold.sh `open` owns that predicate), because the policy holds
 # the very work item a question gates and cleanup must never retire the
-# captain's own question.
+# captain's own question. The same retention applies when the row's released
+# captain answer recorded a phase that is no longer a backlog item
+# (bin/fm-captain-hold.sh `phases-open` owns that predicate), so a step named
+# for after the merge is never archived as done with the row.
 # NOTE: this uses `open`'s silent default and depends only on its unchanged
 # 0/1/2 exit-code contract. The optional `--identity` output that bin/fm-watch.sh
 # asks for prints only on an exit 0 and changes nothing read here.

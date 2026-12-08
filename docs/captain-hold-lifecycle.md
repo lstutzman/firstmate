@@ -48,6 +48,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `handed-back` | Parent-home close of a call a second mate relayed and then handed to another owner, recording no answer. | The script header |
 | `defaults-due` | Read-only list of open calls whose deadline default has come due. | [Deadline defaults](#deadline-defaults) |
 | `pr-policy`, `settle-pr` | Declare and apply opt-in forge settlement. | [PR settlement](#pr-settlement) |
+| `phases-open` | Read-only check, for cleanup, of whether a released answer's recorded phases are still backlog items. | [Answering a call](#answering-a-call-answer) |
 
 ### Creating a hold (`hold`)
 
