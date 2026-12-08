@@ -1323,7 +1323,7 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None):
             count, _, why = verdict[2].partition(' ')
             drain[verdict[1]] = (verdict[0], count, why)
             if 'not in config/pr-drain-projects' not in why:
-                listed[project.name] = verdict[1]
+                listed[project] = verdict[1]
         elif verdict[:1] not in (['none'], ['unknown']) or verdict[-1].startswith('GitHub unreadable'):
             unread.append(project.name)
     # CI slots: a clone with a declared S (bin/fm-project-mode.sh --ci-slots) is compared with its
@@ -1337,22 +1337,19 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None):
             continue
         if declared.isdigit() and len(counted) == 3 and counted[0] == 'open' and counted[2].isdigit():
             slots[counted[1]] = (int(counted[2]), int(declared))
-    # Branch cap: a clone the drain lists is compared with twice the PR cap (bin/fm-branch-cap.sh prints
-    # the count and its parts); a clone it does not list, or whose count cannot be read, is skipped quietly.
+    # Branch cap and stuck branches share the remaining reader budget across drain-listed clones only.
     branches, stuck, stuck_unread = {}, {}, []
-    for left, project in zip(range(len(clones), 0, -1), clones):
+    for left, (project, repo) in zip(range(len(listed), 0, -1), listed.items()):
         if not (BIN / 'fm-branch-cap.sh').is_file():
             break
         try:
             lines = read([BIN / 'fm-branch-cap.sh', '--rows', project], left).strip().splitlines()
         except ValueError as error:
-            if project.name in listed:
-                findings['stuck-read:' + listed[project.name]] = (f'Stuck-branch reader failed for {listed[project.name]}: '
-                                                                  f'fm-branch-cap.sh --rows gave no answer ({error})')
+            findings['stuck-read:' + repo] = (f'Stuck-branch reader failed for {repo}: '
+                                              f'fm-branch-cap.sh --rows gave no answer ({error})')
             continue
         words = lines[0].split() if lines else []
         if words[:1] == ['unknown']:
-            repo = listed.get(project.name, project.name)
             findings['stuck-read:' + repo] = f"Stuck-branch reader failed for {repo}: fm-branch-cap.sh --rows: {' '.join(words)}"
             continue
         if len(words) >= 6 and words[0] == 'branches' and re.fullmatch(r'\d+/\d+', words[2]):
