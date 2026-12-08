@@ -1177,14 +1177,14 @@ test_office_requires_a_recorded_merge_answer_for_yolo_off() {
   run_office_merge "$case_dir"
   assert_office_word_refused "$case_dir" office-yolo-off
   assert_no_grep 'fm-pr-adopt.sh' "$case_dir/stderr" "office-yolo-off: the refusal handed the PR to main"
-  hold_cmd=$(grep ' hold task-x1-merge-9 ' "$case_dir/stderr") \
+  hold_cmd=$(grep ' hold task-x1-merge-9-deadbeefcafe ' "$case_dir/stderr") \
     || fail "office-yolo-off: the refusal did not print the hold command"
-  answer_cmd=$(grep ' answer task-x1-merge-9 --decision-file ' "$case_dir/stderr") \
+  answer_cmd=$(grep ' answer task-x1-merge-9-deadbeefcafe --decision-file ' "$case_dir/stderr") \
     || fail "office-yolo-off: the refusal did not print the answer command"
   bash -c "$hold_cmd" >/dev/null || fail "office-yolo-off: the printed hold command did not run"
   run_office_merge "$case_dir"
   assert_office_word_refused "$case_dir" office-yolo-off-unanswered
-  grep -q ' hold task-x1-merge-9 ' "$case_dir/stderr" \
+  grep -q ' hold task-x1-merge-9-deadbeefcafe ' "$case_dir/stderr" \
     || fail "office-yolo-off-unanswered: the refusal did not reprint the still-open call"
 
   printf 'Yes, merge %s.\n' "$OFFICE_PR" > "$case_dir/captain-words"
@@ -1200,11 +1200,11 @@ test_office_requires_the_merge_answer_to_name_the_same_pr() {
   local case_dir other_pr=https://github.com/example/other/pull/9
   case_dir=$(make_office_case office-merge-other-pr 'code docs')
   sed -i.bak 's/^yolo=on$/yolo=off/' "$case_dir/state/task-x1.meta"
-  hold_and_answer_merge_call "$case_dir" task-x1-merge-9 "Merge $other_pr at $OFFICE_HEAD" "Yes, merge $other_pr."
+  hold_and_answer_merge_call "$case_dir" task-x1-merge-9-deadbeefcafe "Merge $other_pr at $OFFICE_HEAD" "Yes, merge $other_pr."
   run_office_merge "$case_dir"
   assert_office_word_refused "$case_dir" office-merge-other-pr
 
-  hold_and_answer_merge_call "$case_dir" task-x1-merge-9-2 "Merge $OFFICE_PR at $OFFICE_HEAD" "Yes, merge $OFFICE_PR."
+  hold_and_answer_merge_call "$case_dir" task-x1-merge-9-deadbeefcafe-2 "Merge $OFFICE_PR at $OFFICE_HEAD" "Yes, merge $OFFICE_PR."
   run_office_merge "$case_dir"
   expect_code 0 "$RC" "office-merge-other-pr: the re-raised answer for this PR should allow the merge"
   assert_logged_gh_merge "$case_dir" 9 example/repo --squash
@@ -1215,14 +1215,14 @@ test_office_merge_answer_binds_to_the_verified_head() {
   local case_dir new_head=feedfacecafebeef00000000000000000000beef hold_cmd answer_cmd
   case_dir=$(make_office_case office-merge-pushed 'code docs')
   sed -i.bak 's/^yolo=on$/yolo=off/' "$case_dir/state/task-x1.meta"
-  hold_and_answer_merge_call "$case_dir" task-x1-merge-9 "Merge $OFFICE_PR at $OFFICE_HEAD" "Yes, merge $OFFICE_PR."
+  hold_and_answer_merge_call "$case_dir" task-x1-merge-9-deadbeefcafe "Merge $OFFICE_PR at $OFFICE_HEAD" "Yes, merge $OFFICE_PR."
   add_gh_mocks "$case_dir" "$new_head"
   printf '{"head":{"sha":"%s"},"changed_files":2}\n' "$new_head" > "$case_dir/github-pull.json"
   run_office_merge "$case_dir"
   assert_office_word_refused "$case_dir" office-merge-pushed
-  hold_cmd=$(grep " hold task-x1-merge-9-2 .*$new_head" "$case_dir/stderr") \
+  hold_cmd=$(grep " hold task-x1-merge-9-feedfacecafe .*$new_head" "$case_dir/stderr") \
     || fail "office-merge-pushed: the refusal did not print a re-raised hold for the new head"
-  answer_cmd=$(grep ' answer task-x1-merge-9-2 --decision-file ' "$case_dir/stderr") \
+  answer_cmd=$(grep ' answer task-x1-merge-9-feedfacecafe --decision-file ' "$case_dir/stderr") \
     || fail "office-merge-pushed: the refusal did not print the re-raised answer command"
 
   bash -c "$hold_cmd" >/dev/null || fail "office-merge-pushed: the printed hold command did not run"
@@ -1233,6 +1233,31 @@ test_office_merge_answer_binds_to_the_verified_head() {
   expect_code 0 "$RC" "office-merge-pushed: the answer for the new head should allow the merge: $(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 9 example/repo --squash
   pass "an office's merge word binds to the head it named"
+}
+
+test_office_merge_reraises_past_an_open_call_for_an_older_head() {
+  local case_dir new_head=feedfacecafebeef00000000000000000000beef hold_cmd answer_cmd
+  case_dir=$(make_office_case office-merge-open-stale 'code docs')
+  sed -i.bak 's/^yolo=on$/yolo=off/' "$case_dir/state/task-x1.meta"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-merge-9-deadbeefcafe \
+    --title "Merge $OFFICE_PR at $OFFICE_HEAD" --reason "Merge approval" --repo project >/dev/null \
+    || fail "office-merge-open-stale: could not hold the call for the older head"
+  add_gh_mocks "$case_dir" "$new_head"
+  printf '{"head":{"sha":"%s"},"changed_files":2}\n' "$new_head" > "$case_dir/github-pull.json"
+  run_office_merge "$case_dir"
+  assert_office_word_refused "$case_dir" office-merge-open-stale
+  hold_cmd=$(grep " hold task-x1-merge-9-feedfacecafe .*$new_head" "$case_dir/stderr") \
+    || fail "office-merge-open-stale: the refusal did not skip the open call for the older head: $(cat "$case_dir/stderr")"
+  answer_cmd=$(grep ' answer task-x1-merge-9-feedfacecafe --decision-file ' "$case_dir/stderr") \
+    || fail "office-merge-open-stale: the refusal did not print the re-raised answer command"
+  bash -c "$hold_cmd" >/dev/null || fail "office-merge-open-stale: the printed hold command did not run"
+  printf 'Yes, merge %s at %s.\n' "$OFFICE_PR" "$new_head" > "$case_dir/captain-words"
+  bash -c "${answer_cmd% <file-with-the-captains-words>} \"\$1\"" _ "$case_dir/captain-words" >/dev/null \
+    || fail "office-merge-open-stale: the printed answer command did not run"
+  run_office_merge "$case_dir"
+  expect_code 0 "$RC" "office-merge-open-stale: the answer for the new head should allow the merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 9 example/repo --squash
+  pass "an office re-raises past an open merge call that names an older head"
 }
 
 test_office_refuses_outside_its_record() {
@@ -6966,6 +6991,7 @@ test_office_merges_inside_its_record
 test_office_requires_a_recorded_merge_answer_for_yolo_off
 test_office_requires_the_merge_answer_to_name_the_same_pr
 test_office_merge_answer_binds_to_the_verified_head
+test_office_merge_reraises_past_an_open_call_for_an_older_head
 test_office_refuses_outside_its_record
 test_office_flagged_class_refuses_like_any_home
 test_alchemist_scan_gate_flag_is_refused

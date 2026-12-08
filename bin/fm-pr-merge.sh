@@ -253,9 +253,9 @@
 # office=; for a project with no admission= binding; and when that admission
 # config or its rules no longer match the record's admission-sha256.
 # An office task without yolo=on also needs a recorded captain answer on
-# <task-id>-merge-<pr-number> (or a -2 to -9 re-raise), held with the title
-# "Merge <pr-url> at <head-sha>", where <head-sha> is the full head this run
-# verifies just before the forge merge. A word for another PR or another head
+# <task-id>-merge-<pr-number>-<head-sha-12> (or a -2 to -9 re-raise), held
+# with the title "Merge <pr-url> at <head-sha>", where <head-sha> is the full
+# head this run verifies just before the forge merge. A word for another PR or another head
 # refuses, and the refusal prints the hold and answer commands for the first
 # call id not yet closed, carrying the verified head. The office runs the merge
 # only on a yes. A home that is not an office never runs the office checks.
@@ -1015,6 +1015,8 @@ if [ -n "$FM_OFFICE_ID" ]; then
   [ "$(sed -n 's/^office=//p' "$META" | head -n 1)" = "$FM_OFFICE_ID" ] \
     || office_refuse "merges only a task it spawned itself, and task $ID's record does not name office=$FM_OFFICE_ID"
   [ "$(sed -n 's/^yolo=//p' "$META" | head -n 1)" = on ] || OFFICE_MERGE_NEEDS_WORD=true
+  [ "$OFFICE_MERGE_NEEDS_WORD" != true ] || [ "$PROVIDER" = github ] \
+    || office_refuse "checks the captain's merge word for a task without yolo on only on GitHub, not $PROVIDER"
 fi
 
 # Admission: read and validate the project's admission binding and config
@@ -2054,7 +2056,7 @@ record_routed_handoff() {  # <verified-head>
 
 # An office's yolo-off merge word, bound to this PR and <verified-head>.
 require_office_merge_answer() {  # <verified-head>
-  local head=$1 call="$ID-merge-$PR_NUMBER" suffix rc=0
+  local head=$1 call="$ID-merge-$PR_NUMBER-${1:0:12}" suffix rc=0
   [ "$OFFICE_MERGE_NEEDS_WORD" = true ] || return 0
   captain_merge_call_answered "$call" "Merge $URL at $head" merge || rc=$?
   [ "$rc" -eq 1 ] || return "$rc"
