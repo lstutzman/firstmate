@@ -707,8 +707,7 @@ else
     # quota-axi exits 1 yet prints a valid snapshot when a provider reader
     # reports auth_required; that provider's own state carries the failure, so
     # judge the output, not the exit status.
-    quota_rc=0
-    quota-axi --json --provider "$QUOTA_PROVIDERS" > "$QUOTA" 2>/dev/null || quota_rc=$?
+    quota-axi --json --provider "$QUOTA_PROVIDERS" > "$QUOTA" 2>/dev/null || true
     if [ ! -s "$QUOTA" ]; then
       emit_error "quota-axi --json failed"
     fi
