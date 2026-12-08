@@ -771,6 +771,64 @@ test_sweeper_environment_and_tracked_come_from_the_bundle_and_earlier_runs() {
   pass "fm-officer surgeon: a sweeper cluster's environment and earlier Linear item are joined"
 }
 
+write_overrides() {  # <home> <json text>
+  mkdir -p "$1/data/officers/surgeon" && printf '%s' "$2" > "$1/data/officers/surgeon/overrides.json"
+}
+
+test_overrides_drop_wont_fix_and_fixed_and_track() {
+  local home json out
+  sweeper_world ovr; home=$WORLD_HOME
+  write_overrides "$home" '{"overrides": [
+    {"fingerprint": "fp-minio", "verdict": "wont-fix", "decided_by": "lee", "source": "triage"},
+    {"fingerprint": "'"$(fp sweeper pc-sweeper-intake fp-fresh)"'", "verdict": "fixed", "linear": "PC-1", "decided_by": "lee", "source": "triage"},
+    {"fingerprint": "fp-stage", "verdict": "tracked", "linear": "PC-6270", "decided_by": "lee", "source": "triage"}]}'
+  out=$(PC_SWEEPER_RUNS="$TMP_ROOT/ovr/sweeper-runs" run_surgeon "$home") || fail "surgeon run must succeed"
+  json="$home/data/officers/surgeon/$DATE.json"
+  assert_equals "" "$(row "$json" sweeper fp-minio .key)" "a wont-fix override drops the finding"
+  assert_equals "" "$(row "$json" sweeper fp-fresh .key)" "a fixed override given as the fingerprint hash drops the finding"
+  assert_equals "PC-6270" "$(row "$json" sweeper fp-stage .tracked)" "a tracked override records its Linear id"
+  assert_equals 0 "$(grep -c '^issue create .*(bug sweeper)' "$LINEAR_LOG")" "the tracked finding, real and untracked without the override, is not filed"
+  assert_not_contains "$(cat "$LDIR/bodies")" "Staging only error" "and is in no item"
+  assert_contains "$(cat "$home/data/officers/surgeon/$DATE.md")" "Staging only error (new, medium) (score 2.0, found 1) [tracked PC-6270]" "the tracked finding stays in the digest with its Linear id"
+  assert_equals '{"fixed":1,"tracked":1,"wont-fix":1}' "$(jq -cS '.intake.overrides' "$json")" "the digest json counts each verdict applied"
+  assert_contains "$(cat "$home/data/officers/surgeon/$DATE.md")" "Overrides: 1 wont-fix, 1 fixed dropped; 1 tracked." "the digest names the count on one line"
+  assert_not_contains "$out" "overrides.json" "a valid file leaves no coverage gap"
+  pass "fm-officer surgeon: overrides drop wont-fix and fixed findings and track the rest"
+}
+
+test_overrides_drop_a_visual_defect() {
+  local home json
+  make_visual_world ovvis; home=$WORLD_HOME
+  write_overrides "$home" '{"overrides": [{"fingerprint": "'"$(vfp /deal-finder contradictory-numbers)"'", "verdict": "wont-fix"}]}'
+  run_surgeon "$home" >/dev/null || fail "surgeon run must succeed"
+  json="$home/data/officers/surgeon/$DATE.json"
+  assert_equals "" "$(row "$json" visual "$(vfp /deal-finder contradictory-numbers)" .key)" "a wont-fix override drops the visual defect"
+  assert_equals 0 "$({ cat "$LINEAR_LOG" 2>/dev/null; } | grep -c '^issue create')" "and nothing is filed for it"
+  assert_contains "$(cat "$home/data/officers/surgeon/$DATE.md")" "Overrides: 1 wont-fix, 0 fixed dropped; 0 tracked." "the visual drop is counted"
+  pass "fm-officer surgeon: an override drops a visual defect too"
+}
+
+test_overrides_missing_is_silent_and_malformed_is_a_gap() {
+  local home json out
+  sweeper_world ovm; home=$WORLD_HOME
+  out=$(PC_SWEEPER_RUNS="$TMP_ROOT/ovm/sweeper-runs" run_surgeon "$home") || fail "surgeon run must succeed"
+  assert_equals "fp-fresh" "$(row "$home/data/officers/surgeon/$DATE.json" sweeper fp-fresh .key)" "no file, no overrides"
+  assert_not_contains "$out" "overrides.json" "a missing file is not a gap"
+  assert_not_contains "$(cat "$home/data/officers/surgeon/$DATE.md")" "Overrides:" "no overrides, no count line"
+  sweeper_world ovb; home=$WORLD_HOME
+  write_overrides "$home" '{not json'
+  out=$(PC_SWEEPER_RUNS="$TMP_ROOT/ovb/sweeper-runs" run_surgeon "$home") || fail "a malformed overrides file must not crash the run"
+  assert_contains "$out" "overrides.json ignored" "a malformed file is named as a coverage gap"
+  assert_equals "fp-minio" "$(row "$home/data/officers/surgeon/$DATE.json" sweeper fp-minio .key)" "and no finding is dropped"
+  sweeper_world ove; home=$WORLD_HOME
+  write_overrides "$home" '{"overrides": [{"fingerprint": "fp-minio", "verdict": "maybe"}, {"fingerprint": "fp-fresh", "verdict": "tracked"}]}'
+  out=$(PC_SWEEPER_RUNS="$TMP_ROOT/ove/sweeper-runs" run_surgeon "$home") || fail "surgeon run must succeed"
+  assert_contains "$out" "entry 1 skipped" "a bad verdict is skipped with a gap"
+  assert_contains "$out" "entry 2 skipped" "a tracked entry with no Linear id is skipped with a gap"
+  assert_equals "fp-minio" "$(row "$home/data/officers/surgeon/$DATE.json" sweeper fp-minio .key)" "skipped entries drop nothing"
+  pass "fm-officer surgeon: a missing overrides file is silent and a malformed one is a named gap"
+}
+
 test_sweeper_stale_cluster_is_not_offered_as_fresh() {
   local home json
   sweeper_world stale; home=$WORLD_HOME
@@ -1387,6 +1445,46 @@ SH
   pass "fm-officer surgeon: a run-host pass joins sessions through the mirrored home records and leaves the local lane's bytes"
 }
 
+test_run_host_import_keeps_a_lane_file_written_during_the_pass() {
+  local home lane w=$TMP_ROOT/rhedit
+  make_world rhedit; home=$WORLD_HOME
+  lane="$home/data/officers/surgeon"
+  write_overrides "$home" '{"overrides": []}'
+  printf 'old\n' > "$lane/scratch.txt"
+  printf 'old\n' > "$lane/gone-unchanged.txt"
+  printf 'old\n' > "$lane/gone-edited.txt"
+  # The fake host pass deletes both gone-* files from the lane it returns.
+  cat > "$FAKEBIN/ssh" <<'SH'
+#!/usr/bin/env bash
+while [ "${1:-}" = -o ]; do shift 2; done
+shift
+case "$*" in
+  *__host-pass*)
+    printf '%s' '{"overrides": [{"fingerprint": "fp-x", "verdict": "wont-fix"}]}' > "$LANE_EDIT/overrides.json"
+    printf 'new\n' > "$LANE_EDIT/scratch.txt"
+    printf 'new\n' > "$LANE_EDIT/gone-edited.txt"
+    t=$(mktemp -d)
+    HOME="$FAKE_HOST_HOME" bash -c "$*" | tar -C "$t" -xzf -
+    rc=${PIPESTATUS[0]}
+    rm -f "$t/lane/gone-unchanged.txt" "$t/lane/gone-edited.txt"
+    tar -C "$t" -czf - .
+    rm -rf "$t"
+    exit "$rc" ;;
+esac
+HOME="$FAKE_HOST_HOME" exec bash -c "$*"
+SH
+  chmod +x "$FAKEBIN/ssh"
+  mkdir -p "$w/hosthome/fm-scratch"
+  sed -i "s|model: none; added|run-host: somehost; run-host-code: $ROOT; model: none; added|" "$home/data/officers.md"
+  LANE_EDIT=$lane FAKE_HOST_HOME="$w/hosthome" run_surgeon "$home" >/dev/null || fail "the run-host surgeon run must succeed"
+  assert_equals '{"overrides": [{"fingerprint": "fp-x", "verdict": "wont-fix"}]}' "$(cat "$lane/overrides.json")" "an overrides file written here during the pass is not replaced by the pass's unchanged copy"
+  assert_equals "new" "$(cat "$lane/scratch.txt")" "a lane file the pass did not touch keeps the local edit"
+  [ ! -e "$lane/gone-unchanged.txt" ] || fail "a lane file the pass removed is removed here when it is unchanged"
+  assert_equals "new" "$(cat "$lane/gone-edited.txt" 2>/dev/null)" "a lane file the pass removed is kept when it was edited here during the pass"
+  [ -f "$lane/$DATE.json" ] || fail "the pass's own digest is imported"
+  pass "fm-officer surgeon: a run-host import brings back and removes only what the pass changed"
+}
+
 test_preflight_checks_what_the_surgeon_needs_on_the_run_host() {
   local out w=$TMP_ROOT/preflight
   mkdir -p "$w/hosthome"
@@ -1563,3 +1661,7 @@ test_run_host_joins_sessions_through_the_home_mirror
 test_preflight_checks_what_the_surgeon_needs_on_the_run_host
 test_absorbed_singles_are_marked_duplicate_of_their_bundle
 test_writes_none_marks_nothing_and_rate_limit_stops_marking
+test_overrides_drop_wont_fix_and_fixed_and_track
+test_overrides_missing_is_silent_and_malformed_is_a_gap
+test_overrides_drop_a_visual_defect
+test_run_host_import_keeps_a_lane_file_written_during_the_pass
