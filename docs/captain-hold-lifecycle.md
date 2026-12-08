@@ -94,7 +94,8 @@ The `answer` subcommand records the captain's exact words and resolves the call 
 
 It requires a non-empty captain decision file of at most 8192 bytes.
 `answer --release` also requires exactly one of `--phases-filed` or `--no-phases`: every id must be an open (not Done) item in this home's backlog, and the resolution record carries a `Phases:` line naming them or `none`, so an approved phase cannot live only in prose.
-A decision file that declares a post-merge step on its own `Post-merge step:` (or `After-merge step:`) line refuses `--no-phases`; file the step and pass `--phases-filed`.
+A step the captain names to run after the merge is a phase: file it as its own open backlog item and release with `--phases-filed <id>`; `--no-phases` attests that the answer names no step after the merge.
+The recorder adds one `Post-merge step: <what runs after the merge>` line to the decision file for each such step, below the captain's words; a decision file with that line refuses `--no-phases`.
 Cleanup (`fm-teardown.sh`) reads that `Phases: filed` line through `fm-captain-hold.sh phases-open` and keeps the row open (Queued) instead of archiving it when a named phase is no longer in the backlog.
 The keyed-answer intake takes the same two answers in a `release:<id>[,<id>...]` or `release:none` mode field and skips a bare `release`; a Bearings card that declares `close: "release"` carries them as its `phases` field, which the board validator requires, and the Lavish adapter relays it into that mode field.
 With [answer words enabled](configuration/prs-and-pipeline.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`.

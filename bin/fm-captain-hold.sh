@@ -29,7 +29,7 @@
 #   fm-captain-hold.sh defaults-due
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> (close | release (--phases-filed <id>[,<id>...] | --no-phases))
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
-#   fm-captain-hold.sh phases-open <task-id>   (exit 0 nothing outstanding; 1 lists a recorded phase missing from the backlog)
+#   fm-captain-hold.sh phases-open <task-id>   (exit 0 nothing outstanding; 1 lists a recorded phase missing from the backlog; 2 a row could not be read)
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
 #   fm-captain-hold.sh reconcile-requests --source-id <source-id> --source <provenance>   (task ids on stdin)
 #   fm-captain-hold.sh bind <source-id> [<legacy-origin> | --any-origin]
@@ -82,9 +82,12 @@
 # only when every remaining phase, the go-live step included, is a filed open
 # backlog item in this home, so no approved phase lives only in prose. Each id
 # must exist and not be Done, and the resolution record carries a `Phases:` line
-# naming the ids or `none`. A decision file that declares a post-merge step on its
-# own line (`Post-merge step: <what runs after the merge>`; also `After-merge step:`,
-# any case) refuses `--no-phases`: that step must be filed with `--phases-filed`.
+# naming the ids or `none`. A step the captain names to run after the merge is a
+# phase: file it as its own open backlog item and release with `--phases-filed
+# <id>`; `--no-phases` attests that the answer names no step after the merge.
+# The recorder also writes one `Post-merge step: <what runs after the merge>` line
+# (any case) into the decision file for each such step, and a decision file with
+# that line refuses `--no-phases`.
 # `phases-open` reads only the newest record's `Phases: filed` ids; fm-teardown.sh
 # asks it before closing a ship row, and a recorded phase absent from the backlog
 # keeps the row open (retained) instead of archiving it as done. `--release` is attended-only: while the away-posture record exists
@@ -1832,20 +1835,35 @@ recorded_filed_phases() {  # <shown-task-body>
 # A decision that declares its own post-merge step (an explicit key line, not
 # prose understood by a model) cannot be released as having no phases.
 decision_declares_post_merge_step() {  # <decision-text>
-  printf '%s\n' "$1" | grep -Eiq '^[[:space:]]*(post|after)-merge( step)?[[:space:]]*:[[:space:]]*[^[:space:]]'
+  printf '%s\n' "$1" | grep -Eiq '^[[:space:]]*post-merge step[[:space:]]*:[[:space:]]*[^[:space:]]'
+}
+
+# Reads one row into TASK_SHOW_OUTPUT; returns 1 only when the row is genuinely
+# absent and exits 2 on any other read failure.
+phases_row_read() {  # <id>
+  local data
+  case "$1" in
+    ''|*[!A-Za-z0-9._-]*) printf 'fm-captain-hold: recorded id is not a privacy-safe slug: %s\n' "$1" >&2; exit 2 ;;
+  esac
+  task_show "$1" && return 0
+  data=$(fm_backlog_data_absolute "$DATA") \
+    || { printf 'fm-captain-hold: data directory cannot be resolved: %s\n' "$DATA" >&2; exit 2; }
+  if ! fm_backlog_row_probe "$data" "$1" && [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then
+    return 1
+  fi
+  printf 'fm-captain-hold: task %s could not be read%s\n' "$1" "${FM_BACKLOG_ROW_ERROR:+: $FM_BACKLOG_ROW_ERROR}" >&2
+  exit 2
 }
 
 command_phases_open() {  # <task-id>
   local id=${1:-} phases phase ids missing=''
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
-  validate_slug task-id "$id"
-  task_show "$id" || return 0
+  phases_row_read "$id" || return 0
   phases=$(recorded_filed_phases "$(show_field "$TASK_SHOW_OUTPUT" body)") || exit 2
   [ -n "$phases" ] || return 0
   IFS=, read -ra ids <<< "$phases"
   for phase in "${ids[@]}"; do
-    validate_slug phase-id "$phase"
-    task_show "$phase" || missing="${missing:+$missing,}$phase"
+    phases_row_read "$phase" || missing="${missing:+$missing,}$phase"
   done
   [ -z "$missing" ] && return 0
   printf '%s\n' "$missing"
