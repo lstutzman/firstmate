@@ -358,6 +358,25 @@ test_refused_publish_preserves_authority() {
   pass 'a publish that cannot pin admission preserves usable authority and its receipt'
 }
 
+test_receipt_failure_restores_the_record() {
+  local w out receipt stages
+  w=$(make_world pub-rollback)
+  receipt="$w/navigator/config/.fm-inherit-office-authority.generation"
+  cp "$w/navigator/config/office-authority" "$w/previous-authority" || fail "could not snapshot the published authority"
+  edit_file "$w/data/offices.md" sed 's/wip: 2; tick: every 2h/wip: 3; tick: every 2h/'
+  mv "$receipt" "$w/previous-receipt" || fail "could not move the receipt aside"
+  mkdir -p "$receipt/blocker" || fail "could not block the receipt"
+  if out=$(publish "$w" navigator 2>&1); then fail "publish succeeded when the receipt could not be written"; fi
+  assert_contains "$out" "office navigator: error" "publish error"
+  cmp -s "$w/previous-authority" "$w/navigator/config/office-authority" || fail "a failed receipt left the new authority record"
+  stages=$(find "$w/navigator/config" -maxdepth 1 -name '.fm-office-authority.*')
+  assert_equals "" "$stages" "leftover stage directories"
+  rm -rf "$receipt"
+  mv "$w/previous-receipt" "$receipt" || fail "could not restore the receipt"
+  assert_equals "0|navigator|" "$(resolve "$w/navigator")" "the gate after a failed receipt write"
+  pass 'a receipt that cannot be written restores the previous record and leaves no stage'
+}
+
 test_publish_refusals() {
   local w err
   w=$(make_world pub-refuse)
@@ -1681,6 +1700,7 @@ test_record_copied_to_another_office_refuses
 test_publish_follows_registry_changes
 test_local_edits_refuse_until_republished
 test_refused_publish_preserves_authority
+test_receipt_failure_restores_the_record
 test_publish_refusals
 test_remote_push_carries_the_record
 test_status_working_lane
