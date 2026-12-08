@@ -607,6 +607,7 @@ has_state() {
   local status_verb
   case "$1" in *:*) ;; *) return 1 ;; esac
   status_line_verb "$1" status_verb
+  case "$status_verb" in ack|reply) return 0 ;; esac
   _fm_status_verb_recognized "$status_verb"
 }
 
