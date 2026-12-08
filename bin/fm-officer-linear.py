@@ -105,7 +105,7 @@ JEV_CANDIDATES = 3
 JEV_CALLS_MAX = 300
 JEV_TIMEOUT = 20
 START_MIN_SCORE = 4.0
-START_ATTEMPT_CAP = 3  # starts for one fingerprint (a recurrence is a new item) before the owning office hands the repeat to Lee
+START_ATTEMPT_CAP = 3  # starts across reopens of an issue before the owning office handles the repeat
 PATTERN_BATCH = 40
 TRIAGE_FILE = "triage-state.json"
 TRIAGE_BANDS = ((8.0, "1"), (START_MIN_SCORE, "2"))  # score at or above -> Linear priority; below both -> 3
@@ -270,6 +270,9 @@ def apply_found(findings, found, ledger):
     issues, members = found.get("issues", {}), found.get("members", {})
     for f in findings:
         item = issues.get(ledger.get(f["fingerprint"]) or "", {})
+        filed = issues.get((f["filing"] or {}).get("issue"), {})
+        if filed.get("reopen_generation"):
+            f["reopen_generation"] = filed["reopen_generation"]
         f["found"] = max(1, item.get("count", 1), members.get(f["fingerprint"] or "", {}).get("count", 1))
         f["score"] = score_of(f)
     findings.sort(key=lambda f: (-f["score"], RANK[f["severity"]], f["source"], f["job"], f["key"], f["title"]))
@@ -753,6 +756,9 @@ class Filer:
             if os.path.exists(path):
                 os.remove(path)
         self.cache.pop(ident, None)
+        if state:
+            item = self.found.setdefault("issues", {}).setdefault(ident, {})
+            item["reopen_generation"] = item.get("reopen_generation", 0) + 1
 
     def title_index(self, refresh=False, team=None):
         """The newest TITLE_INDEX_ITEMS items of `team` (default: this Filer's) as dicts (identifier, title, project, stateType), read once a run.
@@ -1555,22 +1561,23 @@ def execute_for(officer, row, rid, what, main_home, start_homes):
                      "note", "--request-id", rid, "--json", "--", body]}
 
 
-def plan_starts(officer, findings, rubric, date, writes, main_home, start_homes, handled, attempts=None):
+def plan_starts(officer, findings, rubric, date, writes, main_home, start_homes, handled, attempts=None, issue_starts=None):
     """(start requests, held findings, asks for Lee): the rubric admits, the reserved classes hold.
 
-    An item is handled (started or held) once; `handled` maps its Linear id to the date, so a same-day
-    rerun repeats the same request and a later day never asks twice. Only an emitted start or hold marks
-    it handled. A finding whose Found count has lifted its score to the minimum (a medium at found 3)
+    An item is handled once per start cycle; `handled` maps its Linear id to the date. A same-day
+    rerun repeats the same request. For Surgeon starts, a verified reopen advances the cycle. A finding whose Found count has lifted its score to the minimum (a medium at found 3)
     starts like a new finding, which is how the found count reaches the start decision.
     A finding whose item is still closed never starts.
     A bundled finding starts its bundle: one request per bundle item (BUNDLE_START, unless the finding carries its own wording).
     A finding may carry `start_what` (the request's wording, in place of "Start this Linear item.") and `start_row`
     (extra fields for the request's evidence); `start_generation` (the merged fix it follows) gives a restart its own request id.
-    `attempts` (fingerprint -> the items started for it) caps a loop: a recurrence is a new item, so once START_ATTEMPT_CAP items
-    have started for one fingerprint the next is not started; it goes to the start-home office as a capped-repeat request (kind `<id>-fix-cap`),
+    `issue_starts` records the last handled reopen generation and counts starts across reopens of the same Linear item.
+    `attempts` retains the older fingerprint history across any replacement issues. After START_ATTEMPT_CAP starts the
+    recurrence goes to the start-home office as a capped-repeat request (kind `<id>-fix-cap`),
     never into asks_for_lee, and the office dispatches no fourth fix and files the keyed needs-decision `<id>-<issue>-fix-cap` so Lee decides the next step.
     """
     starts, held, seen = [], [], set()
+    legacy_started = {ident for items in (attempts or {}).values() for ident in items}
     # A bundle's start fixes every line on it, so one reserved line holds the whole bundle, whatever that line's own score.
     bundle_reserved = {}
     for f in findings:
@@ -1589,7 +1596,14 @@ def plan_starts(officer, findings, rubric, date, writes, main_home, start_homes,
             continue
         if issue and issue in seen:
             continue
-        fresh = writes != "linear" or handled.get(issue) in (None, date)
+        generation = f.get("reopen_generation", 0) if issue_starts is not None else 0
+        started = (issue_starts or {}).get(issue, {})
+        new_cycle = generation > started.get("generation", 0)
+        same_day = handled.get(issue) == date and not new_cycle
+        fresh = writes != "linear" or handled.get(issue) is None or same_day or new_cycle
+        history = (attempts or {}).get(f["fingerprint"], [])
+        tries = max(len(history), started.get("count", int(issue in legacy_started)))
+        repeated_start = same_day and (started.get("action") == "start" or (not started and issue in history))
         lead = bundle_reserved.get(issue, f) if filing.get("action") == "bundled" else f
         reserved = reserved_class(lead)
         if reserved and fresh:
@@ -1597,15 +1611,19 @@ def plan_starts(officer, findings, rubric, date, writes, main_home, start_homes,
             if issue:
                 handled[issue] = date
                 seen.add(issue)
-        elif fresh and issue and rubric.loaded and attempts is not None and f["fingerprint"] and (
-                issue not in attempts.get(f["fingerprint"], []) and len(attempts.get(f["fingerprint"], [])) >= START_ATTEMPT_CAP):
+                if issue_starts is not None:
+                    issue_starts[issue] = {"generation": generation, "count": tries, "action": "hold"}
+        elif fresh and issue and rubric.loaded and attempts is not None and not repeated_start and tries >= START_ATTEMPT_CAP:
             handled[issue] = date
             seen.add(issue)
+            if issue_starts is not None:
+                issue_starts[issue] = {"generation": generation, "count": tries, "action": "cap"}
             row = {"kind": "%s-fix-cap" % officer.id, "title": f["title"], "severity": f["severity"], "score": f["score"], "found": f["found"],
                    "source": f["source"], "fingerprint": f["fingerprint"], "issue": issue, "linear_id": issue, "project": f["project"],
-                   "linear_only": not f["project"], "tries": len(attempts[f["fingerprint"]]), "ask_key": "%s-%s-fix-cap" % (officer.id, issue),
-                   "reason": "Capped repeat: %d fixes already started for this finding" % len(attempts[f["fingerprint"]])}
-            rid = "%s-%s-%s" % (officer.id, date, hashlib.sha256((f["fingerprint"] + "\0fix-cap\0" + issue).encode("utf-8")).hexdigest()[:16])
+                   "linear_only": not f["project"], "tries": tries, "ask_key": "%s-%s-fix-cap" % (officer.id, issue),
+                   "reason": "Capped repeat: %d fixes already started for this finding" % tries}
+            seed = (issue + "\0fix-cap\0" + str(generation)) if generation else (f["fingerprint"] + "\0fix-cap\0" + issue)
+            rid = "%s-%s-%s" % (officer.id, date, hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16])
             row["execute"] = execute_for(officer, row, rid, (
                 "This is a capped repeat, not a new start: %d fixes already started for this finding and it came back, so no fourth start was made. "
                 "Dispatch no further fix: file the keyed needs-decision %s so Lee decides the next step." % (row["tries"], row["ask_key"])), main_home, start_homes)
@@ -1613,6 +1631,8 @@ def plan_starts(officer, findings, rubric, date, writes, main_home, start_homes,
         elif fresh and issue and rubric.loaded:
             handled[issue] = date
             seen.add(issue)
+            if issue_starts is not None:
+                issue_starts[issue] = {"generation": generation, "count": tries + int(not repeated_start), "action": "start"}
             if attempts is not None and f["fingerprint"]:
                 tried = attempts.setdefault(f["fingerprint"], [])
                 if issue not in tried:
@@ -1622,6 +1642,8 @@ def plan_starts(officer, findings, rubric, date, writes, main_home, start_homes,
                    "project": f["project"], "linear_only": not f["project"], "reason": "Real %s finding admitted by the rubric" % f["severity"]}
             # A bundle is one start whichever of its findings leads the run, so its request id is the item's.
             seed = "bundle:" + issue if filing.get("action") == "bundled" else f["fingerprint"]
+            if generation:
+                seed = issue + "\0reopen\0" + str(generation)
             rid = "%s-%s-%s" % (officer.id, date, hashlib.sha256((seed + f.get("start_generation", "")).encode("utf-8")).hexdigest()[:16])
             row.update(f.get("start_row") or {})
             if filing.get("action") == "bundled":

@@ -116,6 +116,9 @@ case "\$1 \$2" in
         [ -f "\$d/ratelimit.update" ] && { err RATE_LIMITED "wait"; exit 1; }
         for a in "\$@"; do
           [ "\$prev" = "--body-file" ] && { echo "UPDATE \$3" >> "\$d/updates"; cat "\$a" >> "\$d/updates"; echo >> "\$d/updates"; }
+          if [ "\$prev" = "--state" ] && [ -f "\$d/persist-state" ]; then
+            printf '%s\n' "\$a" > "\$d/state.\$3"
+          fi
           prev=\$a
         done
         echo '{"ok":true,"data":{"issue":{"identifier":"'"\$3"'"}}}' ;;
@@ -683,6 +686,62 @@ test_a_finding_that_keeps_coming_back_stops_at_three_starts() {
   assert_equals 0 "$(jq '[.asks_for_lee[] | select(.key == "surgeon-PC-9-fix-cap")] | length' "$json")" "and is not added to asks_for_lee"
   assert_contains "$(jq -r '[.start_requests[] | select(.kind == "surgeon-fix-cap")][0].execute.argv | last' "$json")" "surgeon-PC-9-fix-cap" "the request names its escalation key for the office"
   pass "fm-officer surgeon: a finding that keeps coming back stops at 3 starts"
+}
+
+test_reopens_get_one_start_each_until_the_cap() {
+  local home json day offset previous request
+  make_world restart "${LINEAR_ON}jev: $TMP_ROOT/restart/jev.py; "; home=$WORLD_HOME
+  fake_jev "$TMP_ROOT/restart/jev.py"
+  touch "$LDIR/persist-state"
+  printf 'Older report.\\nFound: 2 times (first 2026-10-01, last 2026-10-20, by surgeon)' > "$LDIR/pc9.desc"
+  set_pages restart '[]' '[{"fp":"again","title":"Crash on save duplicate-me","disposition":"new","severity":"P1"}]'
+  run_surgeon "$home" >/dev/null || fail "the first sighting must run"
+  json="$home/data/officers/surgeon/$DATE.json"
+  previous=$(jq -r '.start_requests[] | select(.kind == "surgeon-finding" and .issue == "PC-9") | .execute.request_id' "$json")
+  [ -n "$previous" ] || fail "the original item starts"
+  for offset in 1 2 3; do
+    case "$offset" in
+      1) day=$DATE2 ;;
+      2) day=$DATE3 ;;
+      3) day=2026-10-26 ;;
+    esac
+    echo Done > "$LDIR/state.PC-9"
+    run_surgeon_next_day "$home" restart "$day" "$offset" >/dev/null || fail "the recurrence must run"
+    json="$home/data/officers/surgeon/$day.json"
+    assert_equals Todo "$(cat "$LDIR/state.PC-9")" "the same issue reopens"
+    if [ "$offset" -lt 3 ]; then
+      request=$(jq -r '.start_requests[] | select(.kind == "surgeon-finding" and .issue == "PC-9") | .execute.request_id' "$json")
+      [ -n "$request" ] && [ "$request" != "$previous" ] || fail "each reopened issue requests one new start"
+      run_surgeon_next_day "$home" restart "$day" "$offset" >/dev/null || fail "the same-day rerun must succeed"
+      assert_equals "$request" "$(jq -r '.start_requests[] | select(.kind == "surgeon-finding" and .issue == "PC-9") | .execute.request_id' "$json")" \
+        "the same reopen repeats its existing request ID"
+      previous=$request
+    else
+      assert_equals 0 "$(jq '[.start_requests[] | select(.kind == "surgeon-finding")] | length' "$json")" "the fourth attempt creates no start"
+      assert_equals "surgeon-PC-9-fix-cap 3" \
+        "$(jq -r '.start_requests[] | select(.kind == "surgeon-fix-cap") | [.ask_key, .tries] | join(" ")' "$json")" \
+        "the fourth attempt takes the existing cap path with three attempts counted"
+    fi
+  done
+  pass "fm-officer surgeon: each verified reopen permits a distinct start until the item reaches the cap"
+}
+
+test_a_reopened_bundle_starts_again() {
+  local home json issue old_request new_request
+  make_world bundle-restart "$LINEAR_ON"; home=$WORLD_HOME
+  touch "$LDIR/persist-state"
+  set_pages bundle-restart '[]' '[{"fp":"bundle-again","title":"Crash on export","disposition":"new","severity":"P1"}]'
+  run_surgeon "$home" >/dev/null || fail "the first sighting must run"
+  json="$home/data/officers/surgeon/$DATE.json"
+  issue=$(jq -r '.start_requests[] | select(.kind == "surgeon-finding" and .bundle != null) | .issue' "$json")
+  old_request=$(jq -r '.start_requests[] | select(.kind == "surgeon-finding" and .bundle != null) | .execute.request_id' "$json")
+  [ -n "$issue" ] && [ -n "$old_request" ] || fail "the original bundle starts"
+  echo Done > "$LDIR/state.$issue"
+  run_surgeon_next_day "$home" bundle-restart >/dev/null || fail "the recurring bundle must run"
+  json="$home/data/officers/surgeon/$DATE2.json"
+  new_request=$(jq -r --arg issue "$issue" '.start_requests[] | select(.kind == "surgeon-finding" and .issue == $issue) | .execute.request_id' "$json")
+  [ -n "$new_request" ] && [ "$new_request" != "$old_request" ] || fail "the reopened bundle requests a new start on the same issue"
+  pass "fm-officer surgeon: a verified bundle reopen permits a new start on its existing issue"
 }
 
 test_start_home_reaches_the_surgeon_through_the_registry() {
@@ -1637,6 +1696,8 @@ test_bundle_cap_starts_the_next_part
 test_start_requests_route_by_project_to_the_owning_office
 test_found_count_lifts_a_duplicate_into_the_start_decision
 test_a_finding_that_keeps_coming_back_stops_at_three_starts
+test_reopens_get_one_start_each_until_the_cap
+test_a_reopened_bundle_starts_again
 test_start_home_reaches_the_surgeon_through_the_registry
 test_nightly_area_tries_feature_labels_before_testing
 test_unreadable_rubric_leaves_items_to_start_later
