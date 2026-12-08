@@ -52,11 +52,10 @@ attention[N]{provider,scope,kind,detail,remedy}:
 ```
 
 `exhaustion[]` and `attention[]` are sparse, so an empty table is rendered with count zero and no row fields.
-This recorded run is historical; any re-run must pass an explicit provider list without agy, for example `--provider claude,codex`, because fleet tooling never reads agy quota (Lee, 2026-12-08T01:13:12Z, FLEET-538).
-The command below records the JSON fallback shape without persisting account-specific quota values:
+To reproduce the JSON fallback shape without persisting account-specific quota values, run the provider-filtered command below from the Firstmate checkout.
 
 ```sh
-quota-axi --json | jq '{schemaVersion, effectiveAvailabilityFields: ([.providers[]?.quotaSemantics.effectiveAvailability[]? | keys] | unique), runwayFields: ([.providers[]?.quotaSemantics.effectiveAvailability[]?.runway? | select(type == "object") | keys] | unique), selectionFields: ([.providers[]?.quotaSemantics.effectiveAvailability[]?.selection? | select(type == "object") | keys] | unique), paceFields: ([.providers[]?.quotaSemantics.effectiveAvailability[]?.pace? | select(type == "object") | keys] | unique), windowPaceFields: ([.providers[]?.windows[]?.pace? | select(type == "object") | keys] | unique)}'
+bash bin/fm-quota-axi-lib.sh --json | jq '{schemaVersion, effectiveAvailabilityFields: ([.providers[]?.quotaSemantics.effectiveAvailability[]? | keys] | unique), runwayFields: ([.providers[]?.quotaSemantics.effectiveAvailability[]?.runway? | select(type == "object") | keys] | unique), selectionFields: ([.providers[]?.quotaSemantics.effectiveAvailability[]?.selection? | select(type == "object") | keys] | unique), paceFields: ([.providers[]?.quotaSemantics.effectiveAvailability[]?.pace? | select(type == "object") | keys] | unique), windowPaceFields: ([.providers[]?.windows[]?.pace? | select(type == "object") | keys] | unique)}'
 ```
 
 ```json

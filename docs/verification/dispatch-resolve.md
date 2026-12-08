@@ -210,7 +210,7 @@ The resolver mapped it to `status: clear`, `rule: rule_3` at confidence 0.94, an
 
 ## Live rule match against real briefs
 
-Run 2026-09-16 with the key injected for the one command through the vault (`av inject +TYPESAFE_API_KEY -- ...`), model `jev-latest`, confidence floor 0.6, timeout 5 s, one `quota-axi --json` snapshot for the whole run.
+Run 2026-09-16 with the key injected for the one command through the vault (`av inject +TYPESAFE_API_KEY -- ...`), model `jev-latest`, confidence floor 0.6, timeout 5 s, one JSON snapshot from quota-axi for the whole run.
 Rules: the captain's five-rule file with a captain-authored none option, one `approval: captain` rule, two rule floors on `model:fable`, and declared `provider` on the Pi profiles.
 Briefs: 15 real briefs from this home's recent work plus 10 synthetic ones written to hit each rule.
 
