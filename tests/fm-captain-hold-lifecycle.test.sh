@@ -732,6 +732,30 @@ test_release_requires_phases_filed() {
   pass "release requires every remaining phase filed open, or an explicit no-phases"
 }
 
+# FLEET-534: a decision that declares its post-merge step on its own key line
+# cannot release as having no phases; a decision without one releases as before.
+test_release_refuses_no_phases_for_a_declared_post_merge_step() {
+  local home rc
+  home=$(make_home declared-step)
+  tasks_in "$home" add sample-gated "Gated work" --kind ship --repo sample >/dev/null \
+    || fail "could not create the gated item"
+  tasks_in "$home" add sample-jobs "Create the jobs" --kind ship --repo sample >/dev/null \
+    || fail "could not create the step item"
+  run_captain "$home" hold sample-gated --reason "captain go needed" >/dev/null \
+    || fail "could not hold the gated item"
+  printf 'Merge it.\nPost-merge step: create the weekly jobs\n' > "$home/go.txt"
+  set +e
+  run_captain "$home" answer sample-gated --decision-file "$home/go.txt" --release --no-phases >/dev/null 2>&1; rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "--no-phases released a decision that declares a post-merge step"
+  assert_contains "$(tasks_in "$home" show sample-gated --full)" "held: yes" "the refused release lifted the hold"
+  printf 'Merge it, nothing follows.\n' > "$home/plain.txt"
+  run_captain "$home" answer sample-gated --decision-file "$home/plain.txt" --release --no-phases >/dev/null \
+    || fail "a decision with no post-merge step was refused"
+  assert_contains "$(tasks_in "$home" show sample-gated --full)" "Phases: none" "the plain release changed"
+  pass "a declared post-merge step refuses --no-phases; a plain release is unchanged"
+}
+
 test_answer_words_are_opt_in() {
   local home settings path out show answer label
   for settings in unconfigured existing-settings; do
@@ -3614,6 +3638,7 @@ test_answer_reads_the_decision_from_stdin
 test_option_answers_keep_their_displayed_words
 test_release_frees_held_work
 test_release_requires_phases_filed
+test_release_refuses_no_phases_for_a_declared_post_merge_step
 test_release_is_attended_only
 test_release_rechecks_away_after_waiting_on_task_lock
 test_hold_stamp_precedes_hold_visibility

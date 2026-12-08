@@ -34,7 +34,10 @@
 # deliverable recorded while the backlog item is still an open captain call
 # (bin/fm-captain-hold.sh `open` owns that predicate), because the policy holds
 # the very work item a question gates and cleanup must never retire the
-# captain's own question.
+# captain's own question. The same retention applies when the row's released
+# captain answer recorded a phase that is no longer a backlog item
+# (bin/fm-captain-hold.sh `phases-open` owns that predicate), so a step named
+# for after the merge is never archived as done with the row.
 # NOTE: this uses `open`'s silent default and depends only on its unchanged
 # 0/1/2 exit-code contract. The optional `--identity` output that bin/fm-watch.sh
 # asks for prints only on an exit 0 and changes nothing read here.
@@ -825,6 +828,7 @@ fi
 # Cleanup never closes a captain call (see the header). Asked here, before any
 # destructive step, so "cannot tell" can refuse while everything is intact.
 TEARDOWN_BACKLOG_TRANSITION=close
+TEARDOWN_RETAINED_FOR_PHASES=0
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
   TEARDOWN_CAPTAIN_OPEN_STATUS=0
   TEARDOWN_CAPTAIN_OPEN_OUT=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
@@ -839,6 +843,28 @@ if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
       exit 1
       ;;
   esac
+  # A released captain answer records the phases it filed (`Phases: filed ...`).
+  # A recorded phase that is gone from the backlog is a step with no open item,
+  # so the row stays open (retained) rather than archived as done.
+  if [ "$TEARDOWN_BACKLOG_TRANSITION" = close ]; then
+    TEARDOWN_PHASES_STATUS=0
+    TEARDOWN_PHASES_OUT=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-captain-hold.sh" phases-open "$ID" 2>&1) || TEARDOWN_PHASES_STATUS=$?
+    case "$TEARDOWN_PHASES_STATUS" in
+      0) ;;
+      1)
+        TEARDOWN_BACKLOG_TRANSITION=retain
+        TEARDOWN_RETAINED_FOR_PHASES=1
+        echo "warning: task $ID's released captain answer names phase(s) with no open backlog item ($TEARDOWN_PHASES_OUT); its row stays open (Queued) instead of closing as done - file the missing step as an open backlog item" >&2
+        ;;
+      *)
+        echo "error: task $ID cannot be torn down because its recorded post-merge phases could not be read; fix that read and retry rather than risk closing the row with a step untracked" >&2
+        [ -z "$TEARDOWN_PHASES_OUT" ] || printf '%s\n' "$TEARDOWN_PHASES_OUT" >&2
+        exit 1
+        ;;
+    esac
+  fi
 fi
 
 REMOTE_HANDOFF_DIR_PRESENT=0
@@ -1992,6 +2018,8 @@ backlog_refresh_reminder() {
   fi
   if [ "$BACKLOG_LEFT_OPEN" = 1 ]; then
     printf '%s\n' "Backlog: $ID left open because landed work could not be checked (project $PROJ is not a clone root)${PR_URL:+; its PR is $PR_URL}. Confirm what landed, then close it in $backlog_display with bin/fm-tasks-axi.sh."
+  elif [ "$BACKLOG_CLOSED" = 1 ] && [ "$BACKLOG_TRANSITION" = retain ] && [ "$TEARDOWN_RETAINED_FOR_PHASES" = 1 ]; then
+    printf '%s\n' "Backlog: $ID stays open in $backlog_display (Queued): its released captain answer names a phase with no open backlog item. File the step, then close it with bin/fm-tasks-axi.sh."
   elif [ "$BACKLOG_CLOSED" = 1 ] && [ "$BACKLOG_TRANSITION" = retain ]; then
     printf '%s\n' "Backlog: $ID stays open in $backlog_display, still held for the captain with its deliverable recorded. Relay the question and close it only with bin/fm-captain-hold.sh answer."
   elif [ "$BACKLOG_CLOSED" = 1 ]; then

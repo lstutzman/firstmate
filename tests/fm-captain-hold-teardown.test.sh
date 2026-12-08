@@ -822,6 +822,135 @@ test_merge_approval_releases_before_zero_done_retention() {
   pass "merge approval releases before zero-retention cleanup records completion"
 }
 
+# FLEET-534 replay (Navigator row pc5881-weekly-schedule): the captain's go,
+# 2026-11-26T15:09:37Z, named a step after the merge, the release said
+# --no-phases, so cleanup archived the row and the step was never tracked. The
+# recorder writes a `Post-merge step:` line under his words, so --no-phases is
+# refused; filed as its own open item, the step survives the merge and the
+# cleanup; and a recorded phase that vanished keeps the row open.
+test_post_merge_step_stays_tracked_after_the_merge() {
+  local home id step repo wt pr show kept
+  home=$(make_home post-merge-step)
+  id=sample-weekly-schedule
+  step=sample-weekly-jobs
+  repo="$home/projects/sample"
+  wt="$home/projects/$id"
+  pr="https://github.com/sample/sample/pull/6830"
+  fm_git_worktree "$repo" "$wt" "fm/$id"
+  tasks_in "$home" add "$id" "Ship the weekly schedule $pr" --kind ship \
+    --repo sample --start >/dev/null || fail "could not create the ship fixture"
+  fm_write_meta "$home/state/$id.meta" \
+    "window=firstmate:fm-$id" "endpoint_task_id=$id" "worktree=$wt" \
+    "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
+    "pr=$pr" "spawn_gen=fixture-$id"
+  printf 'done: merge ready\n' > "$home/state/$id.status"
+  run_captain "$home" hold "$id" --reason "captain merge approval pending" >/dev/null \
+    || fail "could not hold the ship"
+  printf '%s\n' 'merge PR 6830 and create the two weekly OnTheMarket production jobs from the runbook once it merges' \
+    'Post-merge step: create the two weekly OnTheMarket production jobs from the runbook' \
+    > "$home/go.txt"
+
+  run_captain "$home" answer "$id" --release --no-phases --decision-file "$home/go.txt" \
+    >/dev/null 2>&1 && fail "a declared post-merge step was released with --no-phases"
+  assert_contains "$(tasks_in "$home" show "$id" --full)" "held: yes" \
+    "the refused release lifted the hold"
+
+  tasks_in "$home" add "$step" "Create the two weekly production jobs" --kind ship \
+    --repo sample >/dev/null || fail "could not file the post-merge step"
+  run_captain "$home" answer "$id" --release --phases-filed "$step" --decision-file "$home/go.txt" \
+    >/dev/null || fail "the release naming the filed step failed"
+  run_teardown "$home" "$id" > "$home/teardown.out" 2> "$home/teardown.err" \
+    || fail "cleanup after the merge failed: $(cat "$home/teardown.err")"
+  assert_contains "$(tasks_in "$home" show "$id" --full)" "state: done" \
+    "cleanup did not archive the ship whose step is filed"
+  show=$(tasks_in "$home" show "$step" --full) || fail "the post-merge step vanished"
+  assert_not_contains "$show" "state: done" "the post-merge step was closed by the merge"
+  assert_contains "$(tasks_in "$home" show "$id" --full)" "Phases: filed $step" \
+    "the release did not record the filed step"
+
+  # A recorded phase gone from the backlog keeps the row open.
+  id=sample-weekly-lost-step
+  step=sample-weekly-lost-jobs
+  repo="$home/projects/sample-lost"
+  wt="$home/projects/$id"
+  fm_git_worktree "$repo" "$wt" "fm/$id"
+  tasks_in "$home" add "$id" "Ship the other schedule $pr" --kind ship \
+    --repo sample --start >/dev/null || fail "could not create the second ship fixture"
+  fm_write_meta "$home/state/$id.meta" \
+    "window=firstmate:fm-$id" "endpoint_task_id=$id" "worktree=$wt" \
+    "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
+    "pr=$pr" "spawn_gen=fixture-$id"
+  printf 'done: merge ready\n' > "$home/state/$id.status"
+  tasks_in "$home" add "$step" "Create the other jobs" --kind ship --repo sample >/dev/null \
+    || fail "could not file the second step"
+  run_captain "$home" hold "$id" --reason "captain merge approval pending" >/dev/null \
+    || fail "could not hold the second ship"
+  run_captain "$home" answer "$id" --release --phases-filed "$step" --decision-file "$home/go.txt" \
+    >/dev/null || fail "could not release the second ship"
+  tasks_in "$home" rm "$step" >/dev/null || fail "could not remove the second step"
+  run_teardown "$home" "$id" > "$home/teardown2.out" 2> "$home/teardown2.err" \
+    || fail "cleanup with a lost step failed: $(cat "$home/teardown2.err")"
+  kept=$(tasks_in "$home" show "$id" --full) || fail "the row with a lost step vanished"
+  assert_not_contains "$kept" "state: done" "cleanup archived a row whose recorded step has no open item"
+  assert_grep "phase(s) with no open backlog item" "$home/teardown2.err" \
+    "cleanup did not say why the row stays open"
+  pass "a post-merge step named in the captain answer stays tracked after the merge"
+}
+
+# A released row whose recorded phases cannot be read is not "nothing
+# outstanding": cleanup refuses before any destructive step instead of closing
+# the row with its step untracked.
+test_teardown_refuses_when_the_released_row_cannot_be_read_for_phases() {
+  local home id step repo wt pr rc show
+  home=$(make_home phases-read-error)
+  id=sample-phases-unreadable
+  step=sample-phases-unreadable-jobs
+  repo="$home/projects/sample"
+  wt="$home/projects/$id"
+  pr="https://github.com/sample/sample/pull/41"
+  fm_git_worktree "$repo" "$wt" "fm/$id"
+  tasks_in "$home" add "$id" "Ship the unreadable schedule $pr" --kind ship \
+    --repo sample --start >/dev/null || fail "could not create the ship fixture"
+  tasks_in "$home" add "$step" "Create the jobs" --kind ship --repo sample >/dev/null \
+    || fail "could not file the step"
+  fm_write_meta "$home/state/$id.meta" \
+    "window=firstmate:fm-$id" "endpoint_task_id=$id" "worktree=$wt" \
+    "project=$repo" "harness=codex" "kind=ship" "mode=no-mistakes" \
+    "pr=$pr" "spawn_gen=fixture-$id"
+  printf 'done: merge ready\n' > "$home/state/$id.status"
+  run_captain "$home" hold "$id" --reason "captain merge approval pending" >/dev/null \
+    || fail "could not hold the ship"
+  printf 'Merge it.\nPost-merge step: create the jobs\n' > "$home/go.txt"
+  run_captain "$home" answer "$id" --release --phases-filed "$step" --decision-file "$home/go.txt" \
+    >/dev/null || fail "could not release the ship"
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = show ] && [ "${2:-}" = "${TASKS_AXI_FAIL_SHOW_ID:-}" ]; then
+  case " $* " in
+    *" --full "*) printf 'error: temporary backlog read failure\n' >&2; exit 75 ;;
+  esac
+fi
+exec "${REAL_TASKS_AXI:?}" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+
+  set +e
+  PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" \
+    TASKS_AXI_FAIL_SHOW_ID="$id" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$TEARDOWN" "$id" --force \
+    > "$home/teardown.out" 2> "$home/teardown.err"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "cleanup closed a row whose recorded phases could not be read"
+  assert_present "$home/state/$id.meta" "the phase-read refusal removed the task record"
+  show=$(tasks_in "$home" show "$id" --full) || fail "the unreadable row disappeared"
+  assert_not_contains "$show" "state: done" "cleanup archived a row whose phases could not be read"
+  assert_grep "recorded post-merge phases could not be read" "$home/teardown.err" \
+    "cleanup did not explain the phase-read refusal"
+  pass "cleanup refuses a released row whose recorded phases cannot be read"
+}
+
 test_pr_merge_entrypoint_refuses_a_captain_held_task() {
   local home pr_id pr repo wt rc
   home=$(make_home held-merge-entrypoints)
@@ -2227,6 +2356,8 @@ test_complete_refuses_an_entry_held_for_another_origin
 test_hold_decodes_a_bare_scalar_body_without_the_nonref_default
 test_retained_body_keeps_its_utf8_bytes
 test_teardown_never_closes_a_captain_held_task
+test_post_merge_step_stays_tracked_after_the_merge
+test_teardown_refuses_when_the_released_row_cannot_be_read_for_phases
 test_retained_row_artifacts_survive_captain_answers
 test_interrupted_cleanup_keeps_the_captain_call_recoverable
 test_answer_before_cleanup_replay_preserves_the_retained_report
