@@ -746,6 +746,7 @@ fm_branch_count_one() {
     case "$FM_BRANCH_SEEN" in *$'\n'"$branch"$'\n'*) return 0 ;; esac
     FM_BRANCH_SEEN="$FM_BRANCH_SEEN$branch"$'\n'
   fi
+  [ -z "$branch" ] || FM_BRANCH_ROWS="$FM_BRANCH_ROWS$part $branch $label"$'\n'
   if [ "$part" = parked ]; then
     FM_BRANCH_PARKED=$((FM_BRANCH_PARKED + 1))
     FM_BRANCH_PARKED_IDS="${FM_BRANCH_PARKED_IDS:+$FM_BRANCH_PARKED_IDS, }$label"
@@ -777,7 +778,9 @@ fm_branch_remote_parent_host() {
 # admitted is not counted: its own record is not yet published. Each branch counts once
 # (fm_branch_count_one): by its branch name, a task record's ready_branch= (else branch=) or a remote
 # ship's branch, against the open PRs' head branches and the records already counted.
-# Sets FM_BRANCH_PARKED and FM_BRANCH_PARKED_IDS, FM_BRANCH_INFLIGHT and FM_BRANCH_INFLIGHT_IDS (the
+# Sets FM_BRANCH_ROWS too, one `<parked|inflight> <branch> <label>` line per counted branch that has a name
+# (bin/fm-branch-cap.sh --rows prints them; bin/fm-fleet-alarm.py's stuck-branch alarm reads who owns which branch),
+# FM_BRANCH_PARKED and FM_BRANCH_PARKED_IDS, FM_BRANCH_INFLIGHT and FM_BRANCH_INFLIGHT_IDS (the
 # ids; a record in another home is "<id> in <home>", a remote ship "<id> on <mate>"), FM_BRANCH_TOTAL
 # (the sum of the parts that were read, so a lower bound while FM_BRANCH_UNREAD names a source) and
 # adds the task records to FM_BRANCH_UNREAD when this machine's records cannot be read. A remote home
@@ -788,6 +791,7 @@ fm_branch_remote_parent_host() {
 fm_project_branch_records() {  # <project-lock> <project-dir> <first-state> <own-id>
   local i=0 meta label row rkind rpr rparked rbranch branch parent_host
   FM_BRANCH_PARKED=0
+  FM_BRANCH_ROWS=
   FM_BRANCH_PARKED_IDS=
   FM_BRANCH_INFLIGHT=0
   FM_BRANCH_INFLIGHT_IDS=

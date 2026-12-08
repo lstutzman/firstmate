@@ -1797,6 +1797,28 @@ test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it() {
   pass "a ship spawn is admitted below twice the PR cap and deferred at it, naming open PRs, parked branches and ships in flight"
 }
 
+test_branch_cap_rows_name_who_holds_each_branch() {
+  local case_dir home out
+  case_dir=$(make_case branch-cap-rows)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 2 fm/open-a fm/open-b
+  branch_ships "$home" "$case_dir/project" park 2 "ready_branch=fm/{id}"
+  branch_ships "$home" "$case_dir/project" live 1 "branch=fm/{id}"
+  # A record whose branch is an open PR's head is already an open PR: it is no row.
+  write_live "$home" held-a "$case_dir/project" "ready_branch=fm/open-a"
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' FM_PROJECTS_OVERRIDE='' FM_CONFIG_OVERRIDE='' \
+    PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" --rows "$case_dir/project" 2>&1)
+  assert_equals "branches o/r 5/16 open=2 parked=2 in_flight=1
+row inflight fm/live1 live1
+row parked fm/park1 park1
+row parked fm/park2 park2
+rows-end" "$out" "--rows did not follow the count with one row per parked or in-flight branch and end with rows-end"
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' FM_PROJECTS_OVERRIDE='' FM_CONFIG_OVERRIDE='' \
+    PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project" 2>&1)
+  assert_equals "branches o/r 5/16 open=2 parked=2 in_flight=1" "$out" "the plain form changed"
+  pass "fm-branch-cap.sh --rows names each parked and in-flight branch with its task, leaves out open-PR branches, and ends with rows-end"
+}
+
 test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_project() {
   local case_dir home out rc=0 rl before worktrees
   case_dir=$(make_case branch-cap-exempt task-c task-s task-x task-o)
@@ -2193,6 +2215,7 @@ test_ready_branch_list_shows_parked_branches_only
 test_the_capacity_lib_reads_remote_ships_when_sourced_alone
 test_the_capacity_lib_says_so_when_its_dependencies_are_missing
 test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it
+test_branch_cap_rows_name_who_holds_each_branch
 test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_project
 test_branch_cap_never_holds_a_production_hotfix_ship
 test_branch_cap_admits_ships_declaring_an_exempt_drain_class

@@ -15,6 +15,13 @@ mkdir -p "$GHDATA"
 cat > "$FAKEBIN/gh" <<'SH'
 #!/usr/bin/env bash
 [ -z "${FAKE_GH_FAIL:-}" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
+if [ "${1:-}" = api ]; then
+  # `gh api graphql` for branches-ahead: refs.json is the first page; a page asked for with after=<cursor> is refs-<cursor>.json.
+  page=refs
+  for arg in "$@"; do case $arg in after=*) page=refs-${arg#after=} ;; esac; done
+  cat "$FAKE_GH_DATA/$page.json"
+  exit 0
+fi
 state= limit=30 search=
 while [ $# -gt 0 ]; do
   case $1 in --state) state=$2 ;; --limit) limit=$2 ;; --search) search=1 ;; esac
@@ -593,6 +600,35 @@ head fm/e" "$("$DRAIN" branch-prs "$PROJECT")" "branch-prs did not count held PR
   pass "branch-cap is twice the PR cap; branch-prs counts held PRs and drafts, leaves out promotion PRs and piles, and says so when GitHub is unreadable"
 }
 
+test_branches_ahead_lists_unowned_code_ahead_of_staging() {
+  local other="$TMP_ROOT/other"
+  # Page one: staging, main, a landing pile, a branch with an open PR, one already in staging (behindBy 0), one whose
+  # comparison is null, and two real ones. Page two (after=c2): one more. GitHub names the branch's commits ahead behindBy.
+  python3 -I - "$GHDATA" <<'PY2'
+import json, sys
+node = lambda name, ahead, prs=0, compare=True: {'name': name, 'compare': {'behindBy': ahead} if compare else None,
+                                                   'associatedPullRequests': {'totalCount': prs}}
+def page(nodes, more):
+    return {'data': {'repository': {'defaultBranchRef': {'name': 'main'},
+            'refs': {'pageInfo': {'hasNextPage': more, 'endCursor': 'c2'}, 'nodes': nodes}}}}
+json.dump(page([node('staging', 0), node('main', 3), node('landing/pile-x', 2), node('fm/has-pr', 4, prs=1),
+                node('fm/merged', 0), node('fm/null-compare', 0, compare=False), node('fm/a', 2), node('fm/b', 7)], True),
+          open(sys.argv[1] + '/refs.json', 'w'))
+json.dump(page([node('fm/c', 1)], False), open(sys.argv[1] + '/refs-c2.json', 'w'))
+PY2
+  assert_equals "ahead o/r 3
+branch fm/a 2
+branch fm/b 7
+branch fm/c 1" "$("$DRAIN" branches-ahead "$PROJECT")" "branches-ahead did not list, across pages, only the branches with commits ahead of staging and no open PR"
+  assert_contains "$(FAKE_GH_FAIL=1 "$DRAIN" branches-ahead "$PROJECT")" "unknown o/r GitHub unreadable: HTTP 502" "an unreadable GitHub was read as no branches"
+  printf '%s\n' 'not json' > "$GHDATA/refs-c2.json"
+  assert_contains "$("$DRAIN" branches-ahead "$PROJECT")" "unknown o/r GitHub unreadable" "a cut-short second page was read as the whole list"
+  fm_git_init_commit "$other"
+  git -C "$other" remote add origin "file://$TMP_ROOT/nowhere.git"
+  assert_equals "none" "$(FAKE_GH_FAIL=1 "$DRAIN" branches-ahead "$other")" "a non-GitHub origin was queried"
+  pass "branches-ahead lists branches ahead of staging with no open PR across pages, leaves out staging, main, landing vehicles and PR heads, and says so when GitHub is unreadable"
+}
+
 # A stubbed production version endpoint: the reader prints the JSON the named URL would answer (no network).
 FREEZE_READER="$TMP_ROOT/freeze-reader"
 cat > "$FREEZE_READER" <<'SH'
@@ -712,6 +748,7 @@ fm_test_run \
   test_brief_with_no_pr_passes_the_task_id_to_the_gate \
   test_label_held_prs_leave_the_slot_count \
   test_a_recorded_hold_uses_no_slot \
+  test_branches_ahead_lists_unowned_code_ahead_of_staging \
   test_a_pile_is_left_out_and_its_members_count_in_every_subcommand \
   test_a_pile_is_left_out_whatever_its_body_title_or_draft_state \
   test_config_pr_drain_off_switches_only_the_drain_off \

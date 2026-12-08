@@ -2344,10 +2344,15 @@ mkdir -p "$HOME_FIX/projects/r" "$HOME_FIX/projects/free"
 cp "$ROOT/bin/fm-project-mode.sh" "$ROOT/bin/fm-project-capacity-lib.sh" "$BIN_FIX/"
 cat > "$BIN_FIX/fm-pr-drain.py" <<'PY'
 import os, sys
+def answer(name, default):
+    path = os.path.join(os.environ['FM_HOME'], name)
+    return open(path).read().strip() if os.path.exists(path) else default
 if sys.argv[1] == 'open':
-    print(open(os.path.join(os.environ['FM_HOME'], 'open-state')).read().strip())
+    print(answer('open-state', ''))
+elif sys.argv[1] == 'branches-ahead':
+    print(answer('ahead-state', 'ahead o/r 0'))
 else:
-    print('off o/r 0')
+    print(answer('state-line', 'off o/r 0'))
 PY
 slots_open() { printf '%s\n' "$1" > "$HOME_FIX/open-state"; }
 printf '%s\n' 'r 4' > "$HOME_FIX/config/ci-slots"
@@ -2392,9 +2397,13 @@ pass 'a clone with no slots, or a malformed declaration, is skipped quietly'
 # Branch cap: a stubbed bin/fm-branch-cap.sh prints the line the real one prints, from branch-state. The alarm
 # announces only a change between at the cap (working branches at or above it) and under it, keyed per
 # repository, naming the count, its three parts and the cap; an unread source below the cap keeps the state.
+# The real script's --rows answer follows its line with `row <part> <branch> <label>` lines and ends with rows-end.
 cat > "$BIN_FIX/fm-branch-cap.sh" <<'SH'
 #!/usr/bin/env bash
+[ "$1" = --rows ] || exit 64
 cat "$FM_HOME/branch-state"
+[ ! -f "$FM_HOME/branch-rows" ] || cat "$FM_HOME/branch-rows"
+[ -f "$FM_HOME/no-rows-end" ] || echo rows-end
 SH
 chmod +x "$BIN_FIX/fm-branch-cap.sh"
 branch_state() { printf '%s\n' "$1" > "$HOME_FIX/branch-state"; }
@@ -2428,8 +2437,155 @@ printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | test("; branch cap o/r 
   || fail "the run result must keep the branch count below the cap: $out"
 tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=branch-cap-o-r\]: Branch cap clear: o/r has 3 working branches against a cap of 16' \
   || fail 'the timer must resolve the branch-cap key with one clear line'
-rm "$BIN_FIX/fm-branch-cap.sh"
 pass 'check and timer announce the branch cap reached and clear once each, and an unreadable or partial count keeps the state'
+
+# Stuck branches (FLEET-547): a stubbed fm-branch-cap.sh --rows names who holds each branch, a stubbed fm-pr-drain.py answers
+# the eligible count (state-line) and the branches ahead of staging with no PR (ahead-state), and the Navigator's auto-open
+# record is a fixture file. The clocks live in the alarm's own state, so a helper moves them back instead of the tests waiting.
+cat > "$BIN_FIX/fm-send.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/send-calls"
+SH
+chmod +x "$BIN_FIX/fm-send.sh"
+rm -f "$HOME_FIX/send-calls"
+export FM_PARKED_RELEASE_RECORD="$TMP_ROOT/releases.tsv"
+rm -f "$FM_PARKED_RELEASE_RECORD"
+stuck_age() {  # <seconds>: every stuck-branch clock started that much earlier
+  python3 -I - "$HOME_FIX/state/.fleet-alarm.json" "$1" <<'PY'
+import json, sys
+path, seconds = sys.argv[1], int(sys.argv[2])
+data = json.load(open(path))
+for channel in data.get('stuck', {}).values():
+    for repo in channel.values():
+        if repo.get('below_since'):
+            repo['below_since'] -= seconds
+        for clock in ('parked_first', 'orphan_first'):
+            repo[clock] = {branch: at - seconds for branch, at in repo.get(clock, {}).items()}
+json.dump(data, open(path, 'w'))
+PY
+}
+stuck_rows() { printf '%s\n' "$@" > "$HOME_FIX/branch-rows"; }
+stuck_ahead() { printf '%s\n' "$@" > "$HOME_FIX/ahead-state"; }
+stuck_lines() { grep -c "^working .*key=stuck-" "$HOME_FIX/state/fleet-alarm.status" || true; }
+stuck_poll() { run_alarm timer; }
+branch_state 'branches o/r 3/16 open=1 parked=1 in_flight=0'
+printf '%s\n' 'off o/r 5' > "$HOME_FIX/state-line"
+stuck_ahead 'ahead o/r 0'
+stuck_rows 'row parked fm/a task-a in home-x'
+base=$(stuck_lines)
+stuck_poll >/dev/null
+stuck_age 1740
+stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$base" ] || fail 'a parked branch must not alarm before 30 minutes after the count dropped below 8'
+stuck_age 120
+stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$((base + 1))" ] || fail "a parked branch with no PR 31 minutes after the drop must write one line: $(tail -n 3 "$HOME_FIX/state/fleet-alarm.status")"
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^working \[at=[0-9]*\] \[key=stuck-parked-o-r-fm-a\]: Stuck parked branch: o/r fm/a (task-a in home-x) has had no PR for 0h 31m, over 30 minutes after the eligible PR count dropped below 8; no Navigator record' \
+  || fail "the stuck-parked line must name the branch, its age, the condition and the missing Navigator record: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
+assert_contains "$(cat "$HOME_FIX/send-calls")" 'fm-navigator --fire-and-forget' 'the alarm goes to the Navigator through fm-send'
+assert_contains "$(cat "$HOME_FIX/send-calls")" 'Stuck parked branch: o/r fm/a' 'the delivery carries the line'
+stuck_poll >/dev/null; stuck_age 3600; stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$((base + 1))" ] || fail 'a stuck branch must alarm once, however many polls follow'
+[ "$(wc -l < "$HOME_FIX/send-calls")" -eq 1 ] || fail 'a stuck branch must be sent once'
+stuck_rows
+stuck_poll >/dev/null
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=stuck-parked-o-r-fm-a\]: Stuck branch cleared: o/r fm/a (parked)' \
+  || fail 'a branch whose PR opened must resolve its key'
+stuck_rows 'row parked fm/a task-a in home-x'
+stuck_poll >/dev/null; stuck_age 3600; stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$((base + 2))" ] || fail 'a cleared branch must re-arm and alarm again once its clock runs out'
+pass 'a parked branch alarms once, after 30 minutes below 8 and not before, and re-arms after it clears'
+
+# The drain being on starts no clock: the count back at 8 clears it, and the slot clock restarts when it drops again.
+stuck_rows 'row parked fm/b task-b'
+printf '%s\n' 'on o/r 9' > "$HOME_FIX/state-line"
+stuck_poll >/dev/null; stuck_age 7200; stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$((base + 2))" ] || fail 'a parked branch must not alarm while the drain is on'
+printf '%s\n' 'off o/r 5' > "$HOME_FIX/state-line"
+stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$((base + 2))" ] || fail 'a parked branch that waited through the drain must not alarm the moment the drain ends'
+pass 'a parked branch never alarms while the drain is on, and its clock starts when the count drops below 8'
+
+# The Navigator's auto-open record: a release 5 minutes ago restarts the clock and is named on the line; no file is no record.
+stuck_age 3000
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 300 ))" 2026-12-08T10:00:00Z task-b fm/b released 'slot open' > "$FM_PARKED_RELEASE_RECORD"
+stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$((base + 2))" ] || fail 'a branch the Navigator released minutes ago must not alarm yet'
+stuck_age 2000
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(( $(date +%s) - 2100 ))" 2026-12-08T10:00:00Z task-b fm/b released 'slot open' > "$FM_PARKED_RELEASE_RECORD"
+stuck_poll >/dev/null
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q 'key=stuck-parked-o-r-fm-b\]: Stuck parked branch: o/r fm/b (task-b) has had no PR for 0h 3[0-9]m.*; Navigator record: released 0h 3[0-9]m ago (slot open)' \
+  || fail "a branch released but still without a PR must alarm 30 minutes after the release and name the record: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
+rm -f "$FM_PARKED_RELEASE_RECORD"
+pass 'the Navigator record is named on the line, a release restarts the clock, and a missing record is no record'
+
+# Condition (b): ahead of staging with no owning home and no PR for 24 hours.
+stuck_rows 'row inflight fm/owned task-o in home-y'
+stuck_ahead 'ahead o/r 2' 'branch fm/orph 3' 'branch fm/owned 4'
+before=$(stuck_lines)
+stuck_poll >/dev/null
+stuck_age $((23 * 3600))
+stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$before" ] || fail 'an ownerless branch must not alarm before 24 hours'
+stuck_age 7200
+stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$((before + 1))" ] || fail 'an ownerless branch with no PR must alarm after 24 hours, and a branch a home owns must not'
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q 'key=stuck-orphan-o-r-fm-orph\]: Stuck orphan branch: o/r fm/orph has 3 commits ahead of staging, no owning home and no PR for 1d 1h (over 24 hours); no Navigator record' \
+  || fail "the orphan line must name the branch, its commits, its age and the condition: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
+stuck_poll >/dev/null; stuck_age 7200; stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$((before + 1))" ] || fail 'an ownerless branch must alarm once'
+stuck_ahead 'ahead o/r 1' 'branch fm/owned 4'
+stuck_poll >/dev/null
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved .*key=stuck-orphan-o-r-fm-orph\]: Stuck branch cleared: o/r fm/orph (orphan)' \
+  || fail 'a branch that got a PR or was deleted must resolve its key'
+pass 'a branch ahead of staging with no owner and no PR alarms after 24 hours, once, and not when a home owns it'
+
+# A failed or cut-short reader raises no branch alarm, keeps every clock and is named in the run result.
+stuck_ahead 'ahead o/r 1' 'branch fm/late 2'
+stuck_rows 'row parked fm/c task-c'
+stuck_poll >/dev/null
+stuck_age $((30 * 3600))
+before=$(stuck_lines)
+stuck_ahead 'unknown o/r GitHub unreadable: HTTP 502'
+out=$(stuck_poll)
+[ "$(stuck_lines)" = "$((before + 1))" ] || fail "an unreadable ahead list must not stop the parked condition: $(tail -n 2 "$HOME_FIX/state/fleet-alarm.status")"
+printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | test("; stuck-branch unread: o/r$")' >/dev/null || fail "the run result must name the unread clone: $out"
+touch "$HOME_FIX/no-rows-end"
+before=$(stuck_lines)
+stuck_ahead 'ahead o/r 1' 'branch fm/late 2'
+stuck_rows 'row parked fm/d task-d'
+stuck_poll >/dev/null; stuck_age $((30 * 3600)); out=$(stuck_poll)
+[ "$(stuck_lines)" = "$before" ] || fail 'a rows answer without rows-end must raise no branch alarm and clear nothing'
+printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | test("; stuck-branch unread: o/r$")' >/dev/null || fail "a cut-short rows answer must be named: $out"
+rm "$HOME_FIX/no-rows-end"
+branch_state 'branches o/r 1/16 open=unread parked=1 in_flight=0 unread: open PRs of o/r (GitHub unreadable: HTTP 502)'
+stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$before" ] || fail 'unread open PRs must raise no branch alarm: a parked branch may already have its PR'
+branch_state 'branches o/r 1/16 open=1 parked=1 in_flight=0 unread: other homes task records (parent on another machine)'
+stuck_poll >/dev/null
+[ "$(stuck_lines)" = "$before" ] || fail 'a partial ownership read must not judge condition (b)'
+branch_state 'branches o/r 3/16 open=1 parked=1 in_flight=0'
+stuck_poll >/dev/null
+[ "$(stuck_lines)" -gt "$before" ] || fail "a recovered reader must alarm the branch whose clock ran through the failure: $(tail -n 2 "$HOME_FIX/state/fleet-alarm.status")"
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q 'key=stuck-' || fail 'the recovered alarm must be a stuck-branch line'
+pass 'a failed or cut-short reader raises no branch alarm, keeps its clocks and is named in the run result'
+# Screenshot and scratch branches are not code: no matching branch fires either condition, parked or ahead of staging.
+branch_state 'branches o/r 3/16 open=1 parked=1 in_flight=0'
+printf '%s\n' 'off o/r 5' > "$HOME_FIX/state-line"
+non_code_names=(pr-assets/a shots/a screenshots/a pr-screenshots/a scratch/a tmp/a throwaway/a trial/a evidence/a ablation/a fm-scratch/a fm/pc-1-screenshots fm/pc-2-shots)
+stuck_rows
+stuck_ahead 'ahead o/r 1' 'branch fm/real 2'
+stuck_poll >/dev/null
+for name in "${non_code_names[@]}"; do printf 'row parked %s task-x\n' "$name"; done > "$HOME_FIX/branch-rows"
+stuck_ahead 'ahead o/r 14' 'branch fm/real 2' "$(printf 'branch %s 1\n' "${non_code_names[@]}")"
+stuck_poll >/dev/null; stuck_age $((30 * 3600)); stuck_poll >/dev/null
+tail -n 12 "$HOME_FIX/state/fleet-alarm.status" | grep '^working' | grep -q -E 'key=stuck-(parked|orphan)-o-r-(pr-assets|shots|screenshots|pr-screenshots|scratch|tmp|throwaway|trial|evidence|ablation|fm-scratch|fm-pc-[12]-(screenshots|shots))' \
+  && fail "a screenshot or scratch branch must raise neither condition: $(tail -n 4 "$HOME_FIX/state/fleet-alarm.status")"
+grep -q 'key=stuck-orphan-o-r-fm-real\]' "$HOME_FIX/state/fleet-alarm.status" || fail 'a real orphan branch beside the scratch ones must still alarm'
+pass 'screenshot and scratch branches (by prefix or suffix) raise neither condition, and a real branch beside them still does'
+rm -f "$HOME_FIX/state-line" "$HOME_FIX/ahead-state" "$HOME_FIX/branch-rows" "$BIN_FIX/fm-send.sh" "$HOME_FIX/send-calls"
+unset FM_PARKED_RELEASE_RECORD
+rm "$BIN_FIX/fm-branch-cap.sh"
 
 # Orphaned build and test processes: a fixture process table (pid ppid sid etime rss args)
 # drives the scan. Row 1 is a 4-hour-old MSBuild node whose parent is init; row 2 a 5-hour-old

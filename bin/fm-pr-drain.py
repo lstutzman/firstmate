@@ -6,6 +6,7 @@ Usage: fm-pr-drain.py state <project-dir> [<project-name>]
        fm-pr-drain.py gate <project-dir> [<project-name> [<task-id>]]
        fm-pr-drain.py branch-cap
        fm-pr-drain.py branch-prs <project-dir>
+       fm-pr-drain.py branches-ahead <project-dir>
        fm-pr-drain.py class <value>
        fm-pr-drain.py slots-class <value>
        fm-pr-drain.py branch-exempt <value>
@@ -51,6 +52,14 @@ promotion PRs and landing piles (landing vehicles, not work) left out:
   none                         the clone's origin is not on github.com
 bin/fm-project-capacity-lib.sh (fm_project_branches) owns the other two parts and the sum; bin/fm-spawn.sh holds a fresh
 ship at the cap.
+branches-ahead prints the remote branches that carry commits ahead of origin's `staging` and have no open PR, from
+GitHub's GraphQL API (read-only; bin/fm-fleet-alarm.py's stuck-branch alarm reads it; FM_PR_DRAIN_TIMEOUT bounds each page):
+  ahead <owner/repo> <n>      n such branches, then one `branch <name> <commits-ahead>` line for each
+  unknown <owner/repo> <why>  GitHub could not be read, or a page of it was cut short
+  none                        the clone's origin is not on github.com
+`staging`, the default branch and the landing vehicles (head branch under `landing/`: piles and release cuts, which Slarti
+lands) are left out, as is a branch whose comparison GitHub could not give. A branch that is behind staging by nothing has
+its commits in staging already and is not listed.
 gate is the worker's pre-PR check, run just before it opens a pull request (bin/fm-dod-lib.sh writes the step into
 a brief, passing the task id). It prints one line:
   hold <reason>               exit 1: a no-PR order or a PR freeze applies, so the worker pushes its branch and stops
@@ -210,6 +219,47 @@ def branch_prs(project):
     # One `head <branch>` line per counted PR follows the count, so the caller counts a task's branch that already
     # has one of these PRs once (bin/fm-project-capacity-lib.sh fm_project_branch_records).
     return '\n'.join([f"open {repo} {len(work)}"] + [f"head {pr['head']}" for pr in work if pr['head']])
+
+
+AHEAD_QUERY = ('query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){defaultBranchRef{name} '
+               'refs(refPrefix:"refs/heads/",first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{name '
+               'compare(headRef:"' + PROMOTION_HEAD + '"){behindBy} associatedPullRequests(first:1,states:OPEN){totalCount}}}}}')
+# A repository with more branches than this many pages (100 each) is read as cut short, never as complete.
+AHEAD_PAGES = 30
+LANDING_HEAD = 'landing/'
+
+
+def branches_ahead(project):
+    """Branches with commits ahead of staging and no open PR, as `ahead <owner/repo> <n>` and one `branch <name> <n>` line
+    each. Branch.compare(headRef: staging) takes the branch as base, so its behindBy is the branch's commits ahead of staging."""
+    repo = repo_of(project)
+    if not repo:
+        return 'none'
+    owner, name = repo.split('/')
+    found, after = [], None
+    try:
+        for _ in range(AHEAD_PAGES):
+            argv = ['gh', 'api', 'graphql', '-f', f'query={AHEAD_QUERY}', '-f', f'owner={owner}', '-f', f'name={name}']
+            if after:
+                argv += ['-f', f'after={after}']
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=float(os.environ.get('FM_PR_DRAIN_TIMEOUT', 20)), check=False)
+            if result.returncode:
+                raise ValueError((result.stderr.strip().splitlines() or ['gh failed'])[0][:160])
+            data = json.loads(result.stdout)['data']['repository']
+            skip = {PROMOTION_HEAD, (data.get('defaultBranchRef') or {}).get('name')}
+            for node in data['refs']['nodes']:
+                ahead = (node.get('compare') or {}).get('behindBy')
+                if (isinstance(ahead, int) and ahead > 0 and node['name'] not in skip and not node['name'].startswith(LANDING_HEAD)
+                        and not node['associatedPullRequests']['totalCount']):
+                    found.append((node['name'], ahead))
+            info = data['refs']['pageInfo']
+            if not info['hasNextPage']:
+                return '\n'.join([f'ahead {repo} {len(found)}'] + [f'branch {n} {a}' for n, a in found])
+            after = info['endCursor']
+        raise ValueError(f'more than {AHEAD_PAGES} pages of branches')
+    except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired, AttributeError) as error:
+        return f'unknown {repo} GitHub unreadable: {error}'.replace('\n', ' ')
 
 
 def project_mode(flag, name):
@@ -441,6 +491,8 @@ if __name__ == '__main__':
         print(branch_cap())
     elif len(sys.argv) == 3 and sys.argv[1] == 'branch-prs':
         print(branch_prs(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == 'branches-ahead':
+        print(branches_ahead(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] == 'slots-class':
         sys.exit(0 if sys.argv[2] in SLOTS_EXEMPT else 2)
     elif len(sys.argv) == 3 and sys.argv[1] == 'branch-exempt':
