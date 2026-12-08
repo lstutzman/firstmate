@@ -204,6 +204,12 @@ case "${2:-}" in
   *) printf 'quota-axi: no --provider, would read every provider including agy\n' >&2; exit 98 ;;
 esac
 case ",$3," in *,agy,*) printf 'quota-axi: agy requested\n' >&2; exit 99 ;; esac
+# Real quota-axi refuses, as a VALIDATION_ERROR, any id outside the set its
+# --help lists, failing the whole read.
+IFS=, read -ra ids <<<"$3"
+for id in "${ids[@]}"; do
+  case " claude codex cursor copilot grok kimi zai agy alibaba opencode-go commandcode minimax mimo deepseek openrouter elevenlabs devin muse higgsfield " in *" $id "*) ;; *) printf 'quota-axi: unsupported provider %s\n' "$id" >&2; exit 2 ;; esac
+done
 jq -c --arg list "$3" '.providers |= map(select(.provider as $p | ($list | split(",") | index($p)) != null))' "${QUOTA_AXI_FIXTURE:?}"
 SH
 chmod +x "$FAKEBIN/quota-axi"
@@ -1352,7 +1358,11 @@ printf '%s\n' '{"rules":[{"when":"Gemini work.","use":{"harness":"gemini","model
 cp "$GEMINI_RULE" "$RULES"
 reset_log
 TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
-assert_contains "$out" 'candidate: gemini:gemini-3.8-flash-high  provider=google  scope=all_models  remaining=72%  spendPriority=0.3  runway=through_reset  -> eligible' "Gemini resolves through its explicit provider"
+assert_contains "$out" 'candidate: gemini:gemini-3.8-flash-high  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty' "Gemini resolves through its explicit provider, unmeasured because quota-axi has no google provider"
+[ ! -s "$LOG/quota-axi.calls" ] || fail "a provider quota-axi does not support reached quota-axi: $(cat "$LOG/quota-axi.calls")"
+printf '%s\n' '{"shared_quota":true,"rules":[{"when":"Gemini work.","use":{"harness":"gemini","model":"gemini-3.8-flash-high","provider":"google"}}]}' > "$RULES"
+reset_log
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
 assert_contains "$out" "  profile: --harness 'gemini' --model 'gemini-3.8-flash-high'" "Gemini is a typed verified dispatch harness"
 
 cp "$ROOT/docs/examples/crew-dispatch.json" "$RULES"

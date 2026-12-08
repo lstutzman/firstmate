@@ -57,6 +57,12 @@ if [ "${1:-}" != --json ] || [ "${2:-}" != --provider ] || [ -z "${3:-}" ] || [ 
   exit 98
 fi
 case ",$3," in *,agy,*) printf 'quota-axi: agy requested\n' >&2; exit 99 ;; esac
+# Real quota-axi refuses, as a VALIDATION_ERROR, any id outside the set its
+# --help lists, failing the whole read.
+IFS=, read -ra ids <<<"$3"
+for id in "${ids[@]}"; do
+  case " claude codex cursor copilot grok kimi zai agy alibaba opencode-go commandcode minimax mimo deepseek openrouter elevenlabs devin muse higgsfield " in *" $id "*) ;; *) printf 'quota-axi: unsupported provider %s\n' "$id" >&2; exit 2 ;; esac
+done
 case "${QUOTA_AXI_MALFORMED:-}" in
   schema)
     printf '{"schemaVersion":4,"providers":[]}\n'
@@ -531,5 +537,14 @@ out=$(QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" "$BIN/fm-procevent-quota.sh
 printf '%s\n' "$out" | grep -qx 'status: error' || fail "poll of the barred agy provider did not end in error: $out"
 [ ! -s "$QUOTA_AXI_ARGV_LOG" ] || fail "an agy poll reached quota-axi: $(cat "$QUOTA_AXI_ARGV_LOG")"
 ok "no quota poll runs quota-axi for agy or without --provider"
+
+# A provider quota-axi does not support is never armed and never read.
+: > "$QUOTA_AXI_ARGV_LOG"
+if err=$(QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" "$BIN/fm-procevent-quota.sh" arm --provider google 2>&1); then
+  fail "arm accepted google, a provider quota-axi does not support"
+fi
+printf '%s\n' "$err" | grep -Fq "never polled" || fail "arm google refusal did not say never polled: $err"
+[ ! -s "$QUOTA_AXI_ARGV_LOG" ] || fail "an unsupported provider reached quota-axi: $(cat "$QUOTA_AXI_ARGV_LOG")"
+ok "a provider quota-axi does not support is refused at arm"
 
 printf '# all fm-procevent-quota tests passed\n'

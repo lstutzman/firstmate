@@ -31,7 +31,7 @@ An unknown key, a repeated single key, or a malformed value makes the whole file
 
 A pressure file is any producer of the `lookout.beat` 1.x shape, read by its own file age on this machine; a missing, stale, or unreadable one is skipped with its reason and the host's own probes stand in, so a broken beat never blocks anything.
 `captain-idle` reads input idle time locally and publishes only `present`, `idle`, or `away` (an away record), never the idle time itself.
-`quota-provider` is the only key that makes the script reach the network, through `quota-axi`, bounded to five seconds.
+`quota-provider` is the only key that makes the script reach the network, through `quota-axi`, bounded to five seconds. A provider quota-axi does not support, and `agy`, whose quota fleet tooling never reads, make no call and publish runway `unknown`.
 
 ### Auto budget
 

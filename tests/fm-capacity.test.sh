@@ -522,6 +522,26 @@ SH
   pass "captain presence and quota runway publish derived words only, unknown when unreadable"
 }
 
+test_quota_provider_never_reads_agy() {
+  local home fakebin doc provider
+  home=$(make_home quota-agy 0 0)
+  fakebin=$(make_probes "$TMP_ROOT/p-quota-agy" 0.50 60 8 20971520)
+  cat > "$fakebin/quota-axi" <<SH
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$fakebin/quota-axi.calls"
+echo '{"providers":[{"provider":"agy","quotaSemantics":{"effectiveAvailability":[{"scope":"all_models","runway":{"status":"through_reset"}}]}}]}'
+SH
+  chmod +x "$fakebin/quota-axi"
+  for provider in agy google; do
+    printf '3\nquota-provider %s\n' "$provider" > "$home/config/lane-capacity"
+    doc=$(capacity_doc "$home" "$fakebin")
+    assert_equals "{\"provider\":\"$provider\",\"runway\":\"unknown\"}" "$(printf '%s\n' "$doc" | jq -c .quota)" \
+      "quota-provider $provider must publish an unknown runway"
+  done
+  [ ! -e "$fakebin/quota-axi.calls" ] || fail "quota-provider agy or google reached quota-axi: $(cat "$fakebin/quota-axi.calls")"
+  pass "quota-provider agy or an unsupported id never runs quota-axi"
+}
+
 # start_watcher <home>: run the real watcher for that home in the background;
 # the suite's cleanup stops it through the arm script.
 start_watcher() {
@@ -574,6 +594,7 @@ test_limits_and_admit
 test_fixed_cap_scenarios
 test_publish_document
 test_captain_and_quota
+test_quota_provider_never_reads_agy
 test_watcher_publishes_only_when_opted_in
 test_real_host_smoke
 
