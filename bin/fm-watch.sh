@@ -4675,6 +4675,33 @@ decision_sweep_tick() {
   ) </dev/null >/dev/null 2>&1 &
 }
 
+# Live-work feed: refresh state/fleet-work.json (bin/fm-fleet-work.sh's header
+# owns the rules) at most once every FM_FLEET_WORK_INTERVAL_SECS (default 60; 0
+# turns it off). Detached and bounded like decision_sweep_tick, and it never
+# wakes anyone: a failure keeps the previous file and leaves one line in
+# state/.fleet-work.error. The launched export's PID is kept in
+# state/.fleet-work.pid, across watcher cycles, and no export starts while it
+# is still running, so two exports never overlap. The PID is trusted only
+# within the export's 120 s bound of its launch, so a reused PID cannot stop
+# the feed.
+fleet_work_tick() {
+  local interval age pid
+  interval=${FM_FLEET_WORK_INTERVAL_SECS:-60}
+  case "$interval" in '' | *[!0-9]*) interval=60 ;; esac
+  [ "$interval" -gt 0 ] || return 0
+  [ -x "$SCRIPT_DIR/fm-fleet-work.sh" ] || return 0
+  age=$(age_of "$STATE/.fleet-work-last-run")
+  [ "$age" -ge "$interval" ] || return 0
+  pid=$(cat "$STATE/.fleet-work.pid" 2>/dev/null) || pid=
+  case "$pid" in '' | *[!0-9]*) ;; *) [ "$age" -ge 130 ] || ! kill -0 "$pid" 2>/dev/null || return 0 ;; esac
+  touch "$STATE/.fleet-work-last-run"
+  (
+    fm_run_timed 120 env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+      "$SCRIPT_DIR/fm-fleet-work.sh" export </dev/null >/dev/null 2>&1 || true
+  ) </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "$!" >"$STATE/.fleet-work.pid"
+}
+
 # Declared external waits: re-check each dependency a paused or blocked
 # [cause=external] line names, report an overdue recovery time, and count
 # repeat outages per dependency (bin/fm-external-wait-recheck.sh's header owns
@@ -4934,6 +4961,7 @@ while :; do
 
   decision_sweep_tick
   external_wait_tick
+  fleet_work_tick
   remote_summary_tick
   office_unprovisioned_tick
 

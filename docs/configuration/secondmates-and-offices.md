@@ -228,3 +228,56 @@ It writes `state/office-status.check.sh` (mode 0700, a shim that exports the hom
 Running it again rewrites the same bytes.
 `bin/fm-office.sh disarm-status` retires the check through `bin/fm-check-unregister.sh office-status`.
 Both refuse, with one stderr line and exit 1, in a home without a `.fm-office` marker.
+
+### Fleet work feed (state/fleet-work.json)
+
+`bin/fm-fleet-work.sh export` runs in every firstmate home, main, office or secondmate, and projects that home's own live work onto `state/fleet-work.json`, the file the fleet app's Fleet work page pulls.
+It reads `state/*.meta`, each task's `state/<task>.status`, `data/backlog.md` and `bin/fm-crew-state.sh`, writes only `state/fleet-work.json`, and prints nothing on success.
+`bin/fm-fleet-work.py` owns the mechanics.
+The watcher runs it at most once every `FM_FLEET_WORK_INTERVAL_SECS` (default 60, `0` turns it off), detached and bounded at 120 seconds, and it never wakes anyone.
+A home gets the feed when it fast-forwards to a firstmate that carries the script.
+
+```json
+{
+  "schema": "fleet-work.v1",
+  "home": "navigator",
+  "host": "slartibartfast",
+  "written_at": "2026-12-08T01:00:00Z",
+  "workers": [
+    {
+      "task": "prog-pc-6124", "kind": "ship", "project": "PropertyCompass2",
+      "title": "...", "linear": "PC-6124", "branch": "fm/prog-pc-6124", "head": "<sha>",
+      "pr": "https://github.com/...", "started_at": "...Z", "last_progress_at": "...Z",
+      "state": "working", "state_note": "...", "stalled": false
+    }
+  ],
+  "parked_branches": [
+    { "task": "...", "project": "...", "branch": "...", "head": "<sha>", "reason": "ci-slots", "since": "...Z" }
+  ]
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `home` | The `.fm-secondmate-home` id, or `main` for a primary home; an unusable marker fails the export |
+| `host` | `hostname -s` |
+| `kind` | The task record's `kind`: `ship`, `scout` or `secondmate`; any other value reads `office-task` |
+| `project` | The backlog row's `(repo: ...)`, else the last path segment of the record's `project=`, else `null` |
+| `title`, `linear` | The backlog row text without its trailing `(key: value)` groups and URL, cut to 200 characters (the task id when the row is absent); `linear` is the first `ABC-123` in it, else `null` |
+| `branch`, `head` | The record's `branch=` (`null` when absent); `head` is `git rev-parse HEAD` in the recorded worktree, `null` when the branch, worktree or read is missing |
+| `pr` | The record's `pr=`, else `null` |
+| `started_at` | The epoch in the record's `spawn_gen=`, else the record file's modification time |
+| `last_progress_at` | The newest stamped status line (`state [at=<epoch>]: ...`) other than a `resolved` or `wake` line, else `null` |
+| `state`, `state_note` | The state word and detail of `bin/fm-crew-state.sh <task>` (forge read off: `FM_CREW_STATE_NO_FORGE=1`); an unreadable or timed-out read is `unknown` |
+| `stalled` | `true` for a worker that should be moving and is not: the state is `unknown` and its detail says the endpoint is gone, dead or unreachable, or the state is `working` and there has been no progress (`last_progress_at`, else `started_at`) for more than 2 hours. A task in a declared wait (`paused`, `blocked`, `needs-decision`) is never stalled |
+| `reason` | The newest `done` line of a parked task: `drain` for "drain", `ci-slots` for "CI slots", `branch-cap` for "branch cap", else `parked-review` |
+| `since` | The record's `parked_at=` epoch, else the newest `done` line's time, else the record's start time |
+
+`workers` lists each recorded task except a parked branch, and except a task whose `fm-crew-state.sh` state is `done` or `parked`, so it shows what is being worked on now.
+`parked_branches` lists each task whose record has `ready_branch=` and no `pr=` (the list `bin/fm-ready-branch.sh list` prints); `head` is the record's `parked_head=`, else the worktree's head.
+`state_note` and `title` are scrubbed: tokens and secret-shaped values read `<redacted>`, a path inside the home is shown relative to it, any other absolute path reads `<path>`, and `state_note` stops at 200 characters.
+Each crew-state read is bounded at 25 seconds and the whole export at 80 seconds; a task not read in time is `unknown`.
+
+The file is replaced atomically (temp file in `state/`, then rename).
+A failure prints one line to stderr, exits 1, leaves the previous file in place and writes the same line to `state/.fleet-work.error`; the next success removes that file.
+`FM_FLEET_WORK_HOST` and `FM_FLEET_WORK_NOW` pin the host and clock for tests; `FM_FLEET_WORK_SECS` (default 100) bounds `export`, and `FM_FLEET_WORK_CREW_STATE` names a replacement for `bin/fm-crew-state.sh`.
