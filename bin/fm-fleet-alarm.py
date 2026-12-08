@@ -159,8 +159,8 @@ no second watcher runs. For a clone the PR drain lists, bin/fm-branch-cap.sh --r
 home task that holds it, bin/fm-pr-drain.py branches-ahead lists the remote branches ahead of staging with no open PR (landing/
 vehicles, staging and the default branch left out), and the eligible count comes from the same drain read. Three conditions:
 (a) a repository has a free PR place unused for more than stuck_parked_minutes (30). Free places are the drain threshold
-(half the branch cap) minus the eligible PR count. Each place starts aging when a complete poll first sees it free. Each Navigator
-release uses one place that was free at the time of the release. The repository finding clears when no place is overdue.
+(half the branch cap) minus the eligible PR count. Each place starts aging when a complete poll first sees it free. A Navigator
+release between complete polls can account for a newly observed place. The repository finding clears when no place is overdue.
 (b) a branch ahead of staging with no open PR has a latest Navigator action of released older than stuck_released_hours (3).
 (c) a branch ahead of staging has no owning home and no open PR for more than stuck_orphan_hours (24), measured from the first
 complete poll that saw it in that state. Screenshot and scratch branches and tasks in the Navigator's exclude.tsv raise no branch finding.
@@ -1205,7 +1205,10 @@ def releases_by_repo(entries, observations, default_repo):
 def unused_places(state, free, entries, now):
     """Match each release to the oldest unused place that was free when it happened."""
     places = state.setdefault('free_places', [])
-    places.extend([[int(now), False] for _ in range(free - len(places))])
+    existing = len(places)
+    observed = int(now)
+    previous_poll = state.get('place_poll', observed)
+    places.extend([[observed, False] for _ in range(free - existing)])
     cursor_at, cursor_ids = state.get('release_cursor', [0, []])
     processed = {tuple(identity) for identity in cursor_ids}
     releases = sorted({(at, task, branch) for at, task, branch, action, _ in entries
@@ -1217,11 +1220,14 @@ def unused_places(state, free, entries, now):
         if identity in processed:
             continue
         processed.add(identity)
-        for place in places:
-            if place[0] <= at and not place[1]:
+        for index, place in enumerate(places):
+            # A journal entry can confirm a new place before the alarm's next count read.
+            available_since = place[0] if index < existing else previous_poll
+            if available_since <= at and not place[1]:
                 place[1] = True
                 break
     state['release_cursor'] = [cursor_at, sorted(processed)]
+    state['place_poll'] = observed
     # When PRs fill places between polls, retire released places first, then the oldest unused ones.
     if len(places) > free:
         places[:] = sorted(places, key=lambda place: (not place[1], place[0]))[len(places) - free:]

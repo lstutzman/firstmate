@@ -2577,6 +2577,9 @@ rm -f "$HOME_FIX/send-calls"
 export FM_PARKED_RELEASE_RECORD="$TMP_ROOT/releases.tsv"
 status="$HOME_FIX/state/fleet-alarm.status"
 alarm_state="$HOME_FIX/state/.fleet-alarm.json"
+# The virtual clock advances several days. Restore the other alarm receipts before returning to wall time.
+cp "$alarm_state" "$TMP_ROOT/pre-stuck-alarm.json"
+cp "$status" "$TMP_ROOT/pre-stuck-alarm.status"
 at=$(date +%s)
 stuck_poll() { ALARM_NOW="$at" ALARM_ENTRY="$BIN_FIX/fake-clock-alarm.py" run_alarm timer; }
 stuck_tick() { at=$((at + $1)); stuck_poll >/dev/null; }
@@ -2618,24 +2621,26 @@ done
 pass 'the first timer poll resolves open legacy keys once, even with an unread branch inventory'
 
 # At 15:55Z one place frees and is used at 15:56Z. A second place frees at 16:19Z
-# and is used at 16:20Z. At 16:29Z the older place has been free for over 30 minutes.
+# and is used at 16:20Z. The alarm sees each count drop after the release.
 for i in {1..35}; do
   printf 'row parked fm/other-%s task-other-%s on slarti\n' "$i" "$i"
 done >> "$HOME_FIX/branch-rows"
 branch_state 'branches o/r 39/16 open=1 parked=38 in_flight=0'
 before=$(stuck_events working stuck-)
 stuck_tick 1
-stuck_count 7
-stuck_tick 1
-first_place="$at"
+first_place="$((at + 60))"
 stuck_record "$((first_place + 60))" pc-118-rates-remainder fm/rates released 'free 1 eligible 7'
+stuck_count 7
+stuck_tick 180
+stuck_record "$((first_place + 1500))" pc-4284-mixed-use-exit fm/mixed released 'free 2 eligible 6'
 stuck_count 6
 stuck_tick 1440
-stuck_record "$((first_place + 1500))" pc-4284-mixed-use-exit fm/mixed released 'free 2 eligible 6'
-stuck_tick 600
+stuck_tick 480
 [ "$(stuck_events working stuck-)" -eq "$before" ] || fail 'the 16:29Z poll must be quiet when both free places were used within minutes'
 [ ! -e "$HOME_FIX/send-calls" ] || fail 'the 16:29Z poll must not send reports about parked branches'
-pass 'two promptly used places keep all 38 parked branches quiet at 16:29Z'
+stuck_tick 1800
+[ "$(stuck_events working stuck-)" -eq "$before" ] || fail 'a release between polls must cover the place it confirms was free'
+pass 'two releases between polls keep all 38 parked branches quiet at 16:29Z and after both clocks expire'
 
 # One PR uses a previously released place, then another PR closes. The old releases can't
 # fill the newly free place. Additional vacancies have their own clocks.
@@ -2842,6 +2847,8 @@ pass 'screenshot and scratch branches never raise released or orphan findings'
 rm -f "$HOME_FIX/state-line" "$HOME_FIX/ahead-state" "$HOME_FIX/branch-rows" "$BIN_FIX/fm-send.sh" "$HOME_FIX/send-calls"
 unset FM_PARKED_RELEASE_RECORD
 rm "$BIN_FIX/fm-branch-cap.sh"
+mv "$TMP_ROOT/pre-stuck-alarm.json" "$alarm_state"
+mv "$TMP_ROOT/pre-stuck-alarm.status" "$status"
 
 # Orphaned build and test processes: a fixture process table (pid ppid sid etime rss args)
 # drives the scan. Row 1 is a 4-hour-old MSBuild node whose parent is init; row 2 a 5-hour-old
