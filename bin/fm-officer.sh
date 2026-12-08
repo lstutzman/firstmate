@@ -773,13 +773,13 @@ remote_pass_in() {  # <stage> <host> <script> <args...>
     echo "run host returned an unreadable result ($host)" >&2; return 1
   fi
   while IFS= read -r -d '' f; do
-    cmp -s "$stage/out/lane/$f" "$OFFICER_LANE/$f" && continue
+    cmp -s "$stage/out/lane/$f" "$stage/in/lane/$f" && continue
     { mkdir -p "$OFFICER_LANE/$(dirname "$f")" && cp -p "$stage/out/lane/$f" "$OFFICER_LANE/$f"; } \
       || { echo "cannot import ${f#./} from the run host ($host)" >&2; return 1; }
   done < <(cd "$stage/out/lane" && find . -type f -print0)
   # A file the pass removed is removed here too.
   while IFS= read -r -d '' f; do
-    [ -e "$stage/out/lane/$f" ] || rm -f -- "$OFFICER_LANE/$f" \
+    [ -e "$stage/out/lane/$f" ] || ! cmp -s "$stage/in/lane/$f" "$OFFICER_LANE/$f" || rm -f -- "$OFFICER_LANE/$f" \
       || { echo "cannot remove ${f#./}, which the run host's pass removed ($host)" >&2; return 1; }
   done < <(cd "$stage/in/lane" && find . -type f -print0)
   cat "$stage/out/pass-out"

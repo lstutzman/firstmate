@@ -456,17 +456,21 @@ def load_overrides(out):
 
 
 def apply_overrides(findings, overrides):
-    """Findings without the wont-fix and fixed ones; a tracked override sets the finding's Linear id. Matches the sweeper key or the fingerprint."""
-    kept = []
+    """(findings without the wont-fix and fixed ones, {verdict: findings matched}); a tracked override sets the finding's Linear id.
+
+    Matches the sweeper key or the fingerprint.
+    """
+    kept, counts = [], dict.fromkeys(OVERRIDE_VERDICTS, 0)
     for f in findings:
         o = overrides.get(f.get("key") or "") or overrides.get(f.get("fingerprint") or "")
         if o is None:
             kept.append(f)
             continue
+        counts[o["verdict"]] += 1
         if o["verdict"] == "tracked":
             f["tracked"] = o["linear"]
             kept.append(f)
-    return kept
+    return kept, counts
 
 
 def sweeper_history(app, sweeps, state, gaps):
@@ -503,7 +507,7 @@ def sweeper_history(app, sweeps, state, gaps):
     return items
 
 
-def intake(app, staging_repo, lane=None, runs_dir="", overrides=None):
+def intake(app, staging_repo, lane=None, runs_dir=""):
     """(findings, coverage gaps, fingerprints the reviewer marked resolved); every read is a GET.
 
     lane: the lane state, where the sweeper's earlier Linear items are kept. runs_dir: the sweeper's run directory (sweeper_runs_dir).
@@ -559,7 +563,7 @@ def intake(app, staging_repo, lane=None, runs_dir="", overrides=None):
             gaps.append("sweeper environment and last-seen: /api/sweeper-results carries neither field and %s/%s/bundle.json is unreadable, "
                         "so no cluster is rated by environment or judged stale" % (runs_dir or sweeper_runs_dir(""), text(run.get("run_id"), 64)))
         findings += judge_sweeper(sweeps, history, bundle)
-    return apply_overrides(findings, overrides or {}), gaps, resolved
+    return findings, gaps, resolved
 
 def visual_severity(row):
     return VISUAL_SEVERITY.get(text(row.get("severity"), 10).lower(), "medium")
@@ -908,6 +912,9 @@ def render_md(doc, archive_md):
     if dup["marked"] or dup["would_mark"] or dup["skipped"]:
         lines.append("Singles absorbed by a bundle: %d marked Duplicate, %d would be marked (writes: none), %d skipped%s." % (
             len(dup["marked"]), len(dup["would_mark"]), len(dup["skipped"]), "".join("; %s: %s" % (d["single"], d["why"]) for d in dup["skipped"])))
+    ov = doc["intake"]["overrides"]
+    if any(ov.values()):
+        lines.append("Overrides: %d wont-fix, %d fixed dropped; %d tracked." % (ov["wont-fix"], ov["fixed"], ov["tracked"]))
     bd = doc["burn_down"]
     lines.append("Burn-down (reviewer findings, ISO week %s): %d open, %d new, %d fixed." % (bd["week"], bd["open"], bd["new"], bd["fixed"]))
     for gap in doc["intake"]["gaps"]:
@@ -1657,7 +1664,7 @@ def main(argv):
     out = args.out
     state = read_json(os.path.join(out, STATE_FILE), {})
     overrides, override_gaps = load_overrides(out)
-    findings, gaps, resolved = intake(args.app, args.staging_repo, state, args.sweeper_runs, overrides)
+    findings, gaps, resolved = intake(args.app, args.staging_repo, state, args.sweeper_runs)
     gaps = gaps + override_gaps
     rubric = lib.load_rubric(args.rubric, OFFICER)
     jev = lib.Jev(args.jev)
@@ -1665,7 +1672,8 @@ def main(argv):
     store = read_json(os.path.join(out, PATTERN_FILE), {})
     visual, visual_held, visual_gaps = visual_intake(args.visual_findings, args.visual_captures, state,
                                                      read_json(os.path.join(out, LEDGER_FILE), {}), args.date, args.writes)
-    findings, gaps = findings + apply_overrides(visual, overrides), gaps + visual_gaps
+    findings, overridden = apply_overrides(findings + visual, overrides)
+    gaps = gaps + visual_gaps
     update_review_state(state, findings, resolved, args.date)
     apply_found(findings, found, read_json(os.path.join(out, LEDGER_FILE), {}))
     marks = {"marked": [], "would_mark": [], "skipped": [], "stopped": None, "noted": False}
@@ -1693,7 +1701,7 @@ def main(argv):
     doc.update({
         "officer_role": "surgeon", "source": "surgeon-officer", "generated_at": iso(args.now),
         "archive_findings": doc["findings"], "findings": findings,
-        "intake": {"classes": dict(sorted(classes.items())), "gaps": gaps},
+        "intake": {"classes": dict(sorted(classes.items())), "gaps": gaps, "overrides": overridden},
         "writes": args.writes, "writes_done": writes, "writes_blocked": blocked,
         "duplicates": {"marked": [dict(single=a, bundle=b) for a, b in marks["marked"]], "would_mark": [dict(single=a, bundle=b) for a, b in marks["would_mark"]],
                        "skipped": [dict(single=a, why=w) for a, w in marks["skipped"]]},
