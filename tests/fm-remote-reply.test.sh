@@ -1620,10 +1620,26 @@ assert_no_grep 'needs-decision' "$HD/state/ios.status" "a delivered old-shape ha
 [ "$(handoff_open "$HD")" -eq 0 ] || fail "a delivered old-shape handoff stands open on the parent"
 pass "an old needs-decision handoff is still accepted and delivered as the blocked line"
 
+# FLEET-539: an undelivered old-shape handoff reaches the parent as the open blocked line, never a needs-decision.
+old_fallback_check() { # <dir> <what> <expected-blocked-line>
+  [ "$(status_open_decisions "$1/state/ios.status" | cut -f1,2)" = "merge-handoff-77"$'\t'"blocked" ] \
+    || fail "$2: the old-shape handoff is not one open blocked decision: $(status_open_decisions "$1/state/ios.status")"
+  assert_grep "$3" "$1/state/ios.status" "$2: the old-shape handoff was not appended as the rebuilt blocked line"
+  assert_no_grep 'needs-decision' "$1/state/ios.status" "$2: the old-shape handoff reached the parent as a captain ask"
+}
 HD=$(handoff_case old-failed "$TMP_ROOT/handoff-payload-old")
 handoff_ingest "$HD" 3 || fail "a failed old-shape delivery stopped the ingest: $(cat "$HD/ingest.out")"
-[ "$(handoff_open "$HD")" -eq 1 ] || fail "an undelivered old-shape handoff did not stay as written"
-pass "an undelivered old needs-decision handoff stays as written"
+old_fallback_check "$HD" "old-failed" "$(handoff_line 1700000500)"
+HD=$(handoff_case old-unrecorded "$TMP_ROOT/handoff-payload-old" no-merger-record)
+handoff_ingest "$HD" || fail "an old-shape handoff for an unrecorded merger stopped the ingest: $(cat "$HD/ingest.out")"
+[ ! -e "$HD/send.log" ] || fail "old-unrecorded: a merger with no secondmate record was sent a handoff"
+old_fallback_check "$HD" "old-unrecorded" "$(handoff_line 1700000500)"
+for n in 1 2 3 4; do old_handoff_line "170000000$n"; done > "$TMP_ROOT/handoff-payload-old-many"
+HD=$(handoff_case old-capped "$TMP_ROOT/handoff-payload-old-many")
+handoff_ingest "$HD" || fail "a delta with many old-shape handoffs stopped the ingest: $(cat "$HD/ingest.out")"
+[ "$(handoff_sends "$HD")" -eq 3 ] || fail "old-capped: a delta did not deliver exactly three handoffs"
+old_fallback_check "$HD" "old-capped" "$(handoff_line 1700000004)"
+pass "an undelivered old needs-decision handoff is appended as the rebuilt blocked line on every fallback path"
 
 for n in 1 2 3 4; do handoff_line "170000000$n"; done > "$TMP_ROOT/handoff-payload-many"
 HD=$(handoff_case capped "$TMP_ROOT/handoff-payload-many")

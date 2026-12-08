@@ -582,7 +582,9 @@ stage_mirror_lines() { # <source> <rewritten> <source-record> <status> <status-a
 # opens a decision nor wakes the parent; any other line, a merger that is not a
 # recorded secondmate here (the main home merges it) or is this mate itself, an
 # unconfirmed delivery, or a handoff past the first three in one delta stays
-# exactly as written and wakes the parent as before. Each send is bounded by
+# exactly as written and wakes the parent as before, except that a canonical
+# line in the older needs-decision spelling is replaced by the rebuilt blocked
+# line, so it never reaches the parent as a captain ask. Each send is bounded by
 # FM_REMOTE_REPLY_HANDOFF_BUDGET seconds, so the cap bounds how long the ingest
 # lock is held. The source identity is committed either way, so a replay does
 # not deliver twice; the line is the delivery seed because the remote line
@@ -593,24 +595,22 @@ route_merge_handoffs() { # <status-additions> <mate-id>
   local re='^blocked \[key=merge-handoff-([0-9]+)\] \[cause=external\]( \[dep=(pr/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+)\])?( \[at=([0-9]+)\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https?://[^][[:space:][:cntrl:]]+) is ready to merge$'
   # The older needs-decision spelling, still accepted for lines already in status files.
   local old_re='^needs-decision \[key=merge-handoff-([0-9]+)\] \[cause=external\]( \[at=([0-9]+)\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https?://[^][[:space:][:cntrl:]]+) is ready to merge$'
-  local pr dep
+  local pr dep old
   out="$additions.routed"
   : > "$out" || return 1
   while IFS= read -r line || [ -n "$line" ]; do
-    pr='' dep='' at='' merger='' url=''
-    if [ "$attempts" -lt 3 ]; then
-      if [[ $line =~ $re ]]; then
-        pr=${BASH_REMATCH[1]} dep=${BASH_REMATCH[3]} at=${BASH_REMATCH[5]} merger=${BASH_REMATCH[6]} url=${BASH_REMATCH[7]}
-      elif [[ $line =~ $old_re ]]; then
-        pr=${BASH_REMATCH[1]} at=${BASH_REMATCH[3]} merger=${BASH_REMATCH[4]} url=${BASH_REMATCH[5]}
-      fi
+    pr='' dep='' at='' merger='' url='' old=0 message=''
+    if [[ $line =~ $re ]]; then
+      pr=${BASH_REMATCH[1]} dep=${BASH_REMATCH[3]} at=${BASH_REMATCH[5]} merger=${BASH_REMATCH[6]} url=${BASH_REMATCH[7]}
+    elif [[ $line =~ $old_re ]]; then
+      pr=${BASH_REMATCH[1]} at=${BASH_REMATCH[3]} merger=${BASH_REMATCH[4]} url=${BASH_REMATCH[5]} old=1
     fi
-    if [ -n "$pr" ]; then
-      if [ "${url##*/}" = "$pr" ] && [ "$merger" != "$mate" ] \
-        && { [ -z "$dep" ] || [ "$(status_dep_pr_url "$dep")" = "$url" ]; }; then
-        canonical=$(fm_merge_handoff_line "$merger" "$url")
-        message=$canonical
-        [ -z "$at" ] || message="${canonical%%": "*} [at=$at]: ${canonical#*": "}"
+    if [ -n "$pr" ] && [ "${url##*/}" = "$pr" ] \
+      && { [ -z "$dep" ] || [ "$(status_dep_pr_url "$dep")" = "$url" ]; }; then
+      canonical=$(fm_merge_handoff_line "$merger" "$url")
+      message=$canonical
+      [ -z "$at" ] || message="${canonical%%": "*} [at=$at]: ${canonical#*": "}"
+      if [ "$attempts" -lt 3 ] && [ "$merger" != "$mate" ]; then
         attempts=$((attempts + 1))
         if fm_merge_handoff_deliver "$FM_HOME" "$merger" "$message" "$line" "$budget" "$SCRIPT_DIR/fm-send.sh"; then
           status_stamp_line "working: merge handoff delivered to home $merger inbox: $url" >> "$out" || return 1
@@ -619,6 +619,11 @@ route_merge_handoffs() { # <status-additions> <mate-id>
           continue
         fi
       fi
+    fi
+    if [ "$old" -eq 1 ] && [ -n "$message" ]; then
+      printf '%s\n' "$message" >> "$out" || return 1
+      routed=1
+      continue
     fi
     printf '%s\n' "$line" >> "$out" || return 1
   done < "$additions"
