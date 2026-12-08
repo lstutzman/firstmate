@@ -129,6 +129,8 @@ FM_BRIEF_INCLUDE_FILE="brief-include.md"
 # owns the record and when a destination receives one) resolves only the
 # destination's own office line, so every other secondmate receives an absence
 # and a plain secondmate that never held a record gains no file and no receipt.
+# Local publication stages the record and receipt together, preserving the
+# previous publication when validation or staging fails.
 # The destination id comes from the caller's registry or task record, never
 # from the destination home; with no id the payload is an absence.
 #
@@ -273,7 +275,7 @@ destination_allows_inherited_item() {
 # error, such as copy or remove failure, occurs.
 record_inheritable_config_result() {
   local item=$1 status=$2 reason=${3:-} receipt
-  if fm_config_inherit_item_has_receipt "$item" && [ -n "${FM_INHERIT_DEST_CONFIG:-}" ]; then
+  if [ "$item" != office-authority ] && fm_config_inherit_item_has_receipt "$item" && [ -n "${FM_INHERIT_DEST_CONFIG:-}" ]; then
     # A receipt-bearing item is provable only through its receipt: write it
     # for converged outcomes that produced a destination state (a copied
     # payload or a mirrored absence), and drop it for every outcome that wrote
@@ -318,7 +320,7 @@ fm_config_inherit_item_has_receipt() {  # <item>
   return 1
 }
 
-# fm_inherit_receipt_commit <receipt> <payload> - commit the post-propagation
+# fm_inherit_receipt_commit <receipt> <payload> [<previous-receipt>] - commit the
 # proof of a receipt-bearing item's destination state in the same 4-line record
 # the remote receiver's generation file carries: <generation> <bytes> <sha256>
 # <put|absent>; <payload> present is a put of its bytes, absent an absent
@@ -328,12 +330,12 @@ fm_config_inherit_item_has_receipt() {  # <item>
 # superseded. Written atomically at mode 0600 like the receiver's own
 # commit_generation, so a torn or world-readable proof can never land.
 fm_inherit_receipt_commit() {
-  local receipt=$1 dest=$2 dest_config gen bytes sha cmd tmp prior_gen
+  local receipt=$1 dest=$2 previous=${3:-$1} dest_config gen bytes sha cmd tmp prior_gen
   dest_config=${receipt%/*}
   [ -d "$dest_config" ] && [ ! -L "$dest_config" ] || return 1
   gen=1
-  if [ -f "$receipt" ] && [ ! -L "$receipt" ]; then
-    IFS= read -r prior_gen <"$receipt" 2>/dev/null || prior_gen=
+  if [ -f "$previous" ] && [ ! -L "$previous" ]; then
+    IFS= read -r prior_gen <"$previous" 2>/dev/null || prior_gen=
     case $prior_gen in
     '' | *[!0-9]*) ;;
     *) gen=$((prior_gen + 1)) ;;
@@ -373,6 +375,77 @@ fm_inherit_receipt_commit() {
     return 1
   }
   return 0
+}
+
+# Stage both files before replacing either live file. The caller holds the
+# inheritance lock. Keep the previous record for rollback if the receipt
+# rename fails. An empty source is an explicit revocation.
+fm_inherit_office_authority_commit() (  # <destination> <source-or-empty> <status>
+  local dest=$1 src=$2 status=$3 config=${1%/*} receipt stage
+  receipt="$config/.fm-inherit-office-authority.generation"
+  [ ! -L "$config" ] || return 1
+  mkdir -p "$config" 2>/dev/null || return 1
+  stage=$(mktemp -d "$config/.fm-office-authority.XXXXXX") || return 1
+  trap 'rm -rf -- "$stage"' EXIT
+  if [ "$status" = pushed ]; then
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+      { [ -f "$dest" ] || [ -L "$dest" ]; } && cp -pP "$dest" "$stage/previous" || return 1
+    fi
+    if [ -n "$src" ]; then
+      copy_inheritable_file "$src" "$stage/record" || return 1
+      src="$stage/record"
+    fi
+  fi
+  fm_inherit_receipt_commit "$stage/receipt" "$src" "$receipt" || return 1
+  # rename() addresses the exact destination, even when it is a symlink.
+  perl -e '
+    my ($stage, $dest, $receipt, $status, $source) = @ARGV;
+    if ($status eq "pushed") {
+      if (length $source) {
+        rename "$stage/record", $dest or die "cannot publish authority record: $!\n";
+      } else {
+        unlink $dest or die "cannot remove authority record: $!\n";
+      }
+    }
+    exit 0 if rename "$stage/receipt", $receipt;
+    my $error = $!;
+    if ($status eq "pushed") {
+      if (-e "$stage/previous" || -l "$stage/previous") {
+        rename "$stage/previous", $dest or die "cannot restore authority record: $!\n";
+      } else {
+        unlink $dest or die "cannot undo new authority record: $!\n";
+      }
+    }
+    die "cannot publish authority receipt: $error\n";
+  ' -- "$stage" "$dest" "$receipt" "$status" "$src"
+)
+
+propagate_office_authority() {  # <source> <source-present> <destination>
+  local src=$1 present=$2 dest=$3 status=unchanged reason=
+  if [ "$present" = 0 ] && [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+    record_inheritable_config_result office-authority unchanged
+    return
+  fi
+  if ! destination_allows_inherited_item "${dest%/*}" office-authority; then
+    reason=$(inheritable_config_skip_reason)
+    warn_inheritable_config_skip office-authority "${dest%/*}" "$reason"
+    record_inheritable_config_result office-authority skipped "$reason"
+    return
+  fi
+  if [ "$present" = 0 ]; then
+    src=
+    status=pushed
+    reason="mirrored primary absence"
+  elif [ -L "$dest" ] || [ ! -f "$dest" ] || ! cmp -s "$src" "$dest"; then
+    status=pushed
+  fi
+  if ! fm_inherit_office_authority_commit "$dest" "$src" "$status"; then
+    reason="could not commit the office-authority record and receipt"
+    warn_inheritable_config_error office-authority "$dest" "$reason"
+    record_inheritable_config_result office-authority error "$reason"
+    return 1
+  fi
+  record_inheritable_config_result office-authority "$status" "$reason"
 }
 
 # fm_inherit_receipt_put_prior <receipt> - print "<bytes> <sha256>" of the put
@@ -878,6 +951,10 @@ propagate_inheritable_config() {  # <src-config> <dest-config> [src-home] [dest-
       warn_inheritable_config_error "$item" "$src" "$reason"
       record_inheritable_config_result "$item" error "$reason"
       rc=1
+      continue
+    fi
+    if [ "$item" = office-authority ]; then
+      propagate_office_authority "$src" "$source_present" "$dest" || rc=1
       continue
     fi
     if [ "$item" = "$FM_BRIEF_INCLUDE_FILE" ]; then
