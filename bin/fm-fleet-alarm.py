@@ -163,8 +163,9 @@ vehicles, staging and the default branch left out), and the eligible count comes
 release between complete polls can account for a newly observed place. A place a release used is free again from the time of
 a later returned or expired record for that branch. It is retired once a branches-ahead read newer than the release no longer
 lists the branch and no home holds it; a place the count still shows free then starts a new clock. Overdue places count only up
-to the parked branches that could still be released (not scratch, not excluded, latest action not released). The repository
-finding clears when no place is overdue.
+to the parked branches that could still be released (not scratch, not excluded, latest action not released), and each place
+ages from the later of its own start and the first complete poll that saw such a branch since none could be released. The
+repository finding clears when no place is overdue.
 (b) a branch ahead of staging with no open PR has a latest Navigator action of released older than stuck_released_hours (3).
 (c) a branch ahead of staging has no owning home and no open PR for more than stuck_orphan_hours (24), measured from the first
 complete poll that saw it in that state. Screenshot and scratch branches and tasks in the Navigator's exclude.tsv raise no branch finding.
@@ -1285,7 +1286,12 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
         del fired[key]
     waits = unused_places(state, max(0, threshold - count), entries, now, latest,
                           lambda at, branch: branch not in ahead and branch not in owned and obs['ahead_at'] > at)
-    overdue = sorted(since for since in waits if now - since > cfg['stuck_parked_minutes'] * 60)[:releasable]
+    if releasable:
+        state.setdefault('releasable_since', now)
+    else:
+        state.pop('releasable_since', None)
+    usable = [max(since, state.get('releasable_since', now)) for since in waits]
+    overdue = sorted(since for since in usable if now - since > cfg['stuck_parked_minutes'] * 60)[:releasable]
     key = f'stuck-free-place:{repo}'
     if overdue and key not in fired:
         fired[key] = now

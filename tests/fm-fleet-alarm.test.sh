@@ -2683,7 +2683,11 @@ stuck_tick 1
 [ "$(stuck_events working "$free_key")" -eq "$before" ] || fail 'free places with an empty parked queue must stay quiet'
 stuck_rows 'row parked fm/waiting task-waiting on slarti' 'row parked fm/excluded-parked pc-6360-osm-credit on slarti'
 stuck_tick 1
-[ "$(stuck_events working "$free_key")" -eq "$((before + 1))" ] || fail 'a releasable parked branch must let overdue places alert'
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail 'a branch parked into a drained queue must not alert on the first poll'
+stuck_tick 1800
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail 'a branch parked into a drained queue must be quiet at the 30-minute boundary'
+stuck_tick 1
+[ "$(stuck_events working "$free_key")" -eq "$((before + 1))" ] || fail 'a releasable branch unreleased for over 30 minutes must alert'
 assert_contains "$(cat "$HOME_FIX/send-fm-navigator")" 'Unused PR places: o/r has 1 overdue' 'two overdue places with one releasable branch must count one'
 rm "$TMP_ROOT/exclude.tsv"
 stuck_count 8
