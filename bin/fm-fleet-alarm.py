@@ -8,8 +8,8 @@ read), pool_remaining (.1, mean remaining
 weekly capacity across non-stale Claude readings), silent_minutes
 (60), stale_minutes (120), persist_polls (2), budget_seconds (24), carrying_reset_hours (6),
 carrying_pool_floor (.4), working_ceiling_multiple (6), external_wait_ceiling_hours (24),
-queue_depth (30), queue_age_days (14), done_grace_hours (2), exited_minutes (30), stuck_parked_minutes (30)
-and stuck_orphan_hours (24).
+queue_depth (30), queue_age_days (14), done_grace_hours (2), exited_minutes (30), stuck_parked_minutes (30),
+stuck_released_hours (3), and stuck_orphan_hours (24).
 cpa-usage-host selects local
 or SSH quota reads, as in dispatch resolution. A missing host uses local CLI.
 Each Claude account's carrying threshold comes from the proxy config's routing.quota-threshold
@@ -157,25 +157,23 @@ Stuck branches (FLEET-547; Lee, main chat, 2026-12-08T09:32Z: "We shouldn't have
 and never make it into staging."): the alarm lives here because this timer already reads the drain count and the branch-cap rows, so
 no second watcher runs. For a clone the PR drain lists, bin/fm-branch-cap.sh --rows names each parked or in-flight branch and the
 home task that holds it, bin/fm-pr-drain.py branches-ahead lists the remote branches ahead of staging with no open PR (landing/
-vehicles, staging and the default branch left out), and the eligible count comes from the same drain read. Two conditions, one line
-per branch each (a screenshot or scratch branch, named by NON_CODE_PREFIXES and NON_CODE_SUFFIXES, is not code and fires neither), announced once and re-armed only when the branch clears (its PR opens, it merges, it is deleted or a home picks it up):
-(a) a parked branch still has no PR more than stuck_parked_minutes (30) after the eligible count dropped below the drain threshold
-(half the branch cap), counted from that drop and nothing else (a branch parked later, or released by the Navigator, gets no fresh 30
-minutes); no record holds the drop, so the alarm's own state keeps the first poll that saw the count below it, and the drain being on starts no clock; (b) a branch with
-commits ahead of staging has had no owning home (no task record of any home, local or remote summary, names it) and no open PR for more
-than stuck_orphan_hours (24), counted from the first poll that saw it so (no record holds that either). The Navigator's auto-open
-record (data/parked-release/releases.tsv in the home data/secondmates.md registers as navigator, override FM_PARKED_RELEASE_RECORD; epoch, UTC time, task, branch, action
-released|opened|expired|skipped, detail) is read when present: its latest line for a branch is named on the alarm line as context and
-never moves a clock; a missing or unreadable file is no record and raises nothing. A reader that fails
-or comes back cut short (fm-branch-cap.sh failing, timing out or answering `unknown` for a project the drain lists, open PRs unread, no rows-end, GitHub unreadable for longer than three hours of cached branches-ahead answers)
-raises no branch alarm, keeps every clock and fired mark as it was, and is the existing incomplete-inventory finding stuck-read:<owner/repo>
-(it persists for persist_polls polls, cause tool); a partial ownership read (some home's records unread, a remote home whose
-summary is stale or missing included, so its parked branches neither clear nor turn orphan) only freezes (b) and clearing (a) and is named in the
-timer's RUN-RESULT summary (`; stuck-branch unread: <owner/repo>`). The branches-ahead read takes about 8 seconds for PropertyCompass2, so it
-runs after every other reader with all the budget left, and its answer is reused for ten minutes.
-The timer appends one `working [key=stuck-<kind>-<repo>-<branch>]` line per fired branch to state/fleet-alarm.status (and one `resolved`
-line when it clears) and sends all the poll's new lines in one message to the Navigator's home through fm-send.sh fm-navigator (best
-effort; the status line is the record); check prints the lines. The Navigator owns opening the PR; this alarm opens nothing.
+vehicles, staging and the default branch left out), and the eligible count comes from the same drain read. Three conditions:
+(a) a repository has a free PR place unused for more than stuck_parked_minutes (30). Free places are the drain threshold
+(half the branch cap) minus the eligible PR count. Each place starts aging when a complete poll first sees it free. Each Navigator
+release uses one place that was free at the time of the release. The repository finding clears when no place is overdue.
+(b) a branch ahead of staging with no open PR has a latest Navigator action of released older than stuck_released_hours (3).
+(c) a branch ahead of staging has no owning home and no open PR for more than stuck_orphan_hours (24), measured from the first
+complete poll that saw it in that state. Screenshot and scratch branches and tasks in the Navigator's exclude.tsv raise no branch finding.
+The home registered as navigator in data/secondmates.md supplies data/parked-release/releases.tsv (override FM_PARKED_RELEASE_RECORD).
+Its fields are epoch, UTC time, task, branch, action (released, returned, opened, expired, or skipped), and detail.
+The sibling exclude.tsv has task and reason. Absent or unreadable files supply no records.
+Failed or cut-short branch inventory reads freeze the findings and clocks for that repository. Reader failures raise the existing
+stuck-read:<owner/repo> tool finding after persist_polls polls. Partial ownership reads are named in the timer's RUN-RESULT summary.
+The branches-ahead reader runs last, reuses its answer for ten minutes, and trusts it for up to three hours if a refresh fails.
+The timer appends one keyed working line when a finding opens and one resolved line when it clears. It sends newly opened findings
+through fm-send.sh to each owning home, or to the Navigator for free places and orphans. The status line records each finding,
+including branches held by the home running the timer. The first timer poll also resolves any open legacy stuck-parked keys.
+Check prints new findings. This alarm opens no PRs.
 Every timer poll also puts each clone's count in the RUN-RESULT summary (`; branch cap <owner/repo> <n>/<cap> (open=.. parked=.. in_flight=..)`, `+` after n when a source was unread), so the cap is visible below it too.
 """
 import csv
@@ -344,7 +342,8 @@ def settings():
                   carrying_reset_hours=6, carrying_pool_floor=.4,
                   working_ceiling_multiple=6, external_wait_ceiling_hours=24,
                   orphan_proc_hours=3, queue_depth=30, queue_age_days=14,
-                  done_grace_hours=2, exited_minutes=30, stuck_parked_minutes=30, stuck_orphan_hours=24)
+                  done_grace_hours=2, exited_minutes=30, stuck_parked_minutes=30,
+                  stuck_released_hours=3, stuck_orphan_hours=24)
     path = CONFIG / 'fleet-alarm.json'
     if path.exists():
         supplied = json.loads(path.read_text())
@@ -1145,7 +1144,7 @@ def stray_findings(rows, read_hosts, first, seen, now, cfg):
     return found
 
 
-# Screenshot and scratch branches are not code: a branch named like one never fires either stuck-branch condition (FLEET-547;
+# Screenshot and scratch branches are not code: a branch named like one never fires a branch-specific condition (FLEET-547;
 # the same list as the Fleet work page, FLEET-549). This is the one list; prefixes match the start of the name, suffixes the end.
 NON_CODE_PREFIXES = ('pr-assets/', 'shots/', 'screenshots/', 'pr-screenshots/', 'scratch/', 'tmp/', 'throwaway/', 'trial/',
                      'evidence/', 'ablation/', 'fm-scratch/')
@@ -1156,71 +1155,154 @@ def non_code(branch):
     return branch.startswith(NON_CODE_PREFIXES) or branch.endswith(NON_CODE_SUFFIXES)
 
 
-def navigator_record():
-    """{branch: (epoch, action, detail)} from the Navigator's auto-open record (its latest line per branch), {} when the
-    file is missing or unreadable: no record is not a finding. The record is data/parked-release/releases.tsv in the home
-    that data/secondmates.md registers as `navigator` (FM_PARKED_RELEASE_RECORD replaces the path, tests). Reads only the last 256 KiB."""
+def navigator_records(home_ids):
     path = os.environ.get('FM_PARKED_RELEASE_RECORD')
     if not path:
-        registry = Path(os.environ.get('FM_DATA_OVERRIDE', HOME / 'data')) / 'secondmates.md'
-        try:
-            match = re.search(r'^- navigator - .* \((?:host:[^;)\n]*;\s*root:[^;)\n]*;\s*)?home:\s*([^;)\n]+);[^\n]*\)[ \t]*$', registry.read_text()[:65536], re.M)
-        except OSError:
-            match = None
-        path = Path(match.group(1).strip()) / 'data' / 'parked-release' / 'releases.tsv' if match else None
-    path = Path(path) if path else None
-    latest = {}
+        home = next((home for home, name in home_ids.items() if name == 'navigator'), None)
+        if home is None:
+            return [], set()
+        path = Path(home) / 'data' / 'parked-release' / 'releases.tsv'
+    path = Path(path)
+    entries, excluded = [], set()
     try:
-        if path is None or path.is_symlink() or not path.is_file():
-            return latest
-        with path.open('rb') as handle:
-            handle.seek(max(0, path.stat().st_size - 262144))
-            lines = handle.read().decode('utf-8', 'replace').splitlines()
+        if path.is_file() and not path.is_symlink():
+            with path.open('rb') as handle:
+                if handle.seek(max(0, path.stat().st_size - 262144)):
+                    handle.readline()
+                lines = handle.read().decode('utf-8', 'replace').splitlines()
+            for line in lines:
+                fields = line.split('\t')
+                if len(fields) < 5 or not re.fullmatch(r'[0-9]{1,12}', fields[0]):
+                    continue
+                at, _, task, branch, action, *details = fields
+                if task and branch and action in ('released', 'returned', 'opened', 'expired', 'skipped'):
+                    entries.append((int(at), task, branch, action, details[0] if details else ''))
     except OSError:
-        return latest
-    for line in lines:
-        fields = line.split('\t')
-        if len(fields) >= 5 and fields[0].isdigit() and fields[4] in ('released', 'opened', 'expired', 'skipped'):
-            latest[fields[3]] = (int(fields[0]), fields[4], fields[5] if len(fields) > 5 else '')
-    return latest
+        pass
+    try:
+        exclude = path.with_name('exclude.tsv')
+        if exclude.is_file() and not exclude.is_symlink():
+            excluded = {line.split('\t', 1)[0] for line in exclude.read_text().splitlines()}
+    except (OSError, UnicodeError):
+        pass
+    return entries, excluded
 
 
-def stuck_update(state, obs, now, cfg, record):
-    """Advances one clone's stuck-branch state (clocks and fired marks, updated in place) from one poll's observation and
-    returns [(key, opens, text)]. obs: repo, threshold, count (eligible PRs, None unread), rows ([(part, branch, label)], None
-    unread), partial (some home's records unread), ahead ({branch: commits} with no open PR, None unread)."""
+def releases_by_repo(entries, observations, default_repo):
+    # Journal rows have no repository column. Attribute a branch seen in only one
+    # inventory there, and use the Navigator's PropertyCompass2 repository for vanished branches.
+    inventories = {repo: set(obs['ahead'] or ()) | {branch for _, branch, _ in obs['rows'] or ()}
+                   for repo, obs in observations.items()}
+    grouped = {}
+    for entry in entries:
+        matches = [repo for repo, branches in inventories.items() if entry[2] in branches]
+        repo = matches[0] if len(matches) == 1 else default_repo
+        if repo is not None:
+            grouped.setdefault(repo, []).append(entry)
+    return grouped
+
+
+def unused_places(state, free, entries, now):
+    """Match each release to the oldest unused place that was free when it happened."""
+    places = state.setdefault('free_places', [])
+    places.extend([[int(now), False] for _ in range(free - len(places))])
+    cursor_at, cursor_ids = state.get('release_cursor', [0, []])
+    processed = {tuple(identity) for identity in cursor_ids}
+    releases = sorted({(at, task, branch) for at, task, branch, action, _ in entries
+                       if cursor_at <= at <= now and action == 'released'})
+    for at, task, branch in releases:
+        if at != cursor_at:
+            cursor_at, processed = at, set()
+        identity = (task, branch)
+        if identity in processed:
+            continue
+        processed.add(identity)
+        for place in places:
+            if place[0] <= at and not place[1]:
+                place[1] = True
+                break
+    state['release_cursor'] = [cursor_at, sorted(processed)]
+    # When PRs fill places between polls, retire released places first, then the oldest unused ones.
+    if len(places) > free:
+        places[:] = sorted(places, key=lambda place: (not place[1], place[0]))[len(places) - free:]
+    return [since for since, used in places if not used]
+
+
+def retired_parked_keys(path):
+    open_keys = set()
+    try:
+        with path.open() as status:
+            for line in status:
+                match = re.match(r'^(working|resolved) \[at=\d+\] \[key=(stuck-parked-[a-z0-9-]+)\]:', line)
+                if match:
+                    verb, key = match.groups()
+                    if verb == 'working':
+                        open_keys.add(key)
+                    else:
+                        open_keys.discard(key)
+    except FileNotFoundError:
+        pass
+    return sorted(open_keys)
+
+
+def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
+    """Advance branch findings from a complete poll and return (key, opens, text, target) changes."""
     repo, threshold, count, rows, partial, ahead = (obs[k] for k in ('repo', 'threshold', 'count', 'rows', 'partial', 'ahead'))
+    if count is None or rows is None or partial or ahead is None:
+        return []
+
+    latest = {branch: (at, task, action, detail) for at, task, branch, action, detail in entries if at <= now}
+    owned = {branch: label for _, branch, label in rows}
+    candidates = {branch: n for branch, n in ahead.items()
+                  if not non_code(branch) and owned.get(branch, '').split(' ', 1)[0] not in excluded
+                  and (branch not in latest or latest[branch][1] not in excluded)}
     changes, fired = [], state.setdefault('fired', {})
-    rows = None if rows is None else [row for row in rows if not non_code(row[1])]
-    ahead = None if ahead is None else {branch: n for branch, n in ahead.items() if not non_code(branch)}
-    if count is not None:
-        state['below_since'] = (state.get('below_since') or now) if count < threshold else None
-    note = lambda branch: (f"; Navigator record: {record[branch][1]} {duration(now - record[branch][0])} ago"
-                           + (f" ({record[branch][2]})" if record[branch][2] else '')) if branch in record else '; no Navigator record'
+    state.pop('below_since', None)
+    for key in [key for key in fired if key.startswith('stuck-parked:')]:
+        del fired[key]
+    waits = unused_places(state, max(0, threshold - count), entries, now)
+    overdue = [since for since in waits if now - since > cfg['stuck_parked_minutes'] * 60]
+    key = f'stuck-free-place:{repo}'
+    if overdue and key not in fired:
+        fired[key] = now
+        text = (f"Unused PR places: {repo} has {len(overdue)} overdue, oldest free for {duration(now - min(overdue))} "
+                f"(over {cfg['stuck_parked_minutes']:g} minutes), with {count} eligible PRs against a threshold of {threshold}")
+        changes.append((key, True, text, 'navigator'))
+    elif not overdue and fired.pop(key, None) is not None:
+        changes.append((key, False, f'Unused PR places cleared: {repo} has no overdue places', None))
 
     def clear(kind, branch):
         key = f'stuck-{kind}:{repo}:{branch}'
         if fired.pop(key, None) is not None:
-            changes.append((key, False, f'Stuck branch cleared: {repo} {branch} ({kind})'))
+            changes.append((key, False, f'Stuck branch cleared: {repo} {branch} ({kind})', None))
 
-    if rows is None:
-        return changes
-    parked = {branch: label for part, branch, label in rows if part == 'parked'}
-    if not partial:
-        for key in [k for k in fired if k.startswith(f'stuck-parked:{repo}:')]:
-            if key[len(f'stuck-parked:{repo}:'):] not in parked:
-                clear('parked', key[len(f'stuck-parked:{repo}:'):])
-    below = state.get('below_since')
-    for branch, label in sorted(parked.items()):
-        key = f'stuck-parked:{repo}:{branch}'
-        if below and key not in fired and now - below > cfg['stuck_parked_minutes'] * 60:
-            fired[key] = now
-            changes.append((key, True, f"Stuck parked branch: {repo} {branch} ({label}) has had no PR for {duration(now - below)}, "
-                            f"over {cfg['stuck_parked_minutes']:g} minutes after the eligible PR count dropped below {threshold}{note(branch)}"))
-    if partial or ahead is None:
-        return changes
-    owned = {branch for _, branch, _ in rows}
-    orphans = {branch: n for branch, n in ahead.items() if branch not in owned}
+    released = {branch: latest[branch][0] for branch in candidates if branch in latest and latest[branch][2] == 'released'}
+    prefix = f'stuck-released:{repo}:'
+    for branch in [key[len(prefix):] for key in fired if key.startswith(prefix)]:
+        if released.get(branch) != fired[prefix + branch]:
+            clear('released', branch)
+    for branch, at in sorted(released.items()):
+        key = prefix + branch
+        if key in fired or now - at <= cfg['stuck_released_hours'] * 3600:
+            continue
+        label = owned.get(branch, '')
+        task, _, where = label.partition(' ')
+        if where.startswith('on '):
+            owner = target = where[3:]
+        elif where.startswith('in '):
+            home = where[3:]
+            target = home_ids.get(home.rstrip('/'))
+            owner = target or home
+        elif task:
+            owner, target = 'this home', None
+        else:
+            owner, target = 'no owning home', 'navigator'
+        fired[key] = at
+        text = (f"Stuck released branch: {repo} {branch} ({task or latest[branch][1]}, {owner}) has had no PR "
+                f"for {duration(now - at)} since release (over {cfg['stuck_released_hours']:g} hours)")
+        changes.append((key, True, text, target))
+
+    orphans = {branch: n for branch, n in candidates.items() if branch not in owned}
     orphan_first = state.setdefault('orphan_first', {})
     for branch in orphans:
         orphan_first.setdefault(branch, now)
@@ -1231,8 +1313,13 @@ def stuck_update(state, obs, now, cfg, record):
         key = f'stuck-orphan:{repo}:{branch}'
         if key not in fired and now - orphan_first[branch] > cfg['stuck_orphan_hours'] * 3600:
             fired[key] = now
-            changes.append((key, True, f"Stuck orphan branch: {repo} {branch} has {n} commits ahead of staging, no owning home and no PR "
-                            f"for {duration(now - orphan_first[branch])} (over {cfg['stuck_orphan_hours']:g} hours){note(branch)}"))
+            note = '; no Navigator record'
+            if branch in latest:
+                at, _, action, detail = latest[branch]
+                note = f"; Navigator record: {action} {duration(now - at)} ago" + (f" ({detail})" if detail else '')
+            text = (f"Stuck orphan branch: {repo} {branch} has {n} commits ahead of staging, no owning home and no PR "
+                    f"for {duration(now - orphan_first[branch])} (over {cfg['stuck_orphan_hours']:g} hours){note}")
+            changes.append((key, True, text, 'navigator'))
     return changes
 
 
@@ -1418,7 +1505,9 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
             # Stuck branches: the rows say who holds each branch; a cut-short answer (no rows-end, open PRs unread) is unread.
             rows = None
             if lines[-1:] == ['rows-end'] and 'open=unread' not in words:
-                rows = [tuple(row.split(' ', 3)[1:]) for row in lines[1:-1] if row.startswith('row ') and len(row.split(' ', 3)) == 4]
+                parsed = [re.fullmatch(r'row (parked|inflight) (\S+) (.+)', row) for row in lines[1:-1] if row]
+                if all(parsed):
+                    rows = [row.groups() for row in parsed]
             count = drain.get(words[1], (None, None))[1]
             stuck[words[1]] = {'repo': words[1], 'threshold': cap // 2, 'rows': rows, 'ahead': None, 'partial': 'unread:' in words,
                                'count': int(count) if count and count.isdigit() else None, 'project': project}
@@ -1430,7 +1519,6 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
     # The branches-ahead read is the slowest (GitHub compares every branch with staging, about 8 seconds for PropertyCompass2), so it
     # runs last, with all the budget left, and its answer is kept in the alarm's own state: a list younger than STUCK_AHEAD_REFRESH
     # is reused, and a failed refresh falls back to the last answer for up to STUCK_AHEAD_MAX_AGE before it counts as unread.
-    # Condition (b) needs 24 hours of observation, so an hour-old list changes nothing it decides.
     ahead_cache = {} if ahead_cache is None else ahead_cache
     for repo, obs in stuck.items():
         if obs['rows'] is None:
@@ -1439,9 +1527,11 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
         if not (cached and 0 <= time.time() - cached['at'] < STUCK_AHEAD_REFRESH):
             try:
                 out = read(['python3', BIN / 'fm-pr-drain.py', 'branches-ahead', obs['project']], 1).strip().splitlines()
-                if out and out[0].split()[:1] == ['ahead']:
-                    cached = ahead_cache[repo] = {'at': time.time(),
-                                                  'ahead': {row.split()[1]: int(row.split()[2]) for row in out[1:] if row.startswith('branch ')}}
+                if out and out[0].split() == ['ahead', repo, str(len(out) - 1)]:
+                    ahead = {branch: int(n) for kind, branch, n in (row.split() for row in out[1:])
+                             if kind == 'branch' and int(n) > 0}
+                    if len(ahead) == len(out) - 1:
+                        cached = ahead_cache[repo] = {'at': time.time(), 'ahead': ahead}
             except (ValueError, IndexError):
                 pass
         if cached and 0 <= time.time() - cached['at'] < STUCK_AHEAD_MAX_AGE:
@@ -1450,7 +1540,13 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
             ahead_cache.pop(repo, None)
             findings['stuck-read:' + repo] = (f'Stuck-branch reader failed for {repo}: bin/fm-pr-drain.py branches-ahead gave no '
                                               f'answer for {duration(STUCK_AHEAD_MAX_AGE)}')
-    return findings, quota_info, not_collected, eased, (drain, unread, slots, branches, stuck, stuck_unread), orphan_scan(cfg['orphan_proc_hours']), strays
+    _, _, _, owners = herdr
+    home_ids = {home: name for (_, home), name in owners.items()}
+    listed_repos = set(listed.values())
+    default_release_repo = (next(iter(listed_repos)) if len(listed_repos) == 1 else
+                            next((repo for repo in sorted(listed_repos) if repo.rsplit('/', 1)[-1] == 'PropertyCompass2'), None))
+    return (findings, quota_info, not_collected, eased, (drain, unread, slots, branches, stuck, stuck_unread, home_ids, default_release_repo),
+            orphan_scan(cfg['orphan_proc_hours']), strays)
 
 
 def queue_reports(queue, reported, unread):
@@ -1488,9 +1584,9 @@ def check(channel):
         try:
             cfg = settings()
             ahead_cache = dict(stored.get('stuck_ahead', {}))
-            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches, stuck, stuck_unread), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')}, ahead_cache, malformed_seen)
+            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches, stuck, stuck_unread, home_ids, default_release_repo), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')}, ahead_cache, malformed_seen)
         except (ValueError, OSError) as error:
-            drain, drain_unread, slots, branches, stuck, stuck_unread, orphans, strays = {}, [], {}, {}, {}, [], None, ([], None)
+            drain, drain_unread, slots, branches, stuck, stuck_unread, home_ids, default_release_repo, orphans, strays = {}, [], {}, {}, {}, [], {}, None, None, ([], None)
             ahead_cache = dict(stored.get('stuck_ahead', {}))
             cfg = {'persist_polls': 1}
             raw = {'config': f'Fleet alarm configuration invalid: {error}'}
@@ -1694,31 +1790,39 @@ def check(channel):
                               file=sys.stderr)
         elif stray_changes:
             print('\n'.join(text for _, opens, text, _ in stray_changes if opens))
-        # Stuck branches: change only (a fired branch, a cleared one); the timer sends the new lines to the Navigator in one message.
         stuck_state = {repo: dict(value) for repo, value in stored.get('stuck', {}).get(channel, {}).items()}
         stuck_changes = []
+        parked_keys_retired = stored.get('stuck_parked_retired', False)
+        if channel == 'timer' and not parked_keys_retired:
+            stuck_changes = [(key, False, 'Per-branch parked alert retired', None)
+                             for key in retired_parked_keys(STATE / 'fleet-alarm.status')]
+            parked_keys_retired = True
         if stuck and 'config' not in raw:
-            navigator = navigator_record()
+            entries, excluded = navigator_records(home_ids)
+            releases = releases_by_repo(entries, stuck, default_release_repo)
             for repo, obs in sorted(stuck.items()):
-                stuck_changes += stuck_update(stuck_state.setdefault(repo, {}), obs, now, cfg, navigator)
+                stuck_changes.extend(stuck_update(stuck_state.setdefault(repo, {}), obs, now, cfg,
+                                                 releases.get(repo, ()), excluded, home_ids))
         if stuck_changes and channel == 'timer':
             status_path = STATE / 'fleet-alarm.status'
             with status_path.open('a') as status:
-                for key, opens, text in stuck_changes:
+                for key, opens, text, _ in stuck_changes:
                     slug = re.sub(r'[^a-z0-9]+', '-', key.lower()).strip('-')
                     status.write(f"{'working' if opens else 'resolved'} [at={int(now)}] [key={slug}]: {text}\n")
             run([BIN / 'fm-fleet-ledger.sh', 'appended', CONFIG, status_path], 3)
-            opened = [(key, text) for key, opens, text in stuck_changes if opens]
-            if opened:
-                # Best-effort delivery to the Navigator, which owns opening the PR; the status lines above are the record.
+            deliveries = {}
+            for key, opens, text, target in stuck_changes:
+                if opens and target:
+                    deliveries.setdefault(target, []).append((key, text))
+            for target, opened in deliveries.items():
                 try:
-                    run([BIN / 'fm-send.sh', 'fm-navigator', '--fire-and-forget',
+                    run([BIN / 'fm-send.sh', f'fm-{target}', '--fire-and-forget',
                          hashlib.sha256(f"stuck-{now}-{'|'.join(key for key, _ in opened)}".encode()).hexdigest()[:16],
                          '\n'.join(text for _, text in opened)], 20)
                 except ReaderUnavailable as error:
-                    print(f'fleet-alarm: stuck-branch report for fm-navigator not delivered (fm-send exit {error})', file=sys.stderr)
+                    print(f'fleet-alarm: stuck-branch report for fm-{target} not delivered (fm-send exit {error})', file=sys.stderr)
         elif stuck_changes:
-            print('\n'.join(text for _, opens, text in stuck_changes if opens))
+            print('\n'.join(text for _, opens, text, _ in stuck_changes if opens))
         new = {key: sorted(set(old.get(key, [])) | ({channel} if key in fresh else set()))
                for key in current}
         new.update(preserved)
@@ -1730,6 +1834,7 @@ def check(channel):
                        'ci_slots': {**stored.get('ci_slots', {}), channel: slots_announced},
                        'branch_cap': {**stored.get('branch_cap', {}), channel: branches_announced},
                        'stuck': {**stored.get('stuck', {}), channel: stuck_state}, 'stuck_ahead': ahead_cache,
+                       'stuck_parked_retired': parked_keys_retired,
                        'malformed_seen': malformed_seen,
                        'queue': {**stored.get('queue', {}), channel: queue_reported},
                        'stray_first': stray_first, 'stray_seen': {**stored.get('stray_seen', {}), channel: stray_seen},
