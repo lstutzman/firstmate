@@ -626,7 +626,7 @@ while IFS= read -r line || [ -n "$line" ]; do
       cause=$(status_line_cause "$line")
       folded=$(status_open_decisions "$window" secondmate)
       # An external merge handoff ([handoff=<home>]) waits on another home, not on the captain or the mate going quiet, so it is not an unanswered decision here.
-      open=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' '($2 == "needs-decision" || $2 == "blocked") && !($1 ~ /^merge-handoff-/ && (($2 == "needs-decision" && $3 ~ /^\[handoff=/) || ($2 == "blocked" && $3 ~ /^\[handoff=[^] ]+\] [^ ]+ is ready to merge/)))' | LC_ALL=C wc -l | tr -d ' ')
+      open=$(printf '%s\n' "$folded" | status_drop_external_merge_handoffs | LC_ALL=C awk -F '\t' '$2 == "needs-decision" || $2 == "blocked"' | LC_ALL=C wc -l | tr -d ' ')
       asks=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' '$2 == "needs-decision" { printf "%s%s", sep, $1; sep = " " }')
       plain=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' '$2 == "needs-decision" && $3 !~ /^\[handoff=/' | LC_ALL=C wc -l | tr -d ' ')
       # The mate's own latest line is a needs-decision whose key is still open: it is parked on an answer.

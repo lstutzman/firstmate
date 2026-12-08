@@ -1673,6 +1673,16 @@ status_open_decisions() {  # <status-file> [<kind>] [timed]
 # fold's most recently opened record supplies it; a standing declared wait, then
 # the latest recognized event, stands when nothing is open.
 # Actual run/pane evidence is still reconciled by fm-crew-state.sh.
+# Filter for status_open_decisions output (stdin to stdout): drops each open
+# external merge handoff, a merge-handoff-<n> row whose summary opens with
+# "[handoff=<home>] <url> is ready to merge" as a blocked wait (or the older
+# needs-decision shape opening with "[handoff="). Such a row waits on another
+# home's merge, not on the captain or on firstmate, so neither the fleet alarm's
+# unanswered-decision count nor the away-return blocker gate holds on it.
+status_drop_external_merge_handoffs() {
+  LC_ALL=C awk -F '\t' '!($1 ~ /^merge-handoff-/ && (($2 == "needs-decision" && $3 ~ /^\[handoff=/) || ($2 == "blocked" && $3 ~ /^\[handoff=[^] ]+\] [^ ]+ is ready to merge/)))'
+}
+
 status_current_line() {  # <status-file> <kind>
   local open key verb note current=''
   open=$(status_open_decisions "$1" "$2")

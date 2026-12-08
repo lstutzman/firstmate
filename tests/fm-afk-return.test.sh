@@ -262,6 +262,34 @@ EOF
   pass "needs-decision remains reportable without masquerading as a firstmate-actionable blocker"
 }
 
+test_external_merge_handoff_does_not_hold_the_gate() {
+  local dir out rc
+  dir="$TMP_ROOT/merge-handoff"
+  install_runner "$dir"
+  cat > "$dir/home/state/child-mate.meta" <<'EOF'
+window=synthetic:fm-child-mate
+backend=tmux
+kind=secondmate
+EOF
+  printf 'blocked [key=merge-handoff-8045] [cause=external] [dep=pr/acme/app/8045]: [handoff=slarti] https://github.com/acme/app/pull/8045 is ready to merge\n' \
+    > "$dir/home/state/child-mate.status"
+  date +%s > "$dir/home/state/.afk"
+  out=$(run_return "$dir" begin) || fail "an open external merge handoff held the return gate: $out"
+  [ ! -e "$dir/home/state/.afk-return-catchup" ] || fail "an open external merge handoff left a catch-up gate behind"
+  case "$out" in *'firstmate-actionable blocker'*) fail "an external merge handoff was reported as a firstmate-actionable blocker: $out" ;; esac
+
+  printf 'blocked [key=merge-handoff-9] [cause=external]: the merger home refused the synthetic PR\n' >> "$dir/home/state/child-mate.status"
+  date +%s > "$dir/home/state/.afk"
+  set +e
+  out=$(run_return "$dir" begin)
+  rc=$?
+  set -e
+  [ "$rc" -eq 3 ] || fail "an ordinary open blocked line beside the handoff did not gate (rc=$rc): $out"
+  assert_contains "$out" 'firstmate-actionable blocker: child-mate [key=merge-handoff-9]' "the ordinary blocked line was not reported as a blocker"
+  case "$out" in *'[key=merge-handoff-8045]'*'still blocked'*|*'blocker: child-mate [key=merge-handoff-8045]'*) fail "the external handoff was reported as a blocker: $out" ;; esac
+  pass "an open external merge handoff does not hold the return gate; an ordinary open blocked line still does"
+}
+
 test_evidence_publication_failure_preserves_wake_for_redrain() {
   local dir out rc gate
   dir="$TMP_ROOT/evidence-publication-failure"
@@ -1356,6 +1384,7 @@ test_missing_final_archive_keeps_retained_contract_gated() {
 test_return_gate_owns_remediation_and_reports_catchup_to_bearings
 test_explicit_reclassification_requires_durable_reason
 test_captain_decision_does_not_masquerade_as_firstmate_blocker
+test_external_merge_handoff_does_not_hold_the_gate
 test_evidence_publication_failure_preserves_wake_for_redrain
 test_away_reentry_refuses_pending_return_gate
 test_return_is_mode_agnostic_for_quiet_mode
