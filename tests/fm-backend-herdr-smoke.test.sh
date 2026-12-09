@@ -272,14 +272,16 @@ fm_backend_herdr_kill "$SESSION:$SM_PANE_ID"
 
 # --- send_text_line (atomic run) ---------------------------------------------
 
-fm_backend_herdr_send_text_line "$TARGET" "echo captain-on-deck-line" \
+fm_backend_herdr_send_text_line "$TARGET" "echo captain-on-deck'-line'" \
   || fail "send_text_line failed"
-sleep 0.5
-out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed after send_text_line"
-case "$out" in
-  *captain-on-deck-line*) : ;;
-  *) fail "real herdr: send_text_line did not run and echo the line"$'\n'"$out" ;;
-esac
+deadline=$((SECONDS + 5))
+until
+  out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed after send_text_line"
+  grep -Fxq 'captain-on-deck-line' <<< "$out"
+do
+  [ "$SECONDS" -lt "$deadline" ] || fail "real herdr: send_text_line did not run and echo the line"$'\n'"$out"
+  sleep 0.1
+done
 pass "real herdr: send_text_line runs a command atomically (pane run) and its output is capturable"
 
 # --- send_literal + send_key(Enter), the two-step launch-command form -------
