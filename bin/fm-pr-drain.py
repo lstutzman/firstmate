@@ -34,12 +34,14 @@ state prints one line and exits 0:
   unknown <owner/repo> <why>   GitHub or config/pr-drain-projects could not be read
   none                         the clone's origin is not on github.com, so the rule does not apply
 The eligible count comes from GitHub itself (one `gh pr list` of open PRs, no walk-back through closed PRs). The previous
-state comes from the home's own drain record, state/pr-drain-latch.json (one `owner/repo: on|off` entry per repository,
-written under a lock and replaced atomically, only when a read crosses a bound): a count of THRESHOLD or more records `on`,
-LIFT or fewer records `off`, and a count between them reads the recorded side. With no readable record for the repository
-a count between the bounds reads `on`, with a note, and records nothing: a missing record is never taken as `off`. A
-record that cannot be written leaves the answer of that read unchanged. Each home keeps its own record, so two homes can
-disagree only while the count sits between the bounds and one of them has not read a crossing. Only a listed, not
+state comes from the drain record that every home of this user on this machine shares, one file per repository:
+<dir>/<owner>-<repo>.json (an `owner/repo: on|off` entry), where <dir> is FM_PR_DRAIN_STATE_DIR, else
+$XDG_STATE_HOME/fm-pr-drain, else ~/.local/state/fm-pr-drain. It is written under a lock and replaced atomically, only when a
+read crosses a bound: a count of THRESHOLD or more records `on`, LIFT or fewer records `off`, and a count between them
+reads the recorded side. Every home's read, and so the fleet alarm's, updates the same record, so every home on the
+machine reads the same side; the record is never shared across machines. With no readable record for the repository a
+count between the bounds reads `on`, with a note, and records nothing: a missing record is never taken as `off`. A
+record that cannot be written leaves the answer of that read unchanged. Only a listed, not
 switched-off project with a readable count touches the record. FM_PR_DRAIN_TIMEOUT (default 20) bounds each read in seconds.
 When the home's config/pr-drain-off also lists a listed project (same format and inheritance), state prints
 `off <owner/repo> <n> (drain off by config/pr-drain-off)`: Lee, main chat, 2026-11-26T14:29:24Z: "pr drain: go with (a) -
@@ -126,7 +128,6 @@ THRESHOLD = 8
 # FLEET-570: Lee tapped "Accept all recommendations" on Captain's Log card pc-drain-hysteresis at 2026-12-09T13:35:27Z,
 # accepting its recommendation (a): keep the start at 8 and lift the drain only at 6.
 LIFT = 6
-LATCH = 'pr-drain-latch.json'
 PROMOTION_HEAD = 'staging'
 # The one label a holding home sets on a PR it holds (Wednesday pile, waiting for the captain's word) and removes when the
 # hold ends: the PR uses no CI slot, so it leaves the slot counts.
@@ -427,15 +428,17 @@ def state(project, name=None):
 
 
 def latch(repo, count):
-    """(side, note) for repo at count: the hysteretic drain side, from and into the home's drain record (module notes)."""
+    """(side, note) for repo at count: the hysteretic drain side, from and into the shared drain record (module notes)."""
     side = 'on' if count >= THRESHOLD else 'off' if count <= LIFT else None
-    folder = home_dir('state', 'FM_STATE_OVERRIDE')
+    folder = os.environ.get('FM_PR_DRAIN_STATE_DIR') or os.path.join(
+        os.environ.get('XDG_STATE_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'state'), 'fm-pr-drain')
+    name = repo.replace('/', '-') + '.json'
+    path = os.path.join(folder, name)
     broken = None
     try:
         os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, '.' + LATCH + '.lock'), 'a') as lock:
+        with open(os.path.join(folder, '.' + name + '.lock'), 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            path = os.path.join(folder, LATCH)
             try:
                 with open(path, encoding='utf-8') as handle:
                     record = json.load(handle)
@@ -444,18 +447,18 @@ def latch(repo, count):
             except FileNotFoundError:
                 record = {}
             except (OSError, ValueError, UnicodeDecodeError) as error:
-                record, broken = {}, f'state/{LATCH} is unreadable: {error}'.replace('\n', ' ')[:160]
+                record, broken = {}, f'drain record {path} is unreadable: {error}'.replace('\n', ' ')[:160]
             if side is None:
                 if record.get(repo) in ('on', 'off'):
                     return record[repo], ''
             elif record.get(repo) != side:
                 record[repo] = side
-                with tempfile.NamedTemporaryFile('w', dir=folder, prefix='.' + LATCH + '-', delete=False,
+                with tempfile.NamedTemporaryFile('w', dir=folder, prefix='.' + name + '-', delete=False,
                                                  encoding='utf-8') as out:
                     json.dump(record, out, sort_keys=True)
                 os.replace(out.name, path)
     except OSError as error:
-        broken = broken or f'state/{LATCH} is unreadable: {error}'.replace('\n', ' ')[:160]
+        broken = broken or f'drain record {path} is unreadable: {error}'.replace('\n', ' ')[:160]
     if side is not None:
         return side, ''
     return 'on', f' ({broken or "no drain record for " + repo}; held until {LIFT} or fewer)'

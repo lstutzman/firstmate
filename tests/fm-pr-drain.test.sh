@@ -113,6 +113,8 @@ test_brief_tells_workers_to_check_drain_before_a_pr() {
   peak_then 8
   brief drained no-mistakes || fail "the drained brief did not scaffold"
   grep -qx "# PR drain" "$home/data/drained/brief.md" || fail "a brief written in drain has no PR drain section"
+  assert_grep "it takes no new pull requests until its eligible open PRs are 6 or fewer." "$home/data/drained/brief.md" \
+    "the drained brief does not name the lift point of 6 or fewer (FLEET-570)"
   [ -n "$(drain_check drained)" ] || fail "a brief written in drain has no PR drain check"
   assert_grep "A PR drain holds pull request openings, never ship starts: build and test as usual" "$home/data/drained/brief.md" \
     "the drained brief does not say the ship builds as usual and only its PR opening is held"
@@ -528,10 +530,11 @@ test_slots_classes_are_the_urgent_and_landing_ones() {
 mkdir -p "$TMP_ROOT/home/config"
 printf '%s\n' '# PropertyCompass2 stands in as r' 'r' > "$TMP_ROOT/home/config/pr-drain-projects"
 
-# The home's drain record (bin/fm-pr-drain.py keeps the previous side there; the count alone decides only outside 7).
-latch_file() { printf '%s\n' "$GATE_HOME/state/pr-drain-latch.json"; }
+# The machine's drain record for o/r, shared by every home (bin/fm-pr-drain.py keeps the previous side there; the count
+# alone decides only outside 7). tests/lib.sh points FM_PR_DRAIN_STATE_DIR at a fixture directory.
+latch_file() { printf '%s\n' "$FM_PR_DRAIN_STATE_DIR/o-r.json"; }
 latch_seed() {  # <json>: the record a poll starts from
-  mkdir -p "$GATE_HOME/state"
+  mkdir -p "$FM_PR_DRAIN_STATE_DIR"
   printf '%s\n' "$1" > "$(latch_file)"
 }
 
@@ -581,7 +584,7 @@ test_a_missing_or_unreadable_record_never_opens_the_drain_at_seven() {
   assert_equals "off o/r 7" "$(state_r)" "the record written at 6 was not kept"
   latch_seed 'not json'
   out=$(state_r)
-  assert_contains "$out" "on o/r 7 (state/pr-drain-latch.json is unreadable:" "a corrupt record at 7 was read as off or not named: $out"
+  assert_contains "$out" "on o/r 7 (drain record $(latch_file) is unreadable:" "a corrupt record at 7 was read as off or not named: $out"
   open_prs 8 0
   assert_equals "on o/r 8" "$(state_r)" "a crossing did not overwrite a corrupt record"
   open_prs 7 0
@@ -596,6 +599,22 @@ test_a_missing_or_unreadable_record_never_opens_the_drain_at_seven() {
   assert_equals '{"o/r": "on"}' "$(cat "$(latch_file)")" "a switched-off or unread poll changed the record"
   latch_seed '{"o/r": "off"}'
   pass "a missing or corrupt record holds the drain on at 7 and records nothing; the next crossing records the side"
+}
+
+test_two_homes_share_one_drain_record() {
+  local other="$TMP_ROOT/home-b"
+  mkdir -p "$other/config" "$other/state"
+  printf '%s\n' r > "$other/config/pr-drain-projects"
+  latch_seed '{"o/r": "off"}'
+  open_prs 9 0
+  assert_equals "on o/r 9" "$(state_r)" "9 eligible PRs did not read on in home A"
+  open_prs 7 0
+  assert_equals "on o/r 7" "$(FM_HOME="$other" "$DRAIN" state "$PROJECT" r)" "home B lifted at 7 a drain home A had seen start"
+  open_prs 6 0
+  assert_equals "off o/r 6" "$(FM_HOME="$other" "$DRAIN" state "$PROJECT" r)" "6 eligible PRs did not lift the drain in home B"
+  open_prs 7 0
+  assert_equals "off o/r 7" "$(state_r)" "home A held at 7 a drain home B had seen lift"
+  pass "every home on the machine reads and updates one drain record, so a home that missed a crossing still reads its side at 7"
 }
 
 test_drain_applies_only_to_listed_projects() {
@@ -785,6 +804,7 @@ test_brief_with_no_pr_passes_the_task_id_to_the_gate() {
 fm_test_run \
   test_drain_starts_at_eight_and_lifts_only_at_six \
   test_a_missing_or_unreadable_record_never_opens_the_drain_at_seven \
+  test_two_homes_share_one_drain_record \
   test_drain_applies_only_to_listed_projects \
   test_non_github_origin_is_not_applicable \
   test_classes_are_validated \

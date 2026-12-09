@@ -1341,10 +1341,11 @@ case "$PR_DRAIN" in
   *)
     if [ "$MODE" != local-only ] && [ -n "$PROJECT_DIR" ]; then
       read -r PR_DRAIN_STATE PR_DRAIN_REPO PR_DRAIN_OPEN _ < <(python3 "$SCRIPT_DIR/fm-pr-drain.py" state "$PROJECT_DIR" "$REPO") || true
+      read -r _ _ _ PR_DRAIN_LIFT < <(python3 "$SCRIPT_DIR/fm-pr-drain.py" thresholds) || true
       [ "$PR_DRAIN_STATE" != on ] || PR_DRAIN_SECTION="
 
 # PR drain
-$PR_DRAIN_REPO was in PR drain ($PR_DRAIN_OPEN open PRs) when this brief was written: it takes no new pull requests until its eligible open PRs are 6 or fewer.
+$PR_DRAIN_REPO was in PR drain ($PR_DRAIN_OPEN open PRs) when this brief was written: it takes no new pull requests until its eligible open PRs are ${PR_DRAIN_LIFT:-at the lift point} or fewer.
 A PR drain holds pull request openings, never ship starts: build and test as usual, and only the opening of the pull request waits.
 ${PR_DRAIN_DOD:+Follow the PR drain check in the Definition of done before you open a pull request.}${PR_DRAIN_DOD:-$PR_DRAIN_RULE}"
     fi
