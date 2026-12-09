@@ -6257,7 +6257,8 @@ test_device_rerecord_serializes_direct_rearm() {
 }
 
 test_device_rerecord_serializes_rerecord() {
-  local dir state original rc watcher_pid i
+  local dir state original watcher_pid event real_mktemp
+  local watch_bound=${FM_TEST_WATCH_BOUND:-60}
   dir=$(make_case device-rerecord-serialized-rerecord)
   state="$dir/home/state"
   write_poll_meta "$state" task-a https://github.com/o/r/pull/1
@@ -6266,39 +6267,66 @@ test_device_rerecord_serializes_rerecord() {
   shift_registration_device "$state" task-a
   original=$(fm_pr_sha256 "$state/task-a.pr-poll-registration")
   add_stop_custom_check "$dir"
+  real_mktemp=$(command -v mktemp)
+  mkfifo "$dir/publish-events" || fail "could not create the poll publication event pipe"
+  cat > "$dir/fakebin/mktemp" <<'SH'
+#!/usr/bin/env bash
+case "${2:-}" in
+  "$FM_TEST_POLL_PUBLISH_LOCK.owner."*)
+    if mkdir "$FM_TEST_POLL_EVENT.sent" 2>/dev/null; then
+      if [ -d "$FM_TEST_CONTROL_LOCK" ]; then
+        printf 'publication requested under control lock\n' > "$FM_TEST_POLL_EVENT"
+      else
+        printf 'publication requested without control lock\n' > "$FM_TEST_POLL_EVENT"
+      fi
+    fi
+    ;;
+esac
+exec "$FM_TEST_REAL_MKTEMP" "$@"
+SH
   cat > "$dir/fakebin/mv" <<'SH'
 #!/usr/bin/env bash
 case " $* " in
   *"task-a.pr-poll-registration "*)
     [ -d "$FM_TEST_CONTROL_LOCK" ] || exit 91
     [ -d "$FM_TEST_POLL_PUBLISH_LOCK" ] || exit 92
+    IFS= read -r control_owner < "$FM_TEST_CONTROL_LOCK/pid" || exit 93
+    IFS= read -r publish_owner < "$FM_TEST_POLL_PUBLISH_LOCK/pid" || exit 93
+    [ "$control_owner" = "$publish_owner" ] || exit 93
     : > "$FM_TEST_REGISTRATION_RENAMED"
     ;;
 esac
 exec "$FM_TEST_REAL_MV" "$@"
 SH
-  chmod +x "$dir/fakebin/mv"
+  chmod +x "$dir/fakebin/mktemp" "$dir/fakebin/mv"
   start_poll_publish_holder "$dir" "$state" task-a
-  FM_TEST_CONTROL_LOCK="$state/.control-task-a.lock" \
-    FM_TEST_POLL_PUBLISH_LOCK="$state/.pr-poll-publish-task-a.lock" \
-    FM_TEST_REGISTRATION_RENAMED="$dir/registration-renamed" FM_TEST_REAL_MV="$REAL_MV" \
-    FM_TEST_GH_LOG="$dir/gh.log" FM_TEST_GH_STATE=OPEN \
-    run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err" &
-  watcher_pid=$!
-  for i in $(seq 1 100); do
-    [ -d "$state/.control-task-a.lock" ] && break
-    sleep 0.02
-  done
-  [ -d "$state/.control-task-a.lock" ] || fail "watcher did not reach its device re-record"
-  sleep 1
-  process_is_live_non_zombie "$watcher_pid" || fail "watcher did not wait for poll publication"
-  [ "$(fm_pr_sha256 "$state/task-a.pr-poll-registration")" = "$original" ] \
-    || fail "blocked watcher rewrote a device-shifted registration"
-  [ ! -e "$dir/registration-renamed" ] || fail "blocked watcher renamed the registration"
-  release_poll_publish_holder
-  rc=0
-  wait "$watcher_pid" || rc=$?
-  [ "$rc" -eq 0 ] || fail "released watcher re-record failed: $(cat "$dir/watch.err")"
+  # The holder stays locked until the watcher reports its publication attempt.
+  # Use the existing watcher bound for startup and surface an early exit immediately.
+  {
+    (
+      rc=0
+      FM_TEST_CONTROL_LOCK="$state/.control-task-a.lock" \
+        FM_TEST_POLL_PUBLISH_LOCK="$PR_POLL_HOLDER_LOCK" FM_TEST_POLL_EVENT="$dir/publish-events" \
+        FM_TEST_REAL_MKTEMP="$real_mktemp" FM_TEST_WATCH_BOUND="$watch_bound" \
+        FM_TEST_REGISTRATION_RENAMED="$dir/registration-renamed" FM_TEST_REAL_MV="$REAL_MV" \
+        FM_TEST_GH_LOG="$dir/gh.log" FM_TEST_GH_STATE=OPEN \
+        run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err" || rc=$?
+      printf 'watcher exited (%s)\n' "$rc" >&3
+      exit "$rc"
+    ) &
+    watcher_pid=$!
+    event=
+    IFS= read -r -t "$watch_bound" event <&3 && [ "$event" = 'publication requested under control lock' ] \
+      || fail "watcher did not reach its device re-record: ${event:-deadline expired}; $(cat "$dir/watch.err")"
+    process_is_live_non_zombie "$watcher_pid" || fail "watcher did not wait for poll publication"
+    [ "$(cat "$PR_POLL_HOLDER_LOCK/pid")" = "$PR_POLL_HOLDER_PID" ] \
+      || fail "watcher took the publication lock from its holder"
+    [ "$(fm_pr_sha256 "$state/task-a.pr-poll-registration")" = "$original" ] \
+      || fail "blocked watcher rewrote a device-shifted registration"
+    [ ! -e "$dir/registration-renamed" ] || fail "blocked watcher renamed the registration"
+    release_poll_publish_holder
+    wait "$watcher_pid" || fail "released watcher re-record failed: $(cat "$dir/watch.err")"
+  } 3<> "$dir/publish-events"
   [ -e "$dir/registration-renamed" ] || fail "released watcher did not replace the registration"
   cmp -s "$dir/registration.original" "$state/task-a.pr-poll-registration" \
     || fail "released watcher did not restore the live-device registration"
