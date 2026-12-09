@@ -582,12 +582,47 @@ test_optional_event_time() {
     [ "$(status_line_note "$line")" = 'choose: A or B' ] \
       || fail "a colon-bearing time garbled the note: [$(status_line_note "$line")] from $line"
   done
+  local wait_note
+  for line in 'paused [wait=job] [at=1796778126]: waiting on gate' \
+    'paused [wait=job] [at=1796778126] [until=2026-12-09T23:15Z]: waiting on gate' \
+    'paused [until=2026-12-09T23:15Z] [at=1796778126] [wait=job]: waiting on gate'; do
+    status_line_note "$line" wait_note
+    [ "$wait_note" = 'waiting on gate' ] || fail "wait metadata garbled the note: [$wait_note]"
+  done
+  line='needs-decision [until=2026-12-09T23:15Z] [key=api-shape]: [key=example] choose: A or B'
+  [ "$(status_line_note "$line")" = '[key=example] choose: A or B' ] \
+    || fail "a key in the note was consumed despite a key in the head"
+  [ "$(_fm_decision_key "$line")" = api-shape ] || fail "wait metadata hid the decision key"
+  line='paused [wait=job] [until=2026-12-09T23:15Z] [at=1796778126]: x'
+  [ "$(status_line_at_epoch "$line")" = 1796778126 ] || fail "a timed until tag hid the stamp after it"
+  [ "$(status_stamp_line 'paused [until=2026-12-09T23:15Z]: x')" != 'paused [until=2026-12-09T23:15Z]: x' ] \
+    || fail "stamping skipped a line with a timed until tag"
+  case "$(status_stamp_line 'paused [until=2026-12-09T23:15Z]: x')" in
+    'paused [until=2026-12-09T23:15Z] [at='[0-9]*']: x') ;;
+    *) fail "stamping split a timed until tag: $(status_stamp_line 'paused [until=2026-12-09T23:15Z]: x')" ;;
+  esac
+  status_is_job_wait 'paused [until=2026-12-09T23:15Z] [wait=job]: x' \
+    || fail "a job-wait tag after a timed until tag was missed"
+  status_is_job_wait 'paused [until=2026-12-09T23:15Z]: [wait=job] x' \
+    || fail "a note-head job-wait tag after a timed until tag was missed"
+  ! status_is_job_wait 'paused [until=2026-12-09T23:15Z]: x [wait=job]' \
+    || fail "a job-wait tag inside note text counted"
+  local until_value
+  _fm_status_until_date 'needs-decision [until=2026-12-09T23:15Z] [at=1796778126]: x' until_value
+  [ "$?" = 2 ] || fail "a timed until value must stay malformed for the date-only reader"
+  _fm_status_until_date 'needs-decision [key=a] [until=2026-12-09] [at=1796778126]: x' until_value \
+    && [ "$until_value" = 2026-12-09 ] || fail "a date-only until tag was not read"
+  _fm_status_until_date 'needs-decision [key=a]: x' until_value; [ "$?" = 1 ] || fail "an absent until tag must read as absent"
   for line in "done [at=1700000000] [corr=$CORR]: finished" \
     "done [corr=$CORR] [at=1700000000]: finished" \
     "done[at=1700000000] [corr=$CORR]: finished"; do
     [ "$(status_line_at_epoch "$line")" = 1700000000 ] || fail "metadata order changed time"
   done
   dir=$(make_case event-time)
+  printf '%s\n' 'blocked [at=1796778126] [until=2026-12-09T23:15Z] [key=gate]: waiting on gate' \
+    > "$dir/state/wait.status"
+  [ "$(status_current_line "$dir/state/wait.status" ship)" = 'blocked [key=gate]: waiting on gate' ] \
+    || fail "decision reconciliation garbled the key or note behind wait metadata"
   # The real parent publisher deduplicates a retry against both timed and
   # legacy records without rewriting the first event's time.
   . "$ROOT/bin/fm-parent-channel-lib.sh"

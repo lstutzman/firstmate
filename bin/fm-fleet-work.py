@@ -41,7 +41,9 @@ TAIL_RE = re.compile(
 URL_TAIL_RE = re.compile(r"\s*https://\S+\s*$")
 REPO_RE = re.compile(r"\(repo: ([^)]*)\)")
 LINEAR_RE = re.compile(r"\b([A-Z][A-Z0-9]*-\d+)\b")
-STATUS_RE = re.compile(r"^([a-z][a-z-]*)(?: \[[^\]]*\])*? \[at=(\d{9,11})\]")
+STATUS_RE = re.compile(r"^([a-z][a-z-]*)((?:\s*(?:\[[^\]]*\]|corr=[0-9a-fA-F]{16}))*)\s*:\s*(.*)$")
+STATUS_STAMP_RE = re.compile(r"\[(?:at=(\d{9,11})|[^\]]*)\]")
+WAIT_STATES = ("paused", "blocked", "needs-decision")
 CREW_RE = re.compile(r"^state: (\S+) · source: (\S+)(?: · (.*))?$")
 GONE_RE = re.compile(r"\b(gone|dead|not responding|unresponsive|unreachable)\b", re.I)
 
@@ -49,10 +51,17 @@ SECRET_RES = [
     re.compile(r"\b(?:gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA|AIza|op://)[A-Za-z0-9_./-]{6,}"),
     re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"(?i)\b(token|secret|password|passwd|api[_-]?key|credential)s?\b\s*[=:]\s*\S+"),
-    re.compile(r"\b[A-Fa-f0-9]{32,}\b"),
-    re.compile(r"\b(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])"
-               r"[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_-])"),
 ]
+HEX_RE = re.compile(r"\b[A-Fa-f0-9]{32,}\b")
+COMMIT_PREFIX_RE = re.compile(r"\bhttps://github\.com/[\w-]+/[\w.-]+/commit/\Z")
+LONG_TOKEN_RE = re.compile(
+    r"\b(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])"
+    r"[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_-])"
+)
+LINK_RE = re.compile(
+    r"(\bhttps://(?:github\.com/[\w-]+/[\w.-]+/(?:(?:pull|issues|actions/runs)/[0-9]+|commit/[0-9A-Fa-f]{7,40})"
+    r"(?:/[\w.-]+)*|linear\.app/[\w-]+/issue/[A-Z][A-Z0-9]*-[0-9]+(?:/[\w-]+)?)(?![\w/]))"
+)
 # An absolute path not part of a URL: starts at a boundary, not after a word,
 # colon, slash or dot, so https://host/a/b is left alone.
 PATH_RE = re.compile(r"(?<![\w:/.~-])(/[\w.@+%=,-]+(?:/[\w.@+%=,-]+)*)")
@@ -87,7 +96,15 @@ def scrub(text, home_dir):
     text = PATH_RE.sub(path, text)
     for rx in SECRET_RES:
         text = rx.sub("<redacted>", text)
-    return text
+    text = HEX_RE.sub(lambda m: m.group(0) if len(m.group(0)) == 40 and COMMIT_PREFIX_RE.search(
+        m.string, 0, m.start()) else "<redacted>", text)
+    # Separators in known link paths are structural. Keep scanning each segment
+    # and retain slash-bearing token detection everywhere else.
+    parts = LINK_RE.split(text)
+    parts[1::2] = ["/".join(LONG_TOKEN_RE.sub("<redacted>", segment) for segment in url.split("/"))
+                   for url in parts[1::2]]
+    parts[::2] = [LONG_TOKEN_RE.sub("<redacted>", part) for part in parts[::2]]
+    return "".join(parts)
 
 
 def cut(text, limit):
@@ -119,14 +136,16 @@ def plain_title(body):
 
 
 def status_events(path):
-    """[(state, epoch, line)] for every stamped status line, file order."""
+    """[(state, epoch or None, note)] for status lines, in file order."""
     events = []
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                m = STATUS_RE.match(line)
+                m = STATUS_RE.match(line.rstrip("\n"))
                 if m:
-                    events.append((m.group(1), int(m.group(2)), line.rstrip("\n")))
+                    state, tags, note = m.groups()
+                    stamp = next((value for value in STATUS_STAMP_RE.findall(tags) if value), None)
+                    events.append((state, int(stamp) if stamp else None, note))
     except OSError:
         pass
     return events
@@ -178,7 +197,7 @@ def started_epoch(meta_path):
 
 def parked_reason(events):
     """Map the newest done line of a parked task to the contract's enum."""
-    done = [e for e in events if e[0] == "done"]
+    done = [e for e in events if e[0] == "done" and e[1] is not None]
     text = done[-1][2].lower() if done else ""
     if re.search(r"drain", text):
         return "drain"
@@ -228,7 +247,10 @@ def build(args):
         if state in ("done", "parked"):
             continue
         events = status_events(os.path.join(args.state, task + ".status"))
-        progress = [e for e in events if e[0] not in ("resolved", "wake")]
+        latest = next((e for e in reversed(events) if e[0] != "wake"), None)
+        if state == "unknown" and latest and latest[0] in WAIT_STATES:
+            state, _, note = latest
+        progress = [e for e in events if e[1] is not None and e[0] not in ("resolved", "wake")]
         last = progress[-1][1] if progress else None
         started = started_epoch(path)
         row = backlog.get(task, "")
@@ -265,7 +287,7 @@ def build(args):
     branches = []
     for task, path in parked:
         events = status_events(os.path.join(args.state, task + ".status"))
-        done = [e for e in events if e[0] == "done"]
+        done = [e for e in events if e[0] == "done" and e[1] is not None]
         since = meta_get(path, "parked_at")
         since = int(since) if since.isdigit() else (done[-1][1] if done else started_epoch(path))
         repo = REPO_RE.search(backlog.get(task, ""))

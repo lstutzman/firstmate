@@ -269,7 +269,7 @@ A home gets the feed when it fast-forwards to a firstmate that carries the scrip
 | `pr` | The record's `pr=`, else `null` |
 | `started_at` | The epoch in the record's `spawn_gen=`, else the record file's modification time |
 | `last_progress_at` | The newest stamped status line (`state [at=<epoch>]: ...`) other than a `resolved` or `wake` line, else `null` |
-| `state`, `state_note` | The state word and detail of `bin/fm-crew-state.sh <task>` (forge read off: `FM_CREW_STATE_NO_FORGE=1`); an unreadable or timed-out read is `unknown` |
+| `state`, `state_note` | The state word and detail of `bin/fm-crew-state.sh <task>` (forge read off: `FM_CREW_STATE_NO_FORGE=1`); an unreadable or timed-out read is `unknown`. When that state is `unknown` and the latest status line other than `wake` declares `paused`, `blocked`, or `needs-decision`, that line supplies the state and note instead |
 | `stalled` | `true` for a worker that should be moving and is not: the state is `unknown` and its detail says the endpoint is gone, dead or unreachable, or the state is `working` and there has been no progress (`last_progress_at`, else `started_at`) for more than 2 hours. A task in a declared wait (`paused`, `blocked`, `needs-decision`) is never stalled |
 | `reason` | The newest `done` line of a parked task: `drain` for "drain", `ci-slots` for "CI slots", `branch-cap` for "branch cap", else `parked-review` |
 | `since` | The record's `parked_at=` epoch, else the newest `done` line's time, else the record's start time |

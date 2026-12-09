@@ -230,10 +230,11 @@ _fm_status_corr_attempt() {  # <word>
 # prefix, including a sentence that merely starts with a known verb, a label
 # such as Reason: or e.g.:, a URL, or a clock time such as 10:30.
 status_prefix_unrecognized() {  # <status-line>
-  local line verb first rest word
+  local line verb first rest word head
   _fm_status_unstamped "$1" line
   case "$line" in *:*) ;; *) return 1 ;; esac
-  case "${line#*:}" in ''|[[:space:]]*) ;; *) return 1 ;; esac
+  _fm_status_head "$line" head
+  case "${line#"$head":}" in ''|[[:space:]]*) ;; *) return 1 ;; esac
   status_line_verb "$line" verb
   [ -n "$verb" ] || return 1
   _fm_status_verb_recognized "$verb" && return 1
@@ -350,15 +351,16 @@ status_is_captain_relevant() {
 
 # 0 when a paused line carries the structured "[wait=job]" tag: the worker
 # declared a wait for its own running background job, so nothing may stop its
-# agent (bin/fm-park.sh refuses). The tag counts before the first colon of the
+# agent (bin/fm-park.sh refuses). The tag counts in the status head (see _fm_status_head) of the
 # unstamped line or as the first thing after it; the note text is never searched.
 status_is_job_wait() {  # <status-line>
-  local __fm_jw_unstamped __fm_jw_note
+  local __fm_jw_unstamped __fm_jw_note __fm_jw_head
   _fm_status_unstamped "$1" __fm_jw_unstamped
   status_is_paused "$__fm_jw_unstamped" || return 1
-  case "${__fm_jw_unstamped%%:*}" in *\[wait=job\]*) return 0 ;; esac
+  _fm_status_head "$__fm_jw_unstamped" __fm_jw_head
+  case "$__fm_jw_head" in *\[wait=job\]*) return 0 ;; esac
   case "$__fm_jw_unstamped" in *:*) ;; *) return 1 ;; esac
-  __fm_jw_note=${__fm_jw_unstamped#*:}
+  __fm_jw_note=${__fm_jw_unstamped#"$__fm_jw_head":}
   __fm_jw_note=${__fm_jw_note#"${__fm_jw_note%%[![:space:]]*}"}
   case "$__fm_jw_note" in \[wait=job\]*) return 0 ;; *) return 1 ;; esac
 }
@@ -610,7 +612,7 @@ _fm_status_until_epoch() {  # <status-line> -> epoch on stdout
 _fm_status_at_epoch() {  # <status-line> <out-var> -> 0 and the epoch when known
   local __fm_at_head __fm_at_value __fm_at_rest
   printf -v "$2" '%s' ''
-  case "$1" in *:*) __fm_at_head=${1%%:*} ;; *) return 1 ;; esac
+  case "$1" in *:*) _fm_status_head "$1" __fm_at_head ;; *) return 1 ;; esac
   case "$__fm_at_head" in *\[at=*\]*) ;; *) return 1 ;; esac
   __fm_at_rest=${__fm_at_head#*\[at=}
   __fm_at_value=${__fm_at_rest%%\]*}
@@ -632,7 +634,7 @@ _fm_status_until_date() {  # <status-line> <out-var> -> 0 date, 1 absent, 2 malf
   local __fm_until_head __fm_until_rest __fm_until_value
   printf -v "$2" '%s' ''
   _fm_status_unstamped "$1" __fm_until_head
-  case "$__fm_until_head" in *:*) __fm_until_head=${__fm_until_head%%:*} ;; *) return 1 ;; esac
+  case "$__fm_until_head" in *:*) _fm_status_head "$__fm_until_head" __fm_until_head ;; *) return 1 ;; esac
   case "$__fm_until_head" in *\[until=*) ;; *) return 1 ;; esac
   __fm_until_rest=${__fm_until_head#*\[until=}
   case "$__fm_until_rest" in *\]*) ;; *) return 2 ;; esac
@@ -656,12 +658,12 @@ status_line_at_epoch() {  # <status-line> -> epoch; nonzero when unknown
 status_stamp_line() {  # <new-status-line> -> line (without newline)
   local head epoch
   case "$1" in
-    *:*) head=${1%%:*} ;;
+    *:*) _fm_status_head "$1" head ;;
     *) printf '%s' "$1"; return 0 ;;
   esac
   case "$head" in *\[at=*) printf '%s' "$1"; return 0 ;; esac
   if epoch=$(date +%s); then
-    printf '%s [at=%s]:%s' "$head" "$epoch" "${1#*:}"
+    printf '%s [at=%s]:%s' "$head" "$epoch" "${1#"$head":}"
   else
     printf '%s' "$1"
   fi
@@ -695,11 +697,11 @@ status_stamp_width() {  # -> characters a stamp adds to a line
 _fm_status_untimed() {  # <status-line> <out-var> -> line without a time tag
   local __fm_untimed_epoch __fm_untimed_head __fm_untimed_tag __fm_untimed_before
   if _fm_status_at_epoch "$1" __fm_untimed_epoch; then
-    __fm_untimed_head=${1%%:*}
+    _fm_status_head "$1" __fm_untimed_head
     __fm_untimed_tag="[at=$__fm_untimed_epoch]"
     __fm_untimed_before=${__fm_untimed_head%%"$__fm_untimed_tag"*}
     printf -v "$2" '%s%s:%s' "${__fm_untimed_before% }" \
-      "${__fm_untimed_head#*"$__fm_untimed_tag"}" "${1#*:}"
+      "${__fm_untimed_head#*"$__fm_untimed_tag"}" "${1#"$__fm_untimed_head":}"
     return 0
   fi
   printf -v "$2" '%s' "$1"
@@ -720,10 +722,13 @@ _fm_status_untimed() {  # <status-line> <out-var> -> line without a time tag
 # untouched: this writes a throwaway copy used for matching only.
 _fm_status_unstamped() {  # <status-line> <out-var> -> line with its stamp removed
   local __fm_unstamped_rest=$1 __fm_unstamped_keep='' __fm_unstamped_before
+  local __fm_unstamped_tags='^([^:[]|\[[^]]*\])*$'
   while :; do
     case "$__fm_unstamped_rest" in *\[at=*\]*) ;; *) break ;; esac
     __fm_unstamped_before=${__fm_unstamped_rest%%\[at=*}
-    case "$__fm_unstamped_before" in *:*) break ;; esac
+    case "$__fm_unstamped_before" in
+      *:*) [[ "$__fm_unstamped_before" =~ $__fm_unstamped_tags ]] || break ;;
+    esac
     __fm_unstamped_keep=$__fm_unstamped_keep${__fm_unstamped_before% }
     __fm_unstamped_rest=${__fm_unstamped_rest#*\[at=}
     __fm_unstamped_rest=${__fm_unstamped_rest#*\]}
@@ -895,25 +900,27 @@ status_line_verb() {  # <status-line> [<out-var>] -> leading verb word
   esac
   if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$out"; else printf '%s' "$out"; fi
 }
-# 0 when a complete "[key=...]" token sits in the documented position before
-# the line's first colon (or anywhere on a line that has no colon at all).
-_fm_key_before_colon() {  # <status-line>
-  case "${1%%:*}" in
+# A colon inside a complete bracketed tag is part of the head.
+# Retain the legacy separator for malformed lines.
+_fm_status_head() {  # <unstamped-status-line> <out-var>
+  local __fm_head_pattern='^([^:[]|\[[^]]*\])*:'
+  if [[ "$1" =~ $__fm_head_pattern ]]; then
+    printf -v "$2" '%s' "${BASH_REMATCH[0]%:}"
+  else
+    printf -v "$2" '%s' "${1%%:*}"
+  fi
+}
+# 0 when a complete "[key=...]" token sits in the status head.
+_fm_key_in_status_head() {  # <status-head>
+  case "$1" in
     *\[key=*\]*) return 0 ;;
     *) return 1 ;;
   esac
 }
-# Raw slug of a complete "[key=<slug>]" token at the head of the note (the
-# first thing after the line's first colon, ignoring whitespace). Fails when
-# the line has no colon or no complete token there; slug charset validity is
-# the caller's check via _fm_decision_slug_ok, exactly as for the before-colon
-# position.
-_fm_key_at_note_head() {  # <status-line> [<out-var>] -> raw slug
-  local __fm_head_rest
-  case "$1" in
-    *:*) __fm_head_rest=${1#*:} ;;
-    *) return 1 ;;
-  esac
+# Raw slug of a complete "[key=<slug>]" token at the head of the note,
+# ignoring whitespace. The caller checks the slug with _fm_decision_slug_ok.
+_fm_key_at_note_head() {  # <status-note> [<out-var>] -> raw slug
+  local __fm_head_rest=$1
   __fm_head_rest=${__fm_head_rest#"${__fm_head_rest%%[![:space:]]*}"}
   case "$__fm_head_rest" in
     \[key=*\]*) __fm_head_rest=${__fm_head_rest#\[key=}; __fm_head_rest=${__fm_head_rest%%\]*} ;;
@@ -934,18 +941,19 @@ _fm_decision_slug_ok() {  # <slug>
 # and a key sliced out of the timestamp. The line's own bytes are never altered.
 # Like status_line_verb, an <out-var> receives the note without forking a
 # command substitution, and must not be named like one of these locals.
-status_line_note() {  # <status-line> [<out-var>] -> text after the first colon, trimmed
-  local __fm_note_text __fm_note_key __fm_note_unstamped
+status_line_note() {  # <status-line> [<out-var>] -> trimmed note after the status head
+  local __fm_note_text __fm_note_key __fm_note_unstamped __fm_note_head
   _fm_status_unstamped "$1" __fm_note_unstamped
+  _fm_status_head "$__fm_note_unstamped" __fm_note_head
   case "$__fm_note_unstamped" in
-    *:*)
-      __fm_note_text=${__fm_note_unstamped#*:}
+    "$__fm_note_head":*)
+      __fm_note_text=${__fm_note_unstamped#"$__fm_note_head":}
       __fm_note_text=${__fm_note_text#"${__fm_note_text%%[![:space:]]*}"}
       # A note-head token that states this line's key (no before-colon token,
       # valid slug) is key metadata, not note text: strip it so both stated-key
       # positions yield the same note.
-      if ! _fm_key_before_colon "$__fm_note_unstamped" \
-        && _fm_key_at_note_head "$__fm_note_unstamped" __fm_note_key \
+      if ! _fm_key_in_status_head "$__fm_note_head" \
+        && _fm_key_at_note_head "$__fm_note_text" __fm_note_key \
         && _fm_decision_slug_ok "$__fm_note_key"; then
         __fm_note_text=${__fm_note_text#"[key=$__fm_note_key]"}
         __fm_note_text=${__fm_note_text#"${__fm_note_text%%[![:space:]]*}"}
@@ -956,14 +964,14 @@ status_line_note() {  # <status-line> [<out-var>] -> text after the first colon,
   if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$__fm_note_text"; else printf '%s' "$__fm_note_text"; fi
 }
 _fm_decision_key() {  # <status-line> [<keyless>] [<out-var>] -> key slug, or <keyless> (default "default") when no token
-  local __fm_key_slug __fm_key_unstamped
+  local __fm_key_slug __fm_key_unstamped __fm_key_head
   _fm_status_unstamped "$1" __fm_key_unstamped
-  if _fm_key_before_colon "$__fm_key_unstamped"; then
-    __fm_key_slug=${__fm_key_unstamped%%:*}
-    __fm_key_slug=${__fm_key_slug#*\[key=}
+  _fm_status_head "$__fm_key_unstamped" __fm_key_head
+  if _fm_key_in_status_head "$__fm_key_head"; then
+    __fm_key_slug=${__fm_key_head#*\[key=}
     __fm_key_slug=${__fm_key_slug%%\]*}
     _fm_decision_slug_ok "$__fm_key_slug" || return 1
-  elif _fm_key_at_note_head "$__fm_key_unstamped" __fm_key_slug; then
+  elif _fm_key_at_note_head "${__fm_key_unstamped#"$__fm_key_head":}" __fm_key_slug; then
     _fm_decision_slug_ok "$__fm_key_slug" || return 1
   else
     __fm_key_slug=${2-default}
@@ -982,7 +990,7 @@ _fm_decision_key() {  # <status-line> [<keyless>] [<out-var>] -> key slug, or <k
 status_line_cause() {  # <status-line> -> policy|credential|sudo|tool|decision|physical|external|unstated
   local unstamped head
   _fm_status_unstamped "$1" unstamped
-  head=${unstamped%%:*}
+  _fm_status_head "$unstamped" head
   case "$head" in
     *\[cause=*\]*) head=${head#*\[cause=}; head=${head%%\]*} ;;
     *) head='' ;;
@@ -1004,7 +1012,7 @@ status_line_cause() {  # <status-line> -> policy|credential|sudo|tool|decision|p
 status_line_dep() {  # <status-line> -> <kind>/<ref>
   local unstamped head
   _fm_status_unstamped "$1" unstamped
-  head=${unstamped%%:*}
+  _fm_status_head "$unstamped" head
   case "$head" in *\[dep=*\]*) ;; *) return 1 ;; esac
   head=${head#*\[dep=}
   head=${head%%\]*}
@@ -1036,7 +1044,7 @@ _fm_status_corr_id() {  # <status-line> <out-var>
   local __fm_corr_head __fm_corr_word
   printf -v "$2" '%s' ''
   _fm_status_unstamped "$1" __fm_corr_head
-  case "$__fm_corr_head" in *:*) __fm_corr_head=${__fm_corr_head%%:*} ;; esac
+  case "$__fm_corr_head" in *:*) _fm_status_head "$__fm_corr_head" __fm_corr_head ;; esac
   case "$__fm_corr_head" in *corr=*) ;; *) return 1 ;; esac
   # Split on whitespace by expansion, never by unquoted word splitting, so a
   # glob character in the head cannot expand into file names.
@@ -1400,7 +1408,12 @@ status_open_decisions() {  # <status-file> [<kind>] [timed]
   awk '
     function trim_left(s) { sub(/^[[:space:]]+/, "", s); return s }
     function upto(s, c,    i) { i = index(s, c); return i ? substr(s, 1, i - 1) : s }
-    function head(s) { return upto(s, ":") }
+    # Mirror _fm_status_head.
+    function note_separator(s) {
+      if (match(s, /^([^:[]|\[[^]]*\])*:/)) return RLENGTH
+      return index(s, ":")
+    }
+    function head(s,    i) { i = note_separator(s); return i ? substr(s, 1, i - 1) : s }
     function has_token(s, opener,    i) {
       i = index(s, opener)
       return i && index(substr(s, i + length(opener)), "]")
@@ -1425,7 +1438,7 @@ status_open_decisions() {  # <status-file> [<kind>] [timed]
         rest = substr(s, start + 4)
         finish = index(rest, "]")
         before = substr(s, 1, start - 1)
-        if (!finish || index(before, ":")) break
+        if (!finish || (index(before, ":") && before !~ /^([^:[]|\[[^]]*\])*$/)) break
         sub(/ $/, "", before)
         keep = keep before
         s = substr(rest, finish + 1)
@@ -1589,7 +1602,7 @@ status_open_decisions() {  # <status-file> [<kind>] [timed]
       if (v != "needs-decision" && v != "blocked" && v != "done" &&
           v != "failed" && v != resolve && v != held) next
       s = unstamped($0)
-      has_colon = index(s, ":")
+      has_colon = note_separator(s)
       if (!has_colon && !has_token(s, "[key=")) next
       if (has_colon && (v == "done" || v == "failed") &&
           (kind == "ship" || kind == "scout")) {
@@ -1602,7 +1615,7 @@ status_open_decisions() {  # <status-file> [<kind>] [timed]
         next
       }
       if (v != "needs-decision" && v != "blocked" && v != resolve && v != held) next
-      h = head(s)
+      h = has_colon ? substr(s, 1, has_colon - 1) : s
       note = has_colon ? trim_left(substr(s, has_colon + 1)) : s
       key = ""
       if (has_token(h, "[key=")) {
@@ -2048,7 +2061,7 @@ _fm_open_decisions_cursor_path() {  # <status-file>
 # Version 4 was already spent on the bracketed-tag parser change above, and a
 # cursor persisted under that reading predates this one, so it must still be
 # discarded and rebuilt from byte 0 under the new reading.
-FM_OPEN_DECISIONS_FOLD_VERSION=12
+FM_OPEN_DECISIONS_FOLD_VERSION=13
 
 # Most new status-log bytes one status_open_decisions_incremental call folds
 # (env FM_OPEN_DECISIONS_FOLD_BUDGET_BYTES overrides). The fold forks per line,
