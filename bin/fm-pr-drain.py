@@ -16,8 +16,9 @@ Usage: fm-pr-drain.py state <project-dir> [<project-name>]
 
 A repository enters drain at THRESHOLD (8) or more eligible open PRs and leaves it only at LIFT (6) or fewer; between the
 two it keeps its previous state (Lee, main chat, 2026-12-04T08:38:19Z: "no new property compass work until our PR account
-goes down below 8"; the lift point moved to 6 on Lee's "Accept all recommendations" on Captain's Log card
-pc-drain-hysteresis, 2026-12-09T13:35:27Z, FLEET-570, after the drain flapped between 7 and 8). The drain applies
+goes down below 8"; the lift point moved to 6 when Lee tapped "Accept all recommendations" on Captain's Log card
+pc-drain-hysteresis at 2026-12-09T13:35:27Z, accepting recommendation (a), FLEET-570, after the drain flapped between 7
+and 8). The drain applies
 only to the projects the home's config/pr-drain-projects lists (one registered project name per line, `#` comments allowed;
 same config directory and inheritance as config/ci-slots); any other project reads `off <owner/repo> <n> (not in
 config/pr-drain-projects: ...)` however many PRs it has, and so does every project when the file is absent. An eligible PR is
@@ -122,7 +123,8 @@ import urllib.request
 BIN = os.path.dirname(os.path.abspath(__file__))
 # Lee, main chat, 2026-12-04T08:38:19Z: "no new property compass work until our PR account goes down below 8. So I'm changing it from 24 to 8."
 THRESHOLD = 8
-# Lee, Captain's Log card pc-drain-hysteresis, 2026-12-09T13:35:27Z (FLEET-570): keep the start at 8 "but lift it only at 6".
+# FLEET-570: Lee tapped "Accept all recommendations" on Captain's Log card pc-drain-hysteresis at 2026-12-09T13:35:27Z,
+# accepting its recommendation (a): keep the start at 8 and lift the drain only at 6.
 LIFT = 6
 LATCH = 'pr-drain-latch.json'
 PROMOTION_HEAD = 'staging'
