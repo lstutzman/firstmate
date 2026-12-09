@@ -2380,8 +2380,8 @@ SH
     out=$(
       unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
       case "$scenario" in
-        empty) export XDG_RUNTIME_DIR='' ;;
-        preset) export XDG_RUNTIME_DIR="$tmp/custom-runtime" ;;
+        (empty) export XDG_RUNTIME_DIR='' ;;
+        (preset) export XDG_RUNTIME_DIR="$tmp/custom-runtime" ;;
       esac
       PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_ROOT_CGROUP_MIB=8192 \
         BASH_ENV="$tmp/runtime-checks" FM_TEST_RUNTIME_DIR="$runtime" \
