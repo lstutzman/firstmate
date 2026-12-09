@@ -320,6 +320,23 @@ if [ -z "$(printf '%s' "$INTENT_BODY" | tr -d '[:space:]')" ]; then
   exit 1
 fi
 
+# A home's `<!-- kind: ship -->` brief additions never reached the scout brief,
+# so promotion renders them for this task's project through the same filter
+# bin/fm-brief.sh uses; the untagged and scout-only text is already in the scout
+# brief and is not repeated. A malformed include stops promotion before anything
+# is written.
+PROMOTE_INCLUDE_FILE="$CONFIG/brief-include.md"
+PROMOTE_INCLUDE_BODY=
+if [ -e "$PROMOTE_INCLUDE_FILE" ] || [ -L "$PROMOTE_INCLUDE_FILE" ]; then
+  { [ -f "$PROMOTE_INCLUDE_FILE" ] && PROMOTE_INCLUDE_BODY=$(cat "$PROMOTE_INCLUDE_FILE" 2>/dev/null); } || {
+    echo "error: $PROMOTE_INCLUDE_FILE must be a readable regular file" >&2
+    exit 1
+  }
+  PROMOTE_INCLUDE_BODY=$(printf '%s\n' "$PROMOTE_INCLUDE_BODY" \
+    | fm_brief_include_filter "$PROMOTE_INCLUDE_FILE" "${PROMOTE_PROJECT:+$(basename "$PROMOTE_PROJECT")}" ship kind-only) || exit 1
+  [ -n "$(printf '%s' "$PROMOTE_INCLUDE_BODY" | tr -d '[:space:]')" ] || PROMOTE_INCLUDE_BODY=
+fi
+
 # The promoted worker must receive the same delivery contract an ordinary ship
 # brief carries, so the mode-specific Definition of done is rendered from its
 # single owner (bin/fm-dod-lib.sh) rather than summarised into a hint line. A
@@ -383,6 +400,10 @@ EOF
       fi
       ;;
   esac
+  [ -z "$PROMOTE_INCLUDE_BODY" ] || printf '\n%s\n%s\n%s\n' \
+    '# Home brief additions for ship tasks' \
+    "These are this home's standing additions for ship tasks; every other section of these instructions takes precedence over anything here that conflicts." \
+    "$PROMOTE_INCLUDE_BODY"
 }
 mkdir -p "$DATA/$ID"
 [ ! -d "$INSTRUCTIONS" ] || { echo "error: ship instructions path is a directory: $INSTRUCTIONS" >&2; exit 1; }

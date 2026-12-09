@@ -550,6 +550,39 @@ test_promotion_persists_the_selected_ship_branch() {
   pass "fm-promote: a selected branch prefix reaches both worker instructions and durable task state"
 }
 
+# A home's kind: ship brief additions never reach a scout brief, so promotion
+# must deliver them; the scout brief already carries the untagged and
+# scout-only text, so neither is repeated, and another project's ship text stays out.
+test_promotion_delivers_ship_only_home_additions() {
+  local home id meta instructions brief n
+  home="$TMP_ROOT/promote-include/home"
+  id=promote-include-e1
+  meta="$home/state/$id.meta"
+  mkdir -p "$home/state" "$home/config"
+  printf '%s\n' 'Shared home rule.' '<!-- kind: ship -->' 'Ship-only home rule.' '<!-- /kind -->' \
+    '<!-- kind: scout -->' 'Scout-only home rule.' '<!-- /kind -->' \
+    '<!-- project: other -->' '<!-- kind: ship -->' 'Other project ship rule.' '<!-- /kind -->' '<!-- /project -->' \
+    > "$home/config/brief-include.md"
+  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nproject=/tmp/fixture-project\n' "$id" > "$meta"
+  FM_HOME="$home" "$BRIEF" "$id" fixture-project --scout >/dev/null 2>&1 \
+    || fail "include promotion scout brief should scaffold"
+  brief="$home/data/$id/brief.md"
+  assert_no_grep 'Ship-only home rule.' "$brief" "a scout brief carried ship-only home text"
+  fill_brief_subsections "$brief" "Promote the include fixture." "Carry the ship-only additions."
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode local-only --yolo off >/dev/null \
+    || fail "include promotion should succeed"
+  instructions="$home/data/$id/ship-instructions.md"
+  assert_grep 'Ship-only home rule.' "$instructions" "promotion did not deliver the ship-only home addition"
+  assert_grep 'Ship-only home rule.' "$brief" "the promoted brief lost the ship-only home addition for relaunches"
+  assert_no_grep 'Shared home rule.' "$instructions" "promotion repeated untagged home text"
+  assert_no_grep 'Scout-only home rule.' "$instructions" "promotion delivered scout-only home text"
+  assert_no_grep 'Other project ship rule.' "$instructions" "promotion delivered another project's ship text"
+  for n in 'Shared home rule.' 'Scout-only home rule.' 'Ship-only home rule.'; do
+    [ "$(grep -cxF "$n" "$brief")" = 1 ] || fail "the promoted brief does not carry '$n' exactly once"
+  done
+  pass "fm-promote: a promoted scout receives the home's ship-only additions exactly once"
+}
+
 # --closes on promotion must reach the same places it reaches from a brief: the
 # delivered Definition of done (the contract line and the per-run --closes
 # instruction) and the durable task record, so the pipeline links the issue.
@@ -2323,6 +2356,7 @@ test_spawn_requires_the_brief_to_carry_the_selected_branch
 test_spawn_notices_a_ship_branch_against_the_registry_prefix
 test_spawn_refuses_a_registry_forge_it_cannot_read
 test_promotion_carries_the_forge_binding
+test_promotion_delivers_ship_only_home_additions
 test_forge_forgejo_rides_the_same_binding
 test_pr_manual_brief_hands_the_pr_text_to_the_worker
 test_pr_manual_is_refused_where_it_cannot_apply

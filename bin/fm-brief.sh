@@ -819,35 +819,7 @@ fi
 # scout is refused. Tag lines are never emitted, and untagged text always is, so
 # an include with no tag line is emitted byte for byte as before.
 if [ -n "$BRIEF_INCLUDE_BODY" ] && printf '%s\n' "$BRIEF_INCLUDE_BODY" | grep -q '^<!-- \(/\)\{0,1\}\(project\|kind\)\(: .*\)\{0,1\} -->$'; then
-  BRIEF_INCLUDE_BODY=$(printf '%s\n' "$BRIEF_INCLUDE_BODY" | awk -v repo="${POS[1]:-}" -v kind="$KIND" '
-    BEGIN { pemit = 1; kemit = 1 }
-    /^<!-- \/project -->$/ { pemit = 1; popen = 0; next }
-    /^<!-- project: .* -->$/ {
-      popen = 1
-      names = $0
-      sub(/^<!-- project: /, "", names); sub(/ -->$/, "", names)
-      n = split(names, a, /[ ]*,[ ]*/); pemit = 0
-      for (i = 1; i <= n; i++) if (a[i] == repo) pemit = 1
-      next
-    }
-    /^<!-- \/kind -->$/ { kemit = 1; kopen = 0; next }
-    /^<!-- kind: .* -->$/ {
-      name = $0
-      sub(/^<!-- kind: /, "", name); sub(/ -->$/, "", name)
-      if (name != "ship" && name != "scout") { bad = name; exit 4 }
-      kopen = 1; kemit = (name == kind)
-      next
-    }
-    pemit && kemit { print }
-    END { if (bad == "" && (popen || kopen)) exit (popen ? 3 : 5) }') || {
-    rc=$?
-    case "$rc" in
-      4) echo "error: $BRIEF_INCLUDE_FILE has a kind tag that is not ship or scout; use <!-- kind: ship --> or <!-- kind: scout -->" >&2 ;;
-      5) echo "error: $BRIEF_INCLUDE_FILE ends inside a kind block that is not closed; end the last block with a line that is exactly <!-- /kind -->" >&2 ;;
-      *) echo "error: $BRIEF_INCLUDE_FILE ends inside a project block that is not closed; end the last block with a line that is exactly <!-- /project -->" >&2 ;;
-    esac
-    exit 1
-  }
+  BRIEF_INCLUDE_BODY=$(printf '%s\n' "$BRIEF_INCLUDE_BODY" | fm_brief_include_filter "$BRIEF_INCLUDE_FILE" "${POS[1]:-}" "$KIND") || exit 1
   [ -n "$(printf '%s' "$BRIEF_INCLUDE_BODY" | tr -d '[:space:]')" ] || BRIEF_INCLUDE_BODY=
 fi
 
