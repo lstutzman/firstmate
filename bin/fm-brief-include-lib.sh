@@ -12,11 +12,14 @@
 #   that is not a readable regular file, text carrying a "Delivery contract:
 #   mode=" line, or a project block left open.
 # fm_brief_include_section <body>
-#   Prints the section for a non-blank body, starting with its blank line.
+#   Prints the section for a non-blank body, starting with its blank line and
+#   ending with the "<!-- /home brief additions -->" end marker line.
 # fm_brief_include_splice <brief> <section-file>
 #   Prints <brief> with its existing home-additions section (from the
-#   "# Home brief additions" heading up to the next top-level "# " heading, the
-#   next relaunch "## Progress note (" heading, or the end) replaced by <section-file>'s bytes, every other byte unchanged. An
+#   "# Home brief additions" heading through its end marker line; a brief
+#   rendered before the marker existed ends it at the next top-level "# "
+#   heading, the next relaunch "## Progress note (" heading, or the end)
+#   replaced by <section-file>'s bytes, every other byte unchanged. An
 #   empty <section-file> removes the section. Returns 3 and prints nothing when
 #   the brief has no such heading.
 
@@ -56,10 +59,11 @@ fm_brief_include_body() {
 
 fm_brief_include_section() {
   [ -n "$1" ] || return 0
-  printf '\n%s\n%s\n%s\n' \
+  printf '\n%s\n%s\n%s\n%s\n' \
     '# Home brief additions' \
     "These are this home's standing additions; every other section of this brief takes precedence over anything here that conflicts." \
-    "$1"
+    "$1" \
+    '<!-- /home brief additions -->'
 }
 
 fm_brief_include_splice() {
@@ -70,7 +74,9 @@ fm_brief_include_splice() {
     local $/; my $sec = <$s>; close $s;
     open my $b, "<", $ARGV[0] or die "cannot read $ARGV[0]: $!";
     my $txt = <$b>; close $b;
-    my $core = qr/^\n# Home brief additions\n.*?(?=\n*(?:^# |^## Progress note \(|\z))/ms;
+    my $marked = qr/^\n# Home brief additions\n.*?^<!-- \/home brief additions -->$/ms;
+    my $core = $txt =~ $marked ? $marked
+      : qr/^\n# Home brief additions\n.*?(?=\n*(?:^# |^## Progress note \(|\z))/ms;
     if ($sec eq "") { $txt =~ s/$core\n?// or exit 3 }
     else { chomp $sec; $txt =~ s/$core/$sec/ or exit 3 }
     print $txt;

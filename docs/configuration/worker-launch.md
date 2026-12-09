@@ -225,7 +225,10 @@ The optional local, gitignored `config/brief-include.md` adds standing worker in
 This keeps private brief content out of tracked files.
 When the file exists, `bin/fm-brief.sh` appends its text verbatim, less any blocks tagged for other projects (below), as the scaffold's last section, `# Home brief additions`, which defers to every other section of the brief, including the ship contract a later scout promotion appends below it.
 
-An absent or blank file changes nothing, while a present path that is not a readable regular file, or text carrying its own `Delivery contract: mode=` line, stops the scaffold before anything is written.
+The section ends with the line `<!-- /home brief additions -->`.
+A ship or scout relaunch (`bin/fm-spawn.sh --relaunch`) renders the current file again and replaces the stored brief's section with it, so a relaunched task runs on the home's current additions; an absent or blank file then removes the section, and a brief with no section is kept unchanged.
+
+At scaffold time an absent or blank file changes nothing, while a present path that is not a readable regular file, or text carrying its own `Delivery contract: mode=` line, stops the scaffold before anything is written.
 The text is static and never executed or expanded, and secondmate charters never take it.
 
 A block can be limited to some projects: a line that is exactly `<!-- project: PropertyCompass2 -->` (several names are comma-separated) opens a block that only briefs whose repo-name is listed receive.

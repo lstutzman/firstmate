@@ -5004,41 +5004,37 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
       echo "error: could not render the current home brief additions for relaunch of $ID" >&2
       exit 1
     }
-    if [ ! -e "$CONFIG/brief-include.md" ] && [ ! -L "$CONFIG/brief-include.md" ]; then
-      echo "note: relaunch of $ID kept its stored home brief additions: $CONFIG/brief-include.md is absent" >&2
-    else
-      BRIEF_REFRESH_TMP="$DATA/$ID/.brief.md.refresh.${BASHPID:-$$}"
-      BRIEF_REFRESH_SEC="$DATA/$ID/.brief.md.refresh-section.${BASHPID:-$$}"
-      fm_brief_include_section "$BRIEF_REFRESH_BODY" >"$BRIEF_REFRESH_SEC" || {
-        rm -f -- "$BRIEF_REFRESH_SEC"
-        exit 1
-      }
-      BRIEF_REFRESH_RC=0
-      fm_brief_include_splice "$BRIEF" "$BRIEF_REFRESH_SEC" >"$BRIEF_REFRESH_TMP" || BRIEF_REFRESH_RC=$?
+    BRIEF_REFRESH_TMP="$DATA/$ID/.brief.md.refresh.${BASHPID:-$$}"
+    BRIEF_REFRESH_SEC="$DATA/$ID/.brief.md.refresh-section.${BASHPID:-$$}"
+    fm_brief_include_section "$BRIEF_REFRESH_BODY" >"$BRIEF_REFRESH_SEC" || {
       rm -f -- "$BRIEF_REFRESH_SEC"
-      case "$BRIEF_REFRESH_RC" in
-        0)
-          if cmp -s "$BRIEF" "$BRIEF_REFRESH_TMP"; then
-            rm -f -- "$BRIEF_REFRESH_TMP"
-          elif ! mv "$BRIEF_REFRESH_TMP" "$BRIEF"; then
-            rm -f -- "$BRIEF_REFRESH_TMP"
-            echo "error: could not publish the refreshed home brief additions for $ID" >&2
-            exit 1
-          else
-            echo "note: relaunch of $ID refreshed its home brief additions from the current config/brief-include.md" >&2
-          fi
-          ;;
-        3)
+      exit 1
+    }
+    BRIEF_REFRESH_RC=0
+    fm_brief_include_splice "$BRIEF" "$BRIEF_REFRESH_SEC" >"$BRIEF_REFRESH_TMP" || BRIEF_REFRESH_RC=$?
+    rm -f -- "$BRIEF_REFRESH_SEC"
+    case "$BRIEF_REFRESH_RC" in
+      0)
+        if cmp -s "$BRIEF" "$BRIEF_REFRESH_TMP"; then
           rm -f -- "$BRIEF_REFRESH_TMP"
-          echo "note: relaunch of $ID kept its stored brief unchanged: it has no recognisable '# Home brief additions' section" >&2
-          ;;
-        *)
+        elif ! mv "$BRIEF_REFRESH_TMP" "$BRIEF"; then
           rm -f -- "$BRIEF_REFRESH_TMP"
-          echo "error: could not refresh the home brief additions of $BRIEF for relaunch" >&2
+          echo "error: could not publish the refreshed home brief additions for $ID" >&2
           exit 1
-          ;;
-      esac
-    fi
+        else
+          echo "note: relaunch of $ID refreshed its home brief additions from the current config/brief-include.md" >&2
+        fi
+        ;;
+      3)
+        rm -f -- "$BRIEF_REFRESH_TMP"
+        echo "note: relaunch of $ID kept its stored brief unchanged: it has no recognisable '# Home brief additions' section" >&2
+        ;;
+      *)
+        rm -f -- "$BRIEF_REFRESH_TMP"
+        echo "error: could not refresh the home brief additions of $BRIEF for relaunch" >&2
+        exit 1
+        ;;
+    esac
   fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
