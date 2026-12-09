@@ -4,6 +4,7 @@
 Usage: fm-pr-drain.py state <project-dir> [<project-name>]
        fm-pr-drain.py open <project-dir>
        fm-pr-drain.py gate <project-dir> [<project-name> [<task-id>]]
+       fm-pr-drain.py thresholds
        fm-pr-drain.py branch-cap
        fm-pr-drain.py branch-prs <project-dir>
        fm-pr-drain.py branches-ahead <project-dir>
@@ -13,8 +14,11 @@ Usage: fm-pr-drain.py state <project-dir> [<project-name>]
        fm-pr-drain.py evidence < <captain's-intent-text>
        fm-pr-drain.py security <PC-n>
 
-A repository enters drain at 8 or more eligible open PRs and leaves it as soon as its eligible count is below 8 (Lee,
-main chat, 2026-12-04T08:38:19Z: "no new property compass work until our PR account goes down below 8"). The drain applies
+A repository enters drain at THRESHOLD (8) or more eligible open PRs and leaves it only at LIFT (6) or fewer; between the
+two it keeps its previous state (Lee, main chat, 2026-12-04T08:38:19Z: "no new property compass work until our PR account
+goes down below 8"; the lift point moved to 6 when Lee tapped "Accept all recommendations" on Captain's Log card
+pc-drain-hysteresis at 2026-12-09T13:35:27Z, accepting recommendation (a), FLEET-570, after the drain flapped between 7
+and 8). The drain applies
 only to the projects the home's config/pr-drain-projects lists (one registered project name per line, `#` comments allowed;
 same config directory and inheritance as config/ci-slots); any other project reads `off <owner/repo> <n> (not in
 config/pr-drain-projects: ...)` however many PRs it has, and so does every project when the file is absent. An eligible PR is
@@ -29,9 +33,16 @@ state prints one line and exits 0:
   off <owner/repo> <open>      not in drain
   unknown <owner/repo> <why>   GitHub or config/pr-drain-projects could not be read
   none                         the clone's origin is not on github.com, so the rule does not apply
-The state is derived from GitHub itself, so every home on every machine reads the same answer with no shared marker:
-the one open list gives the eligible count now, and there is no walk-back through closed PRs. Read-only: one `gh pr list`
-of open PRs. FM_PR_DRAIN_TIMEOUT (default 20) bounds each read in seconds.
+The eligible count comes from GitHub itself (one `gh pr list` of open PRs, no walk-back through closed PRs). The previous
+state comes from the drain record that every home of this user on this machine shares, one file per repository:
+<dir>/<owner>-<repo>.json (an `owner/repo: on|off` entry), where <dir> is FM_PR_DRAIN_STATE_DIR, else
+$XDG_STATE_HOME/fm-pr-drain, else ~/.local/state/fm-pr-drain. It is written under a lock and replaced atomically, only when a
+read crosses a bound: a count of THRESHOLD or more records `on`, LIFT or fewer records `off`, and a count between them
+reads the recorded side. Every home's read, and so the fleet alarm's, updates the same record, so every home on the
+machine reads the same side; the record is never shared across machines. With no readable record for the repository a
+count between the bounds reads `on`, with a note, and records nothing: a missing record is never taken as `off`. A
+record that cannot be written leaves the answer of that read unchanged. Only a listed, not
+switched-off project with a readable count touches the record. FM_PR_DRAIN_TIMEOUT (default 20) bounds each read in seconds.
 When the home's config/pr-drain-off also lists a listed project (same format and inheritance), state prints
 `off <owner/repo> <n> (drain off by config/pr-drain-off)`: Lee, main chat, 2026-11-26T14:29:24Z: "pr drain: go with (a) -
 switch the drain off for PropertyCompass2 now and amend the rule by PR so only the CI-slot gate holds PRs". A malformed
@@ -43,6 +54,7 @@ CI slots (config/ci-slots; bin/fm-project-capacity-lib.sh owns it), from one `gh
   open <owner/repo> <n>        the repository has n eligible open PRs
   unknown <owner/repo> <why>   GitHub could not be read
   none                         the clone's origin is not on github.com
+thresholds prints `start <THRESHOLD> lift <LIFT>`, the two bounds, for bin/fm-fleet-alarm.py's drain notices.
 branch-cap prints the working-branch cap, 2 x the PR cap THRESHOLD (Lee, main chat, 2026-12-06T13:55:34Z: "Limit the number of
 working branches on PC2 to 2X the available PR slots - ~16"). branch-prs prints the first of the cap's three parts, from one
 `gh pr list` read: every open PR of the clone's repository that is a working branch, drafts and held PRs included, and
@@ -101,16 +113,21 @@ FM_PR_DRAIN_LINEAR_READER names an executable that replaces it (tests): it gets 
 prints JSON such as {"priority": 1, "labels": ["Bug", "security"]}. FM_PR_DRAIN_LINEAR_URL replaces the GraphQL
 endpoint (tests).
 """
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
 
 BIN = os.path.dirname(os.path.abspath(__file__))
 # Lee, main chat, 2026-12-04T08:38:19Z: "no new property compass work until our PR account goes down below 8. So I'm changing it from 24 to 8."
 THRESHOLD = 8
+# FLEET-570: Lee tapped "Accept all recommendations" on Captain's Log card pc-drain-hysteresis at 2026-12-09T13:35:27Z,
+# accepting its recommendation (a): keep the start at 8 and lift the drain only at 6.
+LIFT = 6
 PROMOTION_HEAD = 'staging'
 # The one label a holding home sets on a PR it holds (Wednesday pile, waiting for the captain's word) and removes when the
 # hold ends: the PR uses no CI slot, so it leaves the slot counts.
@@ -406,7 +423,45 @@ def state(project, name=None):
         return f'off {found[0]} {count} (not in config/pr-drain-projects: the drain applies only to the projects it lists)'
     if switched_off:
         return f'off {found[0]} {count} (drain off by config/pr-drain-off)'
-    return f"{'on' if count >= THRESHOLD else 'off'} {found[0]} {count}{note}"
+    side, held = latch(found[0], count)
+    return f"{side} {found[0]} {count}{held}{note}"
+
+
+def latch(repo, count):
+    """(side, note) for repo at count: the hysteretic drain side, from and into the shared drain record (module notes)."""
+    side = 'on' if count >= THRESHOLD else 'off' if count <= LIFT else None
+    folder = os.environ.get('FM_PR_DRAIN_STATE_DIR') or os.path.join(
+        os.environ.get('XDG_STATE_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'state'), 'fm-pr-drain')
+    name = repo.replace('/', '-') + '.json'
+    path = os.path.join(folder, name)
+    broken = None
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, '.' + name + '.lock'), 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                with open(path, encoding='utf-8') as handle:
+                    record = json.load(handle)
+                if not isinstance(record, dict):
+                    raise ValueError('not a JSON object')
+            except FileNotFoundError:
+                record = {}
+            except (OSError, ValueError, UnicodeDecodeError) as error:
+                record, broken = {}, f'drain record {path} is unreadable: {error}'.replace('\n', ' ')[:160]
+            if side is None:
+                if record.get(repo) in ('on', 'off'):
+                    return record[repo], ''
+            elif record.get(repo) != side:
+                record[repo] = side
+                with tempfile.NamedTemporaryFile('w', dir=folder, prefix='.' + name + '-', delete=False,
+                                                 encoding='utf-8') as out:
+                    json.dump(record, out, sort_keys=True)
+                os.replace(out.name, path)
+    except OSError as error:
+        broken = broken or f'drain record {path} is unreadable: {error}'.replace('\n', ' ')[:160]
+    if side is not None:
+        return side, ''
+    return 'on', f' ({broken or "no drain record for " + repo}; held until {LIFT} or fewer)'
 
 
 def evidence(text):
@@ -487,6 +542,8 @@ if __name__ == '__main__':
         verdict = gate(sys.argv[2], sys.argv[3] if len(sys.argv) >= 4 else os.path.basename(os.path.abspath(sys.argv[2])), task)
         print(verdict)
         sys.exit(1 if verdict.startswith('hold ') else 0)
+    elif len(sys.argv) == 2 and sys.argv[1] == 'thresholds':
+        print(f'start {THRESHOLD} lift {LIFT}')
     elif len(sys.argv) == 2 and sys.argv[1] == 'branch-cap':
         print(branch_cap())
     elif len(sys.argv) == 3 and sys.argv[1] == 'branch-prs':

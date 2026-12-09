@@ -117,7 +117,9 @@ keeps the previous state. FM_ORPHAN_PS replaces the ps command (tests).
 PR drain: each poll also reads the drain state of every clone under the home's projects/
 (bin/fm-pr-drain.py owns the state, inside the same reader budget) and announces only a change
 from what that channel last announced, so repeated polls in one state stay quiet and an unknown
-read keeps the previous state. Each clone gets an equal share of the budget left, and a clone whose
+read keeps the previous state. The state is already hysteretic (on at the start point, off only at
+the lift point), so a notice marks a real switch; the notice wording reads both points from
+bin/fm-pr-drain.py thresholds. Each clone gets an equal share of the budget left, and a clone whose
 read failed or found GitHub unreadable is named at the end of the timer's RUN-RESULT summary. check prints one line per change, which reaches main as its check
 wake; timer appends a `working [key=pr-drain-<owner>-<repo>]` line on drain-on and a `resolved`
 line with the same key on drain-off to state/fleet-alarm.status, each asking main to relay the
@@ -160,7 +162,7 @@ no second watcher runs. For a clone the PR drain lists, bin/fm-branch-cap.sh --r
 home task that holds it, bin/fm-pr-drain.py branches-ahead lists the remote branches ahead of staging with no open PR (landing/
 vehicles, staging and the default branch left out), and the eligible count comes from the same drain read. Three conditions:
 (a) a repository has a free PR place unused for more than stuck_parked_minutes (30). Free places are the drain threshold
-(half the branch cap) minus the eligible PR count. Each place starts aging when a complete poll first sees it free. A Navigator
+(half the branch cap) minus the eligible PR count, and none while the drain is on (it lifts only at its lift point). Each place starts aging when a complete poll first sees it free. A Navigator
 release between complete polls can account for a newly observed place. A place a release used is free again from the time of
 a later returned or expired record for that branch. It is retired once a branches-ahead read newer than the release no longer
 lists the branch and no home holds it; a place the count still shows free then starts a new clock. Overdue places count only up
@@ -1295,7 +1297,8 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
     state.pop('below_since', None)
     for key in [key for key in fired if key.startswith('stuck-parked:')]:
         del fired[key]
-    waits = unused_places(state, max(0, threshold - count), entries, now, latest,
+    # While the drain is on (it lifts only at its lift point) no PR place is free, whatever the count.
+    waits = unused_places(state, 0 if obs.get('drain') == 'on' else max(0, threshold - count), entries, now, latest,
                           lambda at, branch: branch not in ahead and branch not in owned and obs['ahead_at'] > at)
     if releasable:
         state.setdefault('releasable_since', now)
@@ -1551,6 +1554,7 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
                     rows = [row.groups() for row in parsed]
             count = drain.get(words[1], (None, None))[1]
             stuck[words[1]] = {'repo': words[1], 'threshold': cap // 2, 'rows': rows, 'ahead': None, 'partial': 'unread:' in words,
+                               'drain': drain.get(words[1], (None,))[0],
                                'count': int(count) if count and count.isdigit() else None, 'project': project}
             if rows is None:
                 findings['stuck-read:' + words[1]] = (f'Stuck-branch reader failed for {words[1]}: no complete answer from '
@@ -1723,15 +1727,25 @@ def check(channel):
                 print(text)
         announced = dict(stored.get('drain', {}).get(channel, {}))
         changes = []
+        bounds = None
         for repo, (side, count, why) in sorted(drain.items()):
             if side == announced.get(repo, 'off'):
                 continue
             announced[repo] = side
+            if bounds is None:
+                # The start and lift points are bin/fm-pr-drain.py's; an unread answer drops the numbers, never the notice.
+                try:
+                    words = run(['python3', BIN / 'fm-pr-drain.py', 'thresholds'], 5).split()
+                    bounds = (words[1], words[3]) if words[::2] == ['start', 'lift'] and all(w.isdigit() for w in words[1::2]) else ()
+                except (ValueError, OSError, subprocess.SubprocessError):
+                    bounds = ()
+            start, lift = (f'{bounds[0]} or more', f'{bounds[1]} or fewer') if bounds else ('the start point', 'the lift point')
             changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}: {repo} has {count} eligible open PRs '
-                            + ('(8 or more); only exempt work and PR landing may run there until it is below 8'
+                            + (f'(on at {start}{"; " + why[1:-1] if why.startswith("(") else ""}); only exempt work and PR '
+                               f'landing may run there until it is {lift}'
                                if side == 'on' else '(switched off by config/pr-drain-off)' if why == '(drain off by config/pr-drain-off)'
                                else '(no longer in config/pr-drain-projects)' if why.startswith('(not in config/pr-drain-projects')
-                               else '(below 8)')
+                               else f'({lift})')
                             + ('' if side == 'on' else '; ordinary ship work may resume there')
                             + f'; relay drain-{side} to every home'))
         # CI slots: announce only a change between over (open PRs P above the slots S) and within.
