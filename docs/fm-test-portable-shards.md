@@ -20,12 +20,17 @@ The 2026-12-04 upstream sync adopted upstream's median hints (main CI runs 47097
 `tests/fm-mail-check.test.sh` carries upstream's 24500 ms, its measured sample plus the budget timeouts its new `.env` cases wait out, pending a refresh from green CI.
 Every other value stays this fork's own measurement.
 
-The portable serial hint table was refreshed again on 2026-12-05 from twelve green runs on `lstutzman/firstmate` (47447627249, 47447581652, 47377862941, 47365347512, 47348165805, 47342596512, 47337375723, 47336954670, 47333406709, 47326824250, 47323975759, 47265184673), covering all 387 serial members.
-It holds the slowest successful `duration_ms` per script from those runs' `fm-test-timing-portable-serial-*` artifacts, and it replaces the split-file, `tests/fm-mail-check.test.sh` and unhinted rows that were still estimates.
+The current portable serial hints use the slowest successful `duration_ms` per script from four full main CI runs on `lstutzman/firstmate` (47516926315, 47646100196, 47829719653, 48080845652), covering all 397 serial members.
+The 21 serial shards have a maximum modeled total of 1220810 ms, set by `tests/fm-watch-triage.test.sh`.
+The portable parallel hints retain their previous values so the Pi typecheck stays in parallel shard 3, which has its required prerequisite check.
+
+The earlier 2026-12-05 portable serial refresh used twelve green runs on `lstutzman/firstmate` (47447627249, 47447581652, 47377862941, 47365347512, 47348165805, 47342596512, 47337375723, 47336954670, 47333406709, 47326824250, 47323975759, 47265184673), covering all 387 serial members at the time.
+It used the slowest successful `duration_ms` per script from those runs' `fm-test-timing-portable-serial-*` artifacts and replaced the split-file, `tests/fm-mail-check.test.sh` and unhinted rows that were still estimates.
 The previous hints modeled every one of the nineteen shards at 1127 s, but the same twelve runs summed the real script time of the slowest shard to 1285 to 1557 s, so the slowest shard ran 2.5 to 7 minutes above its model, and "Behavior portable serial 14" was cancelled at the 30-minute job limit in run 47379136824 (PR 437).
 Job time is script time plus about 30 s of setup (measured on run 47447627249: 22 to 36 s over 19 jobs).
-The lane moved from nineteen to twenty-one shards and the packing budget from 1400000 to 1260000 ms: re-packing the refreshed hints models the slowest shard at 1212 s (20.2 minutes), so every shard keeps at least 9 minutes of margin under the 30-minute limit, and the budget keeps that margin at 8 minutes or more even when a hint grows.
-A twenty-second shard would gain only 49 s, because `tests/fm-watch-triage.test.sh` (1161 s) sets the floor.
+The lane moved from nineteen to twenty-one shards and the packing budget from 1400000 to 1260000 ms.
+The hints from that refresh modeled the slowest shard at 1212 s (20.2 minutes), leaving about 9 minutes under the 30-minute limit.
+A twenty-second shard would have saved only 49 s because `tests/fm-watch-triage.test.sh` (1161 s) set the floor.
 `bin/fm-ci-select.sh` copies the budget as `CHANGED_MAX_EST_MS`, so a narrow pull request selection is capped at the same 21 minutes of script time.
 Replaying each run's real durations against the 21-shard packing puts the slowest shard at 1207 s in the worst run and 1118 s at the median across runs; those figures share their samples with the hints, so they show the packing, not an out-of-sample forecast.
 The portable serial hint table was refreshed on 2026-11-11 from eight green Ubuntu CI runs on `lstutzman/firstmate` (43033498585, 43035551247, 43040775586, 43048626902, 43054650715, 43060395564, 43065245021, 43071495585), covering all 349 serial members.
