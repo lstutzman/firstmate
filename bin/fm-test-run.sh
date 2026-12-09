@@ -167,6 +167,16 @@ now_ms() {
   fi
 }
 
+# The progress library is optional: a copied-out runner without it prints no
+# heartbeat and runs unchanged.
+if [ -r "$(dirname "${BASH_SOURCE[0]}")/fm-progress-lib.sh" ]; then
+  # The library is its own lint root; a copied-out tree may not carry it.
+  # shellcheck source=/dev/null
+  . "$(dirname "${BASH_SOURCE[0]}")/fm-progress-lib.sh"
+else
+  fm_progress_start() { :; }
+  fm_progress_stop() { :; }
+fi
 RUN_STARTED_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 RUN_STARTED_MS=$(now_ms)
 
@@ -302,7 +312,7 @@ family_for_basename() {
   case "$1" in
     fm-arm-pretool-check.test.sh|fm-ask-user-authority.test.sh|\
     fm-bearings-board.test.sh|\
-    fm-brief.test.sh|fm-dod-lib.test.sh|fm-merge-local.test.sh|fm-vendor-auth-probe.test.sh|\
+    fm-brief.test.sh|fm-progress.test.sh|fm-dod-lib.test.sh|fm-merge-local.test.sh|fm-vendor-auth-probe.test.sh|\
     fm-calm-pi-extension.test.sh|fm-cd-pretool-check.test.sh|\
     fm-classify-decision-key.test.sh|\
     fm-composer-ghost.test.sh|fm-composer-lib.test.sh|\
@@ -1654,7 +1664,7 @@ families_for_changed_path() {
       ;;
     bin/fm-lint.sh|bin/fm-lint-workflows.sh|bin/fm-install-shellcheck.sh|\
     bin/fm-install-actionlint.sh|\
-    bin/fm-brief.sh|bin/fm-ensure-agents-md.sh|bin/fm-crew-state.sh|\
+    bin/fm-brief.sh|bin/fm-progress-lib.sh|bin/fm-ensure-agents-md.sh|bin/fm-crew-state.sh|\
     bin/fm-captain-hold.sh|bin/fm-hold-reason-lib.sh|bin/fm-decision-hold.sh|bin/fm-supervision*|bin/fm-transition-lib.sh|\
     bin/fm-tmux-lib.sh|bin/fm-marker-lib.sh|bin/fm-operational-input.sh|bin/fm-tasks-axi-lib.sh|\
     bin/fm-vendor-auth-probe.sh|\
@@ -2405,6 +2415,7 @@ declare -a WORKER_SCRIPTS=()
 # Invoked indirectly by the EXIT trap below.
 # shellcheck disable=SC2329
 cleanup_run() {
+  fm_progress_stop
   rm -rf "$RUN_TMP"
 }
 
@@ -2566,6 +2577,18 @@ run_one_serial() {
   record_script_result "$script" "$rc" "$duration" "$out" "$end_iso"
 }
 
+# Scripts finished so far, for the heartbeat's progress line.
+# shellcheck disable=SC2329 # Called by name from fm-progress-lib.sh.
+fm_progress_detail() {
+  printf '%s of %s scripts finished' "$(awk 'END { print NR + 0 }' "$RECORDS" 2>/dev/null)" "${#SCRIPTS[@]}"
+}
+# Expected runtime: the committed CI duration hints summed over the selection,
+# a serial total that --jobs shortens.
+hint_summary=$(printf '%s\n' "${SCRIPTS[@]+"${SCRIPTS[@]}"}" | awk -F '\t' -v hints="$CI_TIMINGS_FILE" '
+  BEGIN { while ((getline line < hints) > 0) { n = split(line, f, "\t"); if (n >= 2 && f[1] !~ /^#/ && f[2] ~ /^[0-9]+$/) h[f[1]] = f[2] } }
+  $1 != "" { total++; if ($1 in h) ms += h[$1]; else un++ }
+  END { printf "%d %d", ms / 1000, un + 0 }')
+fm_progress_start fm-test-run.sh "about ${hint_summary% *}s of recorded CI time for ${#SCRIPTS[@]} scripts (serial total, $JOBS job(s), ${hint_summary#* } without a hint)"
 if [ "$JOBS" -eq 1 ]; then
   for script in "${SCRIPTS[@]}"; do
     run_one_serial "$script"
@@ -2703,6 +2726,7 @@ else
   done
 fi
 
+fm_progress_stop
 RUN_FINISHED_ISO=$(now_iso)
 RUN_FINISHED_MS=$(now_ms)
 RUN_DURATION=$((RUN_FINISHED_MS - RUN_STARTED_MS))

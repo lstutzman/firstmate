@@ -253,6 +253,17 @@ if [ -r "$SELF_DIR/fm-timeout-lib.sh" ]; then
   . "$SELF_DIR/fm-timeout-lib.sh"
 fi
 
+# The progress library is optional: a copied-out runner without it prints no
+# heartbeat and runs unchanged.
+if [ -r "$SELF_DIR/fm-progress-lib.sh" ]; then
+  # The library is its own lint root; a copied-out tree may not carry it.
+  # shellcheck source=/dev/null
+  . "$SELF_DIR/fm-progress-lib.sh"
+else
+  fm_progress_start() { :; }
+  fm_progress_stop() { :; }
+fi
+
 FM_LINT_WORKER_RUN_PID=
 FM_LINT_WORKER_ARGS=()
 # shellcheck disable=SC2329 # Registered by the private worker's signal traps.
@@ -1810,6 +1821,7 @@ ACTIVE_PIDS=()
 # shellcheck disable=SC2329 # Registered by the EXIT and signal traps below.
 fm_lint_cleanup() {
   local pid
+  fm_progress_stop
   for pid in "${ACTIVE_PIDS[@]:-}"; do
     [ -n "$pid" ] || continue
     kill -TERM -- "-$pid" 2>/dev/null || true
@@ -2103,8 +2115,19 @@ fm_lint_wait_for_slot() {
   done
 }
 
+# Roots finished so far, for the heartbeat's progress line.
+# shellcheck disable=SC2329 # Called by name from fm-progress-lib.sh.
+fm_progress_detail() {
+  printf '%s of %s roots finished' \
+    "$(awk -F '\t' '$1 == "end" { n++ } END { print n + 0 }' "$ROOTS_LOG" 2>/dev/null)" "$ROOT_COUNT"
+}
+
 overall_rc=0
 if [ "$ROOT_COUNT" -gt 0 ]; then
+  # The full canonical set measured 4170 to 4740 seconds of serial ShellCheck
+  # work on main's last passing CI runs (header above); a changed-only or
+  # explicit run lints a subset, and cache hits skip roots.
+  fm_progress_start fm-lint.sh "up to $((4500 / JOBS / 60)) minutes for the full set on $JOBS workers (this run: $ROOT_COUNT roots)"
   if [ "$JOBS" -eq 1 ]; then
     worker=0
     while [ "$worker" -lt "$SHARD_COUNT" ]; do
@@ -2121,6 +2144,7 @@ if [ "$ROOT_COUNT" -gt 0 ]; then
     done
     fm_lint_wait_workers
   fi
+  fm_progress_stop
 
   # Replay both stable shards in deterministic order and select the first nonzero
   # shard status. ShellCheck processes every root in a shard after earlier findings.

@@ -116,10 +116,11 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 ENDPOINT_FILE="$STATE/.watch-backstop-endpoint"
 EPISODE_FILE="$STATE/.watch-backstop-episode"
 ALERT_FILE="$STATE/.watch-backstop-alert"
+# shellcheck source=bin/fm-watch-thresholds-lib.sh
+. "$SCRIPT_DIR/fm-watch-thresholds-lib.sh"
 ALERT_AFTER=${FM_WATCH_BACKSTOP_ALERT_AFTER:-2}
 case "$ALERT_AFTER" in ''|*[!0-9]*) ALERT_AFTER=2 ;; esac
-STALE_SECS=${FM_WATCH_BACKSTOP_STALE_SECS:-900}
-case "$STALE_SECS" in ''|*[!0-9]*|0) STALE_SECS=900 ;; esac
+STALE_SECS=$(fm_backstop_stale_secs)
 
 ACTION=${1:-}
 case "$ACTION" in
