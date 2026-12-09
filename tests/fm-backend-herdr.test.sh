@@ -4826,10 +4826,9 @@ test_capture_caps_recent_read_to_viewport_rows() {
 
 test_capture_falls_back_to_visible_after_empty_small_recent_read() {
   local dir log resp fb out
-  # Verified herdr v0.7.1 bug (herdr-verification-p2.md): a bounded small
-  # recent read could return EMPTY instead of the last N lines. The adapter now
-  # keeps the passive bound but falls back to visible when that old release
-  # shape appears.
+  # Even when the caller requests two lines, read the full viewport so blank
+  # rows below the cursor cannot hide output. An empty read still falls back
+  # to the visible snapshot.
   dir="$TMP_ROOT/capture-small"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   printf '{"result":{"pane":{"scroll":{"viewport_rows":40}}}}\n' > "$resp/1.out"
   printf 'visible line one\nvisible line two\nvisible line three\n' > "$resp/3.out"
@@ -4837,8 +4836,8 @@ test_capture_falls_back_to_visible_after_empty_small_recent_read() {
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_capture default:w1:p2 2' "$ROOT" )
   [ "$out" = $'visible line two\nvisible line three' ] || fail "an empty bounded recent read should fall back to visible and trim to the caller's bound, got '$out'"
-  assert_contains "$(cat "$log")" "HERDR_SESSION=default"$'\x1f''pane'$'\x1f''read'$'\x1f''w1:p2'$'\x1f''--source'$'\x1f''recent'$'\x1f''--lines'$'\x1f''2' \
-    "capture did not first try the bounded passive recent read"
+  assert_contains "$(cat "$log")" "HERDR_SESSION=default"$'\x1f''pane'$'\x1f''read'$'\x1f''w1:p2'$'\x1f''--source'$'\x1f''recent'$'\x1f''--lines'$'\x1f''40' \
+    "capture must read the full viewport before applying the caller's smaller line bound"
   assert_contains "$(cat "$log")" "HERDR_SESSION=default"$'\x1f''pane'$'\x1f''read'$'\x1f''w1:p2'$'\x1f''--source'$'\x1f''visible' \
     "capture did not fall back to the passive visible read after an empty bounded recent read"
   pass "fm_backend_herdr_capture: falls back to visible after an empty bounded recent read"
