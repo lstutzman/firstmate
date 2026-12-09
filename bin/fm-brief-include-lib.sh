@@ -78,7 +78,7 @@ fm_brief_include_splice() {
     my $core = $txt =~ $marked ? $marked
       : qr/^\n# Home brief additions\n.*?(?=\n*(?:^# |^## Progress note \(|\z))/ms;
     if ($sec eq "") { $txt =~ s/$core\n?// or exit 3 }
-    else { chomp $sec; $txt =~ s/$core/$sec/ or exit 3 }
+    else { $sec =~ s/\n\z//; $txt =~ s/$core/$sec/ or exit 3 }
     print $txt;
   ' -- "$brief" "$section"
 }

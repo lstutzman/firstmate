@@ -904,6 +904,26 @@ test_relaunch_with_an_unchanged_include_leaves_the_brief_byte_identical() {
   pass "fm-control relaunch: an unchanged include leaves the stored brief byte-identical"
 }
 
+test_relaunch_with_an_unchanged_include_keeps_the_bytes_before_a_following_section() {
+  local dir out rc brief before
+  dir=$(new_case inclbytes rli9)
+  add_ship_task "$dir" rli9 claude
+  cp "$ROOT/AGENTS.md" "$dir/wt/AGENTS.md"
+  brief="$dir/home/data/rli9/brief.md"
+  scaffold_ship_brief "$dir" rli9 "line one"
+  promote_brief "$brief" >/dev/null
+  mkdir -p "$dir/home/config"
+  printf '%s\n' "line one" > "$dir/home/config/brief-include.md"
+  before="$dir/brief.before"
+  cp "$brief" "$before"
+  out=$(run_control "$dir" rli9 relaunch --note "again"); rc=$?
+  expect_code 0 "$rc" "relaunch should succeed"$'\n'"$out"
+  # The relaunch only appends a progress note: the stored bytes must be an exact prefix.
+  head -c "$(wc -c < "$before")" "$brief" | cmp -s - "$before" \
+    || fail "an unchanged include changed the bytes before the progress note"$'\n'"$(diff "$before" "$brief")"
+  pass "fm-control relaunch: an unchanged include keeps every byte of a brief whose section is followed by another"
+}
+
 test_relaunch_keeps_a_brief_without_a_home_additions_section_and_says_so() {
   local dir out rc brief before
   dir=$(new_case inclnone rli3)
@@ -3819,6 +3839,7 @@ test_relaunch_note_inbox_listing_is_safe_on_empty_inbox
 test_relaunch_requires_a_note_for_a_ship_task
 test_relaunch_renders_the_current_brief_include_and_keeps_task_sections
 test_relaunch_with_an_unchanged_include_leaves_the_brief_byte_identical
+test_relaunch_with_an_unchanged_include_keeps_the_bytes_before_a_following_section
 test_relaunch_keeps_a_brief_without_a_home_additions_section_and_says_so
 test_relaunch_with_an_absent_or_blank_include_removes_the_section
 test_relaunch_replaces_a_whole_scaffolded_section_and_keeps_promoted_sections
