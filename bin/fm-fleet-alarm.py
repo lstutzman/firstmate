@@ -143,7 +143,8 @@ poll that saw it exited (Herdr lists no exit time; the clock is kept in the alar
 it, and a host not read, or whose reader returns no children list yet, keeps it and is not judged), or when its task has no meta left in the owning home (torn down) or the home's summary lists it as
 landed, seen on persist_polls consecutive polls. An owning task's open paused wait suppresses the report while the exit clock
 continues to run. agent_status done is a finished turn of a live agent and is never exited. An exited child with no matching journal
-or task record is reported as an unowned leftover. The check prints the line (main's wake) and the timer appends
+or task record is reported as an unowned leftover, unless its label's task names exactly one task record on that host whose
+declared wait is paused (label_wait, FLEET-577): that suppresses the report only and never makes the label an owner. The check prints the line (main's wake) and the timer appends
 `working [key=stray-<host>-<token>]` (resolved when it clears) and
 sends the same text to the owning home through fm-send.sh fm-<registry id, an office included> (the queue-report path; the home is matched to data/secondmates.md
 by its path), best-effort. Nothing is closed or changed; bin/fm-herdr-session-cleanup.sh stays the closer.
