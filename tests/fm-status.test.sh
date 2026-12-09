@@ -88,18 +88,18 @@ test_malformed_input_is_refused_before_anything_is_written() {
   expect_refused "cause on working" working --cause tool "why"
   expect_refused "bad dep, no kind" blocked --dep nokind "why"
   expect_refused "bad dep, charset" blocked --dep 'pr/o r/1' "why"
-  expect_refused "dep on done" done --dep pr/o/r/1 "why"
+  expect_refused "dep on done" 'done' --dep pr/o/r/1 "why"
   expect_refused "bad key" needs-decision --key 'bad key' "why"
   expect_refused "short corr" blocked --corr abc "why"
   expect_refused "wait-job off pause" blocked --wait-job "why"
   expect_refused "bad until" paused --until tomorrow "why"
   expect_refused "impossible until" paused --until 2026-13-45T99:99Z "why"
-  expect_refused "empty text" done "   "
-  expect_refused "multi-line text" done $'one\ntwo'
-  expect_refused "unknown option" done --bogus "why"
-  expect_refused "missing text" done
+  expect_refused "empty text" 'done' "   "
+  expect_refused "multi-line text" 'done' $'one\ntwo'
+  expect_refused "unknown option" 'done' --bogus "why"
+  expect_refused "missing text" 'done'
   rc=0
-  FM_HOME="$HOME_DIR" bash "$STATUS" '../x' done "why" >/dev/null 2>&1 || rc=$?
+  FM_HOME="$HOME_DIR" bash "$STATUS" '../x' 'done' "why" >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 2 ] || fail "a path-like task id was not refused (exit $rc)"
   [ ! -e "$HOME_DIR/x.status" ] || fail "a path-like task id wrote outside the state directory"
   pass "bad states, tags, times and texts are refused with exit 2 and nothing written"
