@@ -1108,11 +1108,16 @@ def herdr_strays(started):
                 owned = [c for c in children if c.get('workspace_id') == workspace
                          and c.get('label_task') == task and c.get('record') is True]
             child = owned[0] if len(owned) == 1 else {}
+            # Suppression only (FLEET-577): a label that names exactly one paused task record, with no journal or window
+            # match, is a declared wait, not a finished stray. It gives no owner and no cleanup target.
+            label_wait = not child and workspace and any(
+                c.get('label_wait') is True and c.get('workspace_id') == workspace and c.get('label_task') == task
+                for c in children)
             home = str(child.get('home') or '')
             row = {'key': f'stray:{where}:{token}', 'host': where, 'task': re.sub(r'[^A-Za-z0-9._-]', '?', task)[:60],
                    'owner': Path(home).name if home else None, 'reason': None,
                    'target': owners.get((where, home.rstrip('/'))) if home else None,
-                   'paused': child.get('paused') is True,
+                   'paused': child.get('paused') is True or bool(label_wait),
                    'exited': ws.get('agent_status') == 'unknown' or workspace not in live}
             if child:
                 if not child.get('record'):

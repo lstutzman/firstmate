@@ -9,7 +9,7 @@
 # resolves to. Output, one line:
 #   {"workspaces":[{workspace_id,label,tab_count,pane_count,agent_status}...],
 #    "agents":[{agent,workspace_id,pane_id,cwd,foreground_cwd}...],
-#    "children":[{home,task,token,record,landed,paused,workspace_id?,label_task?}...]}
+#    "children":[{home,task,token,record,landed,paused,workspace_id?,label_task?,label_wait?}...]}
 # Child ownership comes from this home's state and every home under $HOME/fm-homes.
 # A journal row carries the projection_id from state/<task>.herdr-presentation.
 # A task record whose window names a listed workspace in this session emits a row
@@ -17,6 +17,10 @@
 # Each row says whether state/<task>.meta exists (record) and whether the home's
 # summary lists the task as landed. For a recorded task, paused comes from the
 # shared status classifier.
+# A child-labelled workspace that no journal row and no window match owns, whose label's
+# task equals exactly one task record on this host, gets a suppression-only row: label_wait
+# is true only when that task's declared wait is paused, and home, record and token stay
+# empty or false because a label is never ownership authority. No match or several: no row.
 # The ownership and wait are read with the lists, so no second ssh is needed.
 # Exit codes: 0 printed; 4 herdr or jq is missing; 5 Herdr answered something
 # unreadable or not at all.
@@ -101,8 +105,35 @@ children=$(
       + (if .[6] != "" then {workspace_id: .[6], label_task: .[7]} else {} end)]' 2>/dev/null
 ) || children=
 [ -n "$children" ] || children='[]'
-jq -cn --argjson ws "$workspaces" --argjson ag "$agents" --argjson ch "$children" '
+# One line per task record on this host: its concise label and whether its declared wait is paused.
+metas=$(
+  for home in "$FM_HOME" "$HOME"/fm-homes/*; do
+    [ -d "$home/state" ] && [ ! -L "$home/state" ] || continue
+    for file in "$home"/state/*.meta; do
+      [ -f "$file" ] && [ ! -L "$file" ] || continue
+      task=${file##*/}
+      task=${task%.meta}
+      paused=false
+      if status_is_paused "$(status_declared_wait_line "$home/state/$task.status")"; then
+        paused=true
+      fi
+      printf '%s\t%s\t%s\n' "$home" "$(fm_backend_herdr_projection_concise_task_label "$task")" "$paused"
+    done
+  done | sort -u | jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t") | select(length == 3)
+    | {home: .[0], label_task: .[1], paused: (.[2] == "true")}]' 2>/dev/null
+) || metas=
+[ -n "$metas" ] || metas='[]'
+jq -cn --argjson ws "$workspaces" --argjson ag "$agents" --argjson ch "$children" --argjson metas "$metas" '
   {workspaces: [$ws.result.workspaces[] | {workspace_id, label, tab_count, pane_count, agent_status}],
    agents: [$ag.result.agents[] | {agent, workspace_id, pane_id, cwd, foreground_cwd}],
-   children: $ch}
+   children: ($ch + [
+     $ws.result.workspaces[]
+     | . as $w
+     | (.label // "" | capture("^└ (?<task>.+) · p:(?<token>[A-Za-z0-9_-]{22})$")? // empty) as $l
+     | select(any($ch[]; .token == $l.token or .workspace_id == $w.workspace_id) | not)
+     | ([$metas[] | select(.label_task == $l.task)]) as $m
+     | select(($m | length) == 1 and $m[0].paused)
+     | {home: "", task: "", token: "", record: false, landed: false, paused: false,
+        workspace_id: $w.workspace_id, label_task: $l.task, label_wait: true}
+   ])}
 ' 2>/dev/null || exit 5
