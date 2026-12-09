@@ -161,6 +161,13 @@ fm_parent_channel_clean_note() {  # <text>
 # whose own record proves the event is new. The caller stamps it.
 fm_parent_channel_append() {  # <path> <line>
   local path=$1 line=$2
+  local return_key=' \[key=(pr-return-|return-[0-9])'
+  local return_body='^(\[handoff=[^] ]+\] )?https://[^ ]+ returned: '
+  if [[ $line == working:* || $line == 'working '* ]] \
+    && [[ ${line%%:*} =~ $return_key || ${line#*: } =~ $return_body ]]; then
+    printf '%s\n' 'error: write PR returns as blocked [key=pr-return-<n>] [cause=external] [dep=pr/<owner>/<repo>/<n>]: [handoff=<owner-home>] <url> returned: <cause>' >&2
+    return 1
+  fi
   if [ -e "$path" ] || [ -L "$path" ]; then
     [ -f "$path" ] && [ ! -L "$path" ] || return 1
   else
@@ -221,6 +228,27 @@ fm_merge_handoff_deliver() {  # <parent-home> <merger> <line> <seed> <budget> <s
   [ -n "$id" ] || return 1
   env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$parent" FM_SEND_REMOTE_BUDGET="$budget" \
     "$send" "fm-$merger" --fire-and-forget "$id" "$line" >/dev/null 2>&1
+}
+
+# The forward handoff inbox record carries the origin alongside the canonical
+# line. Return tooling reads that record, including after it has been taken.
+fm_merge_handoff_message() {  # <line> <owner-home> <pr-url>
+  printf '%s' "$1"
+  if [[ $1 == *' [dep=pr/'* ]]; then
+    printf '\nowner-home=%s\nTo return this PR, run bin/fm-secondmate-report.sh --pr-return %q %q' \
+      "$2" "$3" '<one-line cause>'
+  fi
+}
+
+# Return the destination and URL only when the key and dependency both name
+# the same PR. A parent-only return has no handoff tag and never parses here.
+fm_pr_return_route() {  # <status-line> -> <owner-home> <pr-url>
+  local LC_ALL=C
+  local re='^blocked \[key=pr-return-([0-9]+)\] \[cause=external\] \[dep=(pr/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+)\]( \[at=[0-9]+\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https://[^[:space:][:cntrl:]]+) returned: [^[:space:][:cntrl:]][^[:cntrl:]]*$'
+  [[ $1 =~ $re ]] || return 1
+  local number=${BASH_REMATCH[1]} dep=${BASH_REMATCH[2]} owner=${BASH_REMATCH[4]} url=${BASH_REMATCH[5]}
+  [ "${url##*/}" = "$number" ] && [ "$(status_dep_pr_url "$dep")" = "$url" ] || return 1
+  printf '%s %s\n' "$owner" "$url"
 }
 
 # The untimed last line of <path> that states decision key <key>, into

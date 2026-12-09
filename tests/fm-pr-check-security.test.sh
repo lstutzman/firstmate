@@ -2286,6 +2286,7 @@ test_ready_pr_handoff_goes_straight_to_the_merger_inbox() {
     "blocked [key=merge-handoff-51] [cause=external] [dep=pr/o/r/51] [at="*"]: [handoff=slarti] $url is ready to merge") ;;
     *) fail "merger-direct: wrong handoff line: $(cat "$dir/send.log")" ;;
   esac
+  [ "$(sed -n 7p "$dir/send.log")" = 'owner-home=mate-x' ] || fail 'merger-direct: the handoff omitted its owner home'
   [ "$(wakes)" -eq 0 ] || fail "merger-direct: a delivered handoff still woke the parent: $(cat "$chan")"
   assert_grep "merge handoff delivered to home slarti inbox: $url" "$chan" \
     "merger-direct: no silent ledger line was recorded for the parent"
@@ -2298,7 +2299,7 @@ test_ready_pr_handoff_goes_straight_to_the_merger_inbox() {
 
   register 3333333333333333333333333333333333333333 || fail "merger-direct: a new head failed"
   [ "$(sends)" -eq 2 ] || fail "merger-direct: a new head was not sent once"
-  id2=$(sed -n 11p "$dir/send.log")
+  id2=$(sed -n 13p "$dir/send.log")
   [ "$id2" != "$id1" ] || fail "merger-direct: two heads shared one delivery id"
 
   # A failed delivery wakes the parent with the keyed handoff line instead,

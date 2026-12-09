@@ -588,17 +588,33 @@ stage_mirror_lines() { # <source> <rewritten> <source-record> <status> <status-a
 # FM_REMOTE_REPLY_HANDOFF_BUDGET seconds, so the cap bounds how long the ingest
 # lock is held. The source identity is committed either way, so a replay does
 # not deliver twice; the line is the delivery seed because the remote line
-# carries no PR head. Rewrites <status-additions> in place.
+# carries no PR head. PR returns share that budget and transport in the other
+# direction. Rewrites <status-additions> in place.
 route_merge_handoffs() { # <status-additions> <mate-id>
   local additions=$1 mate=$2 out line merger url at message canonical budget=${FM_REMOTE_REPLY_HANDOFF_BUDGET:-10} routed=0 attempts=0
   local LC_ALL=C
   local re='^blocked \[key=merge-handoff-([0-9]+)\] \[cause=external\]( \[dep=(pr/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+)\])?( \[at=([0-9]+)\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https?://[^][[:space:][:cntrl:]]+) is ready to merge$'
   # The older needs-decision spelling, still accepted for lines already in status files.
   local old_re='^needs-decision \[key=merge-handoff-([0-9]+)\] \[cause=external\]( \[at=([0-9]+)\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https?://[^][[:space:][:cntrl:]]+) is ready to merge$'
-  local pr dep old
+  local pr dep old route owner
   out="$additions.routed"
   : > "$out" || return 1
   while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line == 'blocked [key=pr-return-'* ]] && route=$(fm_pr_return_route "$line"); then
+      owner=${route%% *} url=${route#* }
+      if [ "$attempts" -lt 3 ] && [ "$owner" != "$mate" ]; then
+        attempts=$((attempts + 1))
+        if fm_merge_handoff_deliver "$FM_HOME" "$owner" "$line" "$mate:$line" "$budget" "$SCRIPT_DIR/fm-send.sh"; then
+          line=$(status_stamp_line "working: PR return delivered to home $owner inbox: $url")
+          printf '%s\n\n' "$line" >> "$out" || return 1
+          routed=1
+          continue
+        fi
+      fi
+      printf '%s (parent relay required because delivery to owner home %s was unconfirmed)\n' "$line" "$owner" >> "$out" || return 1
+      routed=1
+      continue
+    fi
     pr='' dep='' at='' merger='' url='' old=0 message=''
     if [[ $line =~ $re ]]; then
       pr=${BASH_REMATCH[1]} dep=${BASH_REMATCH[3]} at=${BASH_REMATCH[5]} merger=${BASH_REMATCH[6]} url=${BASH_REMATCH[7]}
@@ -612,7 +628,8 @@ route_merge_handoffs() { # <status-additions> <mate-id>
       [ -z "$at" ] || message="${canonical%%": "*} [at=$at]: ${canonical#*": "}"
       if [ "$attempts" -lt 3 ] && [ "$merger" != "$mate" ]; then
         attempts=$((attempts + 1))
-        if fm_merge_handoff_deliver "$FM_HOME" "$merger" "$message" "$line" "$budget" "$SCRIPT_DIR/fm-send.sh"; then
+        if fm_merge_handoff_deliver "$FM_HOME" "$merger" "$(fm_merge_handoff_message "$message" "$mate" "$url")" \
+          "$mate:$line" "$budget" "$SCRIPT_DIR/fm-send.sh"; then
           status_stamp_line "working: merge handoff delivered to home $merger inbox: $url" >> "$out" || return 1
           printf '\n' >> "$out" || return 1
           routed=1

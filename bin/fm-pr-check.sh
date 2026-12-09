@@ -854,12 +854,13 @@ pr_check_send_budget() {
 # home has no secondmate record for, such as the main home), and after a failed
 # send or ledger write, so the caller falls back to the keyed blocked handoff
 # line that wakes the parent and stays open until the PR merges.
-pr_check_handoff_direct() {  # <merger> <line> <sent> <channel-path>
-  local merger=$1 line=$2 sent=$3 dest=$4 budget
+pr_check_handoff_direct() {  # <merger> <line> <sent> <channel-path> <owner-home>
+  local merger=$1 line=$2 sent=$3 dest=$4 owner=$5 budget message
   budget=$(pr_check_send_budget) || return 1
   fm_secondmate_parent_record_parse "$FM_HOME/.fm-secondmate-parent" || return 1
   [ "$FM_SECONDMATE_PARENT_ROUTE" = local ] || return 1
-  fm_merge_handoff_deliver "$FM_SECONDMATE_PARENT_HOME" "$merger" "$line" "$sent" "$budget" "$FM_ROOT/bin/fm-send.sh" || return 1
+  message=$(fm_merge_handoff_message "$line" "$owner" "$URL")
+  fm_merge_handoff_deliver "$FM_SECONDMATE_PARENT_HOME" "$merger" "$message" "$owner:$sent" "$budget" "$FM_ROOT/bin/fm-send.sh" || return 1
   fm_parent_channel_append "$dest" "$(status_stamp_line "working: merge handoff delivered to home $merger inbox: $URL")" || true
 }
 
@@ -895,7 +896,7 @@ pr_check_merge_handoff() {
   dest=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || rc=$?
   case "$rc" in
     0)
-      if pr_check_handoff_direct "$merger" "$line" "$sent" "$dest"; then
+      if pr_check_handoff_direct "$merger" "$line" "$sent" "$dest" "$self"; then
         rc=0
       else
         fm_parent_channel_append "$dest" "$line" || rc=4

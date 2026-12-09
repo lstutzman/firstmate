@@ -115,7 +115,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-lee-step.sh`         | Render a command the captain must run by hand: `bash` when `config/lee-step-host` names the target, else `ssh -t`, with the cause no agent can run it; a sudo step needs `--no-recipe <why>` |
 | `fm-worktree-assert.sh`  | Refuse, naming the exact directory, unless the current directory is the worktree a task record names (a restored worker's first check) |
 | `fm-pending-reply-lib.sh` | Parent-owned secondmate pending-reply expectations, recovery, and keyed escalation lifecycle |
-| `fm-secondmate-report.sh` | Optional helper that resolves the parent channel itself and appends a correlated status or document-pointer report, with opt-in child results ([configuration](configuration.md#correlated-reply-child-state-configreply-child-state)) |
+| `fm-secondmate-report.sh` | Helper that resolves the parent channel itself and appends a correlated status or document-pointer report, or a merger's PR return to its owner home (`--pr-return`), with opt-in child results ([configuration](configuration.md#correlated-reply-child-state-configreply-child-state)) |
 | `fm-extension.mjs`       | Bind, inspect, verify, and strictly invoke trusted external process-event adapter packages |
 | `fm-extension-launch-barrier.mjs` | Publish one exact static core-owned invocation group before package code runs |
 | `fm-t3-mcp.mjs`          | T3 Code `/mcp` client: captain-run sign-in, capability gate, and the thread verbs the t3code adapter calls (docs/t3code-backend.md) |

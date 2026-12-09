@@ -294,6 +294,96 @@ test_remote_steer_lands_in_remote_inbox() {
   pass "fm-send remote: a text steer lands as a durable remote inbox record and exits 0 at enqueue"
 }
 
+test_pr_return_reaches_owner() {  # <owner transport>
+  local transport=$1 dir fb home rhome inbox merger url forward record
+  dir="$TMP_ROOT/pr-return-$transport"
+  fb=$(make_stubs "$dir")
+  if [ "$transport" = remote ]; then
+    rhome=$(setup_remote_secondmate_home pr-return)
+    home=$(setup_remote_parent_home pr-return "$rhome")
+    inbox="$rhome/state/parent-route/rsm.inbox"
+  else
+    home=$(setup_home pr-return)
+    fm_write_meta "$home/state/rsm.meta" 'window=sess:fm-lsm' 'kind=secondmate' 'harness=claude'
+    inbox="$home/state/rsm.inbox"
+  fi
+  merger="$dir/merger"
+  mkdir -p "$merger/state"
+  printf 'merger\n' > "$merger/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$home" > "$merger/.fm-secondmate-parent"
+  url=https://github.com/o/r/pull/42
+  forward="${FM_FROMFIRST_MARK}delivery=42abcdef01234567 blocked [key=merge-handoff-42] [cause=external] [dep=pr/o/r/42]: [handoff=merger] $url is ready to merge"
+  fm_task_inbox_write "$home/state" merger "$forward"$'\nowner-home=rsm' fire-and-forget >/dev/null \
+    || fail "could not seed the merger's received handoff"
+
+  send_env "$fb" "$home" "$dir/ssh.log" FM_HOME="$merger" FM_SEND_LOG="$dir/send.log" \
+    "$ROOT/bin/fm-secondmate-report.sh" --pr-return "$url" 'landing checks failed' \
+    || fail "the merger could not submit the return to its $transport owner"
+  record="$inbox/001.msg"
+  assert_grep "[handoff=rsm] $url returned: landing checks failed" "$record" "the $transport owner did not receive the return"
+  assert_grep "PR return delivered to home rsm inbox: $url" "$home/state/merger.status" \
+    "the merger did not leave a silent receipt for the $transport delivery"
+  assert_no_grep '[key=pr-return-42]' "$home/state/merger.status" "the confirmed $transport delivery woke the parent"
+  pass "the return command delivers through fm-send to a $transport owner's inbox"
+}
+
+pr_return_fixture() {  # <name> -> sets dir fb home merger url
+  dir="$TMP_ROOT/$1"
+  fb=$(make_stubs "$dir")
+  home=$(setup_home "$1")
+  merger="$dir/merger"
+  mkdir -p "$merger/state"
+  printf 'merger\n' > "$merger/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$home" > "$merger/.fm-secondmate-parent"
+  url=https://github.com/o/r/pull/42
+}
+
+pr_return_seed_handoff() {  # <home> <owner-home>
+  local forward="${FM_FROMFIRST_MARK}delivery=42abcdef01234567 blocked [key=merge-handoff-42] [cause=external] [dep=pr/o/r/42]: [handoff=merger] $url is ready to merge"
+  fm_task_inbox_write "$1/state" merger "$forward"$'\nowner-home='"$2" fire-and-forget >/dev/null \
+    || fail "could not seed the merger's received handoff for $2"
+}
+
+test_pr_return_unconfirmed_owner_wakes_parent() {
+  local dir fb home merger url
+  pr_return_fixture pr-return-unconfirmed
+  pr_return_seed_handoff "$home" rsm
+  send_env "$fb" "$home" "$dir/ssh.log" FM_HOME="$merger" FM_SEND_LOG="$dir/send.log" \
+    "$ROOT/bin/fm-secondmate-report.sh" --pr-return "$url" 'landing checks failed' \
+    || fail "the merger could not submit a return whose owner delivery is unavailable"
+  [ -z "$(find "$home/state" -path '*/rsm.inbox/*.msg' 2>/dev/null)" ] \
+    || fail "an unavailable owner must not receive the return"
+  assert_grep "blocked [key=pr-return-42] [cause=external] [dep=pr/o/r/42]" "$home/state/merger.status" \
+    "an unconfirmed owner delivery must leave a waking blocked return for the parent"
+  assert_grep "[handoff=rsm] $url returned: landing checks failed (parent relay required because delivery to owner home rsm was unconfirmed)" \
+    "$home/state/merger.status" "the parent's blocked return must name the owner it could not reach"
+  assert_no_grep "PR return delivered" "$home/state/merger.status" \
+    "an unconfirmed owner delivery must not write a silent receipt"
+  pass "a return whose owner home cannot be reached stays a waking blocked line for the parent"
+}
+
+test_pr_return_ambiguous_owner_wakes_parent() {
+  local dir fb home merger url
+  pr_return_fixture pr-return-ambiguous
+  fm_write_meta "$home/state/rsm.meta" 'window=sess:fm-lsm' 'kind=secondmate' 'harness=claude'
+  fm_write_meta "$home/state/other.meta" 'window=sess:fm-other' 'kind=secondmate' 'harness=claude'
+  pr_return_seed_handoff "$home" rsm
+  pr_return_seed_handoff "$home" other
+  send_env "$fb" "$home" "$dir/ssh.log" FM_HOME="$merger" FM_SEND_LOG="$dir/send.log" \
+    "$ROOT/bin/fm-secondmate-report.sh" --pr-return "$url" 'landing checks failed' \
+    || fail "the merger could not submit a return with two candidate owners"
+  [ -z "$(find "$home/state/rsm.inbox" "$home/state/other.inbox" -name '*.msg' 2>/dev/null)" ] \
+    || fail "a return with two candidate owners must not be sent to either"
+  assert_grep "blocked [key=pr-return-42] [cause=external] [dep=pr/o/r/42]" "$home/state/merger.status" \
+    "an ambiguous owner must leave a waking blocked return for the parent"
+  assert_grep "]: $url returned: landing checks failed (parent relay required because the handoff did not identify an owner home)" \
+    "$home/state/merger.status" "the parent's blocked return must say no owner home was identified"
+  assert_no_grep "[handoff=" "$home/state/merger.status" "an ambiguous return must not name either owner"
+  assert_no_grep "PR return delivered" "$home/state/merger.status" \
+    "an ambiguous return must not write a silent receipt"
+  pass "a return with two different machine-delivered owners stays a waking blocked line for the parent"
+}
+
 # A remote mate cannot read this host's files, so a steer naming a path under
 # this host's HOME or FM_HOME warns while still delivering; a steer naming no
 # local path stays silent.
@@ -851,6 +941,10 @@ test_local_pending_does_not_close_resolve_key() {
 
 test_remote_large_steer_uses_stdin
 test_remote_steer_lands_in_remote_inbox
+test_pr_return_reaches_owner local
+test_pr_return_reaches_owner remote
+test_pr_return_unconfirmed_owner_wakes_parent
+test_pr_return_ambiguous_owner_wakes_parent
 test_remote_steer_warns_on_local_paths
 test_remote_rerun_is_idempotent
 test_remote_retry_failure_preserves_ambiguous_expectation

@@ -2943,7 +2943,7 @@ test_child_results_are_off_by_default() {
     assert_no_grep 'reply_overall=' "$rec" "default creation added an overall field ($setting)"
     fm_pending_reply_mark_delivered "$state" "$corr"
     out=$(FM_HOME="$mate" "$REPORT" 2>&1) && fail "empty helper invocation should fail"
-    expected=$(printf 'Usage:\n  fm-secondmate-report.sh <verb> <corr_id> <note...>\n  fm-secondmate-report.sh --doc <verb> <corr_id> <doc-path> <note...>\nExample (appends: done [corr=<id>]: audit clean (via-helper)):\n  fm-secondmate-report.sh done abcdef0123456789 "audit clean"')
+    expected=$(printf 'Usage:\n  fm-secondmate-report.sh <verb> <corr_id> <note...>\n  fm-secondmate-report.sh --doc <verb> <corr_id> <doc-path> <note...>\n  fm-secondmate-report.sh --pr-return <GitHub PR URL> <one-line cause>\nExample (appends: done [corr=<id>]: audit clean (via-helper)):\n  fm-secondmate-report.sh done abcdef0123456789 "audit clean"')
     [ "$out" = "$expected" ] || fail "default usage changed ($setting): $out"
     out=$(FM_HOME="$mate" "$REPORT" --task repack "done" "$corr" answered 2>&1) \
       && fail "--task must not be accepted without opt-in"
