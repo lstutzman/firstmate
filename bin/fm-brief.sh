@@ -284,14 +284,6 @@ esac
 # shellcheck source=bin/fm-gate-files-lib.sh
 . "$SCRIPT_DIR/fm-gate-files-lib.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
-IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
-   \`$PAUSED_VERB\` is not \`blocked\`: use it only when waiting on a condition you cannot advance yourself (a running gate or CI run, a deploy, another owner's PR head, a captain decision, an unreachable service, machine or agent, or your own background job, pipeline run or validation round that is actually live); use \`blocked\` when you are stuck and need help.
-   Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, run \`status $PAUSED_VERB --wait-job "{job and completion condition}"\`: name what you wait for and what lets you resume, and do not repeat it on every poll.
-   Do not declare active implementation or reasoning as a wait. A step you can perform yourself (a merge, a marker, opening a PR) is finished in the same turn, and never end a turn on a bare "in progress" claim with nothing running and nothing named that will wake you.
-   Firstmate may still raise one first-sight alert; the declared wait then uses the existing long recheck cadence instead of repeated possible-wedge alarms.
-   \`--until <YYYY-MM-DDTHH:MMZ>\` (UTC) asks for a recheck then; for your own background job or command with a timeout, use its start plus the timeout, rounded up to the minute.
-   Follow the resolution rule below when the wait clears, then resume the task.
-EOF
 
 # fm_linear_quote <PC-n>: print the blockquoted Audience, Entry point and
 # Acceptance text of a Linear item, read-only. Stops with the reason on a bad id
@@ -911,13 +903,6 @@ COMPLAIN_STEP=$(fm_complaint_step "FM_HOME=$(shell_quote "$FM_HOME") $(shell_quo
 
 # Every blocked and needs-decision line states why the agent cannot go on; the
 # vocabulary and its parser are owned by status_line_cause in bin/fm-classify-lib.sh.
-IFS= read -r -d '' CAUSE_INSTRUCTIONS <<EOF || true
-   Every \`blocked\` and \`needs-decision\` line carries \`--cause\`: \`policy\` (a rule or approval reserved to a human), \`credential\` (a login, token or secret you lack), \`sudo\` (needs root), \`tool\` (a tool is missing or broken), \`decision\` (a product or design choice), \`physical\` (needs a person at a machine or device) or \`external\` (a service, machine or other agent you wait on); without it the line is recorded as unstated.
-   A service, machine or agent that is merely unreachable is a wait, not a block: \`status $PAUSED_VERB --cause external --dep <kind>/<ref> --until <YYYY-MM-DDTHH:MMZ> "{dependency} unreachable, expected back {when}"\`; use \`blocked\` for it only when firstmate must act.
-   \`--dep\` names what a wait (or a \`blocked --cause external\` line) depends on, such as \`ssh/<host>\`, \`https/<host>/<path>\`, \`pr/<owner>/<repo>/<number>\` or \`task/<id>\`: firstmate re-checks it on a timer, read-only, and tells you once when it answers, so you are not held on it; any other name needs \`--until\`, and firstmate reports once when that time passes. Repeat waits on one dependency are counted and reported by name instead of re-held.
-   A keyed \`blocked\` or \`needs-decision\` line that waits only for another owner to merge a pull request also takes \`--dep pr/<owner>/<repo>/<number>\`; firstmate closes it once that pull request merges and then tells you to go on.
-   When the captain must run a command by hand, print it with \`$LEE_STEP --cause <sudo|credential|policy|tool|physical> <host> <script> [arg...]\`, which picks \`bash <script>\` or \`ssh -t <host> ...\` for where the captain's session runs (root work runs as \`sudo -n fleet-admin <recipe>\` yourself; a sudo step is refused unless you add \`--no-recipe '<why no recipe covers it>'\` before the host), and put its output and the same cause in your line.
-EOF
 
 # config/brief-status-first (docs/configuration.md) opts this home into the
 # status-then-work opening: a second line telling the worker to append its
@@ -1268,22 +1253,17 @@ The report is the only thing that survives, so anything worth keeping must be in
 1. Never push to any remote and never open a PR.
 2. Stay inside this worktree; outside it, write only the report and status file below, except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done.
 3. Use gh-axi for GitHub operations${BROWSER_TAIL}${WRAPPER_NOTE}
-4. Report status with \`$STATUS_CMD <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--wait-job] [--until <time>] "{one short line}"\`, written \`status\` below; it stamps the time and refuses a malformed line.
-   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed. \`resolved\` closes a decision or blocker.
-   Each call wakes firstmate, so report sparingly: only phase changes a supervisor
-   would act on and the needs-decision/blocked/paused/done/failed states. No step-by-step
-   FYI progress lines; firstmate reads your pane for that.
-   Whenever you mention a PR anywhere - a status line, your terminal, a summary - write its full
-   https:// URL exactly as the forge printed it, never a bare number such as "PR 108"; firstmate
-   copies that URL from your line rather than assembling one.
-$CREWMATE_PAUSE_INSTRUCTIONS
+4. Report status with \`$STATUS_CMD <state> [options] "{one short line}"\`, written \`status\` below.
+   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed; \`resolved\` closes a decision or blocker.
+   Each call wakes firstmate: report \`working\` only for a phase change a supervisor would act on, never step-by-step FYI. Write a PR only as its full https:// URL, never "PR 108".
+   \`$PAUSED_VERB\` is a wait you cannot advance yourself (a gate or CI run, a deploy, another owner's PR head, a captain decision, an unreachable service or agent, your own live background job or validation round), declared once before you end your turn or wait: \`status $PAUSED_VERB --wait-job "{job and condition}"\`, or \`status $PAUSED_VERB --cause external --dep <kind>/<ref> --until <YYYY-MM-DDTHH:MMZ> "{dependency} unreachable, expected back {when}"\`.
+   Do not declare active implementation or reasoning as a wait. A step you can perform yourself (a merge, a marker, opening a PR) is finished in the same turn, and never end a turn on a bare "in progress" claim.
+   \`blocked\` means stuck and in need of help.
 5. If you hit the same obstacle twice, run \`status blocked --cause <cause> "{why}"\` and stop; firstmate will help.
-6. If a decision belongs to a human (product choices, destructive actions),
-   run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop. Firstmate will reply with the decision.
-   Use \`--cause policy\` for approval of a destructive action and \`--cause decision\` for a product choice.
-$CAUSE_INSTRUCTIONS
-   A decision or blocker you opened stays open until a \`resolved\` line carrying its exact key lands; a later \`done:\` or \`working:\` line never closes it, even when the answer is what started that work.
-   Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, run \`status resolved [--key <slug>] "{how it cleared}"\` yourself (same key if you opened it with one) as you resume.
+6. If a decision belongs to a human (product choices, destructive actions), run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop; firstmate will reply.
+   \`--cause\` (policy, credential, sudo, tool, decision, physical, external) is required on \`blocked\` and \`needs-decision\`: \`policy\` is approval reserved to a human, a destructive action included. A line that waits only for another owner's merge also takes \`--dep pr/<owner>/<repo>/<number>\`.
+   If the captain must run a command by hand, print it with \`$LEE_STEP --cause <cause> <host> <script>\`.
+   A decision or blocker stays open until a \`resolved\` line with its exact key lands; a later \`done:\` or \`working:\` never closes it. Firstmate's reply normally writes that line; when it clears WITHOUT a reply, run \`status resolved --key <slug> "{how}"\` yourself.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 
@@ -1407,26 +1387,19 @@ $RULE1
    Outside the worktree, write only that task material and the status and steering-inbox records authorized below.
    Leave the worktree clean before reporting done.
 3. $FORGE_RULE_LINE
-4. Report status with \`$STATUS_CMD <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--wait-job] [--until <time>] "{one short line}"\`, written \`status\` below; it stamps the time and refuses a malformed line.
-   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed. \`resolved\` closes a decision or blocker.
-   Each call wakes firstmate, so report sparingly: only phase changes a supervisor
-   would act on (setup done, bug reproduced, fix implemented, validation passed) and the
-   needs-decision/blocked/paused/done/failed states. No step-by-step FYI progress lines;
-   firstmate reads your pane for that.
-   Whenever you mention a PR anywhere - a status line, your terminal, a summary - write its full
-   https:// URL exactly as the forge printed it, never a bare number such as "PR 108"; firstmate
-   copies that URL from your line rather than assembling one.
-   A mid-task \`working:\` line (including setup complete) is nonterminal: do not end the
-   turn after it; continue the same stage until a defined \`done:\` gate under Definition of done.
-$CREWMATE_PAUSE_INSTRUCTIONS
+4. Report status with \`$STATUS_CMD <state> [options] "{one short line}"\`, written \`status\` below.
+   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed; \`resolved\` closes a decision or blocker.
+   Each call wakes firstmate: report \`working\` only for a phase change a supervisor would act on, never step-by-step FYI. Write a PR only as its full https:// URL, never "PR 108".
+   A mid-task \`working:\` line (including setup complete) is nonterminal: continue until the \`done:\` gate under Definition of done.
+   \`$PAUSED_VERB\` is a wait you cannot advance yourself (a gate or CI run, a deploy, another owner's PR head, a captain decision, an unreachable service or agent, your own live background job or validation round), declared once before you end your turn or wait: \`status $PAUSED_VERB --wait-job "{job and condition}"\`, or \`status $PAUSED_VERB --cause external --dep <kind>/<ref> --until <YYYY-MM-DDTHH:MMZ> "{dependency} unreachable, expected back {when}"\`.
+   Do not declare active implementation or reasoning as a wait. A step you can perform yourself (a merge, a marker, opening a PR) is finished in the same turn, and never end a turn on a bare "in progress" claim.
+   \`blocked\` means stuck and in need of help.
 5. If you hit the same obstacle twice, run \`status blocked --cause <cause> "{why}"\` and stop; firstmate will help.
-6. If a decision belongs above the implementation worker (product choices, destructive actions),
-   run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop. Firstmate will reply with the decision.
-   Use \`--cause policy\` for approval of a destructive action and \`--cause decision\` for a product choice.
-$CAUSE_INSTRUCTIONS
+6. If a decision belongs above the implementation worker (product choices, destructive actions), run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop; firstmate will reply.
+   \`--cause\` (policy, credential, sudo, tool, decision, physical, external) is required on \`blocked\` and \`needs-decision\`: \`policy\` is approval reserved to a human, a destructive action included. A line that waits only for another owner's merge also takes \`--dep pr/<owner>/<repo>/<number>\`.
+   If the captain must run a command by hand, print it with \`$LEE_STEP --cause <cause> <host> <script>\`.
 $ASK_USER_BLOCK
-   A decision or blocker you opened stays open until a \`resolved\` line carrying its exact key lands; a later \`done:\` or \`working:\` line never closes it, even when the answer is what started that work.
-   Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, run \`status resolved [--key <slug>] "{how it cleared}"\` yourself (same key if you opened it with one) as you resume.
+   A decision or blocker stays open until a \`resolved\` line with its exact key lands; a later \`done:\` or \`working:\` never closes it. Firstmate's reply normally writes that line; when it clears WITHOUT a reply, run \`status resolved --key <slug> "{how}"\` yourself.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When your PR fixes a regression that an earlier merged PR introduced, its body carries one line, \`Fixes-regression-from: <full PR URL>\`, naming that earlier PR.

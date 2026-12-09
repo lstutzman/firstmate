@@ -270,7 +270,7 @@ test_ship_modes_generate_clean_briefs() {
     assert_grep "{FIRSTMATE_SPEC}" "$brief" "$id: brief missing the {FIRSTMATE_SPEC} placeholder"
     assert_grep "## Captain's intent" "$brief" "$id: brief missing Captain's intent subsection"
     assert_grep "## Firstmate spec" "$brief" "$id: brief missing Firstmate spec subsection"
-    assert_grep 'never a bare number such as "PR 108"' "$brief" "$id: brief missing the full-PR-URL rule"
+    assert_grep 'never "PR 108"' "$brief" "$id: brief missing the full-PR-URL rule"
     assert_grep "mid-task \`working:\` line (including setup complete) is nonterminal" "$brief" \
       "$id: brief missing nonterminal working:/setup-complete gate protection"
     assert_no_grep "EOF" "$brief" "$id: brief leaked a heredoc EOF marker (unterminated heredoc)"
@@ -1282,7 +1282,7 @@ SIGNALS
     # A crewmate brief gives the status command; run it with the configured pause
     # verb and read the stamp and the wait back through the classifier.
     # shellcheck disable=SC2016 # Match literal backticks in the generated interface.
-    cmd=$(sed -n 's/^4\. Report status with `\(.*\) <state> \[--key.*$/\1/p' "$brief")
+    cmd=$(sed -n 's/^4\. Report status with `\(.*\) <state> \[options\].*$/\1/p' "$brief")
     [ -n "$cmd" ] || fail "$kind scaffold carries no status command"
     mkdir -p "$home/state"
     now=$(date +%s)
@@ -1297,23 +1297,33 @@ SIGNALS
       fail "$kind status command accepted the default pause verb under an override"
     fi
     fi
-    assert_grep "States: working, needs-decision, blocked, awaiting, done, failed." "$brief" \
+    assert_grep "States: working, needs-decision, blocked, awaiting, done, failed" "$brief" \
       "$kind brief did not render the configured pause verb in its states list"
     # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
     if [ "$kind" = secondmate ]; then
       assert_grep 'Use `awaiting: {why}`' "$brief" \
         "$kind brief did not instruct the configured pause status"
     else
-      assert_grep '`awaiting` is not `blocked`' "$brief" \
+      assert_grep '`awaiting` is a wait you cannot advance yourself' "$brief" \
         "$kind brief did not instruct the configured pause status"
     fi
     # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
     assert_no_grep '`paused: {why}`' "$brief" \
       "$kind brief still instructs the default paused status"
-    assert_grep 'a blocker or wait clears' "$brief" \
-      "$kind brief did not require durable resolution when a blocker clears"
-    assert_grep 'even when the answer is what started that work' "$brief" \
-      "$kind brief did not warn that an answer-started done/working never closes a decision"
+    if [ "$kind" = secondmate ]; then
+      assert_grep 'a blocker or wait clears' "$brief" \
+        "$kind brief did not require durable resolution when a blocker clears"
+    else
+      assert_grep 'when it clears WITHOUT a reply' "$brief" \
+        "$kind brief did not require durable resolution when a blocker clears"
+    fi
+    if [ "$kind" = secondmate ]; then
+      assert_grep 'even when the answer is what started that work' "$brief" \
+        "$kind brief did not warn that a later done/working never closes a decision"
+    else
+      assert_grep 'never closes it' "$brief" \
+        "$kind brief did not warn that a later done/working never closes a decision"
+    fi
   done
   pass "fm-brief.sh: custom pause verb renders in every scaffold"
 }
@@ -1346,12 +1356,8 @@ test_ship_and_scout_teach_validation_round_pause() {
       "$kind brief names a heavy-test slot that nothing defines"
     assert_grep "your own validation round" "$brief" \
       "$kind brief did not teach workers to declare their validation-round wait"
-    assert_grep 'Before ending your turn with your own background shell or monitor still running' "$brief" \
-      "$kind brief did not require declaring a background-work wait"
-    assert_grep 'before waiting on your own pipeline run, a long foreground command, or your own validation round' "$brief" \
-      "$kind brief did not require declaring a pipeline or foreground wait"
-    assert_grep 'Firstmate may still raise one first-sight alert' "$brief" \
-      "$kind brief incorrectly promised to suppress the first alert"
+    assert_grep 'your own live background job or validation round), declared once before you end your turn or wait' "$brief" \
+      "$kind brief did not require declaring a background or validation wait once"
     assert_grep 'Do not declare active implementation or reasoning as a wait' "$brief" \
       "$kind brief did not limit the declaration to actual waits"
   done
