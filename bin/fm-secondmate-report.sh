@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fm-secondmate-report.sh - optional helper to append a correlated parent report.
+# fm-secondmate-report.sh - append a correlated parent report or a landing return.
 #
 # A secondmate answering a marked from-firstmate request must report on the
 # parent status channel with the request's corr=<id> token. This helper makes
@@ -29,6 +29,7 @@
 # Usage:
 #   fm-secondmate-report.sh [--task <child>] <verb> <corr_id> <note...>
 #   fm-secondmate-report.sh [--task <child>] --doc <verb> <corr_id> <doc-path> <note...>
+#   fm-secondmate-report.sh --pr-return <GitHub PR URL> <one-line cause>
 #
 # <corr_id> is the 16 hex characters after "corr=" in the marked request. When
 # it is wrong or missing and the parent's pending-reply records are readable
@@ -48,6 +49,80 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+
+# The source is this merger's inbox, including taken and archived handoffs.
+# If there is no matching machine-delivered handoff or its owner is ambiguous,
+# leave the return on the parent channel for manual relay.
+pr_return_owner() (  # <inbox> <merger> <url>
+  # shellcheck source=/dev/null
+  . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+  local inbox=$1 merger=$2 url=$3 file message first metadata owner='' candidate expected
+  local marker_re='^delivery=[a-f0-9]{16} '
+  expected=$(fm_merge_handoff_line "$merger" "$url")
+  for file in "$inbox"/*.msg "$inbox"/handled/*.msg "$inbox"/archive/*.msg; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    grep -Fq -- "$url is ready to merge" "$file" || continue
+    message=$(fm_task_inbox_body "$file") || continue
+    first=${message%%$'\n'*}
+    [[ $first == "$FM_FROMFIRST_MARK"* ]] || continue
+    first=${first#"$FM_FROMFIRST_MARK"}
+    [[ $first =~ $marker_re ]] || continue
+    _fm_status_untimed "${first#* }" first
+    [ "$first" = "$expected" ] || continue
+    metadata=${message#*$'\n'}
+    metadata=${metadata%%$'\n'*}
+    [[ $metadata == owner-home=* ]] || continue
+    candidate=${metadata#owner-home=}
+    _fm_parent_channel_id_valid "$candidate" && [ "$candidate" != "$merger" ] || continue
+    [ -z "$owner" ] || [ "$owner" = "$candidate" ] || return 1
+    owner=$candidate
+  done
+  [ -n "$owner" ] || return 1
+  printf '%s\n' "$owner"
+)
+
+report_pr_return() {  # <url> <cause>
+  local url=$1 cause merger state dest inbox owner='' line dep number
+  local LC_ALL=C
+  local github_pr='^https://github[.]com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/([0-9]+)$'
+  if ! [[ $url =~ $github_pr ]]; then
+    printf '%s\n' 'error: --pr-return requires a GitHub pull request URL' >&2
+    return 1
+  fi
+  number=${BASH_REMATCH[3]} dep="pr/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/$number"
+  cause=$(fm_parent_channel_clean_note "$2")
+  if [[ $cause != *[![:space:]]* || $cause == *[[:cntrl:]]* ]]; then
+    printf '%s\n' 'error: --pr-return requires a one-line cause' >&2
+    return 1
+  fi
+  cause=${cause#"${cause%%[![:space:]]*}"}
+  state=${FM_STATE_OVERRIDE:-$CALLER_FM_HOME/state}
+  if [ -z "$CALLER_FM_HOME" ] || ! merger=$(fm_parent_channel_home_id "$CALLER_FM_HOME") \
+    || ! dest=$(fm_parent_channel_destination "$CALLER_FM_HOME" "$state"); then
+    printf '%s\n' 'error: --pr-return requires FM_HOME for a secondmate with a parent channel' >&2
+    return 1
+  fi
+  fm_secondmate_parent_record_parse "$CALLER_FM_HOME/.fm-secondmate-parent" || return 1
+  case "$FM_SECONDMATE_PARENT_ROUTE" in
+    local) inbox="$FM_SECONDMATE_PARENT_HOME/state/$merger.inbox" ;;
+    remote) inbox="$CALLER_FM_HOME/state/parent-route/$merger.inbox" ;;
+  esac
+  case "${FM_TASK_INBOX:-}" in */"$merger.inbox") inbox=$FM_TASK_INBOX ;; esac
+  owner=$(pr_return_owner "$inbox" "$merger" "$url") || owner=''
+  if [ -z "$owner" ]; then
+    cause="$cause (parent relay required because the handoff did not identify an owner home)"
+  fi
+  line=$(status_stamp_line "blocked [key=pr-return-$number] [cause=external] [dep=$dep]: ${owner:+[handoff=$owner] }$url returned: $cause")
+  if [ -n "$owner" ] && [ "$FM_SECONDMATE_PARENT_ROUTE" = local ]; then
+    if fm_merge_handoff_deliver "$FM_SECONDMATE_PARENT_HOME" "$owner" "$line" "$merger:$line" \
+      "${FM_REMOTE_REPLY_HANDOFF_BUDGET:-10}" "$SCRIPT_DIR/fm-send.sh"; then
+      line=$(status_stamp_line "working: PR return delivered to home $owner inbox: $url")
+    else
+      line="$line (parent relay required because delivery to owner home $owner was unconfirmed)"
+    fi
+  fi
+  fm_parent_channel_append "$dest" "$line"
+}
 
 CHILD_RESULTS=0
 TASK_USAGE=
@@ -89,11 +164,18 @@ usage() {
 Usage:
   fm-secondmate-report.sh ${TASK_USAGE}<verb> <corr_id> <note...>
   fm-secondmate-report.sh ${TASK_USAGE}--doc <verb> <corr_id> <doc-path> <note...>
+  fm-secondmate-report.sh --pr-return <GitHub PR URL> <one-line cause>
 Example (appends: done [corr=<id>]: audit clean (via-helper)):
   fm-secondmate-report.sh done abcdef0123456789 "audit clean"
 EOF
   exit 2
 }
+
+if [ "${1:-}" = --pr-return ]; then
+  [ "$#" -eq 3 ] || usage
+  report_pr_return "$2" "$3"
+  exit
+fi
 
 DOC_MODE=0
 CHILD=
@@ -201,4 +283,4 @@ else
   NOTE=$*
   printf -v line '%s [%s]: %s (via-helper%s)' "$VERB" "$token" "$NOTE" "$CHILD_MARKER"
 fi
-printf '%s\n' "$(status_stamp_line "$line")" >> "$DESTINATION"
+fm_parent_channel_append "$DESTINATION" "$(status_stamp_line "$line")"

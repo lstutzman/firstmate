@@ -1498,7 +1498,14 @@ cp -R "$ROOT/bin" "$HANDOFF_ROOT/bin"
 cat > "$HANDOFF_ROOT/bin/fm-send.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$#" "${FM_HOME:-}" "$@" >> "$FM_TEST_SEND_LOG"
-exit "${FM_TEST_SEND_RC:-0}"
+[ "${FM_TEST_SEND_RC:-0}" -eq 0 ] || exit "$FM_TEST_SEND_RC"
+if [ -n "${FM_TEST_INBOX_STATE:-}" ]; then
+  dir=${BASH_SOURCE[0]%/*}
+  . "$dir/fm-marker-lib.sh"
+  . "$dir/fm-task-inbox-lib.sh"
+  fm_task_inbox_write_idempotent "$FM_TEST_INBOX_STATE" "${1#fm-}" \
+    "${FM_FROMFIRST_MARK}delivery=$3 $4" fire-and-forget >/dev/null
+fi
 SH
 chmod +x "$HANDOFF_ROOT/bin/fm-send.sh"
 HANDOFF_URL=https://github.com/o/r/pull/77
@@ -1544,11 +1551,12 @@ handoff_ingest "$HD" || fail "handoff ingest failed: $(cat "$HD/ingest.out")"
 [ "$(sed -n 2p "$HD/send.log")" = "$HD" ] || fail "the send did not resolve the merger in the parent home: $(cat "$HD/send.log")"
 [ "$(sed -n 4p "$HD/send.log")" = --fire-and-forget ] || fail "the send armed a reply expectation: $(cat "$HD/send.log")"
 HID1=$(sed -n 5p "$HD/send.log")
-HID2=$(sed -n 11p "$HD/send.log")
+HID2=$(sed -n 13p "$HD/send.log")
 printf '%s' "$HID1" | grep -Eq '^[a-f0-9]{16}$' || fail "delivery id is not 16 hex: $HID1"
 [ "$HID1" != "$HID2" ] || fail "two distinct announcements shared one delivery id"
 [ "$(sed -n 6p "$HD/send.log")" = "$(handoff_line 1700000000)" ] \
   || fail "the merger was not sent the handoff line as written: $(cat "$HD/send.log")"
+[ "$(sed -n 7p "$HD/send.log")" = 'owner-home=ios' ] || fail 'the forward handoff omitted the owner home'
 assert_no_grep 'needs-decision' "$HD/state/ios.status" "a delivered handoff still reached the parent as a decision"
 [ "$(handoff_open "$HD")" -eq 0 ] || fail "a delivered handoff stands open on the parent"
 [ "$(grep -c "working .*merge handoff delivered to home slarti inbox: $HANDOFF_URL" "$HD/state/ios.status")" -eq 2 ] \
@@ -1649,6 +1657,69 @@ handoff_ingest "$HD" || fail "a delta with many handoffs stopped the ingest: $(c
 assert_grep "$(handoff_line 1700000004)" "$HD/state/ios.status" "the fourth handoff in one delta was not kept to wake the parent"
 [ "$(handoff_open "$HD")" -eq 1 ] || fail "the fourth handoff in one delta did not stay open as a blocked decision"
 pass "a delta delivers at most three handoffs and leaves the rest to wake the parent"
+
+PR_RETURN_LINE="blocked [key=pr-return-77] [cause=external] [dep=pr/o/r/77] [at=1700000600]: [handoff=slarti] $HANDOFF_URL returned: landing checks failed"
+printf '%s\n' "$PR_RETURN_LINE" > "$TMP_ROOT/pr-return-payload"
+HD=$(handoff_case pr-return "$TMP_ROOT/pr-return-payload")
+FM_TEST_INBOX_STATE="$HD/state" handoff_ingest "$HD" || fail "PR return ingest failed: $(cat "$HD/ingest.out")"
+[ "$(handoff_sends "$HD")" -eq 1 ] || fail "the recorded owner was not sent the PR return"
+"$ROOT/bin/fm-task-inbox.sh" take "$HD/state/slarti.inbox" > "$HD/taken.out" || fail "the owner could not read its inbox"
+assert_grep "$PR_RETURN_LINE" "$HD/taken.out" "the owner did not receive the canonical return line"
+assert_grep "PR return delivered to home slarti inbox: $HANDOFF_URL" "$HD/state/ios.status" "missing silent delivery receipt"
+assert_no_grep 'pr-return-77' "$HD/state/ios.status" "the delivered return still opens a blocker at the parent"
+if status_span_has_actionable "$HD/state/ios.status" 0; then fail "the confirmed return still wakes the parent"; fi
+handoff_ingest "$HD" || fail "replaying the PR return ingest failed"
+[ "$(handoff_sends "$HD")" -eq 1 ] || fail "replaying the delta delivered the return twice"
+pass "remote reply ingest routes a PR return once and leaves a silent receipt"
+
+HD=$(handoff_case pr-return-unknown "$TMP_ROOT/pr-return-payload" no-merger-record)
+handoff_ingest "$HD" || fail "a missing owner record stopped ingest"
+[ ! -e "$HD/send.log" ] || fail "a return was sent to an unrecorded owner"
+assert_grep "$PR_RETURN_LINE (parent relay required because delivery to owner home slarti was unconfirmed)" \
+  "$HD/state/ios.status" "unresolved destination did not leave the return with the parent"
+assert_no_grep 'PR return delivered' "$HD/state/ios.status" "the return was marked delivered without a recorded owner"
+status_span_has_actionable "$HD/state/ios.status" 0 || fail "the unresolved return did not wake the parent"
+pass "an unresolved return destination leaves the original reason and a relay request for the parent"
+
+printf '%s\n' "${PR_RETURN_LINE/dep=pr\/o\/r\/77/dep=pr\/o\/other\/77}" > "$TMP_ROOT/pr-return-mismatch"
+HD=$(handoff_case pr-return-mismatch "$TMP_ROOT/pr-return-mismatch")
+handoff_ingest "$HD" || fail "a mismatched PR return stopped ingest"
+[ ! -e "$HD/send.log" ] || fail "a return with a dependency for another PR was routed"
+assert_grep "$(cat "$TMP_ROOT/pr-return-mismatch")" "$HD/state/ios.status" "a mismatched return was lost"
+pass "a return with a dependency for another PR stays on the parent channel"
+
+MERGER_HOME="$TMP_ROOT/return-merger"
+mkdir -p "$MERGER_HOME/state"
+printf 'slarti\n' > "$MERGER_HOME/.fm-secondmate-home"
+printf 'schema=fm-secondmate-parent.v1\nroute=remote\nparent_host=parent-host\n' > "$MERGER_HOME/.fm-secondmate-parent"
+report_return() {
+  FM_HOME="$MERGER_HOME" "$HANDOFF_ROOT/bin/fm-secondmate-report.sh" --pr-return "$HANDOFF_URL" "$1"
+}
+report_return 'landing checks failed before handoff arrived' || fail "reporting a return without a handoff failed"
+MERGER_LOG="$MERGER_HOME/state/parent-replies.status"
+assert_grep 'parent relay required because the handoff did not identify an owner home' "$MERGER_LOG" \
+  'a missing forward handoff suppressed the blocked parent fallback'
+assert_no_grep '[handoff=' "$MERGER_LOG" 'the return guessed a home before its handoff arrived'
+
+HD=$(handoff_case pr-return-received "$TMP_ROOT/handoff-payload-unstamped")
+FM_TEST_INBOX_STATE="$MERGER_HOME/state/parent-route" handoff_ingest "$HD" || fail "forward handoff ingest failed"
+"$ROOT/bin/fm-task-inbox.sh" take "$MERGER_HOME/state/parent-route/slarti.inbox" > "$MERGER_HOME/taken.out"
+assert_grep 'owner-home=ios' "$MERGER_HOME/taken.out" 'the received forward handoff did not identify its owner'
+report_return 'landing checks failed after handoff arrived' || fail "reporting a return after the handoff failed"
+assert_grep "[handoff=ios] $HANDOFF_URL returned: landing checks failed after handoff arrived" "$MERGER_LOG" \
+  'the writer did not recover the owner from the acknowledged handoff'
+pass "a return falls back before the forward handoff arrives and resolves its owner after the merger takes it"
+
+for working_return in "${PR_RETURN_LINE/#blocked/working}" \
+  "working [key=return-77-allowlist] [handoff=main]: $HANDOFF_URL back to owner"; do
+  if bash -c '. "$1"; fm_parent_channel_append "$2" "$3"' bash "$ROOT/bin/fm-parent-channel-lib.sh" \
+    "$MERGER_LOG" "$working_return" 2> "$MERGER_HOME/refused.err"; then
+    fail "the parent channel accepted a working PR return"
+  fi
+  assert_grep 'blocked [key=pr-return-<n>]' "$MERGER_HOME/refused.err" 'the refusal omitted the canonical shape'
+  assert_no_grep "$working_return" "$MERGER_LOG" 'the refused working return was written'
+done
+pass "the parent channel refuses working PR returns at write time"
 
 # FLEET-452: the runner retires the registration it adopted when the adapter
 # calls a captured result terminal. A delta that was applied has already
