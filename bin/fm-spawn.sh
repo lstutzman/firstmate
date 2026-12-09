@@ -1857,6 +1857,7 @@ T3CODE_CREATE_UNCERTAIN=0
 T3CODE_LAUNCH_UNCONFIRMED=0
 T3CODE_PROJECT_ID=
 T3CODE_MODEL_SELECTION=
+HC_KEEP_LEASED=0
 HERDR_PROJECTION_ABORT_CLEANUP=0
 HERDR_PROJECTION_ABORT_SESSION=
 HERDR_PROJECTION_ABORT_TASK_PANE=
@@ -2178,6 +2179,23 @@ spawn_abort_cleanup() {
       else
         echo "warning: another spawn of $ID holds its spawn lock; leaving its $HARNESS wiring, temp root, and staged launch file in place" >&2
       fi
+    fi
+  fi
+  # A kept terminal can restart in the slot even after every process exits.
+  # Return its lease only if no launch was sent, the exact endpoint is closed,
+  # and the copy is clean. A worker may leave unpublished commits in a clean
+  # copy, and a failed create with no address can still have made a terminal.
+  if [ "$HC_KEEP_LEASED" = 1 ] && [ "$status" -ne 0 ] &&
+    [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    local hc_slot_status
+    if [ "$SPAWN_LAUNCH_SENT" = 0 ] && [ -n "${T:-}" ] &&
+      { [ "$SPAWN_ENDPOINT_CLOSED" = 1 ] || fm_backend_hc_kill "$T" "" "$W"; } &&
+      hc_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) &&
+      [ -z "$hc_slot_status" ] &&
+      (cd "$PROJ_ABS" && spawn_treehouse return --force "$WT") >/dev/null 2>&1; then
+      SPAWN_ENDPOINT_CLOSED=1
+    else
+      echo "warning: $WT stays leased to $ID after the failed spawn; inspect the copy and close any kept terminal for $W before returning the slot" >&2
     fi
   fi
   # A spawn that aborts after claiming its slot but before its record survives
@@ -5585,6 +5603,15 @@ if [ -e "$STATE/$ID.backlog-close" ] || [ -L "$STATE/$ID.backlog-close" ]; then
   exit 1
 fi
 
+# Lease outside the terminal so the slot survives loss of its processes.
+spawn_lease_task_slot() {
+  WT=$(cd "$PROJ_ABS" && spawn_treehouse get --lease --lease-holder "$ID") || {
+    echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS${T:+; $(spawn_endpoint_hint)}" >&2
+    exit 1
+  }
+  [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
+}
+
 W="fm-$ID"
 if [ "$RELAUNCH" -eq 1 ]; then
   # A secondmate's home already resolved WT above through the same validation a
@@ -6060,8 +6087,19 @@ EOF
     T="$TERN_SESSION_ID:$TERN_BLOCK_ID"
     ;;
   hc)
+    HC_CWD=$PROJ_ABS
     HC_SES=$(fm_backend_hc_container_ensure) || exit 1
-    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$PROJ_ABS") || exit 1
+    if [ "${FM_HC_KEEP_TASKS:-}" = 1 ]; then
+      if ! fm_treehouse_lease_recorded_slots "$PROJ_ABS" "$STATE"/*.meta; then
+        echo "error: could not durably lease the Treehouse pool slots this home's task records still name ($FM_TREEHOUSE_SLOT_LEASE_ERROR); refusing to allocate a slot that could be one of them" >&2
+        exit 1
+      fi
+      spawn_lease_task_slot
+      HC_KEEP_LEASED=1
+      validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID)"
+      HC_CWD=$WT
+    fi
+    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD") || exit 1
     T="$HC_SES:$HC_TERMINAL"
     ;;
   orca)
@@ -6860,7 +6898,7 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     :
   elif [ "$SPAWN_HERDR_LEASED" = 1 ]; then
     validate_spawn_worktree "treehouse get --lease" "$T"
-  else
+  elif [ "$HC_KEEP_LEASED" = 0 ]; then
     # Under the project lock, before `treehouse get` can hand out and reset a
     # slot, lease each slot this home's records still name and claim, so a copy
     # taken before spawns leased their slots is never given to this spawn.
@@ -8303,6 +8341,7 @@ preserve_relaunch_meta() {
   if [ "$BACKEND" = hc ]; then
     echo "hc_session=$HC_SES"
     echo "hc_terminal=$HC_TERMINAL"
+    [ "$HC_KEEP_LEASED" = 0 ] || echo "hc_keep=1"
   fi
   if [ "$KIND" = secondmate ]; then
     echo "home=$PROJ_ABS"
@@ -8339,7 +8378,7 @@ if [ "$RELAUNCH" -eq 0 ]; then
   # relaunch, or a host restart - until bin/fm-teardown.sh's `treehouse return`
   # releases it. Taken this late, under the project lock, so only a failure
   # from here on can leave a leased slot without a record.
-  if [ "$SPAWN_SLOT_CLAIMED" = 1 ] && [ "$SPAWN_HERDR_LEASED" != 1 ]; then
+  if [ "$SPAWN_SLOT_CLAIMED" = 1 ] && [ "$SPAWN_HERDR_LEASED" != 1 ] && [ "$HC_KEEP_LEASED" = 0 ]; then
     if ! fm_treehouse_slot_lease "$PROJ_ABS" "$WT" "$ID"; then
       echo "error: could not durably lease Treehouse pool slot $WT for task $ID (${FM_TREEHOUSE_SLOT_LEASE_ERROR:-no diagnostic}); without the lease Treehouse hands the slot to the next spawn once nothing runs in it, so the worker is not launched (treehouse 3.0.0 or later is required); inspect window $T" >&2
       exit 1
