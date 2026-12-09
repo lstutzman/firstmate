@@ -151,7 +151,10 @@
 # the heaviest roots needs 17 to 20 GB when nothing bounds it, enough for a
 # global out-of-memory kill of unrelated processes (FLEET-280); the default
 # matches the ceiling CI's address-space limit gives (about 8 GiB resident), so
-# a local run and CI take the same memory fallback for the same roots. Before
+# a local run and CI take the same memory fallback for the same roots. A tool
+# shell with no XDG_RUNTIME_DIR (a Codex worker's, for one) still reaches the
+# user manager: the run sets it to /run/user/<uid> when that directory exists
+# and the user owns it. Before
 # any root starts, one probe scope confirms the host applies the cap; when it
 # does not (no systemd-run or user manager, a controller that is not
 # delegated), the run says so in one line and lints as it would without a cap.
