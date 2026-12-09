@@ -130,7 +130,8 @@ jq -cn --argjson ws "$workspaces" --argjson ag "$agents" --argjson ch "$children
      $ws.result.workspaces[]
      | . as $w
      | (.label // "" | capture("^└ (?<task>.+) · p:(?<token>[A-Za-z0-9_-]{22})$")? // empty) as $l
-     | select(any($ch[]; .token == $l.token or .workspace_id == $w.workspace_id) | not)
+     | select(any($ch[]; .token == $l.token or .workspace_id == $w.workspace_id
+         or (.record and .workspace_id != null and .label_task == $l.task)) | not)
      | ([$metas[] | select(.label_task == $l.task)]) as $m
      | select(($m | length) == 1 and $m[0].paused)
      | {home: "", task: "", token: "", record: false, landed: false, paused: false,

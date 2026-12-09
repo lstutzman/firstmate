@@ -96,7 +96,15 @@ printf '%s\n' 'paused [cause=external]: waiting again' >> "$TMP/home/state/relau
 printf 'backend=herdr\n' > "$TMP/uhome/fm-homes/other/state/fm-relaunched.meta"
 run
 [ "$(label_wait_rows)" = '[]' ] || fail "two matching tasks must give no label_wait: $OUT"
-/usr/bin/trash "$TMP/uhome/fm-homes/other/state/fm-relaunched.meta"
+rm -f "$TMP/uhome/fm-homes/other/state/fm-relaunched.meta"
+run
+[ "$(label_wait_rows | jq -c '[.[].workspace_id]')" = '["w5"]' ] || fail "one paused task record must give w5 a label_wait: $OUT"
+printf '%s' '{"result":{"workspaces":[{"workspace_id":"w5","label":"└ relaunched · p:EEEEEEEEEEEEEEEEEEEEEE","agent_status":"unknown"},{"workspace_id":"w6","label":"└ relaunched · p:FFFFFFFFFFFFFFFFFFFFFF","agent_status":"unknown"}]}}' > "$TMP/workspaces.json"
+printf 'backend=herdr\nwindow=stub:w6:p2\n' > "$TMP/home/state/relaunched.meta"
+run
+[ "$(label_wait_rows)" = '[]' ] || fail "a leftover workspace of a task already placed in w6 must give no label_wait: $OUT"
+printf 'backend=herdr\n' > "$TMP/home/state/relaunched.meta"
+printf '%s' '{"result":{"workspaces":[{"workspace_id":"w5","label":"└ relaunched · p:EEEEEEEEEEEEEEEEEEEEEE","agent_status":"unknown"}]}}' > "$TMP/workspaces.json"
 printf 'projection_id=EEEEEEEEEEEEEEEEEEEEEE\n' > "$TMP/home/state/relaunched.herdr-presentation"
 run
 [ "$(label_wait_rows)" = '[]' ] || fail "an owned workspace must give no label_wait: $OUT"
