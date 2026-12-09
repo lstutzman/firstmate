@@ -235,13 +235,15 @@ def file_card(lib, filer, ctx, reply_ctx, ledger):
     def describe(_f, near=None, recurrence=None):
         return description(sug, card_id, choice, found, known, marker, recurrence)
 
+    queued = None
     try:
         filer.file_single(f, label_set, describe)
-        filer.settle_bumps(label_set, describe)
+        queued = dict(f["filing"] or {})  # settle_bumps marks a cut-short bump failed; one that landed keeps its match
+        filer.settle_bumps()
     except lib.LinearError as exc:
         bumped = (f["filing"] or {}).get("issue")
         if bumped and filer.found.get("issues", {}).get(bumped, {}).get("last") == ctx["date"]:
-            f["filing"]["found_error"] = str(exc)
+            f["filing"] = dict(queued or f["filing"], found_error=str(exc))
         else:
             ledger["filed"].pop(fp, None)
             f["filing"] = {"action": "failed", "reason": str(exc)}

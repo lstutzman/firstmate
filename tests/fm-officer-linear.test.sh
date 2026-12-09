@@ -1286,11 +1286,11 @@ test_lost_state_reopens_a_closed_bundle_only_for_its_own_finding() {
   world bundle-lost-closed '{}'
   bundle '[["a","Alpha","low","api/a.cs","api"]]' >/dev/null || fail "first run must succeed"
   jq '."PC-101".state = "Canceled"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
-  /usr/bin/trash "$W/bundles.json" "$W/ledger.json"
+  rm -f "$W/bundles.json" "$W/ledger.json"
   out=$(bundle '[["c","Gamma","low","api/c.cs","api"]]' RUN_DATE=2026-11-06) || fail "the new-finding run must succeed"
   assert_equals "PC-102" "$(jq -r .filings.c.issue <<<"$out")" "a new finding never reopens a closed bundle"
   assert_equals "Canceled|Automated findings: api (code review) part 2" "$(issue PC-101 .state)|$(issue PC-102 .title)" "it opens the next part and the closed one stays closed"
-  /usr/bin/trash "$W/bundles.json" "$W/ledger.json"
+  rm -f "$W/bundles.json" "$W/ledger.json"
   out=$(bundle '[["a","Alpha","low","api/a.cs","api"],["e","Epsilon","low","api/e.cs","api"]]' RUN_DATE=2026-11-07) || fail "the recurrence run must succeed"
   assert_equals "PC-101" "$(jq -r .filings.a.issue <<<"$out")" "the recurring finding reopens the closed bundle that lists it"
   assert_equals Todo "$(issue PC-101 .state)" "which is reopened"
@@ -1302,7 +1302,7 @@ test_bundle_lost_state_adopts_the_open_item_by_title() {
   local out
   world bundle-lost '{}'
   bundle '[["a","Alpha","low","api/a.cs","api"],["b","Beta","low","api/b.cs","api"]]' >/dev/null || fail "first run must succeed"
-  /usr/bin/trash "$W/bundles.json" "$W/ledger.json"
+  rm -f "$W/bundles.json" "$W/ledger.json"
   out=$(bundle '[["c","Gamma","low","api/c.cs","api"]]' RUN_DATE=2026-11-06) || fail "second run must succeed"
   assert_equals "PC-101" "$(jq -r .filings.c.issue <<<"$out")" "the lane found its open bundle again by exact title"
   assert_equals 1 "$(grep -c '^issue create .*--verify' "$LDIR/calls")" "and created nothing new"
