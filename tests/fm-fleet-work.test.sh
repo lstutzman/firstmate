@@ -21,6 +21,9 @@ case "$1" in
   work-a) echo "state: working · source: run-step · validating (running) · run: 01ABC" ;;
   stale-b) echo "state: working · source: pane · busy at /home/other/secret/dir with $FAKE_TOKEN and $HOME_FOR_TEST/data/x.md" ;;
   links-*) echo "state: working · source: pane · Review $PR_FOR_TEST and $FAKE_GENERIC_TOKEN" ;;
+  url-*) echo "state: working · source: pane · see $URL_FOR_TEST now" ;;
+  superseded-l) echo "state: working · source: run-step · fixing (running) · status-log superseded by active run" ;;
+  failed-m) echo "state: failed · source: run-step · review failed" ;;
   gone-c) echo "state: unknown · source: none · backend target gone: herdr:w1:p2" ;;
   done-d) echo "state: done · source: status-log · finished" ;;
   long-e) printf 'state: working · source: pane · %0400d\n' 0 ;;
@@ -183,6 +186,52 @@ test_pr_urls_survive_scrubbing() {
   [ "$(jq_get "$h" '.workers[0].title')" = "Review $pr for release" ] || fail "scrubbing changed the title's PR URL"
   [ "$(jq_get "$h" '.workers[0].pr')" = "$pr" ] || fail "PR field changed"
   pass "GitHub PR URLs survive export and slash-bearing tokens are redacted"
+}
+
+test_known_links_survive_and_other_urls_stay_redacted() {
+  local h url n=0 tok slack
+  tok="Zq9$(printf 'k%.0s' {1..20})$(printf '7%.0s' {1..12})"
+  slack="https://hooks.slack.com/services/T0$(printf 'A%.0s' {1..8})/B0$(printf 'B%.0s' {1..8})/x$(printf 'c%.0s' {1..22})"
+  for url in https://linear.app/property-compass-uk/issue/FLEET-567 \
+    https://linear.app/property-compass-uk/issue/FLEET-567/fix-exporter \
+    https://github.com/lstutzman/PropertyCompass2/issues/8123 \
+    https://github.com/lstutzman/PropertyCompass2/actions/runs/12345 \
+    https://github.com/lstutzman/PropertyCompass2/pull/8123/files; do
+    n=$((n + 1)); h=$(make_home "url-keep-$n")
+    add_task "$h" "url-$n" kind=ship
+    URL_FOR_TEST="$url" run_export "$h" || fail "export"
+    [ "$(jq_get "$h" '.workers[0].state_note')" = "see $url now" ] || fail "scrubbing changed $url"
+  done
+  for url in "$slack" "https://example.com/download?token=$tok" "https://example.com/files/$tok" \
+    "https://linear.app/property-compass-uk/issue/FLEET-567/$tok/x" \
+    "https://github.com/lstutzman/PropertyCompass2/pull/8123/$tok"; do
+    n=$((n + 1)); h=$(make_home "url-redact-$n")
+    add_task "$h" "url-$n" kind=ship
+    URL_FOR_TEST="$url" run_export "$h" || fail "export"
+    case "$(jq_get "$h" '.workers[0].state_note')" in
+      *"<redacted>"*) ;;
+      *) fail "a secret-bearing URL was not redacted: $url" ;;
+    esac
+    case "$(jq_get "$h" '.workers[0].state_note')" in
+      *"$tok"*|*"$(printf 'c%.0s' {1..22})"*) fail "a URL secret leaked: $url" ;;
+    esac
+  done
+  pass "GitHub and Linear work links survive while other URLs keep token redaction"
+}
+
+test_authoritative_crew_state_beats_stale_wait() {
+  local h
+  h=$(make_home superseded)
+  add_task "$h" superseded-l kind=ship
+  add_task "$h" failed-m kind=ship
+  printf 'needs-decision [at=1796689500]: approve gate\n' > "$h/state/superseded-l.status"
+  printf 'blocked [at=1796689500]: waiting on gate\n' > "$h/state/failed-m.status"
+  run_export "$h" || fail "export"
+  [ "$(jq_get "$h" '.workers[] | select(.task == "superseded-l") | .state')" = working ] \
+    || fail "a stale needs-decision line replaced a working crew-state reading"
+  [ "$(jq_get "$h" '.workers[] | select(.task == "failed-m") | [.state, .state_note] | join("|")')" = 'failed|review failed' ] \
+    || fail "a stale blocked line replaced a failed crew-state reading"
+  pass "a known crew-state reading wins over a stale declared wait"
 }
 
 test_crew_state_reads_are_bounded() {
@@ -368,6 +417,8 @@ fm_test_run \
   test_declared_waits_are_never_stalled \
   test_long_home_path_is_made_relative_and_branch_kept \
   test_pr_urls_survive_scrubbing \
+  test_known_links_survive_and_other_urls_stay_redacted \
+  test_authoritative_crew_state_beats_stale_wait \
   test_crew_state_reads_are_bounded \
   test_finished_tasks_are_not_listed_as_working \
   test_parked_branch_maps_its_reason \

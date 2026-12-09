@@ -57,7 +57,10 @@ LONG_TOKEN_RE = re.compile(
     r"\b(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])"
     r"[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_-])"
 )
-GITHUB_PR_RE = re.compile(r"(\bhttps://github\.com/[\w-]+/[\w.-]+/pull/[0-9]+\b)")
+LINK_RE = re.compile(
+    r"(\bhttps://(?:github\.com/[\w-]+/[\w.-]+/(?:(?:pull|issues|actions/runs)/[0-9]+|commit/[0-9A-Fa-f]{7,40})"
+    r"(?:/[\w.-]+)*|linear\.app/[\w-]+/issue/[A-Z][A-Z0-9]*-[0-9]+(?:/[\w-]+)?)(?![\w/]))"
+)
 # An absolute path not part of a URL: starts at a boundary, not after a word,
 # colon, slash or dot, so https://host/a/b is left alone.
 PATH_RE = re.compile(r"(?<![\w:/.~-])(/[\w.@+%=,-]+(?:/[\w.@+%=,-]+)*)")
@@ -92,9 +95,9 @@ def scrub(text, home_dir):
     text = PATH_RE.sub(path, text)
     for rx in SECRET_RES:
         text = rx.sub("<redacted>", text)
-    # PR path separators are structural. Keep scanning each segment and
-    # retain slash-bearing token detection everywhere outside the PR path.
-    parts = GITHUB_PR_RE.split(text)
+    # Separators in known link paths are structural. Keep scanning each segment
+    # and retain slash-bearing token detection everywhere else.
+    parts = LINK_RE.split(text)
     parts[1::2] = ["/".join(LONG_TOKEN_RE.sub("<redacted>", segment) for segment in url.split("/"))
                    for url in parts[1::2]]
     parts[::2] = [LONG_TOKEN_RE.sub("<redacted>", part) for part in parts[::2]]
@@ -242,7 +245,7 @@ def build(args):
             continue
         events = status_events(os.path.join(args.state, task + ".status"))
         latest = next((e for e in reversed(events) if e[0] != "wake"), None)
-        if latest and latest[0] in WAIT_STATES:
+        if state == "unknown" and latest and latest[0] in WAIT_STATES:
             state, _, note = latest
         progress = [e for e in events if e[1] is not None and e[0] not in ("resolved", "wake")]
         last = progress[-1][1] if progress else None
