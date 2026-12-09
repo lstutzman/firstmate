@@ -1735,6 +1735,13 @@ case "$CAP_MIB" in
     ;;
   *)
     if [ "$ROOT_COUNT" -gt 0 ]; then
+      # Tool shells can lack the runtime directory needed to reach the user manager.
+      if [ -z "${XDG_RUNTIME_DIR:-}" ] && runtime_uid=$(id -u); then
+        runtime_dir="/run/user/$runtime_uid"
+        if test -d "$runtime_dir" && test -O "$runtime_dir"; then
+          export XDG_RUNTIME_DIR="$runtime_dir"
+        fi
+      fi
       cap_probe=$(
         FM_LINT_INTERNAL_CAP_MIB=$CAP_MIB
         fm_lint_cap_prefix

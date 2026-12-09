@@ -2324,7 +2324,8 @@ fm_lint_real_cap_supported() {
 # (a bash -c that reads memory.max) with the MemoryMax it was given, and runs
 # any other wrapped command directly. FM_TEST_SD_MODE=unavailable fails every
 # call; undelegated answers the probe with "max", as a host that does not
-# delegate the memory controller does.
+# delegate the memory controller does. FM_TEST_SD_RUNTIME_LOG records the
+# runtime directory seen by the probe, distinguishing unset from empty.
 fm_lint_stub_systemd_run() {
   local fakebin=$1
   cat > "$fakebin/systemd-run" <<'SH'
@@ -2341,6 +2342,7 @@ while [ "$#" -gt 0 ]; do
 done
 case "$*" in
   "bash -c "*memory.max*)
+    printf '%s\n' "${XDG_RUNTIME_DIR-unset}" >> "${FM_TEST_SD_RUNTIME_LOG:-/dev/null}"
     if [ "${FM_TEST_SD_MODE:-ok}" = undelegated ]; then echo max; else echo $((max * 1048576)); fi
     exit 0
     ;;
@@ -2348,6 +2350,50 @@ esac
 exec "$@"
 SH
   chmod +x "$fakebin/systemd-run"
+}
+
+test_memory_cap_probe_derives_the_user_runtime_directory() {
+  local tmp fakebin runtime scenario out expected actual
+  tmp=$(fm_test_tmproot fm-lint-cap-runtime)
+  fakebin=$(fm_fakebin "$tmp")
+  runtime="/run/user/$(id -u)"
+  fm_lint_stub_reactive_shellcheck "$fakebin"
+  fm_lint_stub_systemd_run "$fakebin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/ok.sh"
+  cat > "$tmp/runtime-checks" <<'SH'
+test() {
+  if [[ ${2:-} == "$FM_TEST_RUNTIME_DIR" ]]; then
+    case "$1" in
+      -d) [[ "$FM_TEST_RUNTIME_SCENARIO" != missing ]]; return ;;
+      -O) [[ "$FM_TEST_RUNTIME_SCENARIO" != foreign ]]; return ;;
+    esac
+  fi
+  builtin test "$@"
+}
+SH
+  for scenario in owned empty preset missing foreign; do
+    case "$scenario" in
+      owned|empty) expected=$runtime ;;
+      preset) expected="$tmp/custom-runtime" ;;
+      missing|foreign) expected='unset' ;;
+    esac
+    out=$(
+      unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+      case "$scenario" in
+        empty) export XDG_RUNTIME_DIR='' ;;
+        preset) export XDG_RUNTIME_DIR="$tmp/custom-runtime" ;;
+      esac
+      PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_ROOT_CGROUP_MIB=8192 \
+        BASH_ENV="$tmp/runtime-checks" FM_TEST_RUNTIME_DIR="$runtime" \
+        FM_TEST_RUNTIME_SCENARIO="$scenario" FM_TEST_SD_RUNTIME_LOG="$tmp/$scenario.log" \
+        "$LINT" "$tmp/ok.sh" 2>&1
+    ) || fail "cap probe failed ($scenario): $out"
+    assert_contains "$out" "per-root memory cap 8192 MiB" "the stub cap was not active ($scenario)"
+    actual=$(cat "$tmp/$scenario.log")
+    [ "$actual" = "$expected" ] \
+      || fail "cap probe saw '$actual' instead of '$expected' ($scenario)"
+  done
+  pass "cap probe fills an unset or empty runtime directory only from a directory owned by the user"
 }
 
 test_memory_cap_wraps_each_root_in_a_capped_scope() {
@@ -3534,6 +3580,7 @@ test_cache_narrowed_full_run_catches_a_finding_in_a_consumer_of_a_changed_helper
 test_worker_trees_stop_on_signal
 test_root_deadline_names_the_root_and_reaps_the_tree
 test_root_memory_limit_reports_a_named_death
+test_memory_cap_probe_derives_the_user_runtime_directory
 test_memory_cap_wraps_each_root_in_a_capped_scope
 test_memory_cap_unavailable_says_so_once_and_still_lints
 test_memory_cap_kill_is_a_named_memory_limit_not_a_finding
