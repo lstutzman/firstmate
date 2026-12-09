@@ -53,7 +53,7 @@ Deeper decode-required obfuscation beyond the coupled marker set stays the class
 Malformed or empty stdin, invalid JSON, missing `jq` for stdin transport, missing Node, a missing classifier, or an invalid classifier response fail open with exit 0 and no output.
 This transport behavior prevents a broken hook from denying every shell tool call.
 When `FM_TASK_ID` marks the pane a task worker, the script allows with exit 0 and no output in every harness mode before reading any payload, because a firstmate-repo task worktree inherits the primary's registrations; Antigravity's ungated `.agents/hooks.json` entry relies on this check, not on the shared primary-scope lib ([`tests/fm-arm-pretool-check.test.sh`](../tests/fm-arm-pretool-check.test.sh)).
-Malformed or unsupported shell syntax that contains a protected command is a semantic classification result and fails closed.
+Malformed or unsupported shell syntax that contains a protected command is a semantic classification result and fails closed, except for the read-only loop exception below.
 
 ## Command-position classification
 
@@ -91,6 +91,19 @@ If the submitted command first constructs a protected literal assignment and the
 
 Comments and heredoc bodies are ignored as execution syntax.
 An actual protected command with a heredoc still has a redirection and is denied.
+
+## Read-only loop exception
+
+A `for` loop is unsupported compound grammar, so a loop that names a protected script would otherwise deny as `unclassifiable-protected-command`.
+The classifier allows such a loop only when it can prove the loop only reads its file arguments, so a watcher path there is data:
+
+- The command is one or more `for NAME in WORDS; do ...; done` loops separated only by `;` or newlines, with nothing outside the loops.
+- Every `for` list word is a literal word with no `$` or whitespace that starts with a letter, digit, `_`, `.`, or `/`, so it can never become an option.
+- Every body command is `grep`, `egrep`, `fgrep`, `rg`, `cat`, `head`, `tail`, `wc`, `ls`, or `sed`, and every argument is a literal word with no `$`, or exactly the quoted loop variable (`"$NAME"` or `"${NAME}"`).
+- `rg` may not use `--pre` or `--hostname-bin`; `sed` is allowed only as `sed -n '<line range or /regex/>p' <files>`.
+- No word carries a substitution, and no command uses a pipeline, redirection, background operator, `&&`, or `||`.
+
+Any other loop that names a protected script still fails closed, and the broad-kill backstop below runs first.
 
 ## Blessed syntax tree
 
@@ -142,7 +155,7 @@ Every semantic deny includes one stable code in square brackets before its prose
 | `watcher-bundled` | The outer command list is not the blessed setup-plus-final tree. |
 | `watcher-nested` | A wrapper, group, substitution, nested shell, `eval`, or constructed dynamic payload executes the protected command. |
 | `broad-watcher-kill` | An actual broad process kill targets the watcher. |
-| `unclassifiable-protected-command` | Malformed or unsupported syntax contains a protected command and cannot be safely classified. |
+| `unclassifiable-protected-command` | Malformed or unsupported syntax contains a protected command and cannot be safely classified, outside the read-only loop exception. |
 | `watcher-direct` | A direct `bin/fm-watch.sh` execution; the watcher must be reached through `bin/fm-watch-arm.sh` or `bin/fm-watch-checkpoint.sh`. |
 
 Reason codes are the stable contract for tests and adapters.
