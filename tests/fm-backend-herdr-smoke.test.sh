@@ -270,6 +270,21 @@ pass "real herdr: BOTH workspace ids/labels AND both tasks' pane ids survive a s
 
 fm_backend_herdr_kill "$SESSION:$SM_PANE_ID"
 
+# The restart respawns the pane's shell, and input sent before that shell is
+# ready can be lost. Wait for capture to match a pattern instead of a fixed
+# sleep: first the restored shell's prompt, then each echoed line.
+capture_until() { # <target> <case-pattern>; leaves the last capture in $out
+  local deadline=$((SECONDS + 15))
+  while :; do
+    out=$(fm_backend_herdr_capture "$1" 20) || return 1
+    # shellcheck disable=SC2254  # the pattern is meant to glob
+    case "$out" in ($2) return 0 ;; esac
+    [ "$SECONDS" -lt "$deadline" ] || return 0
+    sleep 0.2
+  done
+}
+capture_until "$TARGET" '*[![:space:]]*' || fail "capture failed while waiting for the restored shell prompt"
+
 # --- send_text_line (atomic run) ---------------------------------------------
 
 fm_backend_herdr_send_text_line "$TARGET" "echo captain-on-deck'-line'" \
@@ -290,8 +305,7 @@ fm_backend_herdr_send_literal "$TARGET" 'echo literal-then-key-captain' \
   || fail "send_literal failed"
 sleep 0.2
 fm_backend_herdr_send_key "$TARGET" Enter || fail "send_key Enter failed"
-sleep 0.5
-out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed after send_literal+send_key"
+capture_until "$TARGET" '*literal-then-key-captain*' || fail "capture failed after send_literal+send_key"
 case "$out" in
   *literal-then-key-captain*) : ;;
   *) fail "real herdr: send_literal + send_key(Enter) did not submit and echo the line"$'\n'"$out" ;;

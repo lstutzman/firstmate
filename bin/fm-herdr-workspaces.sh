@@ -65,7 +65,7 @@ children=$(
     } | while IFS= read -r line; do
       workspace='' label_task='' token=''
       case "$line" in
-        *.meta:window=*)
+        (*.meta:window=*)
           file=${line%%:window=*}
           [ -f "$file" ] && [ ! -L "$file" ] || continue
           window=${line#*:window=}
@@ -77,7 +77,7 @@ children=$(
           task=${task%.meta}
           label_task=$(fm_backend_herdr_projection_concise_task_label "$task")
           ;;
-        *)
+        (*)
           file=${line%%:projection_id=*}
           token=${line#*:projection_id=}
           task=${file##*/}
