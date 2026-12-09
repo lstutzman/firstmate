@@ -985,6 +985,55 @@ test_parked_pr_registration_uses_recorded_ready_evidence() {
   pass "fm-pr-check arms a parked PR with matching recorded ready evidence"
 }
 
+# FLEET-586: a parked task has no copy, so registration runs the project's
+# ready evidence against the live forge head when the task's last done line
+# names this URL and the head it parked at is still the live head.
+test_parked_pr_registration_runs_ready_evidence_from_the_done_line() {
+  local dir state meta url head other_head
+  local -a parked_meta
+  dir=$(make_case parked-ready-evidence-run)
+  state="$dir/home/state"
+  meta="$state/task-a.meta"
+  url=https://github.com/o/r/pull/4
+  head=0123456789abcdef0123456789abcdef01234567
+  other_head=abcdef0123456789abcdef0123456789abcdef01
+  mkdir -p "$dir/project" "$dir/home/config/ready-evidence"
+  printf '%s\n' '- project [no-mistakes ready-evidence=pc] - fixture (added 2026-01-01)' > "$dir/home/data/projects.md"
+  printf '%s\n' "printf '%s %s\\n' \"\$1\" \"\$2\" >> '$dir/evidence.log'" 'exit 0' \
+    > "$dir/home/config/ready-evidence/pc"
+  parked_meta=('parked=1' "parked_head=$head" "project=$dir/project" 'kind=ship' 'mode=no-mistakes')
+
+  # A done line naming another PR, or a parked head that is not the live head, still refuses.
+  fm_write_meta "$meta" "${parked_meta[@]}"
+  printf 'done [at=1]: PR %s checks green\n' "${url%/4}/5" > "$state/task-a.status"
+  cp "$meta" "$dir/meta.before"
+  FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a "$url" \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "parked PR registered from a done line naming another PR"
+  printf 'done [at=1]: PR %s checks green\n' "$url" > "$state/task-a.status"
+  FM_TEST_GH_HEAD=$other_head run_check_entry "$dir" task-a "$url" \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "parked PR registered although the live head moved"
+  grep -Fq 'is parked and needs a relaunch' "$dir/stderr" || fail "moved head did not explain recovery: $(cat "$dir/stderr")"
+  cmp -s "$dir/meta.before" "$meta" || fail "a refused parked registration rewrote the task record"
+  [ ! -s "$dir/evidence.log" ] || fail "ready evidence ran for a head the done line did not name"
+
+  # A failing evidence script still refuses and records the fail.
+  printf '%s\n' 'echo nope' 'exit 1' > "$dir/home/config/ready-evidence/pc"
+  FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a "$url" \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "parked PR registered with failing ready evidence"
+  grep -Fq 'ready evidence pc refused' "$dir/stderr" || fail "failing evidence was not reported: $(cat "$dir/stderr")"
+  [ ! -e "$state/task-a.check.sh" ] || fail "failing evidence armed a poll"
+
+  # A passing script with a done line naming the live head registers.
+  printf '%s\n' "printf '%s %s\\n' \"\$1\" \"\$2\" >> '$dir/evidence.log'" 'exit 0' \
+    > "$dir/home/config/ready-evidence/pc"
+  FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a "$url" \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "parked PR with a done line naming the live head was refused: $(cat "$dir/stderr")"
+  grep -qxF "$url $head" "$dir/evidence.log" || fail "evidence was not given the URL and live head: $(cat "$dir/evidence.log")"
+  grep -qxF "ready_evidence=pass $head $url" "$meta" || fail "registration did not record the pass"
+  fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "parked PR did not arm a valid poll"
+  pass "fm-pr-check registers a parked PR's ready evidence from its done line and the live head"
+}
+
 # With no forge-reported head (gh cannot supply one), the named head is the
 # worker copy's HEAD, and a HEAD that exists only there is refused.
 test_unpushed_named_head_refuses_registration() {
@@ -6418,6 +6467,7 @@ test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_ready_evidence_gates_registration_on_the_forge_head
 test_parked_pr_registration_uses_recorded_ready_evidence
+test_parked_pr_registration_runs_ready_evidence_from_the_done_line
 test_direct_pr_unpushed_commit_refuses_registration
 test_moved_on_worker_registers_against_the_pr_head
 test_moved_on_worker_pr_head_not_on_the_forge_refuses

@@ -510,6 +510,20 @@ if [ "$PARKED_WITHOUT_COPY" = 0 ] && [ "${KIND:-ship}" = ship ] \
   echo "error: $GATE_REASON" >&2
   exit 1
 fi
+# A parked task has no copy to read a head from, and pc-ready reads only the
+# URL, the head and the project clone. It registers against the live forge head
+# when the task's last done line names this URL and the head it parked at
+# (parked_head=, which park proves equal to the PR head at that done) is still
+# the live head. A moved head, another URL, or a recorded pass for this head
+# and URL leaves the check below to decide (FLEET-576 owns the recorded-pass path).
+if [ "$PARKED_WITHOUT_COPY" = 1 ] && [ -n "$PR_HEAD" ] \
+  && [ "$(fm_dod_meta_value "$META" parked_head)" = "$PR_HEAD" ] \
+  && [ "$(fm_dod_meta_value "$META" ready_evidence)" != "pass $PR_HEAD $URL" ] \
+  && [ "$(pr_check_reported_url "$STATE/$ID.status" 2>/dev/null || true)" = "$URL" ] \
+  && ! GATE_REASON=$(fm_dod_ready_evidence_register "$META" no-mistakes "" "$PROJECT" "$URL" "$PR_HEAD"); then
+  echo "error: $GATE_REASON" >&2
+  exit 1
+fi
 
 META_TMP=
 BASELINE_BACKUP=
