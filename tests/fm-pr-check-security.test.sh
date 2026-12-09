@@ -941,6 +941,50 @@ test_ready_evidence_gates_registration_on_the_forge_head() {
   pass "fm-pr-check runs a project's ready evidence on the forge head, records the verdict, and refuses when it fails"
 }
 
+test_parked_pr_registration_uses_recorded_ready_evidence() {
+  local dir state meta url head other_head record
+  local -a parked_meta
+  dir=$(make_case parked-ready-evidence)
+  state="$dir/home/state"
+  meta="$state/task-a.meta"
+  url=https://github.com/o/r/pull/4
+  head=0123456789abcdef0123456789abcdef01234567
+  other_head=abcdef0123456789abcdef0123456789abcdef01
+  mkdir -p "$dir/project" "$dir/home/config/ready-evidence"
+  printf '%s\n' '- project [no-mistakes ready-evidence=pc] - fixture (added 2026-01-01)' > "$dir/home/data/projects.md"
+  printf '%s\n' 'exit 1' > "$dir/home/config/ready-evidence/pc"
+  parked_meta=('parked=1' "project=$dir/project" 'kind=ship' 'mode=no-mistakes')
+  for record in '' "pass $other_head $url" "fail $head $url check failed" "pass $head ${url%/4}/5"; do
+    if [ -n "$record" ]; then
+      fm_write_meta "$meta" "${parked_meta[@]}" "ready_evidence=$record"
+    else
+      fm_write_meta "$meta" "${parked_meta[@]}"
+    fi
+    cp "$meta" "$dir/meta.before"
+    FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a "$url" \
+      > "$dir/stdout" 2> "$dir/stderr" && fail "parked PR registered with evidence '${record:-missing}'"
+    grep -Fq 'is parked and needs a relaunch' "$dir/stderr" \
+      || fail "parked refusal did not explain how to recover: $(cat "$dir/stderr")"
+    cmp -s "$dir/meta.before" "$meta" || fail "parked refusal rewrote the task record"
+    [ ! -e "$state/task-a.check.sh" ] || fail "parked refusal armed a poll"
+  done
+
+  fm_write_meta "$meta" "${parked_meta[@]}" "ready_evidence=pass $head $url"
+  cp "$meta" "$dir/meta.before"
+  FM_TEST_GH_HEAD=unavailable run_check_entry "$dir" task-a "$url" \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "parked PR registered when the forge head was unavailable"
+  grep -Fq 'is parked and needs a relaunch' "$dir/stderr" \
+    || fail "unavailable forge head did not explain how to recover: $(cat "$dir/stderr")"
+  cmp -s "$dir/meta.before" "$meta" || fail "unavailable forge head discarded the passing evidence"
+  [ ! -e "$state/task-a.check.sh" ] || fail "unavailable forge head armed a poll"
+  FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a "$url" \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "parked PR with matching evidence was refused: $(cat "$dir/stderr")"
+  fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "parked PR did not arm a valid poll"
+  grep -qxF "pr_head=$head" "$meta" || fail "registration did not record the matching forge head"
+  grep -qxF "ready_evidence=pass $head $url" "$meta" || fail "registration lost the recorded verdict"
+  pass "fm-pr-check arms a parked PR with matching recorded ready evidence"
+}
+
 # With no forge-reported head (gh cannot supply one), the named head is the
 # worker copy's HEAD, and a HEAD that exists only there is refused.
 test_unpushed_named_head_refuses_registration() {
@@ -6373,6 +6417,7 @@ test_pr_registration_keeps_a_sole_grant_for_another_pr
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_ready_evidence_gates_registration_on_the_forge_head
+test_parked_pr_registration_uses_recorded_ready_evidence
 test_direct_pr_unpushed_commit_refuses_registration
 test_moved_on_worker_registers_against_the_pr_head
 test_moved_on_worker_pr_head_not_on_the_forge_refuses
