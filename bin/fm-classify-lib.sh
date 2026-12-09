@@ -1404,6 +1404,11 @@ status_open_decisions() {  # <status-file> [<kind>] [timed]
     function trim_left(s) { sub(/^[[:space:]]+/, "", s); return s }
     function upto(s, c,    i) { i = index(s, c); return i ? substr(s, 1, i - 1) : s }
     function head(s) { return upto(s, ":") }
+    # Mirror _fm_status_head for the decision key and note.
+    function note_separator(s) {
+      if (match(s, /^([^:[]|\[[^]]*\])*:/)) return RLENGTH
+      return index(s, ":")
+    }
     function has_token(s, opener,    i) {
       i = index(s, opener)
       return i && index(substr(s, i + length(opener)), "]")
@@ -1592,7 +1597,7 @@ status_open_decisions() {  # <status-file> [<kind>] [timed]
       if (v != "needs-decision" && v != "blocked" && v != "done" &&
           v != "failed" && v != resolve && v != held) next
       s = unstamped($0)
-      has_colon = index(s, ":")
+      has_colon = note_separator(s)
       if (!has_colon && !has_token(s, "[key=")) next
       if (has_colon && (v == "done" || v == "failed") &&
           (kind == "ship" || kind == "scout")) {
@@ -1605,7 +1610,7 @@ status_open_decisions() {  # <status-file> [<kind>] [timed]
         next
       }
       if (v != "needs-decision" && v != "blocked" && v != resolve && v != held) next
-      h = head(s)
+      h = has_colon ? substr(s, 1, has_colon - 1) : s
       note = has_colon ? trim_left(substr(s, has_colon + 1)) : s
       key = ""
       if (has_token(h, "[key=")) {
@@ -2051,7 +2056,7 @@ _fm_open_decisions_cursor_path() {  # <status-file>
 # Version 4 was already spent on the bracketed-tag parser change above, and a
 # cursor persisted under that reading predates this one, so it must still be
 # discarded and rebuilt from byte 0 under the new reading.
-FM_OPEN_DECISIONS_FOLD_VERSION=12
+FM_OPEN_DECISIONS_FOLD_VERSION=13
 
 # Most new status-log bytes one status_open_decisions_incremental call folds
 # (env FM_OPEN_DECISIONS_FOLD_BUDGET_BYTES overrides). The fold forks per line,

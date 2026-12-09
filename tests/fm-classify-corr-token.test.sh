@@ -599,6 +599,10 @@ test_optional_event_time() {
     [ "$(status_line_at_epoch "$line")" = 1700000000 ] || fail "metadata order changed time"
   done
   dir=$(make_case event-time)
+  printf '%s\n' 'blocked [at=1796778126] [until=2026-12-09T23:15Z] [key=gate]: waiting on gate' \
+    > "$dir/state/wait.status"
+  [ "$(status_current_line "$dir/state/wait.status" ship)" = 'blocked [key=gate]: waiting on gate' ] \
+    || fail "decision reconciliation garbled the key or note behind wait metadata"
   # The real parent publisher deduplicates a retry against both timed and
   # legacy records without rewriting the first event's time.
   . "$ROOT/bin/fm-parent-channel-lib.sh"
