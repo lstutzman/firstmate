@@ -227,6 +227,8 @@ When the file exists, `bin/fm-brief.sh` appends its text verbatim, less any bloc
 
 The section ends with the line `<!-- /home brief additions -->`.
 A ship or scout relaunch (`bin/fm-spawn.sh --relaunch`) renders the current file again and replaces the stored brief's section with it, so a relaunched task runs on the home's current additions; an absent or blank file then removes the section, and a brief with no section is kept unchanged.
+An include that would stop a scaffold also makes `bin/fm-control.sh relaunch` refuse before it stops the running agent.
+`bin/fm-brief-include-lib.sh` owns the rendering and the splice.
 
 At scaffold time an absent or blank file changes nothing, while a present path that is not a readable regular file, or text carrying its own `Delivery contract: mode=` line, stops the scaffold before anything is written.
 The text is static and never executed or expanded, and secondmate charters never take it.
