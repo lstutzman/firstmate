@@ -912,10 +912,81 @@ function blessedProgram(analysis, context) {
   return true;
 }
 
+// Commands that only read the files named in their arguments. A watcher script
+// named as such an argument is data, not something that runs.
+const READ_ONLY_COMMANDS = new Set(["grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "wc", "ls", "sed"]);
+const SED_PRINT_SCRIPT = /^(?:(?:\d+|\$)(?:,(?:\d+|\$))?|\/[^/;&|<>$`\\]*\/)p$/;
+
+function readOnlyCommandNode(tokens, loopVariable) {
+  if (!tokens.every((token) => token.type === "word" && token.subs.length === 0)) return false;
+  const words = tokens;
+  const name = words[0]?.value || "";
+  if (!READ_ONLY_COMMANDS.has(name) || !words[0].literal) return false;
+  // Every argument is literal, or exactly the quoted loop variable (never split). The for-list
+  // is checked in isReadOnlyLoop so that variable can never become an option.
+  const loopReferences = [`$${loopVariable}`, "${" + loopVariable + "}"];
+  const argumentAllowed = (word) => (word.literal && !word.value.includes("$")) || (word.quoted && loopReferences.includes(word.value));
+  if (!words.slice(1).every(argumentAllowed)) return false;
+  const args = words.slice(1).map((word) => word.value);
+  if (name === "rg" && args.some((arg) => /^--(?:pre|hostname-bin)(?:=|$)/.test(arg))) return false;
+  if (name === "sed") {
+    // Only `sed -n '<line range or /re/>p' files`: no -i, -e, -f, -s, -z, no w/e commands.
+    if (args[0] !== "-n" || !SED_PRINT_SCRIPT.test(args[1] || "")) return false;
+    if (args.slice(2).some((arg) => arg.startsWith("-") && arg !== "--")) return false;
+  }
+  return true;
+}
+
+// A `for NAME in WORDS; do <read-only command>...; done` loop (separators `;` and
+// newline only) in which no command runs, sources, redirects, pipes or
+// substitutes anything. Such a loop only reads its file arguments, so naming a
+// watcher script there is not a watcher command.
+function isReadOnlyLoop(command) {
+  const lexed = new Lexer(command).tokenize();
+  if (lexed.error) return false;
+  const program = splitProgram(lexed.tokens);
+  if (program.separators.some((separator) => ![";", "newline"].includes(separator))) return false;
+  let sawFor = false;
+  let inLoop = false;
+  let loopVariable = "";
+  for (const tokens of program.nodes) {
+    if (tokens.length === 0) continue;
+    if (!tokens.every((token) => token.type === "word" && token.subs.length === 0)) return false;
+    let rest = tokens;
+    const first = rest[0].value;
+    if (first === "for") {
+      if (sawFor || rest.length < 4 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(rest[1].value) || rest[2].value !== "in") return false;
+      if (rest.slice(3).some((word) => hasUnclassifiableProtectedExpansion(word, ""))) return false;
+      // A list word reaches commands as an operand, so it must start like a path: never `-`, a glob, a brace or an expansion.
+      // A literal word cannot word-split or expand into an option; a glob or brace keeps its literal path prefix.
+      if (rest.slice(3).some((word) => !word.literal || word.value.includes("$") || !/^[A-Za-z0-9_./]/.test(word.value) || /\s/.test(word.value))) return false;
+      loopVariable = rest[1].value;
+      sawFor = true;
+      continue;
+    }
+    if (first === "do") {
+      if (!sawFor || inLoop) return false;
+      inLoop = true;
+      rest = rest.slice(1);
+      if (rest.length === 0) continue;
+    } else if (first === "done") {
+      if (!inLoop || rest.length !== 1) return false;
+      inLoop = false;
+      sawFor = false;
+      continue;
+    } else if (!inLoop) {
+      return false;
+    }
+    if (!readOnlyCommandNode(rest, loopVariable)) return false;
+  }
+  return !inLoop && !sawFor;
+}
+
 function decision(command, root, home) {
   const context = { root: path.normalize(root), home: path.normalize(home), protectedVariables: new Set(), watcherPatterns: new Set(), watcherPids: new Set() };
   const analysis = analyzeProgram(command, context);
   if (analysis.broadKill) return deny("broad-watcher-kill");
+  if (analysis.error === "unsupported compound grammar" && isReadOnlyLoop(command)) return { decision: "allow" };
   if (analysis.error && analysis.protectedFound) return deny("unclassifiable-protected-command");
   if (!analysis.protectedFound) return { decision: "allow" };
   if (analysis.nodeInfos?.some((info) => info.protectedKind === "watch")) return deny("watcher-direct");
