@@ -18,8 +18,8 @@
 # bin/fm-pr-merge.sh holds that one task's control lock. Either way a
 # project's registered ready evidence (bin/fm-dod-lib.sh) runs here, its
 # verdict is recorded as ready_evidence= in the task metadata, and a fail
-# refuses - including on the merge-time re-record, so a merge is refused before
-# its forge call when the evidence no longer holds.
+# refuses - including on the merge-time re-record. A parked task without a
+# worktree reuses only a recorded pass for this URL and the live forge head.
 # The published check is a byte-for-byte copy of bin/fm-pr-poll.sh bound by its
 # own registration, so a later repository update does not invalidate it; task and
 # PR data live only in a private sidecar and are never interpolated into shell
@@ -457,13 +457,19 @@ fi
 # bin/fm-pr-merge.sh reads a GitLab or Forgejo head live at merge time for the
 # same reason, and treats a recorded value that disagrees as stale rather than
 # authoritative.
-WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
-# A record bin/fm-pr-adopt.sh wrote has no worker copy; gh reads a full PR URL
-# from any directory, so its head is read from the state directory instead.
+WT=$(fm_dod_meta_value "$META" worktree)
+MODE=$(fm_dod_meta_value "$META" mode)
+PARKED_WITHOUT_COPY=0
+if [ "${KIND:-ship}" = ship ] && [ "$MODE" != local-only ] \
+  && [ "$(fm_dod_meta_value "$META" parked)" = 1 ] && ! grep -q '^worktree=' "$META"; then
+  PARKED_WITHOUT_COPY=1
+fi
+# Adopted and parked tasks have no worker copy. gh can read a full PR URL
+# from the state directory.
 HEAD_DIR=
 if [ -n "$WT" ] && [ -d "$WT" ]; then
   HEAD_DIR=$WT
-elif [ "$(grep '^adopted=' "$META" | tail -1 | cut -d= -f2- || true)" = 1 ]; then
+elif [ "$PARKED_WITHOUT_COPY" = 1 ] || [ "$(fm_dod_meta_value "$META" adopted)" = 1 ]; then
   HEAD_DIR=$STATE
 fi
 PR_HEAD=
@@ -474,7 +480,6 @@ if [ "$PROVIDER" = github ] && [ -n "$HEAD_DIR" ] && command -v gh >/dev/null 2>
   fi
 fi
 
-MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
 # The gate is asked about the ready report this task's worker was told to give;
 # on a Gerrit change both publishing modes report the same published line.
@@ -490,7 +495,8 @@ FM_DOD_REFRESH_REMOTES=1
 # A merge-time re-record runs under the control lock bin/fm-pr-merge.sh already
 # holds (it exports FM_MERGE_HOLDS_CONTROL_LOCK), so the gate is told to skip
 # that lock while still taking the live metadata lock.
-if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
+if [ "$PARKED_WITHOUT_COPY" = 0 ] \
+  && { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
   && fm_dod_should_gate_ship_done "${KIND:-ship}" "$MODE" "$DONE_LINE" \
   && ! GATE_REASON=$(fm_dod_accept_named_head "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META" \
     "${FM_MERGE_HOLDS_CONTROL_LOCK:+control-locked}" "$PR_HEAD"); then
@@ -499,7 +505,7 @@ if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
 fi
 # Registration is where a project's ready evidence runs; its recorded verdict
 # is what every later done gate reads (bin/fm-dod-lib.sh).
-if [ "${KIND:-ship}" = ship ] \
+if [ "$PARKED_WITHOUT_COPY" = 0 ] && [ "${KIND:-ship}" = ship ] \
   && ! GATE_REASON=$(fm_dod_ready_evidence_register "$META" "$MODE" "$WT" "$PROJECT" "$URL" "$PR_HEAD"); then
   echo "error: $GATE_REASON" >&2
   exit 1
@@ -602,6 +608,16 @@ fm_lock_acquire_wait "$META_LOCK"
 META_LOCK_HELD=1
 [ -f "$META" ] && [ ! -L "$META" ] && [ "$(fm_pr_file_link_count "$META")" = 1 ] \
   || { echo "error: task metadata is unavailable" >&2; exit 1; }
+if [ "$PARKED_WITHOUT_COPY" = 1 ]; then
+  if [ "$(fm_dod_meta_value "$META" parked)" != 1 ] || grep -q '^worktree=' "$META"; then
+    echo "error: task $ID changed while reading the PR head. Retry registration." >&2
+    exit 1
+  fi
+  if [ -z "$PR_HEAD" ] || [ "$(fm_dod_meta_value "$META" ready_evidence)" != "pass $PR_HEAD $URL" ]; then
+    echo "error: task $ID is parked and needs a relaunch. No passing ready evidence matches the live head of $URL." >&2
+    exit 1
+  fi
+fi
 # A scan gathers its candidates before it registers them, so the supervisor may
 # have recorded another PR meanwhile; that choice is never overwritten. Only the
 # exact pr= the scan chose to replace gives way, and only while its merge is
