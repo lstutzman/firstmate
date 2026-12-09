@@ -2074,7 +2074,7 @@ ok - real named lab cleanup is idempotent and leaves the configured fleet sessio
 evidence: herdr=0.9.5 protocol=22 fleet-session-tripwire=armed
 ```
 
-Observed guarantee: a done task's own idle-shell workspace was removed with its record and status kept and its journal retired, while a done task whose pane ran a command and a task still working kept their workspaces, focus stayed exact, and the relaunch absence proof read the closed endpoint as gone.
+Observed guarantee: a done task's own idle-shell workspace was removed with its record and status kept and its journal retired, while a done task whose pane ran a command and a task still working kept their workspaces, focus stayed exact, and the relaunch absence proof read the closed endpoint as gone. This run predates FLEET-535, and the finished-task pass now keeps the journal for relaunch as `tests/fm-herdr-session-cleanup-e2e.test.sh` asserts.
 
 ### Workspace-removal focus safety
 

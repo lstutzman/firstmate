@@ -311,16 +311,20 @@ assert_finished_preserved() { # <case>
   pass "finished pass: $name preserves the workspace"
 }
 assert_finished_closed() { # <case> <agent-state>
-  local name=$1
-  fm_herdr_finished_cleanup >/dev/null 2>&1
+  local name=$1 journal="$FM_STATE_OVERRIDE/$ID.herdr-presentation"
+  cp "$journal" "$TMP_ROOT/finished-journal.before" || fail "could not capture the finished task journal"
+  fm_herdr_cleanup_main --finished-only >/dev/null 2>&1
   [ "$(wc -l < "$CLOSE_LOG" | tr -d ' ')" = 1 ] || fail "finished pass: $name did not close exactly once"
   grep -q " $2\$" "$CLOSE_LOG" || fail "finished pass: $name did not close under the observed agent state $2"
   [ -f "$META" ] && [ -f "$STATUS" ] || fail "finished pass: $name did not keep the task record"
-  [ ! -e "$FM_STATE_OVERRIDE/$ID.herdr-presentation" ] || fail "finished pass: $name kept the orphaned journal"
-  pass "finished pass: $name closes the exact pane and keeps the task record"
+  cmp -s "$TMP_ROOT/finished-journal.before" "$journal" || fail "finished pass: $name lost the journal needed by relaunch"
+  pass "finished pass: $name closes the exact pane and keeps the task record and journal"
 }
 
 reset_finished
+: > "$FIXTURE_DIR/error-workspace-list"
+assert_finished_preserved "unavailable workspace list before a valid read"
+rm -f "$FIXTURE_DIR/error-workspace-list"
 assert_finished_closed "done task with no agent" no-agent
 [ "$(sed -n '1p' "$LOCK_LOG")" = "$FM_STATE_OVERRIDE/.spawn-$ID.lock" ] \
   && [ "$(sed -n '2p' "$LOCK_LOG")" = "$FM_STATE_OVERRIDE/.control-$ID.lock" ] \
@@ -424,7 +428,7 @@ reset_finished; : > "$FIXTURE_DIR/error-workspace-list"; assert_finished_preserv
 reset_finished; : > "$FIXTURE_DIR/focus-refuse"; assert_finished_preserved "focus refusal"
 reset_finished; (fm_herdr_cleanup_main) >/dev/null 2>"$TMP_ROOT/main.err" || fail "no-argument run failed"
 [ "$(wc -l < "$CLOSE_LOG" | tr -d ' ')" = 1 ] || fail "no-argument run did not close the finished task's pane: $(cat "$CLOSE_LOG" "$TMP_ROOT/main.err" "$LOCK_LOG")"
-[ ! -e "$FM_STATE_OVERRIDE/$ID.herdr-presentation" ] || fail "no-argument run kept the finished task's journal"
+[ -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation" ] || fail "no-argument run lost the finished task's journal"
 pass "the no-argument session-start run also runs the finished-task pass"
 reset_finished; fm_herdr_session_cleanup >/dev/null 2>&1
 [ ! -s "$CLOSE_LOG" ] || fail "restored-shell pass closed a workspace whose task record exists"

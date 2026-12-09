@@ -3257,15 +3257,24 @@ herdr_reset; herdr_fleet
 stray_ws local "$HOME_FIX" working yes fix-c "$TOK_C" "$(child "$SLARTI" fix-c "$TOK_C" true true)"
 assert_contains "$(run_alarm check)" 'its task landed' 'a child whose task landed is reported'
 pass 'torn-down and landed children are reported'
-# An exited child with no journal in any known home is an unowned leftover, not guessed.
-herdr_reset; herdr_fleet
-stray_ws local "$HOME_FIX" unknown no fix-d "$TOK_D" '[]'
+# A paused task record must match the workspace ID and task label when there is no journal token.
+herdr_reset; herdr_fleet; : > "$HOME_FIX/state/fleet-alarm.status"
+record_child() { # <label-task> <paused>
+  printf '[{"home":"/home/lee/fm-homes/navigator","record":true,"landed":false,"paused":%s,"workspace_id":"w7","label_task":"%s"}]' "$2" "$1"
+}
+stray_ws local "$HOME_FIX" unknown no fix-d "$TOK_D" "$(record_child other-task true)"
 assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'an unowned child under the threshold raises nothing'
 age_exit 31
 out=$(run_alarm check)
-assert_contains "$out" 'unowned leftover' 'an exited child with no journal is reported as an unowned leftover'
+assert_contains "$out" 'unowned leftover' 'an exited child whose only record names another task remains unowned'
 assert_not_contains "$out" 'owned by' 'no owner is guessed'
-pass 'an unowned leftover is named as such'
+run_alarm timer >/dev/null
+stray_ws local "$HOME_FIX" unknown no fix-d "$TOK_D" "$(record_child fix-d true)"
+run_alarm timer >/dev/null
+assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" 'Finished Herdr workspace cleared' 'a matching paused task record clears the exit report without a journal'
+stray_ws local "$HOME_FIX" unknown no fix-d "$TOK_D" "$(record_child fix-d false)"
+assert_contains "$(run_alarm check)" 'task fix-d, owned by navigator' 'when the pause clears the report still names the owning home'
+pass 'a stale task record leaves the child unowned and a current task record supplies ownership and pause'
 # Remote host (deepthought): its read carries its own children; the timer files the status line and wakes the owner.
 herdr_reset; herdr_fleet; : > "$HOME_FIX/state/fleet-alarm.status"; rm -f "$HOME_FIX/send-calls"
 stray_ws deepthought "$DT" working yes dt-job "$TOK_B" "$(child "$DT" dt-job "$TOK_B" true true)"

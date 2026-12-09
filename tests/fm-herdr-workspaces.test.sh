@@ -62,6 +62,23 @@ run
 [ "$(printf '%s' "$OUT" | jq -c '[.children[].paused]')" = '[false,false,false]' ] \
   || fail "resolved and finished children should no longer be paused: $OUT"
 echo 'ok - classified pauses follow the current wait and require a task record'
+printf '%s' '{"result":{"workspaces":[{"workspace_id":"w9","label":"└ awaiting-merge · p:DDDDDDDDDDDDDDDDDDDDDD","agent_status":"unknown"}]}}' > "$TMP/workspaces.json"
+record="$TMP/uhome/fm-homes/other/state/awaiting-merge.meta"
+printf 'backend=herdr\nwindow=other-session:w9:p2\n' > "$record"
+printf '%s\n' 'paused [wait=steer]: Waiting on merge' > "${record%.meta}.status"
+run
+[ "$RC" -eq 0 ] || fail "workspace read exited $RC"
+jq -e '[.children[] | select(.workspace_id == "w9")] == []' <<< "$OUT" >/dev/null \
+  || fail "a record in another session claimed w9: $OUT"
+printf 'backend=herdr\nwindow=stub:w9:p2\n' > "$record"
+run
+[ "$RC" -eq 0 ] || fail "workspace read exited $RC"
+jq -e --arg home "$TMP/uhome/fm-homes/other" '
+  [.children[] | select(.workspace_id == "w9")] |
+  length == 1 and (.[0] | .home == $home and .task == "awaiting-merge" and .record and .paused)
+' <<< "$OUT" >/dev/null || fail "the current record must claim its workspace and carry the open pause: $OUT"
+echo 'ok - a journal-free child carries its recorded ownership and wait only in the matching session'
+printf '%s' '{"result":{"workspaces":[{"workspace_id":"w1","label":"Skipper","tab_count":1,"pane_count":2}]}}' > "$TMP/workspaces.json"
 rm -f "$TMP/home/state/"*.herdr-presentation "$TMP/home/state/live.meta"; rm -rf "$TMP/uhome"
 if grep -Eq '^(workspace (create|close|rename)|tab |pane )' "$TMP/calls"; then fail "a changing herdr call was made: $(cat "$TMP/calls")"; fi
 echo 'ok - only list calls reach herdr'

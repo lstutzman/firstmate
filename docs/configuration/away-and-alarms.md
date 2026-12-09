@@ -118,7 +118,8 @@ The mate's workspace is the one holding an agent whose working directory is the 
 A machine where no expected mate has a one-tab workspace raises `herdr-mate:<host>`, a host that does not answer over ssh raises `herdr-mate-unreachable:<host>` (an external cause), and one without Herdr, or that answers unreadably, raises `herdr-mate-unread:<host>`; these persist for `persist_polls` polls like inventory findings.
 The same read also reports finished child workspaces still open (FLEET-531), read-only: a `└ <task> · p:<token>` workspace whose agent has exited (agent status `unknown`, or no agent, as with a bare shell) for more than `exited_minutes` (default 30), or whose task's record is gone from its owning home (torn down) or is listed as landed in that home's summary, seen on `persist_polls` consecutive polls.
 An open paused wait on the owning task suppresses the finished-workspace report.
-Each one is a report, not a question: the check prints one line, and the timer appends a `working [key=stray-<host>-<token>]` line (and a `resolved` line once it clears) and sends the same text to the owning home's inbox; a workspace whose token matches no home's journal is reported as an unowned leftover.
+The check prints one line for each report, and the timer appends a `working [key=stray-<host>-<token>]` line (and a `resolved` line once it clears) and sends the same text to the owning home's inbox.
+A workspace whose token and endpoint have no matching journal or task record is reported as an unowned leftover.
 Nothing is closed; `bin/fm-herdr-session-cleanup.sh --finished-only` stays the closer, and `bin/fm-fleet-alarm.py`'s header owns the exit clock and ownership rules.
 
 Each poll also looks for stuck branches (FLEET-547) in every project the PR drain lists, read-only.

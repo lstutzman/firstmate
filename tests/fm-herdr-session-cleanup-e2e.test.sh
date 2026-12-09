@@ -196,7 +196,7 @@ if lab workspace get "$DONE_WS" >/dev/null 2>&1; then
 fi
 [ -f "$HOME_DIR/state/$DONE_ID.meta" ] && [ -f "$HOME_DIR/state/$DONE_ID.status" ] \
   || fail 'finished-task pass did not keep the task record'
-[ ! -e "$HOME_DIR/state/$DONE_ID.herdr-presentation" ] || fail 'finished-task pass kept the orphaned journal'
+[ -f "$HOME_DIR/state/$DONE_ID.herdr-presentation" ] || fail 'finished-task pass lost the journal needed by relaunch'
 lab workspace get "$WORKING_WS" >/dev/null 2>&1 || fail 'a task still working lost its workspace'
 lab workspace get "$BUSY_WS" >/dev/null 2>&1 || fail 'a pane running a command lost its workspace'
 [ "$(focus_snapshot)" = "$BEFORE_FOCUS" ] || fail 'finished-task pass changed focus'

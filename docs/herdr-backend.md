@@ -503,8 +503,8 @@ The watcher's check pass, and session start after the restored-shell pass, run `
 A task qualifies only when its latest status event is a done line with nothing open but its own merge-handoff wait and no steer since, which a parked task also meets.
 Its recorded workspace must pass the same ownership, topology, focus, and process proofs as the startup cleanup above, its agent must already be gone, and the task's spawn, control, record, and presentation locks must all be free.
 A completed relaunch, or a failed one whose rollback kept the prior record (`prior-record-kept` or `prior-record-kept-agent-dead`), does not block the pass; any other rollback still does. A task with no presentation journal is proven by its record's exact binding and a workspace title equal to the label the spawner derives from its task id, instead of a journal.
-The pass closes only the recorded pane, which lets Herdr remove the emptied workspace, and never touches the task record or its local copy.
-A later relaunch or unpark proves the endpoint gone and builds a fresh one ([`agent-control.md`](agent-control.md#reclaiming-a-task-whose-endpoint-is-gone)).
+The pass closes only the recorded pane, which lets Herdr remove the emptied workspace, and preserves the task record, its local copy, and its journal.
+A later relaunch or unpark proves the endpoint gone, builds a fresh one, and updates the preserved journal to name the replacement workspace and token ([`agent-control.md`](agent-control.md#reclaiming-a-task-whose-endpoint-is-gone)).
 A live agent, including one idle at its prompt, keeps its workspace.
 `bin/fm-herdr-journal-repair.sh` fixes journals that a relaunch before this rule left naming a workspace the task no longer lives in.
 It is a dry run unless given `--apply`, reads Herdr only, and rewrites a journal only when a live read confirms the task record's workspace, tab, pane, and token and finds no workspace still carrying the old token, so it closes and deletes nothing.
