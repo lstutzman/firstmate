@@ -640,6 +640,15 @@ There is no pull request, no \`gh-axi\` call, and no forge CI result to report: 
 EOF
 }
 
+fm_dod_ship_header() {  # <delivery-contract> <branch>
+  cat <<EOF
+# Definition of done
+Delivery contract: mode=$1
+Ship branch: $2
+If your change reads or updates durable state, before the first validation run exercise the changed entry point with unavailable or stale input followed by valid input to verify recovery, record what the operation preserves, clears, or reports, and cite the regression assertion that would fail if missing data were treated as authoritative empty data.
+EOF
+}
+
 # The no-mistakes block for a pr=manual project, where the worker owns the PR
 # title and body. The pipeline's pr step would rewrite them on every validated
 # push, so the run skips `pr` and, with no PR for it to watch, `ci`; push stays,
@@ -649,10 +658,8 @@ EOF
 # block, then what to do once the run passes. Callers are fm_dod_block only.
 fm_dod_manual_pr_block() {  # <branch> <forge-cli> <draft-check> <contract-suffix> <nm-base> <pr-base>
   local branch=$1 forge_cli=$2 draft_check=$3 suffix=$4 nm_base=$5 pr_base=$6
+  fm_dod_ship_header "no-mistakes$suffix pr=manual" "$branch"
   cat <<EOF
-# Definition of done
-Delivery contract: mode=no-mistakes$suffix pr=manual
-Ship branch: $branch
 This project's pull-request text is written by hand: the pipeline's \`pr\` step would rewrite the title and body you write on every validated push, so **no-mistakes runs here as a validation pass that pushes the branch**, and you then open the PR yourself.
 Pass \`--skip pr,ci\` on every \`no-mistakes axi run\` for this task, and skip nothing else: \`review\`, \`test\`, \`document\`, \`lint\`, and \`push\` still run, and \`ci\` has no pipeline-opened PR to watch.
 The task is complete only when committed on your branch.
@@ -760,10 +767,8 @@ fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<p
   fi
   case "$mode:$forge" in
     direct-PR:gerrit)
+      fm_dod_ship_header "direct-PR forge=gerrit shape=squash$contract_consent" "$branch"
       cat <<EOF
-# Definition of done
-Delivery contract: mode=direct-PR forge=gerrit shape=squash$contract_consent
-Ship branch: $branch
 This task ships **direct-PR** to a Gerrit review server: you publish the change yourself, without the no-mistakes pipeline.
 Gerrit has no pull requests, so there is nothing to open; publishing creates the change.
 The task is complete only when committed on your branch.
@@ -776,10 +781,8 @@ Do not start your own review sub-agents or a separate review pass before you pub
 EOF
       ;;
     no-mistakes:gerrit)
+      fm_dod_ship_header "no-mistakes forge=gerrit shape=squash$contract_consent" "$branch"
       cat <<EOF
-# Definition of done
-Delivery contract: mode=no-mistakes forge=gerrit shape=squash$contract_consent
-Ship branch: $branch
 This project's review server is Gerrit: it has no pull requests and no forge CI the pipeline can watch, so **no-mistakes runs here as a review pass that ends at a ready branch**, and you then publish that branch as one change.
 Pass \`--skip push,pr,ci\` on every \`no-mistakes axi run\` for this task, and skip nothing else: \`review\`, \`test\`, \`document\`, and \`lint\` are the whole point of the run.
 Those three are the only steps that reach a forge, and skipping them is a supported outcome, not a degraded one.
@@ -810,10 +813,8 @@ EOF
     direct-PR:external)
       fm_external_review_backup || return 1
       adapter=$(fm_external_review_adapter_body) || return 1
+      fm_dod_ship_header "direct-PR forge=external$contract_consent" "$branch"
       cat <<EOF
-# Definition of done
-Delivery contract: mode=direct-PR forge=external$contract_consent
-Ship branch: $branch
 This task ships **direct-PR** through an external review tool: the tool uploads a snapshot of your local commits itself, so you never push a branch to publish, and there is no pull request to open.
 The task is complete only when committed on your branch.
 EOF
@@ -839,10 +840,8 @@ EOF
       printf '%s\n' "$adapter"
       ;;
     direct-PR:*)
+      fm_dod_ship_header "direct-PR$contract_forge$contract_consent" "$branch"
       cat <<EOF
-# Definition of done
-Delivery contract: mode=direct-PR$contract_forge$contract_consent
-Ship branch: $branch
 This task ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 The task is complete only when committed on your branch.
 When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
@@ -856,10 +855,8 @@ Do not start your own review sub-agents or a separate review pass before you ope
 EOF
       ;;
     local-only:*)
+      fm_dod_ship_header "local-only" "$branch"
       cat <<EOF
-# Definition of done
-Delivery contract: mode=local-only
-Ship branch: $branch
 This task ships **local-only**: no remote, no PR, no pipeline.
 The task is complete only when committed on your branch \`$branch\`. Do NOT push, do NOT open a PR, do NOT merge.
 A \`done:\` is accepted when the named head is on this project's shared local branch, not only on a detached copy; the check tests that head, not merely that a branch moved.
@@ -876,10 +873,8 @@ EOF
         fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$nm_closes_manual" "$pr_base"
         return
       fi
+      fm_dod_ship_header "no-mistakes$contract_forge$contract_consent$contract_closes" "$branch"
       cat <<EOF
-# Definition of done
-Delivery contract: mode=no-mistakes$contract_forge$contract_consent$contract_closes
-Ship branch: $branch
 The task is complete only when committed on your branch.
 When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
