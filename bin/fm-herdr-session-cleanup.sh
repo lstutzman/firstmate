@@ -44,8 +44,9 @@
 # stale registration over a shell) and the idle-shell proof must hold. The task's
 # control and record locks join the spawn and presentation locks, all try-only,
 # so a relaunch, unpark, park, or teardown under way is never raced.
-# The task record, its local copy, and every other file stay as they are; a later
-# relaunch or unpark proves the endpoint gone and builds a fresh one
+# The task record, its local copy, and its presentation journal stay as they
+# are. A later relaunch or unpark proves the endpoint gone and uses the journal
+# to bind the replacement workspace
 # (docs/agent-control.md "Reclaiming a task whose endpoint is gone").
 #
 # In both passes topology is first checked from one API snapshot (locked in the
@@ -55,11 +56,9 @@
 # under the locks immediately before the existing
 # exact-pane focus-preserving close helper is called; closing the only pane is
 # what lets Herdr remove the emptied workspace.
-# The script never calls workspace close. It removes only the matching journal,
-# and only after the exact pane is confirmed gone; a finished task's journal is
-# retired under bin/fm-teardown.sh's orphan rule (a version 2 binding of exactly
-# that pane, or a version 1 token whose workspace is confirmed gone), since it
-# names nothing left to close; a journal-less task has none to retire. Every error warns on stderr and returns
+# The script never calls workspace close. Only the restored-shell pass removes
+# a journal, after the exact pane is confirmed gone and the task record is still
+# absent. Every error warns on stderr and returns
 # success, and a successful close prints nothing, so neither session startup nor
 # the watcher's check pass is interrupted or woken by it.
 set -u
@@ -482,7 +481,7 @@ fm_herdr_cleanup_take() { # <lock-path>
 fm_herdr_cleanup_finished_one() { # <task-id> <home-real>
   local id=$1 home_real=$2 session workspace pane list title token journal version
   local bound_workspace bound_tab bound_pane meta_lock presentation_lock snapshot tab
-  local state close_status=0 retire=0
+  local state close_status=0
   fm_herdr_cleanup_task_finished "$id" || return 0
   fm_herdr_cleanup_task_binding "$id" || return 0
   session=$FM_HERDR_CLEANUP_TASK_SESSION
@@ -563,33 +562,12 @@ fm_herdr_cleanup_finished_one() { # <task-id> <home-real>
 
   fm_backend_herdr_projection_close_pane_focus_preserving \
     "$session" "$pane" "$state" || close_status=$?
-  if [ "$(fm_backend_herdr_pane_agent_state "$session" "$pane")" = dead ]; then
-    # bin/fm-teardown.sh's orphan rule: the journal now names nothing to close.
-    if [ -n "$journal" ] && [ -f "$journal" ] && [ ! -L "$journal" ] \
-      && fm_herdr_cleanup_unique_match "$title" "$session" "$home_real" \
-      && [ "$FM_HERDR_CLEANUP_JOURNAL" = "$journal" ] \
-      && [ "$FM_HERDR_CLEANUP_ID" = "$id" ] \
-      && [ "$FM_HERDR_CLEANUP_VERSION" = "$version" ] \
-      && [ "$FM_HERDR_CLEANUP_BOUND_WORKSPACE" = "$bound_workspace" ] \
-      && [ "$FM_HERDR_CLEANUP_BOUND_TAB" = "$bound_tab" ] \
-      && [ "$FM_HERDR_CLEANUP_BOUND_PANE" = "$bound_pane" ]; then
-      if [ "$version" = 2 ]; then
-        [ "$bound_pane" = "$pane" ] && retire=1
-      elif fm_backend_herdr_projection_token_workspace_gone "$session" "$journal" "$id"; then
-        retire=1
-      fi
-    fi
-    if [ -z "$journal" ]; then
-      :
-    elif [ "$retire" = 1 ]; then
-      rm -f -- "$journal" || fm_herdr_cleanup_warn "$id pane closed but its journal could not be retired"
+  if [ "$(fm_backend_herdr_pane_agent_state "$session" "$pane")" != dead ]; then
+    if [ "$close_status" -ne 0 ]; then
+      fm_herdr_cleanup_warn "$id preserved because exact focus-safe pane closure was refused or unconfirmed"
     else
-      fm_herdr_cleanup_warn "$id pane closed but its journal was preserved for teardown"
+      fm_herdr_cleanup_warn "$id preserved because exact pane closure could not be confirmed"
     fi
-  elif [ "$close_status" -ne 0 ]; then
-    fm_herdr_cleanup_warn "$id preserved because exact focus-safe pane closure was refused or unconfirmed"
-  else
-    fm_herdr_cleanup_warn "$id preserved because exact pane closure could not be confirmed"
   fi
   fm_herdr_cleanup_release_all
   return 0

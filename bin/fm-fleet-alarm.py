@@ -132,17 +132,17 @@ herdr-mate:<host>; a host that does not answer (exit 255) raises herdr-mate-unre
 Herdr, or that answers unreadably, raises herdr-mate-unread:<host>. They persist for persist_polls polls like inventory findings.
 Nothing is created or closed.
 Finished child workspaces (FLEET-531, standing guard for "close terminal sessions that are finished"): the same read also returns each
-machine's child-workspace ownership (bin/fm-herdr-workspaces.sh: every state/<task>.herdr-presentation journal of its home and of the
-homes under ~/fm-homes, with its projection_id, whether the task's meta still exists and whether the home's summary lists it as
-landed), so no second ssh runs. A child workspace is one labelled "└ <task> · p:<22-char token>"; the token names its owning home and
-task. A child is reported once per change (key stray:<host>:<token>) when its agent has exited (workspace agent_status unknown, or no
-agent in the workspace, which covers a bare shell) for more than exited_minutes (30, config/fleet-alarm.json) counted from the first
+machine's child-workspace ownership (bin/fm-herdr-workspaces.sh), so no second ssh runs. A child workspace is one labelled
+"└ <task> · p:<22-char token>". The journal token identifies the owner. With no matching journal, a task record can identify the owner
+by the workspace ID and task label in the current session. A child is reported once per change (key stray:<host>:<token>) when its
+agent has exited (workspace agent_status unknown, or no agent in the workspace, which covers a bare shell) for more than
+exited_minutes (30, config/fleet-alarm.json) counted from the first
 poll that saw it exited (Herdr lists no exit time; the clock is kept in the alarm's own state, a poll that sees an agent alive clears
 it, and a host not read, or whose reader returns no children list yet, keeps it and is not judged), or when its task has no meta left in the owning home (torn down) or the home's summary lists it as
 landed, seen on persist_polls consecutive polls. An owning task's open paused wait suppresses the report while the exit clock
-continues to run. agent_status done is a finished turn of a live agent and is never exited. An exited
-child whose token matches no journal in any known home is reported as an unowned leftover, never guessed. It is a report, not a
-question: check prints the line (main's wake) and timer appends `working [key=stray-<host>-<token>]` (resolved when it clears) and
+continues to run. agent_status done is a finished turn of a live agent and is never exited. An exited child with no matching journal
+or task record is reported as an unowned leftover. The check prints the line (main's wake) and the timer appends
+`working [key=stray-<host>-<token>]` (resolved when it clears) and
 sends the same text to the owning home through fm-send.sh fm-<registry id, an office included> (the queue-report path; the home is matched to data/secondmates.md
 by its path), best-effort. Nothing is closed or changed; bin/fm-herdr-session-cleanup.sh stays the closer.
 CI slots: a clone whose project declares S in config/ci-slots (bin/fm-project-mode.sh --ci-slots; bin/fm-project-capacity-lib.sh
@@ -1081,7 +1081,7 @@ CHILD_LABEL = re.compile(r'└ (.+) · p:([A-Za-z0-9_-]{22})')
 
 def herdr_strays(started):
     # FLEET-531: every child worker workspace ("└ <task> · p:<token>") on every machine read this poll, with who owns it
-    # (the home whose presentation journal carries its token) and what is known about it. Returns (rows, hosts read
+    # (the home with a matching journal or task record) and what is known about it. Returns (rows, hosts read
     # this poll); a row is {key, host, task, owner, target, exited, paused, reason}, where reason is 'torn-down' (no task
     # record left in the owning home), 'landed' (the home's summary lists the task as landed) or None. Nothing is closed.
     futures, _, _, owners = started
@@ -1100,14 +1100,18 @@ def herdr_strays(started):
             if not match:
                 continue
             task, token = match.groups()
+            workspace = ws.get('workspace_id')
             owned = [c for c in children if c.get('token') == token]
+            if not owned and workspace:
+                owned = [c for c in children if c.get('workspace_id') == workspace
+                         and c.get('label_task') == task and c.get('record') is True]
             child = owned[0] if len(owned) == 1 else {}
             home = str(child.get('home') or '')
             row = {'key': f'stray:{where}:{token}', 'host': where, 'task': re.sub(r'[^A-Za-z0-9._-]', '?', task)[:60],
                    'owner': Path(home).name if home else None, 'reason': None,
                    'target': owners.get((where, home.rstrip('/'))) if home else None,
                    'paused': child.get('paused') is True,
-                   'exited': ws.get('agent_status') == 'unknown' or ws.get('workspace_id') not in live}
+                   'exited': ws.get('agent_status') == 'unknown' or workspace not in live}
             if child:
                 if not child.get('record'):
                     row['reason'] = 'torn-down'
@@ -1144,7 +1148,7 @@ def stray_findings(rows, read_hosts, first, seen, now, cfg):
             continue
         if not why:
             continue
-        owner = f"owned by {row['owner']}" if row['owner'] else 'with no journal in any known home (unowned leftover)'
+        owner = f"owned by {row['owner']}" if row['owner'] else 'with no matching journal or task record (unowned leftover)'
         reason = {'torn-down': 'its task record is gone from its home (torn down)',
                   'landed': 'its task landed',
                   'exited': f"its agent has exited for {int(exited_for // 60)} minutes",
