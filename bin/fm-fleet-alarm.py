@@ -139,7 +139,8 @@ task. A child is reported once per change (key stray:<host>:<token>) when its ag
 agent in the workspace, which covers a bare shell) for more than exited_minutes (30, config/fleet-alarm.json) counted from the first
 poll that saw it exited (Herdr lists no exit time; the clock is kept in the alarm's own state, a poll that sees an agent alive clears
 it, and a host not read, or whose reader returns no children list yet, keeps it and is not judged), or when its task has no meta left in the owning home (torn down) or the home's summary lists it as
-landed, seen on persist_polls consecutive polls. agent_status done is a finished turn of a live agent and is never exited. An exited
+landed, seen on persist_polls consecutive polls. An owning task's open paused wait suppresses the report while the exit clock
+continues to run. agent_status done is a finished turn of a live agent and is never exited. An exited
 child whose token matches no journal in any known home is reported as an unowned leftover, never guessed. It is a report, not a
 question: check prints the line (main's wake) and timer appends `working [key=stray-<host>-<token>]` (resolved when it clears) and
 sends the same text to the owning home through fm-send.sh fm-<registry id, an office included> (the queue-report path; the home is matched to data/secondmates.md
@@ -1081,7 +1082,7 @@ CHILD_LABEL = re.compile(r'└ (.+) · p:([A-Za-z0-9_-]{22})')
 def herdr_strays(started):
     # FLEET-531: every child worker workspace ("└ <task> · p:<token>") on every machine read this poll, with who owns it
     # (the home whose presentation journal carries its token) and what is known about it. Returns (rows, hosts read
-    # this poll); a row is {key, host, label, task, owner, target, exited, reason}, where reason is 'torn-down' (no task
+    # this poll); a row is {key, host, task, owner, target, exited, paused, reason}, where reason is 'torn-down' (no task
     # record left in the owning home), 'landed' (the home's summary lists the task as landed) or None. Nothing is closed.
     futures, _, _, owners = started
     rows, read_hosts = [], set()
@@ -1100,15 +1101,17 @@ def herdr_strays(started):
                 continue
             task, token = match.groups()
             owned = [c for c in children if c.get('token') == token]
-            home = str(owned[0].get('home') or '') if len(owned) == 1 else ''
+            child = owned[0] if len(owned) == 1 else {}
+            home = str(child.get('home') or '')
             row = {'key': f'stray:{where}:{token}', 'host': where, 'task': re.sub(r'[^A-Za-z0-9._-]', '?', task)[:60],
                    'owner': Path(home).name if home else None, 'reason': None,
                    'target': owners.get((where, home.rstrip('/'))) if home else None,
+                   'paused': child.get('paused') is True,
                    'exited': ws.get('agent_status') == 'unknown' or ws.get('workspace_id') not in live}
-            if owned and len(owned) == 1:
-                if not owned[0].get('record'):
+            if child:
+                if not child.get('record'):
                     row['reason'] = 'torn-down'
-                elif owned[0].get('landed'):
+                elif child.get('landed'):
                     row['reason'] = 'landed'
             rows.append(row)
     return rows, read_hosts
@@ -1129,6 +1132,9 @@ def stray_findings(rows, read_hosts, first, seen, now, cfg):
             first.setdefault(key, now)
         else:
             first.pop(key, None)
+        if row['paused']:
+            seen.pop(key, None)
+            continue
         why = row['reason']
         exited_for = now - first[key] if key in first else 0
         if not why and exited_for >= cfg['exited_minutes'] * 60:

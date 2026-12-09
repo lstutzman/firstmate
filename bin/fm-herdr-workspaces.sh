@@ -9,12 +9,14 @@
 # resolves to. Output, one line:
 #   {"workspaces":[{workspace_id,label,tab_count,pane_count,agent_status}...],
 #    "agents":[{agent,workspace_id,pane_id,cwd,foreground_cwd}...],
-#    "children":[{home,task,token,record,landed}...]}
+#    "children":[{home,task,token,record,landed,paused}...]}
 # children is this machine's child-workspace ownership (FLEET-531): one row per
 # state/<task>.herdr-presentation journal of this home and of every home under
 # $HOME/fm-homes, with its projection_id as token, whether state/<task>.meta still
 # exists (record) and whether the home's state/home-summary.json lists the task
-# under landed (landed). It is read with the lists, so no second ssh is needed.
+# under landed (landed). For a task with a record, paused means the shared
+# status classifier finds an open paused wait in its status log.
+# The ownership and wait are read with the lists, so no second ssh is needed.
 # Exit codes: 0 printed; 4 herdr or jq is missing; 5 Herdr answered something
 # unreadable or not at all.
 # It works on one session, never creates, closes, moves or renames anything, and
@@ -36,6 +38,8 @@ fm_backend_source herdr
 . "$SCRIPT_DIR/fm-secondmate-parent-lib.sh"
 # shellcheck source=bin/fm-remote-herdr-identity-lib.sh
 . "$SCRIPT_DIR/fm-remote-herdr-identity-lib.sh"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
 
 command -v herdr >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || exit 4
 if fm_secondmate_parent_record_parse "$FM_HOME/.fm-secondmate-parent" 2>/dev/null \
@@ -58,13 +62,19 @@ children=$(
       token=${line#*:projection_id=}
       task=$(basename "$file" .herdr-presentation)
       record=false
-      [ ! -f "$home/state/$task.meta" ] || record=true
+      paused=false
+      if [ -f "$home/state/$task.meta" ]; then
+        record=true
+        if status_is_paused "$(status_declared_wait_line "$home/state/$task.status")"; then
+          paused=true
+        fi
+      fi
       is_landed=false
       case " $landed " in (*" $task "*) is_landed=true ;; esac
-      printf '%s\t%s\t%s\t%s\t%s\n' "$home" "$task" "$token" "$record" "$is_landed"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$home" "$task" "$token" "$record" "$is_landed" "$paused"
     done
-  done | sort -u | jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t") | select(length == 5)
-    | {home: .[0], task: .[1], token: .[2], record: (.[3] == "true"), landed: (.[4] == "true")}]' 2>/dev/null
+  done | sort -u | jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t") | select(length == 6)
+    | {home: .[0], task: .[1], token: .[2], record: (.[3] == "true"), landed: (.[4] == "true"), paused: (.[5] == "true")}]' 2>/dev/null
 ) || children=
 [ -n "$children" ] || children='[]'
 jq -cn --argjson ws "$workspaces" --argjson ag "$agents" --argjson ch "$children" '
