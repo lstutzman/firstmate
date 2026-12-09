@@ -27,7 +27,7 @@ fm_progress_start() {  # <tool> <expected-runtime-text>
   printf '%s: started %s UTC, expected runtime %s, progress line every %ss\n' \
     "$tool" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$expected" "$interval" >&2
   (
-    while sleep "$interval"; do
+    while sleep "$interval" </dev/null >/dev/null 2>&1; do
       kill -0 "$parent" 2>/dev/null || exit 0
       detail=
       if declare -F fm_progress_detail >/dev/null 2>&1; then
@@ -36,7 +36,7 @@ fm_progress_start() {  # <tool> <expected-runtime-text>
       printf '%s: still running, %ss elapsed, expected %s%s\n' \
         "$tool" "$(( $(date +%s) - start ))" "$expected" "${detail:+; $detail}" >&2
     done
-  ) &
+  ) </dev/null >/dev/null &
   FM_PROGRESS_PID=$!
 }
 

@@ -44,6 +44,22 @@ test_library_heartbeat_exits_with_its_caller() {
   pass "fm-progress-lib.sh: the heartbeat exits when its caller is killed"
 }
 
+test_library_stop_releases_captured_output() {
+  local start elapsed out
+  start=$(date +%s)
+  out=$(FM_PROGRESS_SECS=5 bash -c '
+    . "$1/bin/fm-progress-lib.sh"
+    fm_progress_start capture-tool "about 1s"
+    sleep 0.5
+    fm_progress_stop
+    echo finished
+  ' _ "$ROOT" 2>&1)
+  elapsed=$(( $(date +%s) - start ))
+  case "$out" in *finished*) ;; *) fail "captured run lost its output: $out" ;; esac
+  [ "$elapsed" -lt 4 ] || fail "captured run waited ${elapsed}s for the heartbeat after fm_progress_stop"
+  pass "fm-progress-lib.sh: fm_progress_stop releases a captured caller's output at once"
+}
+
 test_test_runner_prints_start_and_progress_lines() {
   local tree="$TMP_ROOT/runner" err="$TMP_ROOT/runner.err" rc
   mkdir -p "$tree/bin" "$tree/tests"
@@ -78,5 +94,6 @@ test_lint_prints_start_and_progress_lines() {
 
 test_library_prints_start_line_then_progress_lines
 test_library_heartbeat_exits_with_its_caller
+test_library_stop_releases_captured_output
 test_test_runner_prints_start_and_progress_lines
 test_lint_prints_start_and_progress_lines
