@@ -231,6 +231,7 @@ The text is static and never executed or expanded, and secondmate charters never
 A block can be limited to some projects: a line that is exactly `<!-- project: PropertyCompass2 -->` (several names are comma-separated) opens a block that only briefs whose repo-name is listed receive.
 Every block must be closed with a line that is exactly `<!-- /project -->`: the next tag line may still end the block before it, but the last block must be closed, and a block left open at the end of the file stops the scaffold before anything is written, so own lines added below an inherited base never fall inside a base block.
 A block can also be limited to one task kind: a line that is exactly `<!-- kind: ship -->` or `<!-- kind: scout -->` opens a block that only briefs of that kind receive, so ship-only text such as PR-body headings or screenshot steps never reaches a scout.
+A scout that `bin/fm-promote.sh` promotes in place receives its project's `kind: ship` blocks in its ship instructions, under `# Home brief additions for ship tasks`, which defers to every other section of those instructions.
 A kind block ends at the next kind tag line or at a line that is exactly `<!-- /kind -->`, and the last one must be closed the same way; any other kind name stops the scaffold.
 Project and kind blocks are independent: a kind tag never ends a project block, and text reaches a brief only when both of its blocks allow it.
 Tag lines are never emitted, and untagged text always is.
