@@ -955,9 +955,13 @@ test_relaunch_unusable_include_refuses_and_keeps_the_stored_brief() {
   printf '%s\n' "Delivery contract: mode=local-only" > "$dir/home/config/brief-include.md"
   out=$(run_control "$dir" rli5 relaunch --note "c"); rc=$?
   [ "$rc" -ne 0 ] || fail "a malformed include must not relaunch"$'\n'"$out"
+  assert_contains "$out" "must not carry a 'Delivery contract: mode=' line" "the refusal should name the include defect"
   assert_grep "stored rule" "$brief" "a malformed include must leave the stored additions"
   if grep -q "Delivery contract: mode=local-only" "$brief"; then fail "malformed include text reached the stored brief"; fi
-  pass "fm-control relaunch: a malformed include refuses and the stored section stays"
+  if grep -q '^## Progress note (' "$brief"; then fail "a relaunch refused for its include must not record the progress note"; fi
+  [ -z "$(cat "$dir/fake/literal")" ] || fail "a relaunch refused for its include must send nothing"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a relaunch refused for its include must not stop the running agent"
+  pass "fm-control relaunch: a malformed include refuses before the agent is stopped and the stored section stays"
 }
 
 test_relaunch_applies_the_project_block_filter() {
