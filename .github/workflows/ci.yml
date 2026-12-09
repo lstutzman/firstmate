@@ -331,6 +331,7 @@ jobs:
           set -eu
           mkdir -p "$RUNNER_TEMP/fm-test"
           bin/fm-test-run.sh --lane portable-parallel-1 --jobs 2 \
+            --fail-on-gate-skip 'Pi extension typecheck prerequisite not found' \
             --json "$RUNNER_TEMP/fm-test/fm-test-timing-portable-parallel-1.json"
       - name: Report what was running
         if: ${{ always() && needs.select.outputs.full == 'true' && job.status != 'success' }}
@@ -463,7 +464,6 @@ jobs:
           set -eu
           mkdir -p "$RUNNER_TEMP/fm-test"
           bin/fm-test-run.sh --lane portable-parallel-3 --jobs 2 \
-            --fail-on-gate-skip 'Pi extension typecheck prerequisite not found' \
             --json "$RUNNER_TEMP/fm-test/fm-test-timing-portable-parallel-3.json"
       - name: Report what was running
         if: ${{ always() && needs.select.outputs.full == 'true' && job.status != 'success' }}
