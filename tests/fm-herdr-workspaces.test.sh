@@ -47,6 +47,21 @@ run
   || fail "children not read from both homes: $OUT"
 [ "$(printf '%s' "$OUT" | jq -r '.children | map(.home) | unique | length')" = 2 ] || fail "home path missing: $OUT"
 echo 'ok - child ownership (token, record, landed) comes from this home and the homes under fm-homes, one row each'
+printf '%s\n' 'paused [wait=steer] [dep=task/PC-7099]: Waiting for the dependency' \
+  'resolved [key=other]: An unrelated decision was answered' > "$TMP/home/state/live.status"
+printf '%s\n' 'paused [wait=job]: Waiting for validation' > "$TMP/uhome/fm-homes/other/state/merged.status"
+printf '%s\n' 'paused [wait=steer]: Old wait' > "$TMP/home/state/gone.status"
+run
+[ "$RC" -eq 0 ] || fail "paused children read exited $RC"
+[ "$(printf '%s' "$OUT" | jq -c '[.children[] | select(.paused == true) | .task] | sort')" = '["live","merged"]' ] \
+  || fail "only recorded children in an open paused wait should be marked paused: $OUT"
+printf '%s\n' 'resolved: Dependency cleared' 'done: Task finished' >> "$TMP/home/state/live.status"
+printf '%s\n' 'resolved: Validation finished' >> "$TMP/uhome/fm-homes/other/state/merged.status"
+run
+[ "$RC" -eq 0 ] || fail "resolved children read exited $RC"
+[ "$(printf '%s' "$OUT" | jq -c '[.children[].paused]')" = '[false,false,false]' ] \
+  || fail "resolved and finished children should no longer be paused: $OUT"
+echo 'ok - classified pauses follow the current wait and require a task record'
 rm -f "$TMP/home/state/"*.herdr-presentation "$TMP/home/state/live.meta"; rm -rf "$TMP/uhome"
 if grep -Eq '^(workspace (create|close|rename)|tab |pane )' "$TMP/calls"; then fail "a changing herdr call was made: $(cat "$TMP/calls")"; fi
 echo 'ok - only list calls reach herdr'

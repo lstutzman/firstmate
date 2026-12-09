@@ -3195,7 +3195,9 @@ if has_agent == "yes":
 json.dump({"workspaces": ws, "agents": agents, "children": json.loads(children)}, open(path, "w"))
 PY_STRAY
 }
-child() { printf '[{"home":"%s","task":"%s","token":"%s","record":%s,"landed":%s}]' "$1" "$2" "$3" "$4" "$5"; }
+child() {
+  printf '[{"home":"%s","task":"%s","token":"%s","record":%s,"landed":%s,"paused":%s}]' "$1" "$2" "$3" "$4" "$5" "${6:-false}"
+}
 age_exit() { # <minutes>: move every recorded first sighting that far into the past
   python3 - "$HOME_FIX/state/.fleet-alarm.json" "$1" <<'PY_AGE'
 import json, sys
@@ -3238,6 +3240,15 @@ stray_ws local "$HOME_FIX" "done" yes fix-a "$TOK_A" "$(child "$SLARTI" fix-a "$
 run_alarm check >/dev/null; age_exit 600
 assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'agent_status done with a live agent is not exited'
 pass 'a bare shell is exited and a done agent is not'
+# Both kinds of declared wait use the same classified flag, even when the agent has exited.
+herdr_reset; herdr_fleet
+stray_ws local "$HOME_FIX" unknown no steer-wait "$TOK_A" "$(child "$SLARTI" steer-wait "$TOK_A" true false true)"
+stray_ws deepthought "$DT" unknown no job-wait "$TOK_B" "$(child "$DT" job-wait "$TOK_B" true false true)"
+run_alarm check >/dev/null; age_exit 31
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'paused steer and job waits stay quiet after the exit threshold'
+stray_ws local "$HOME_FIX" unknown no steer-wait "$TOK_A" "$(child "$SLARTI" steer-wait "$TOK_A" true false)"
+assert_contains "$(run_alarm check)" 'task steer-wait' 'a finished task with its wait closed is reported'
+pass 'open declared waits suppress finished-workspace reports until the wait closes'
 # Torn down (no task record) and landed, with a live agent, are reported at once (persist_polls=1 here).
 herdr_reset; herdr_fleet
 stray_ws local "$HOME_FIX" working yes fix-b "$TOK_B" "$(child "$SLARTI" fix-b "$TOK_B" false false)"
@@ -3265,6 +3276,11 @@ assert_contains "$(cat "$HOME_FIX/send-calls")" 'fm-deepthought ' 'the owning ho
 n=$(wc -l < "$HOME_FIX/send-calls")
 run_alarm timer >/dev/null
 assert_equals "$n" "$(wc -l < "$HOME_FIX/send-calls")" 'an unchanged second timer poll sends nothing more'
+: > "$HOME_FIX/herdr-broken.deepthought"
+run_alarm timer >/dev/null
+assert_not_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" 'Finished Herdr workspace cleared' \
+  'an unreadable host must preserve its outstanding workspace report'
+rm -f "$HOME_FIX/herdr-broken.deepthought"
 stray_ws deepthought "$DT" working yes dt-job "$TOK_B" '[]'
 run_alarm timer >/dev/null
 assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'resolved' 'a child that is gone resolves its line'
