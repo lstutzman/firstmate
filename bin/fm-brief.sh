@@ -1344,7 +1344,7 @@ case "$PR_DRAIN" in
       [ "$PR_DRAIN_STATE" != on ] || PR_DRAIN_SECTION="
 
 # PR drain
-$PR_DRAIN_REPO was in PR drain ($PR_DRAIN_OPEN open PRs) when this brief was written: it takes no new pull requests until its eligible open PRs are below 8.
+$PR_DRAIN_REPO was in PR drain ($PR_DRAIN_OPEN open PRs) when this brief was written: it takes no new pull requests until its eligible open PRs are 6 or fewer.
 A PR drain holds pull request openings, never ship starts: build and test as usual, and only the opening of the pull request waits.
 ${PR_DRAIN_DOD:+Follow the PR drain check in the Definition of done before you open a pull request.}${PR_DRAIN_DOD:-$PR_DRAIN_RULE}"
     fi

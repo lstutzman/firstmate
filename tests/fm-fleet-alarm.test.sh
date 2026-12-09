@@ -2344,22 +2344,25 @@ pass 'a timer run blocked by the lock prints a skipped RUN-RESULT line'
 mkdir -p "$HOME_FIX/projects/r"
 cat > "$BIN_FIX/fm-pr-drain.py" <<'PY'
 import os, sys
-print(open(os.path.join(os.environ['FM_HOME'], 'drain-state')).read().strip())
+if sys.argv[1:] == ['thresholds']:
+    print('start 8 lift 6')
+else:
+    print(open(os.path.join(os.environ['FM_HOME'], 'drain-state')).read().strip())
 PY
 drain() { printf '%s\n' "$1" > "$HOME_FIX/drain-state"; }
 drain 'off o/r 3'
 [ -z "$(run_alarm check)" ] || fail 'a repository out of drain must be silent'
 drain 'on o/r 8'
-assert_contains "$(run_alarm check)" 'PR drain on: o/r has 8 eligible open PRs (8 or more); only exempt work and PR landing may run there until it is below 8' \
-  'reaching 8 eligible open PRs must announce drain-on with the 8 threshold'
+assert_contains "$(run_alarm check)" 'PR drain on: o/r has 8 eligible open PRs (on at 8 or more); only exempt work and PR landing may run there until it is 6 or fewer' \
+  'reaching 8 eligible open PRs must announce drain-on with both bounds'
 for state in 'on o/r 19' 'on o/r 1' 'unknown o/r GitHub unreadable: HTTP 502'; do
   drain "$state"
   out=$(run_alarm check)
   [ -z "$out" ] || fail "a poll in the same drain state must be quiet ($state): $out"
 done
-drain 'off o/r 7'
-assert_contains "$(run_alarm check)" 'PR drain off: o/r has 7 eligible open PRs (below 8); ordinary ship work may resume there' \
-  'falling below 8 eligible open PRs must announce drain-off as below 8'
+drain 'off o/r 6'
+assert_contains "$(run_alarm check)" 'PR drain off: o/r has 6 eligible open PRs (6 or fewer); ordinary ship work may resume there' \
+  'falling to 6 eligible open PRs must announce drain-off at the lift point'
 drain 'off o/r 0'
 [ -z "$(run_alarm check)" ] || fail 'a second poll out of drain must be quiet'
 pass 'check announces drain-on and drain-off once each, and an unknown read keeps the state'
@@ -2369,20 +2372,20 @@ drain 'off o/r 96 (drain off by config/pr-drain-off)'
 out=$(run_alarm check)
 assert_contains "$out" 'PR drain off: o/r has 96 eligible open PRs (switched off by config/pr-drain-off); ordinary ship work may resume there' \
   'a drain switched off by config must say so and keep the count a bare number'
-case "$out" in *'(below 8)'*) fail "a config-off drain must not claim the count fell: $out" ;; esac
+case "$out" in *'(6 or fewer)'*) fail "a config-off drain must not claim the count fell: $out" ;; esac
 drain 'off o/r 0'
 [ -z "$(run_alarm check)" ] || fail 'a config-off drain falling to 0 must stay quiet'
-pass 'a drain switched off by config/pr-drain-off is announced as switched off, not as below 8'
+pass 'a drain switched off by config/pr-drain-off is announced as switched off, not as 6 or fewer'
 drain 'on o/r 96'
 run_alarm check >/dev/null
 drain 'off o/r 96 (not in config/pr-drain-projects: o/r)'
 out=$(run_alarm check)
 assert_contains "$out" 'PR drain off: o/r has 96 eligible open PRs (no longer in config/pr-drain-projects); ordinary ship work may resume there' \
   'a project dropped from config/pr-drain-projects must be announced as no longer listed'
-case "$out" in *'(below 8)'*) fail "an unlisted project must not be announced as below 8: $out" ;; esac
+case "$out" in *'(6 or fewer)'*) fail "an unlisted project must not be announced as 6 or fewer: $out" ;; esac
 drain 'off o/r 0'
 [ -z "$(run_alarm check)" ] || fail 'an unlisted project falling to 0 must stay quiet'
-pass 'a project dropped from config/pr-drain-projects is announced as no longer listed, not as below 8'
+pass 'a project dropped from config/pr-drain-projects is announced as no longer listed, not as 6 or fewer'
 before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
 drain 'on o/r 25'
 run_alarm timer >/dev/null
@@ -2398,6 +2401,41 @@ run_alarm timer >/dev/null
 tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=pr-drain-o-r\]: PR drain off: o/r has 0 eligible open PRs' \
   || fail 'the timer must resolve the drain key with one drain-off line'
 pass 'timer writes one keyed line per drain transition, independent of the check channel'
+
+# FLEET-570: the real bin/fm-pr-drain.py behind the alarm, with a fake gh. A 6, 7, 8, 7, 7, 6, 7 run of eligible counts
+# switches the drain once each way, so the timer writes exactly one working line and one resolved line.
+cp "$ROOT/bin/fm-pr-drain.py" "$BIN_FIX/fm-pr-drain.py"
+mkdir -p "$TMP_ROOT/hyst-bin"
+cat > "$TMP_ROOT/hyst-bin/gh" <<'SH'
+#!/usr/bin/env bash
+python3 -I -c 'import json, sys
+print(json.dumps([{"number": n, "isDraft": False, "url": f"https://github.com/o/h/pull/{n}", "headRefName": f"fm/b{n}"}
+                  for n in range(1, int(sys.argv[1]) + 1)]))' "$(cat "$FAKE_HYST_COUNT")"
+SH
+cat > "$BIN_FIX/fm-project-mode.sh" <<'SH'
+#!/usr/bin/env bash
+case $1 in --pr-drain-projects) [ "$2" = h ] && echo listed || echo unlisted ;; --pr-drain-off) echo on ;; *) exit 1 ;; esac
+SH
+chmod +x "$TMP_ROOT/hyst-bin/gh" "$BIN_FIX/fm-project-mode.sh"
+mv "$HOME_FIX/projects/r" "$TMP_ROOT/projects-r-aside"
+fm_git_init_commit "$HOME_FIX/projects/h" >/dev/null 2>&1
+git -C "$HOME_FIX/projects/h" remote add origin git@github.com:o/h.git
+export FAKE_HYST_COUNT="$TMP_ROOT/hyst-count"
+before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
+for n in 6 7 8 7 7 6 7; do
+  printf '%s\n' "$n" > "$FAKE_HYST_COUNT"
+  PATH="$TMP_ROOT/hyst-bin:$PATH" run_alarm timer >/dev/null
+done
+lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status" | grep 'key=pr-drain-o-h' || true)
+[ "$(printf '%s\n' "$lines" | grep -c '^working ')" -eq 1 ] || fail "6, 7, 8, 7, 7, 6, 7 must write one drain-on line: $lines"
+[ "$(printf '%s\n' "$lines" | grep -c '^resolved ')" -eq 1 ] || fail "6, 7, 8, 7, 7, 6, 7 must write one drain-off line: $lines"
+case "$lines" in
+  *'working '*'PR drain on: o/h has 8 eligible open PRs (on at 8 or more)'*'until it is 6 or fewer'*'resolved '*'PR drain off: o/h has 6 eligible open PRs (6 or fewer)'*) ;;
+  *) fail "the drain lines must switch on at 8 and off at 6: $lines" ;;
+esac
+mv "$HOME_FIX/projects/h" "$TMP_ROOT/projects-h-done"
+mv "$TMP_ROOT/projects-r-aside" "$HOME_FIX/projects/r"
+pass 'the real drain state behind the timer switches once on at 8 and once off at 6, with no notice at 7'
 
 # One hung drain read must not starve the clones after it: each clone gets an equal
 # share of the budget left, and the clone that could not be read is named.
@@ -2678,6 +2716,15 @@ stuck_count 8
 stuck_tick 1
 [ "$(stuck_events resolved "$free_key")" -eq 2 ] || fail 'returning to the drain threshold must clear the repository alert'
 pass 'each vacancy ages independently, one release uses one place, and a repository change sends once'
+
+# FLEET-570: at 7 with the drain still on (it lifts only at 6), no place is free, so no place ages.
+printf '%s\n' 'on o/r 7' > "$HOME_FIX/state-line"
+stuck_tick 1
+stuck_tick 1860
+[ "$(stuck_events working "$free_key")" -eq 2 ] || fail 'a count of 7 while the drain is on must free no PR place'
+stuck_count 8
+stuck_tick 1
+pass 'no PR place is free while the drain is on, whatever the count'
 
 # Free places with no parked branch left to release stay quiet: only excluded or in-flight work, then an empty queue.
 stuck_rows 'row parked fm/excluded-parked pc-6360-osm-credit on slarti' 'row inflight fm/busy task-busy on slarti'
