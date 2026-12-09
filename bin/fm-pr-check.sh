@@ -19,7 +19,9 @@
 # project's registered ready evidence (bin/fm-dod-lib.sh) runs here, its
 # verdict is recorded as ready_evidence= in the task metadata, and a fail
 # refuses - including on the merge-time re-record. A parked task without a
-# worktree reuses only a recorded pass for this URL and the live forge head.
+# worktree reuses a recorded pass for this URL and the live forge head, or
+# runs the evidence against that head when its parked_head= is still the live
+# head and its last done line names this URL; otherwise it refuses.
 # The published check is a byte-for-byte copy of bin/fm-pr-poll.sh bound by its
 # own registration, so a later repository update does not invalidate it; task and
 # PR data live only in a private sidecar and are never interpolated into shell
