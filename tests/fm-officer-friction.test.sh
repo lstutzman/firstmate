@@ -90,6 +90,7 @@ SH
 LINEAR_BIN="$TMP_ROOT/linear-bin"
 mkdir -p "$LINEAR_BIN"
 fake_linear "$LINEAR_BIN"
+fake_officer_graphql "$LINEAR_BIN"
 # A gh that answers only for the pull requests in $FAKE_GH_MERGED (url=merge-time, or url=OPEN / url=CLOSED for one
 # not merged) and otherwise fails, so no test reaches GitHub.
 cat > "$LINEAR_BIN/gh" <<'SH'
@@ -2118,6 +2119,8 @@ test_findings_are_filed_in_linear_under_the_contract() {
   assert_equals "0" "$(count_lines '^issue create --team PC' "$log")" "nothing fleet is filed in team PC"
   assert_contains "$(<"$log")" "label list --team FLEET" "team FLEET's labels are read for the Type label"
   assert_contains "$(grep '^issue create .*Automated findings: waiting (friction)' "$log" | head -1)" "--priority 2" "a bundle holding a card-bar finding is High priority"
+  assert_equals "$bundles" "$(count_lines '^Location\(:\| unknown:\)' "$dir/bodies")" "each friction bundle has a location line"
+  assert_equals 0 "$(count_lines '^issue create .*--estimate' "$log")" "FLEET does not require estimates when its scale is off"
   assert_equals "$real" "$(count_lines '^- \[ \] friction-fp:' "$dir/bodies")" "every finding is one checklist line carrying its fingerprint"
   assert_equals "$bundles" "$(count_lines '^friction-fp:' "$dir/bodies")" "and each bundle's own marker is alone on its line"
   assert_no_grep "/x/swap.sh" "$dir/bodies" "no quoted command or status line reaches Linear"

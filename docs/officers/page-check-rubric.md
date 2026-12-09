@@ -19,7 +19,11 @@ The reserved classes below are fixed in the code, so no line here can admit one.
 - `commitment-unrecorded`: a status line from the last 48 hours in any read home that says "from now on", "every time" or "standing" about the home's own behaviour (quoted words, a list of the trigger terms joined by "or", "outstanding", the Linear Standing label and a rule id do not count) and carries no `[commitment=<id>]` mark naming a recorded row.
   A second mate's line copied into its parent's `state/<mate>.status` counts once, in the mate's own home.
   Its finding names the home, task and time, never the line's words.
-- Every finding is filed once in Linear, so its found count can grow while nobody fixes it.
+- `linear-new-item-incomplete`: a Linear item in team FLEET or PC created in the previous 24 hours that is missing a priority, a code location, or an estimate when its team enables estimates.
+  One list call within the existing Linear budget samples up to 100 items daily, including completed and canceled items.
+  The digest names each sampled item's missing fields and reports if the sample is limited or unavailable.
+  This finding is report-only and never files, updates, or starts a Linear item.
+- Other findings follow the shared [filing rules](contract.md#file), so their found count can grow while the finding remains open.
 - Not work: a live decision (a card that names a merged PR but asks for something else, such as a Linear status or a production action, or a routing acknowledgement that is not a captain answer), which the officer never flags.
 
 ## How severity and priority are scored
@@ -42,7 +46,7 @@ The reserved classes below are fixed in the code, so no line here can admit one.
 - A commitment finding is filed on the `Standing commitments` page's bundle; its item names the row by home and id and never carries the commitment's text or a status line's words.
 - Team FLEET (fleet work: [contract](contract.md#file)), Type Bug, no Source, area label or project, because team FLEET has none; the officer's identity is in each item's fingerprint marker and description.
 - Each page's findings share one [bundle](contract.md#bundles), grouped by route.
-- Duplicates, a repeat of a closed item or bundle (which files nothing new and never starts it) and the call budget are the shared [filing rules](contract.md#file).
+- Duplicates, recurrences, and the call budget follow the shared [filing rules](contract.md#file).
 - A line carries the page, the kind, the object id and the severity, under its route; an older single item's body carries the page, the kind, the object id, the evidence and the route.
   It carries no card question or answer, because Linear is third-party storage; the card is named by its id.
 
@@ -52,7 +56,7 @@ This is the one close any officer makes (Lee, main chat, 2026-11-12), and [the c
 
 - It covers only a single item this officer filed itself: its body opens with the officer's own `Filed by the page-check officer` line, carries its `Kind` line and its own `page-check-fp` marker for that finding, and is not a bundle.
   A person-authored item, an edited-into-another-shape item and a bundle are never closed.
-- It never closes an item that is closed already (a person's close stands and nothing reopens it), started, assigned, or in a reserved class.
+- It never closes an item that's already closed, started, assigned, or in a reserved class.
 - Rule (a), card settled: a `standing-rule`, `stale-card` or `shown-after-done` item closes at once when its finding is gone from the check and the Captain's Log no longer shows the card it names.
 - Rule (b), not recurred: any item, a `page-old` one included, closes when its finding was absent from this check and the check before it.
   A check counts only if the page the finding concerns was read in it, so an unreachable app never closes anything, and, for a card finding, every input its kind needs was read too: the standing rules file for `standing-rule`, every PR the cards name for `stale-card`, and the app's card records for `shown-after-done`; a Captain's Log with no card list counts for no card finding.
@@ -63,7 +67,7 @@ This is the one close any officer makes (Lee, main chat, 2026-11-12), and [the c
 - Each close posts one comment first (`Closed by the page-check officer: card <id> settled at <time>.` or `... not recurred in two checks: <check keys>.`) and then moves the item to Done.
   The comment and the move count against the Linear call budget.
 - Without `writes: linear` nothing is closed.
-- A finding that comes back after its item was closed is not filed again: a repeat of a closed item raises nothing new (see Where findings are filed).
+- A finding that returns follows the shared [recurrence rule](contract.md#file).
 
 ## What starts by itself
 

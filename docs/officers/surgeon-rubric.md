@@ -69,20 +69,14 @@ The reserved classes below are fixed in the code, so no line here can admit one.
 
 ## Duplicates and the found count
 
-- Before filing, the Surgeon searches for the finding's fingerprint, then searches the title and asks local-jev "is this the same issue?" about each candidate.
-  Only a confidence above 0.85 counts as a duplicate.
-  Below that the finding is filed and the near match is noted on its line.
-  Without local-jev, only the fingerprint decides, and the digest says so.
-- A duplicate of an existing single item raises that item's one machine-maintained line, `Found: N times (first <date>, last <date>, by surgeon)`, in place, and adds one comment, on the item's first sighting of the day, and never a second the same day.
-  The Surgeon never reopens an item a person closed (its state type is completed, canceled or duplicate): the finding is a recurrence, so it goes to its area bundle with a line noting `recurred, was in <old id>`; a closed invalid-E2E item gets a new single item with the line `Recurrence of <old id> (closed as <state>)` and a related link to the old item.
-  A closed bundle is treated the same way: it is never updated again, and its findings still reported go to the area's open bundle naming it.
+- Duplicates, recurrences, and new items follow the shared [filing rules](contract.md#file).
 - A finding already on its bundle is not a new sighting of the bundle, but it keeps its own found count, which rises once a day it is seen.
 - The found count is a priority lever: score = severity weight x log2(1 + found), with weights critical 8, high 4, medium 2, low 1.
   The score orders what is filed and started (highest first), and the digest shows it.
   A start also needs a score of at least the minimum below, 4.
   A high or critical finding reaches it on first sight (4 and 8 at found 1); a medium finding reaches it at found 3 (2 x log2 4), and a low one never starts.
 - A duplicate whose found count lifts its score to that minimum starts the existing item, the same as a new finding.
-  An item is started or held once, and the Surgeon records it, so no later day asks for it again.
+  Once the Surgeon starts or holds an item, later runs follow the reopen rules under [What starts by itself](#what-starts-by-itself).
 
 ## Patterns worth remembering
 
@@ -115,15 +109,16 @@ When the reviewer's model or instructions change, replay with `no-mistakes eval 
 - PropertyCompass2 findings go to the Navigator.
   Findings in a fleet repository go to the Quartermaster.
   Both use the same start path as the progress officer, so each office's own check delivers its requests.
-- Fixes never chain: a failure in work the Surgeon's own start caused starts nothing new.
-  An item is started once (the `handled` check in `plan_starts`, `bin/fm-officer-linear.py`), so a later failure of the same item only raises its Found line.
-- Repeated failure stops at 3 starts: a closed item that recurs is a new item, so the Surgeon counts the items started per fingerprint.
-  Once 3 have started (`START_ATTEMPT_CAP` in `bin/fm-officer-linear.py`), the next is filed but not started.
-  It goes to the owning office as a capped-repeat start request (kind `surgeon-fix-cap`) on the same lane a start takes, never into `asks_for_lee`.
+- Fixes never chain while the item remains open.
+  When the Surgeon verifies that a recurring finding reopened its item, that reopen allows one new start if the finding still meets the rubric.
+  A rerun for the same reopen uses the existing request.
+- Repeated failure stops at 3 starts across reopens of a Linear item (`START_ATTEMPT_CAP` in `bin/fm-officer-linear.py`).
+  The fourth attempt updates the item and sends a capped-repeat request.
+  The owning office receives the `surgeon-fix-cap` request through the usual start lane.
   The office dispatches no fourth fix and files the keyed `needs-decision` `surgeon-<issue>-fix-cap`, so Lee decides the next step.
   Three separates a bad first attempt from a wrong diagnosis, and few enough that a stuck finding reaches a person within days.
   The office dispatches no more than 3 fixes for one finding either (`office-roles` "Picking work"); the test is `test_a_finding_that_keeps_coming_back_stops_at_three_starts`.
-- A finding that starts starts its whole bundle, once: the request asks for every open line in one pull request, and a line in a reserved class holds the bundle for Lee ([`contract.md`](contract.md#bundles)).
+- A bundle start asks for every open line in one pull request, and a line in a reserved class holds the bundle for Lee ([`contract.md`](contract.md#bundles)).
 - Nothing else starts.
   Medium findings seen fewer than 3 times, low findings, invalid E2E runs and every visual-review finding only get filed (or, for a held visual finding, announced).
 - A real security bug starts like any other at its severity, as the fleet rule wants high and critical security fixes started at once: a password hash compared with `==` or an API key logged in plaintext is a code fix, not a credential action.

@@ -110,8 +110,9 @@ in team FLEET, label Bug alone (no Source, area or project there), keyed by
 its id (kind, page and object), as a line on its page's bundle (docs/officers/contract.md
 "Bundles"), so a finding nobody fixed raises its own found count once a day and that count
 is the priority lever. A card's own words never go to Linear: the line names the card by id.
-A repeat of a closed item or bundle files nothing new and never starts it (the Filer's
-bump_closed; recur_closed off). A page-old or shown-after-done
+A recurring finding reopens the existing item under the filing contract.
+A daily read-only sample reports recent FLEET and PC items missing filing fields,
+within --max-linear-calls, regardless of --writes. A page-old or shown-after-done
 finding whose open item exists and whose score reaches the rubric minimum gets a start
 request in the digest's `start_requests` (and, for this home, a <key>.start-requests.sh
 handoff), addressed to the --start-home office that dispatches the fleet repositories
@@ -133,6 +134,7 @@ in the digest.
 """
 
 import argparse
+import datetime
 import importlib.util
 import json
 import os
@@ -630,7 +632,7 @@ def own_item(lib, ident, fp, issue):
     desc = str(issue.get("description") or "")
     shape = OWN_SHAPE.search(desc)
     if (str(issue.get("title") or "").startswith(lib.BUNDLE_PREFIX) or not OWN_OPENING.match(desc) or not shape
-            or desc.count("page-check-fp:") != 1 or not desc.rstrip().endswith("page-check-fp:" + fp)):
+            or desc.count("page-check-fp:") != 1 or ("page-check-fp:" + fp) not in desc.splitlines()):
         return None
     return shape.group(1), shape.group(2), shape.group(3)
 
@@ -744,11 +746,10 @@ def _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, view
 
 def file_findings(lib, off, findings, args, key, ledger, found, jev, lin):
     """Files every open finding, highest score first, in one bundle per fleet-app page (lib.Bundles; the route is the
-    line's place); returns (writes done, why Linear stopped or None). A finding whose bundle or older item a person
-    closed is not filed again (recur_closed off, as the Filer's bump_closed)."""
+    line's place); returns (writes done, why Linear stopped or None). Recurrences reopen their existing items."""
     day, out = key[:10], args.out
-    filer = lib.Filer(off, lin, args.team, day, out, ledger, found, jev, args.max_creates, bump_closed=True)
-    bundles = lib.Bundles(filer, args.bundle_cap, recur_closed=False, area=lambda f: f["raw"]["page"])
+    filer = lib.Filer(off, lin, args.team, day, out, ledger, found, jev, args.max_creates)
+    bundles = lib.Bundles(filer, args.bundle_cap, area=lambda f: f["raw"]["page"])
     for f in findings:
         f["bundle"] = {"family": "page check", "area": None}
 
@@ -761,6 +762,57 @@ def file_findings(lib, off, findings, args, key, ledger, found, jev, lin):
     return lib.file_in_bundles(filer, bundles, findings, args, labels_for, describe)
 
 
+LINEAR_SAMPLE = ("query PageCheckNewItems($since:DateTimeOrDuration!,$until:DateTimeOrDuration!){"
+                 "issues(first:100,includeArchived:true,filter:{createdAt:{gte:$since,lte:$until},"
+                 'team:{key:{in:["FLEET","PC"]}}})'
+                 "{nodes{identifier createdAt priority description estimate team{key issueEstimationType}}"
+                 "pageInfo{hasNextPage}}}")
+
+
+def sample_new_items(lib, lin, args):
+    """Sample once per day, retaining only finding IDs and missing fields between runs."""
+    day = lib.iso(args.now)[:10]
+    path = os.path.join(args.out, "linear-new-items.json")
+    saved = lib.read_json(path, {})
+    if isinstance(saved, dict) and saved.get("day") == day:
+        return saved.get("findings", []), saved.get("coverage", [])
+    pause = lib.paused_until(args.out, args.now)
+    if pause:
+        return [], ["New Linear items were not checked: " + pause]
+    since, until = lib.iso(args.now - 86400), lib.iso(args.now)
+    try:
+        data = lin.read_graphql(LINEAR_SAMPLE, {"since": since, "until": until}, "PageCheckNewItems")
+        page = data["issues"]
+        findings = []
+        for item in page["nodes"]:
+            team = item["team"]
+            created = datetime.datetime.fromisoformat(item["createdAt"].replace("Z", "+00:00")).timestamp()
+            if team["key"] not in ("FLEET", "PC") or not args.now - 86400 <= created <= args.now:
+                continue
+            missing = []
+            if not item.get("priority"):
+                missing.append("priority")
+            if not lib.has_location(item.get("description")):
+                missing.append("code location")
+            if team["issueEstimationType"] != "notUsed" and item.get("estimate") is None:
+                missing.append("estimate")
+            if missing:
+                ident = item["identifier"]
+                findings.append(finding("linear-new-item-incomplete", "Linear", ident, "Incomplete Linear item " + ident,
+                                        "Missing " + ", ".join(missing), "Update " + ident + " in Linear"))
+        coverage = ["New Linear items: sampled %d from FLEET and PC." % len(page["nodes"])]
+        if page["pageInfo"]["hasNextPage"]:
+            coverage.append("New Linear items: more than 100 matched, so this sample covers the first 100.")
+    except lib.LinearError as exc:
+        if exc.code == "RATE_LIMITED":
+            lib.pause_for_rate_limit(args.out, args.now)
+        return [], ["New Linear items were not checked: " + str(exc)]
+    except (KeyError, TypeError, ValueError):
+        return [], ["New Linear items were not checked: malformed Linear response"]
+    lib.write_json(path, {"day": day, "findings": findings, "coverage": coverage})
+    return findings, coverage
+
+
 def linear_pass(raw, args, key, docs, unread_kinds):
     """Files the findings in Linear (writes: linear) and hands the page defects to the owning office.
 
@@ -769,7 +821,8 @@ def linear_pass(raw, args, key, docs, unread_kinds):
     """
     lib = friction._lib()
     off, out, day, linear = officer(lib), args.out, key[:10], args.writes == "linear"
-    lin = lib.Linear(args.max_linear_calls)
+    lin = lib.Linear(args.max_linear_calls, job="officer:page-check")
+    sample, sample_coverage = sample_new_items(lib, lin, args)
     state = lib.read_json(os.path.join(out, lib.STATE_FILE), {})
     found = lib.read_json(os.path.join(out, lib.FOUND_FILE), {})
     ledger = lib.read_json(os.path.join(out, lib.LEDGER_FILE), {})
@@ -815,6 +868,8 @@ def linear_pass(raw, args, key, docs, unread_kinds):
         lib.write_json(os.path.join(out, lib.STATE_FILE), state)
         lib.write_json(os.path.join(out, lib.FOUND_FILE), found)
         lib.write_json(os.path.join(out, lib.PATTERN_FILE), store)
+    raw.extend(sample)
+    gaps.extend(sample_coverage)
     patterns = store.get("patterns", {})
     for lf in findings:
         lf["raw"]["linear"] = {"severity": lf["severity"], "found": lf["found"], "score": lf["score"],
@@ -890,9 +945,10 @@ def run(args):
     docs[COMMITMENT_PAGE] = {} if args.home else None
     if not complete:
         unread_kinds.update(COMMITMENT_KINDS)
-    findings.sort(key=lambda f: f["id"])
     os.makedirs(args.out, exist_ok=True)
+    findings.sort(key=lambda f: f["id"])
     linear = linear_pass(findings, args, args.key, docs, unread_kinds)
+    findings.sort(key=lambda f: f["id"])
     coverage.extend(linear["linear_gaps"])
     seen_path = os.path.join(args.out, "state.json")
     try:

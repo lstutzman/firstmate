@@ -72,3 +72,25 @@ officer_worker_brief() {
   # shellcheck disable=SC2016 # the backticks are literal brief text.
   printf 'FIRSTMATE_OP: v1 launch-brief: # Current worker role contract\nYour steering inbox is `%s/state/%s.inbox`; read it.\n' "$1" "$2"
 }
+
+# Install a fixture at the Linear GraphQL transport seam of officer executables.
+fake_officer_graphql() {
+  local fakebin=$1 real_python
+  real_python=$(command -v python3)
+  cat > "$fakebin/linear-token" <<'TOKEN'
+#!/usr/bin/env bash
+[ "$*" = 'header --print-to-pipe' ] || exit 1
+echo fixture
+TOKEN
+  cat > "$fakebin/python3" <<PYTHON
+#!/usr/bin/env bash
+case "\$2" in
+  *fm-officer-*.py) exec "$real_python" -I "$ROOT/tests/fixtures/officer-linear-graphql.py" "$fakebin" "\$@" ;;
+  -) if [ "\${FM_OFFICER_GRAPHQL_STDIN_FIXTURE:-}" = 1 ]; then
+    exec "$real_python" -I "$ROOT/tests/fixtures/officer-linear-graphql.py" "$fakebin" "\$@"
+  fi ;;
+esac
+exec "$real_python" "\$@"
+PYTHON
+  chmod +x "$fakebin/linear-token" "$fakebin/python3"
+}

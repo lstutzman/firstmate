@@ -107,6 +107,7 @@ mkdir -p "$BIN"
 fake_linear "$BIN"
 fake_fleet_axi "$BIN"
 fake_curl "$BIN"
+fake_officer_graphql "$BIN"
 export PATH="$BIN:$PATH"
 export FM_FLEET_AXI="$BIN/fleet-axi"
 
@@ -369,9 +370,10 @@ test_the_run_shares_one_linear_budget() {
   local w
   w=$(make_world budget)
   set_replies "$w" "$(reply 25 1 "Create item for later: Agents wait on the staging queue")" "$(reply 26 2 "Create item for later: A hook refuses a harmless cd")"
+  rm -f "$BIN/linear-reads"
   tap_run "$w" --max-linear-calls 3
   assert_absent "$w/linear/created" "a create needs more calls than are left, so nothing is filed"
-  assert_equals "3" "$(wc -l < "$w/linear/log" | tr -d ' ')" "the run makes no more Linear calls than its registry line allows"
+  assert_equals "3" "$(cat "$w/linear/log" "$BIN/linear-reads" | wc -l | tr -d ' ')" "the run makes no more Linear calls and reads than its registry line allows"
   assert_equals "3" "$(taps "$w" '.linear_calls')" "the digest counts the velocity pass's calls in the run's total"
   assert_equals "2" "$(taps "$w" '.velocity_taps.waiting | length')" "both taps wait for the next run"
   w=$(make_world creates)

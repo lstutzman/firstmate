@@ -116,6 +116,9 @@ case "\$1 \$2" in
         [ -f "\$d/ratelimit.update" ] && { err RATE_LIMITED "wait"; exit 1; }
         for a in "\$@"; do
           [ "\$prev" = "--body-file" ] && { echo "UPDATE \$3" >> "\$d/updates"; cat "\$a" >> "\$d/updates"; echo >> "\$d/updates"; }
+          if [ "\$prev" = "--state" ] && [ -f "\$d/persist-state" ]; then
+            printf '%s\n' "\$a" > "\$d/state.\$3"
+          fi
           prev=\$a
         done
         echo '{"ok":true,"data":{"issue":{"identifier":"'"\$3"'"}}}' ;;
@@ -197,6 +200,7 @@ make_world() {
   printf 'Bug\nChore\nscheduled-review\nbug-sweep\ntesting\ncalculators\ninfrastructure\ntriage\n' > "$LDIR/labels.txt"
   LINEAR_LOG="$TMP_ROOT/$name/linear.calls"
   fake_linear "$FAKEBIN" "$LDIR" "$LINEAR_LOG"
+  fake_officer_graphql "$FAKEBIN"
   cat > "$FAKEBIN/curl" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$TMP_ROOT/$name/curl.calls"
@@ -576,6 +580,8 @@ test_review_findings_are_bundled_by_area_and_ticked_off() {
   assert_equals "### infra/bicep/a.bicep|### infra/bicep/b.bicep|### infra/bicep/d.bicep" "$(grep '^### infra' <<<"$bodies" | paste -sd'|')" "inside the area the lines are grouped by file"
   assert_contains "$(grep '^issue create .*Automated findings: infrastructure (code review)' "$LINEAR_LOG")" "--label infrastructure" "the bundle's area comes from its findings' paths"
   assert_contains "$(grep '^issue create .*Automated findings: infrastructure (code review)' "$LINEAR_LOG")" "--priority 3" "its priority follows its worst finding"
+  assert_contains "$bodies" "Location: infra/bicep/a.bicep" "the review bundle includes a code location"
+  assert_contains "$(grep '^issue create .*Automated findings: infrastructure (code review)' "$LINEAR_LOG")" "--estimate 5" "the PC estimate rounds four findings up to the enabled Fibonacci scale"
   assert_equals bundled "$(row "$json" review c1 .filing.action)" "a bundled finding is reported as bundled"
   assert_equals "6 6 0" "$(jq -r '.burn_down | [.open,.new,.fixed] | map(tostring) | join(" ")' "$json")" "the first night: six open, six new, none fixed"
   # Same day, a new finding joins its area's bundle and a resolved one is ticked off.
@@ -601,13 +607,12 @@ test_review_findings_are_bundled_by_area_and_ticked_off() {
     "$TMP_ROOT/clusters/pages/_api_runs_nightly-review_results_R2" > "$TMP_ROOT/clusters/r2.json"
   mv "$TMP_ROOT/clusters/r2.json" "$TMP_ROOT/clusters/pages/_api_runs_nightly-review_results_R2"
   run_surgeon "$home" >/dev/null || fail "run after the bundle was closed"
-  assert_equals 0 "$(grep -c "^issue update $infra" "$LINEAR_LOG")" "a closed bundle is never updated"
-  assert_contains "$(grep '^issue create .*--verify' "$LINEAR_LOG")" "Automated findings: infrastructure (code review)" "a new bundle is filed for the area"
-  assert_contains "$(cat "$LDIR/bodies")" "unpinned api version one (low); recurred, was in $infra" "and a finding still reported names the closed one"
-  assert_equals "$infra" "$(row "$json" review c1 .filing.recurrence_of)" "and says so"
-  assert_equals "" "$(row "$json" review c8 '.filing.recurrence_of // ""')" "a finding new to the area is no recurrence"
-  assert_not_contains "$(cat "$LDIR/bodies")" "unpinned api version two" "a ticked finding of the closed bundle is not carried over"
-  pass "fm-officer surgeon: review findings are bundled by area, updated in place, ticked off, and a closed bundle is never reopened"
+  assert_contains "$(grep "^issue update $infra .*--verify" "$LINEAR_LOG")" "--state Todo" "the existing bundle reopens"
+  assert_equals 0 "$(grep -c '^issue create' "$LINEAR_LOG")" "the recurrence creates no bundle"
+  assert_contains "$(cat "$LDIR/updates")" "Reopened after recurrence" "the bundle records the recurrence"
+  assert_equals "$infra" "$(row "$json" review c1 .filing.issue)" "the previous finding stays on the same item"
+  assert_equals "$infra" "$(row "$json" review c8 .filing.issue)" "the new related finding is combined there"
+  pass "fm-officer surgeon: review findings stay in their original bundle when it reopens"
 }
 
 test_duplicates_bump_the_found_count_through_local_jev() {
@@ -681,6 +686,62 @@ test_a_finding_that_keeps_coming_back_stops_at_three_starts() {
   assert_equals 0 "$(jq '[.asks_for_lee[] | select(.key == "surgeon-PC-9-fix-cap")] | length' "$json")" "and is not added to asks_for_lee"
   assert_contains "$(jq -r '[.start_requests[] | select(.kind == "surgeon-fix-cap")][0].execute.argv | last' "$json")" "surgeon-PC-9-fix-cap" "the request names its escalation key for the office"
   pass "fm-officer surgeon: a finding that keeps coming back stops at 3 starts"
+}
+
+test_reopens_get_one_start_each_until_the_cap() {
+  local home json day offset previous request
+  make_world restart "${LINEAR_ON}jev: $TMP_ROOT/restart/jev.py; "; home=$WORLD_HOME
+  fake_jev "$TMP_ROOT/restart/jev.py"
+  touch "$LDIR/persist-state"
+  printf 'Older report.\\nFound: 2 times (first 2026-10-01, last 2026-10-20, by surgeon)' > "$LDIR/pc9.desc"
+  set_pages restart '[]' '[{"fp":"again","title":"Crash on save duplicate-me","disposition":"new","severity":"P1"}]'
+  run_surgeon "$home" >/dev/null || fail "the first sighting must run"
+  json="$home/data/officers/surgeon/$DATE.json"
+  previous=$(jq -r '.start_requests[] | select(.kind == "surgeon-finding" and .issue == "PC-9") | .execute.request_id' "$json")
+  [ -n "$previous" ] || fail "the original item starts"
+  for offset in 1 2 3; do
+    case "$offset" in
+      1) day=$DATE2 ;;
+      2) day=$DATE3 ;;
+      3) day=2026-10-26 ;;
+    esac
+    echo Done > "$LDIR/state.PC-9"
+    run_surgeon_next_day "$home" restart "$day" "$offset" >/dev/null || fail "the recurrence must run"
+    json="$home/data/officers/surgeon/$day.json"
+    assert_equals Todo "$(cat "$LDIR/state.PC-9")" "the same issue reopens"
+    if [ "$offset" -lt 3 ]; then
+      request=$(jq -r '.start_requests[] | select(.kind == "surgeon-finding" and .issue == "PC-9") | .execute.request_id' "$json")
+      [ -n "$request" ] && [ "$request" != "$previous" ] || fail "each reopened issue requests one new start"
+      run_surgeon_next_day "$home" restart "$day" "$offset" >/dev/null || fail "the same-day rerun must succeed"
+      assert_equals "$request" "$(jq -r '.start_requests[] | select(.kind == "surgeon-finding" and .issue == "PC-9") | .execute.request_id' "$json")" \
+        "the same reopen repeats its existing request ID"
+      previous=$request
+    else
+      assert_equals 0 "$(jq '[.start_requests[] | select(.kind == "surgeon-finding")] | length' "$json")" "the fourth attempt creates no start"
+      assert_equals "surgeon-PC-9-fix-cap 3" \
+        "$(jq -r '.start_requests[] | select(.kind == "surgeon-fix-cap") | [.ask_key, .tries] | join(" ")' "$json")" \
+        "the fourth attempt takes the existing cap path with three attempts counted"
+    fi
+  done
+  pass "fm-officer surgeon: each verified reopen permits a distinct start until the item reaches the cap"
+}
+
+test_a_reopened_bundle_starts_again() {
+  local home json issue old_request new_request
+  make_world bundle-restart "$LINEAR_ON"; home=$WORLD_HOME
+  touch "$LDIR/persist-state"
+  set_pages bundle-restart '[]' '[{"fp":"bundle-again","title":"Crash on export","disposition":"new","severity":"P1"}]'
+  run_surgeon "$home" >/dev/null || fail "the first sighting must run"
+  json="$home/data/officers/surgeon/$DATE.json"
+  issue=$(jq -r '.start_requests[] | select(.kind == "surgeon-finding" and .bundle != null) | .issue' "$json")
+  old_request=$(jq -r '.start_requests[] | select(.kind == "surgeon-finding" and .bundle != null) | .execute.request_id' "$json")
+  [ -n "$issue" ] && [ -n "$old_request" ] || fail "the original bundle starts"
+  echo Done > "$LDIR/state.$issue"
+  run_surgeon_next_day "$home" bundle-restart >/dev/null || fail "the recurring bundle must run"
+  json="$home/data/officers/surgeon/$DATE2.json"
+  new_request=$(jq -r --arg issue "$issue" '.start_requests[] | select(.kind == "surgeon-finding" and .issue == $issue) | .execute.request_id' "$json")
+  [ -n "$new_request" ] && [ "$new_request" != "$old_request" ] || fail "the reopened bundle requests a new start on the same issue"
+  pass "fm-officer surgeon: a verified bundle reopen permits a new start on its existing issue"
 }
 
 test_start_home_reaches_the_surgeon_through_the_registry() {
@@ -910,13 +971,10 @@ test_invalid_nightly_e2e_is_a_top_severity_promotion_blocker() {
   : > "$LINEAR_LOG"; : > "$LDIR/bodies"
   run_surgeon_next_day "$home" invalid "$DATE3" 2 >/dev/null || fail "run after the item was closed"
   json="$home/data/officers/surgeon/$DATE3.json"
-  assert_equals 0 "$(grep -c '^issue update PC-101' "$LINEAR_LOG")" "a closed item is never bumped or reopened"
-  assert_equals "created PC-102 PC-101" "$(row "$json" nightly e2e-invalid '[.filing.action,.filing.issue,.filing.recurrence_of]|join(" ")')" "a recurrence files a new item"
-  assert_contains "$(cat "$LDIR/bodies")" "Recurrence of PC-101 (closed as Done)." "that names the closed one"
-  assert_contains "$(cat "$LDIR/bodies")" "Found: 1 times (first $DATE3, last $DATE3, by surgeon)" "with its own Found line"
-  assert_contains "$(grep '^issue create .*--verify' "$LINEAR_LOG")" "--priority 1" "still urgent and promotion-blocking"
-  assert_equals "RELATION PC-102 --related PC-101" "$(cat "$LDIR/relations")" "and is linked to it as related"
-  assert_equals PC-102 "$(jq -r --arg fp "$(row "$json" nightly e2e-invalid .fingerprint)" '.[$fp]' "$home/data/officers/surgeon/filed-fingerprints.json")" "the old ledger entry is retired"
+  assert_contains "$(grep '^issue update PC-101 .*--verify' "$LINEAR_LOG")" "--state Todo" "the promotion blocker reopens"
+  assert_equals PC-101 "$(row "$json" nightly e2e-invalid .filing.issue)" "the recurrence stays on the existing issue"
+  assert_contains "$(cat "$LDIR/updates")" "Reopened after recurrence" "the description records the recurrence"
+  assert_equals 0 "$(grep -c '^issue create' "$LINEAR_LOG")" "no new issue is created"
   set_pages invalid '[]' '[]' 'null'
   jq -n '{run: {}, result: null, shared: null}' > "$TMP_ROOT/invalid/pages/_api_runs_nightly-e2e_results_R1"
   assert_contains "$(run_surgeon "$home")" "Coverage gap: no E2E input" "an empty E2E result is a named gap, never a silent absence"
@@ -1129,10 +1187,10 @@ test_closed_search_hit_files_a_recurrence() {
   echo Done > "$LDIR/state.PC-55"
   run_surgeon "$home" >/dev/null || fail "surgeon run must succeed"
   json="$home/data/officers/surgeon/$DATE.json"
-  assert_equals "bundled PC-55" "$(row "$json" sweeper h1 '[.filing.action,.filing.recurrence_of]|join(" ")')" "with no ledger entry, a closed search hit still makes a recurrence"
-  assert_equals 0 "$(grep -c '^issue update PC-55' "$LINEAR_LOG")" "the closed item is not edited"
-  assert_contains "$(cat "$LDIR/bodies")" "Crash on save (high); recurred, was in PC-55" "the bundle line names it"
-  pass "fm-officer surgeon: a closed item found by fingerprint search makes a recurrence line, not a plain new one"
+  assert_equals "exists PC-55" "$(row "$json" sweeper h1 '[.filing.action,.filing.issue]|join(" ")')" "a closed search hit reuses the existing item without a ledger entry"
+  assert_contains "$(grep '^issue update PC-55 .*--verify' "$LINEAR_LOG")" "--state Todo" "the closed hit reopens"
+  assert_contains "$(cat "$LDIR/updates")" "Crash on save" "the recurrence details reach the original description"
+  pass "fm-officer surgeon: a closed fingerprint search hit reopens the original issue"
 }
 
 # --- the visual review source: the nightly findings file, filed as defects or held for Lee ---
@@ -1372,11 +1430,11 @@ test_visual_pending_attach_is_abandoned_after_seven_days() {
 
 test_visual_attach_stops_at_the_call_budget() {
   local home out
-  make_visual_world visbudget "max-linear-calls: 6; "; home=$WORLD_HOME
+  make_visual_world visbudget "max-linear-calls: 7; "; home=$WORLD_HOME
   out=$(run_surgeon "$home") || fail "a spent budget must not fail the run"
   assert_equals 1 "$(grep -c '^issue create .*--verify' "$LINEAR_LOG")" "the item is still filed within the budget"
   [ ! -s "$LDIR/attach.log" ] || fail "an attach past the budget is not made: $(cat "$LDIR/attach.log")"
-  assert_contains "$out" "Coverage gap: screenshots not attached: Linear call budget of 6 reached" "the budget stop is named"
+  assert_contains "$out" "Coverage gap: screenshots not attached: Linear call budget of 7 reached" "the budget stop is named"
   assert_contains "$out" "Coverage gap: 1 screenshot(s) not attached yet; the next run retries them" "and the screenshot is left for the next run"
   pass "fm-officer surgeon: each attach counts against the Linear call budget"
 }
@@ -1389,10 +1447,10 @@ test_visual_recurrence_of_a_closed_item_gets_its_screenshot() {
   write_visual "$VISUAL_DIR/findings.json" "$VSTAMP2"
   run_surgeon_next_day "$home" visrecur >/dev/null || fail "next night's run after the item was closed"
   json="$home/data/officers/surgeon/$DATE2.json"
-  assert_equals "bundled PC-102 PC-101" "$(row "$json" visual "$(vfp /deal-finder contradictory-numbers)" '[.filing.action,.filing.issue,.filing.recurrence_of]|join(" ")')" "a closed bundle's defect goes to a new bundle naming it"
-  assert_equals "PC-102 $VISUAL_DIR/captures/shots/a-desktop.png --verify" "$(tail -n 1 "$LDIR/attach.log")" "and the recurrence gets the screenshot attached"
-  assert_equals 2 "$(wc -l < "$LDIR/attach.log")" "once"
-  pass "fm-officer surgeon: a recurrence of a closed visual item gets its screenshot attached"
+  assert_equals "bundled PC-101" "$(row "$json" visual "$(vfp /deal-finder contradictory-numbers)" '[.filing.action,.filing.issue]|join(" ")')" "a recurring visual defect reopens its prior bundle"
+  assert_contains "$(grep '^issue update PC-101 .*--verify' "$LINEAR_LOG")" "--state Todo" "it reopens in place"
+  assert_equals 1 "$(wc -l < "$LDIR/attach.log")" "the existing attachment stays on the issue"
+  pass "fm-officer surgeon: the reopened visual issue keeps its screenshot"
 }
 
 test_visual_registry_fields_are_validated() {
@@ -1638,6 +1696,8 @@ test_bundle_cap_starts_the_next_part
 test_start_requests_route_by_project_to_the_owning_office
 test_found_count_lifts_a_duplicate_into_the_start_decision
 test_a_finding_that_keeps_coming_back_stops_at_three_starts
+test_reopens_get_one_start_each_until_the_cap
+test_a_reopened_bundle_starts_again
 test_start_home_reaches_the_surgeon_through_the_registry
 test_nightly_area_tries_feature_labels_before_testing
 test_unreadable_rubric_leaves_items_to_start_later

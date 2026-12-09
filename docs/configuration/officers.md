@@ -152,7 +152,7 @@ With `visual-captures`, the bundle a defect is newly added to also gets each of 
 A real finding whose source gave no key is fingerprinted from its normalised title plus location.
 With `writes: linear`, the Surgeon files each real, untracked finding in team PC as a line on its source family's feature-area [bundle](../officers/contract.md#bundles); an invalid nightly E2E run keeps a single item of its own.
 Each item has the type Bug, one Source (`scheduled-review` or `bug-sweep`; a visual-review defect is `scheduled-review`) and one area label derived from the finding (the `triage-label` when none fits).
-Fingerprinting, duplicate detection, the `Found:` line, recurrences of closed items and what the Surgeon never touches are the shared [filing rules](../officers/contract.md#file); its own bundles are the only text it edits besides the Found line.
+Fingerprinting, duplicate detection, the `Found:` line, recurrences of closed items and what the Surgeon may change on an existing item are the shared [filing rules](../officers/contract.md#file).
 `bin/fm-officer-surgeon.py fold --out <lane>` plans folding the Surgeon's existing open items into bundles; only `--apply` writes ([surgeon-rubric.md](../officers/surgeon-rubric.md)).
 Every Linear call is counted against `max-linear-calls`.
 One rate-limit answer from Linear stops the run's Linear calls and writes `linear-resume-after.json` in the lane; runs before that time make no Linear call.
@@ -237,7 +237,6 @@ An unreachable app is a finding, not a failed run.
 
 With `writes: linear` the page-check officer follows the shared [officer contract](../officers/contract.md) with its rubric [`docs/officers/page-check-rubric.md`](../officers/page-check-rubric.md), which owns what counts as work, how a finding is scored and what starts.
 Every open finding is filed once in team FLEET, with the label Bug, as a line on its page's [bundle](../officers/contract.md#bundles), grouped by route; a finding seen on a later day raises its own found count, which is the priority lever.
-A finding whose bundle or older single item a person closed is not filed again and never starts.
 The shared [filing rules](../officers/contract.md#file) own duplicates, recurrences and the call budget, and the item names a card by its id and never carries the card's words.
 A `page-old` or `shown-after-done` finding whose item exists is handed to the Quartermaster as a start request; that routing needs `start-home: quartermaster` on the registry line, as in the example above, and without it the request goes to the home running the officer.
 A `standing-rule`, `stale-card`, `commitment-unproven` or `commitment-unrecorded` finding is filed so its card or commitment is cleared and never starts a fix.
@@ -245,6 +244,7 @@ The reserved-class check judges what the started fix would change, so it reads t
 A `page-old` or `shown-after-done` finding is a bug, so its bad pattern (the kind and the page or Runs job, with the route as the safe form, and no timestamps or card id) is remembered once and handed on in the digest's `patterns` and one batched pattern-memory start request (not for a failing job, route "page owner: fix the job": a stale run, not a code pattern).
 The officer also closes a single item it filed itself once its card settles or its finding has not recurred for two checks; [the rubric](../officers/page-check-rubric.md#closing-its-own-items) owns the conditions.
 Without `writes: linear` nothing is filed, closed or started.
+Whatever `writes` says, a daily read-only sample reports FLEET and PC items created in the last 24 hours that lack a priority, an estimate or a code location (`linear-new-item-incomplete`, [rubric](../officers/page-check-rubric.md)).
 `bin/fm-officer-page-check.py`'s header owns the filing and the start requests.
 
 ### Friction officer and Linear

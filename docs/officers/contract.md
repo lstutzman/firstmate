@@ -26,13 +26,16 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
 - A bundle holds at most the registry's `bundle-cap` open findings (default 15, roughly what one worker fixes and tests in one pull request); the next finding opens the next part.
   A bundle a worker has started (Linear state type `started`) takes no new line, so its next finding opens the next part too.
 - A finding marked resolved is ticked, never removed.
-- A bundle a person closed is never written again: its findings still reported go to the area's open bundle, each line noting `recurred, was in <id>`.
+- A recurring finding reopens its closed bundle and updates the existing checklist, retaining its earlier evidence.
+  The reopen keeps each other line's state: a line ticked in the closed item or marked resolved while it was closed stays ticked.
+  A finding never seen before goes to an open bundle with room or the next part; it never reopens a closed bundle.
+  A recurrence on a bundle a person marked Duplicate goes to the item its duplicate-of relation names: a single item, or a bundle the same lane tracks. When that item is another lane's bundle or cannot be read, the recurrence is filed as usual and that item is left untouched. The Duplicate bundle is never reopened.
 - Each finding keeps its own found count, so its score still rises as it is seen again; a finding already on its bundle is not a new sighting, and a bundle has no Found line.
 - An open bundle with a finding still reported is read once a day, so a bundle a person closed or started is noticed.
 - A bundle starts as one item: one start request, which asks for every open line in one pull request.
   A line in a reserved class holds its whole bundle for Lee, whatever that line's own score.
 - What stays single, never bundled: a finding an officer marks single (the Surgeon's invalid nightly E2E run, which blocks promotion), and anything already tracked by an item of its own.
-  An existing single item a finding was filed in keeps its Found line until a person closes it (or it is folded into its bundle as a duplicate); the finding then goes to its area bundle naming it.
+  An existing single item keeps its Found line and follows the filing rules when its finding recurs.
   The Surgeon marks a single item it filed itself as Duplicate of the bundle once that bundle lists its finding (the `fold` marking, run on every filing pass), with one comment on the single item linking the bundle (Lee, main chat, 2026-11-10).
   It never marks a person-authored item (one whose body does not open with the Surgeon's own line), a started or assigned one, a closed one, or one in a reserved class; those stay open and a reserved-class single is named on its bundle line.
   Each marked item is recorded in the lane state, so it is marked once, and a run with `writes: none` only reports what it would mark.
@@ -41,11 +44,18 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
 
 ## File
 
-- Search before creating: the fingerprint first (`<officer-id>-fp:<sha256>` in the item's description, and the lane's `filed-fingerprints.json`), then a text search of the title.
-- Ask local-jev whether a text-search candidate is the same issue.
-  It is a duplicate only at a confidence above 0.85; a lower near match is filed and its line names the near match.
-  Without local-jev only the fingerprint decides, and the digest says so.
-- A duplicate raises the item's one machine-kept line, `Found: N times (first <date>, last <date>, by <officer-id>)`, in place, and adds one comment on that day's first sighting and no more.
+- Search before creating, including Done, canceled, and other closed states.
+  Check the lane's `filed-fingerprints.json`, then search for the fingerprint and the title.
+- Reopen a closed match in the team's open workflow and update its description with the recurrence, retaining earlier evidence.
+- Never reopen an item in the Duplicate state: follow its duplicate-of relation to the canonical item and treat that item as the match.
+  When the canonical item cannot be read, or is a bundle, the Duplicate item is not a match and the search goes on.
+- Combine a closely related finding in the same code area or with the same code smell into the existing item, and raise the item's priority by one step for each additional instance, up to Urgent.
+  Use local-jev to judge text-search candidates and keep its confidence and the matching item in the filing record.
+  Without local-jev, the digest reports the reduced coverage and the officer uses fingerprints and established bundle groups.
+- An exact duplicate updates the item's `Found: N times (first <date>, last <date>, by <officer-id>)` line and adds at most one comment per item per day.
+- Include a priority, an estimate when estimates are enabled for the team, and a `Location: <file[:line] or code area>` line on every new item.
+  If the evidence doesn't identify the code location, include a `Location unknown: <reason>` line instead.
+  Read the estimate setting from Linear, so FLEET skips estimates while Lee keeps them disabled.
 - Every Linear write is `--dry-run` and then `--verify`.
   A failed verify is never retried blindly.
   Linear rewrites a stored body, so a mismatch can mean the write landed: the item is taken as written when the error names it, else when the item's team's issue list holds one new open item of exactly its title (team FLEET for fleet work) (Linear's full-text search matches neither fingerprints nor these titles; a doubled write's extra items are named in the filing's `verify` note for a person to close), and only then recorded failed.
@@ -55,12 +65,11 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
   This holds for every item the library creates, an officer's grouped items included: a group never mixes fleet and PropertyCompass2 findings, and a fleet group is created like a fleet finding.
   The library reads team FLEET's labels once a run, only when it files fleet work; a missing Type label there means the finding is reported and not filed.
   Fleet findings are searched for in team FLEET too (fingerprint, title and local-jev duplicate search, exact-title lookup, bundle continuation), so a repeat finding appends to the open FLEET bundle of its title.
-  Fleet items that officers filed in team PC (project Fleet) before this rule stay where they are and are not moved by the library; a bundle a lane already holds keeps being written there until a person closes it, and the next one is created in team FLEET.
+  A legacy fleet item in team PC stays in that team, and new fleet items belong in team FLEET.
   An officer never creates a label; a missing label means the finding is reported and not filed.
-- An officer filing under this contract never closes or deletes an item, and never changes the state, priority, labels, assignee or title of one that exists; the exceptions are the progress officer's triage below, the Surgeon marking its own absorbed single items Duplicate of their bundle (see [Bundles](#bundles)), and the one close below.
-  The only text it edits is the Found line and its own bundles' checklists; `fold --apply` also marks the folded originals Duplicate of their bundle, and the Surgeon's filing pass marks its own absorbed single items (see [Bundles](#bundles)).
-  An item a person closed is never reopened: a repeat finding goes to its area bundle with a line that names the closed item (a finding an officer keeps single files a new item that says `Recurrence of <id>` and links the old one).
-  The page-check officer is the one exception: its repeat of a closed item or bundle raises nothing new, files nothing and never starts it ([`page-check-rubric.md`](page-check-rubric.md)).
+- Filing can edit the description and update state and priority for the recurrence and combination rules above.
+  An officer never deletes an item or changes its title, assignee, or labels when filing.
+  The Surgeon can mark its own absorbed single items Duplicate of their bundle (see [Bundles](#bundles)).
 - The one close: the page-check officer may close a single item it filed itself, and no other officer closes an item except by the Duplicate marks above (Lee, main chat, 2026-11-12: "yes, (a): let the page-check officer close its own Linear items once the card settles or the finding hasn't recurred for two checks").
   It closes only an open item in its own shape, not started, not assigned and in no reserved class, and each close first posts a comment giving the reason (card settled, or not recurred in two checks) and then moves the item to Done; it never deletes and never closes a bundle or a person-authored item.
   [`page-check-rubric.md`](page-check-rubric.md) owns the conditions, and `close_with_comment` in `bin/fm-officer-linear.py` is the one write.
@@ -84,7 +93,7 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
 - The start request uses the progress officer's start-request path, so the owning office's own check delivers it: the Navigator for PropertyCompass2, the Quartermaster for fleet repositories.
   A finding that names no repository belongs to the officer's own project: PropertyCompass2 unless the officer declares `Fleet`.
   A Fleet finding with no repository is never given one; it stays a Linear-only item and goes to the Quartermaster, as does a finding naming firstmate, skills or fleet-app.
-  An item is started or held once; a later day never asks for it again.
+  An item is started or held once; a later day never asks for it again, except that the Surgeon allows one new start per verified reopen ([`surgeon-rubric.md`](surgeon-rubric.md#what-starts-by-itself)).
 - The reserved classes are fixed in the library and always hold, whatever a rubric says.
   A finding that matches one is still filed, and the run's digest carries one keyed `needs-decision` line (`<officer-id>-holds-<date>`) naming them.
   Each is matched by the action it asks for, not by a word appearing anywhere.
