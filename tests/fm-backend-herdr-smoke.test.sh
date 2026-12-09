@@ -271,8 +271,10 @@ pass "real herdr: BOTH workspace ids/labels AND both tasks' pane ids survive a s
 fm_backend_herdr_kill "$SESSION:$SM_PANE_ID"
 
 # The restart respawns the pane's shell, and input sent before that shell is
-# ready can be lost. Wait for capture to match a pattern instead of a fixed
-# sleep: first the restored shell's prompt, then each echoed line.
+# ready can be lost. The restored screen already shows the old prompt, so a
+# visible prompt does not prove the new shell reads input. Send a probe until
+# its output (not its typed text: the quotes split it) appears, then wait for
+# each echoed line instead of a fixed sleep.
 capture_until() { # <target> <case-pattern>; leaves the last capture in $out
   local deadline=$((SECONDS + 15))
   while :; do
@@ -283,7 +285,14 @@ capture_until() { # <target> <case-pattern>; leaves the last capture in $out
     sleep 0.2
   done
 }
-capture_until "$TARGET" '*[![:space:]]*' || fail "capture failed while waiting for the restored shell prompt"
+shell_ready=0
+for _ in $(seq 1 30); do
+  fm_backend_herdr_send_text_line "$TARGET" 'echo shell""-ready' || fail "send_text_line probe failed"
+  sleep 0.5
+  out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed while probing the restored shell"
+  case "$out" in (*shell-ready*) shell_ready=1; break ;; esac
+done
+[ "$shell_ready" = 1 ] || fail "the restored shell never ran a probe line"$'\n'"$out"
 
 # --- send_text_line (atomic run) ---------------------------------------------
 
