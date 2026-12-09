@@ -225,10 +225,13 @@
 # regular file, or text carrying its own "Delivery contract: mode=" line (which
 # a later scout promotion could not outrank), stops the scaffold before
 # anything is written. Secondmate charters never take it. Lines between
-# `<!-- project: Name[, Name] -->` and the next tag line or `<!-- /project -->`
+# `<!-- project: Name[, Name] -->` and the next project tag line or `<!-- /project -->`
 # reach only briefs whose repo-name is listed; untagged text always reaches all.
-# Every block must be closed: the last one by `<!-- /project -->`, or the
-# scaffold stops before anything is written. In a secondmate home
+# Lines between `<!-- kind: ship -->` (or `scout`) and the next kind tag line or
+# `<!-- /kind -->` reach only briefs of that task kind; the two tag kinds nest
+# independently. Every block must be closed: the last one of each kind by
+# `<!-- /project -->` or `<!-- /kind -->`, or the scaffold stops before anything
+# is written. In a secondmate home
 # the file is the primary's text with the home's own lines below it
 # (bin/fm-config-inherit-lib.sh owns that composition).
 # --linear <PC-n> names the Property Compass Linear item the task serves. The
@@ -282,15 +285,12 @@ esac
 . "$SCRIPT_DIR/fm-gate-files-lib.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
-   Use \`$PAUSED_VERB: {why}\` - distinct from \`blocked:\` - only when waiting on a condition you cannot advance yourself: a running gate or CI run, a deploy, another owner's PR head, a captain decision, an unreachable service, machine or agent, or your own background job, pipeline run or validation round that is actually live.
-   Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, append \`$PAUSED_VERB [wait=job] [at=<epoch>]: {job and completion condition}\` to the status file.
-   Name what you are waiting for and what will let you resume; do not repeat the declaration on every poll.
-   Do not declare active implementation or reasoning as a wait.
-   A step you can perform yourself (a merge, a marker, opening a PR) is finished in the same turn; never declare it as a wait, and never end a turn on a bare "in progress" claim with nothing running and nothing named that will wake you.
+   \`$PAUSED_VERB\` is not \`blocked\`: use it only when waiting on a condition you cannot advance yourself (a running gate or CI run, a deploy, another owner's PR head, a captain decision, an unreachable service, machine or agent, or your own background job, pipeline run or validation round that is actually live); use \`blocked\` when you are stuck and need help.
+   Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, run \`status $PAUSED_VERB --wait-job "{job and completion condition}"\`: name what you wait for and what lets you resume, and do not repeat it on every poll.
+   Do not declare active implementation or reasoning as a wait. A step you can perform yourself (a merge, a marker, opening a PR) is finished in the same turn, and never end a turn on a bare "in progress" claim with nothing running and nothing named that will wake you.
    Firstmate may still raise one first-sight alert; the declared wait then uses the existing long recheck cadence instead of repeated possible-wedge alarms.
-   When you know when the wait clears, include \`until <YYYY-MM-DDTHH:MMZ>\` (UTC) for a recheck at that time; for your own background job or command with a timeout, that time is its start plus its timeout, rounded up to the minute.
+   \`--until <YYYY-MM-DDTHH:MMZ>\` (UTC) asks for a recheck then; for your own background job or command with a timeout, use its start plus the timeout, rounded up to the minute.
    Follow the resolution rule below when the wait clears, then resume the task.
-   Use \`blocked:\` when you are stuck and need help.
 EOF
 
 # fm_linear_quote <PC-n>: print the blockquoted Audience, Entry point and
@@ -418,7 +418,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # The browser tool rule 3 names: config/browser-tool (one printable line, at most 80
 # characters) lets a home that forbids chrome-devtools-axi name its own tool, so the
 # brief never requires a tool the home's additions ban. docs/configuration/tools.md owns it.
-BROWSER_TOOL=chrome-devtools-axi
+# Without it the brief names no browser tool as required: it points at the project's own
+# screenshot command, then Playwright, and allows chrome-devtools-axi only where the home does.
+BROWSER_TOOL=
 if [ -f "$CONFIG/browser-tool" ]; then
   BROWSER_TOOL_CONFIGURED=$(head -n 1 "$CONFIG/browser-tool" | tr -d '\r')
   BROWSER_TOOL_CONFIGURED=${BROWSER_TOOL_CONFIGURED#"${BROWSER_TOOL_CONFIGURED%%[![:space:]]*}"}
@@ -436,6 +438,15 @@ if [ -f "$CONFIG/browser-tool" ]; then
     BROWSER_TOOL=$BROWSER_TOOL_CONFIGURED ;;
   esac
 fi
+if [ -n "$BROWSER_TOOL" ]; then
+  BROWSER_TAIL=" and $BROWSER_TOOL for browser operations."
+  BROWSER_TAIL_EXT=", and use $BROWSER_TOOL for browser operations."
+else
+  BROWSER_TAIL=". For browser checks use the project's own screenshot command, else Playwright; use chrome-devtools-axi only where this home's additions allow it."
+  BROWSER_TAIL_EXT=$BROWSER_TAIL
+fi
+# A required wrapper may lack a field a task needs; the plain CLI may then be used, read-only.
+WRAPPER_NOTE=" When a required wrapper lacks a field you need, the plain CLI may be used for read-only calls."
 case "$CONFIG" in /*) ;; *) CONFIG="$PWD/$CONFIG" ;; esac
 KIND=ship
 HERDR_LAB=0
@@ -597,11 +608,11 @@ if [ "$KIND" = ship ]; then
   # forge-CLI rule names it instead of gh-axi; an external review tool has no
   # forge CLI at all; every other forge keeps gh-axi.
   if [ "$FORGE" = forgejo ]; then
-    FORGE_RULE_LINE="Use tea for Forgejo operations and $BROWSER_TOOL for browser operations."
+    FORGE_RULE_LINE="Use tea for Forgejo operations${BROWSER_TAIL}${WRAPPER_NOTE}"
   elif [ "$FORGE" = external ]; then
-    FORGE_RULE_LINE="Publish only through the review tool your Definition of done names, and use $BROWSER_TOOL for browser operations."
+    FORGE_RULE_LINE="Publish only through the review tool your Definition of done names${BROWSER_TAIL_EXT}"
   else
-    FORGE_RULE_LINE="Use gh-axi for GitHub operations and $BROWSER_TOOL for browser operations."
+    FORGE_RULE_LINE="Use gh-axi for GitHub operations${BROWSER_TAIL}${WRAPPER_NOTE}"
   fi
 elif [ "$FORGE_SET" -eq 1 ] || [ "$SHAPE_SET" -eq 1 ] || [ "$PR_TEXT_SET" -eq 1 ]; then
   echo "error: --forge, --shape, and --pr apply only to ship briefs; a scout delivers a report and a secondmate charter is not a delivery contract" >&2
@@ -803,28 +814,46 @@ if [ "$KIND" != secondmate ] && { [ -e "$BRIEF_INCLUDE_FILE" ] || [ -L "$BRIEF_I
   [ -n "$(printf '%s' "$BRIEF_INCLUDE_BODY" | tr -d '[:space:]')" ] || BRIEF_INCLUDE_BODY=
 fi
 
-# Project-conditional blocks: a line that is exactly `<!-- project: A[, B] -->`
-# opens a block that only a brief for a task whose repo-name is one of the
-# listed names receives; `<!-- /project -->` or the next tag line closes it,
-# and the last block must be closed by `<!-- /project -->`, so a block left open
-# at the end stops the scaffold before anything is written. Tag lines are never
-# emitted, and untagged text always is, so an include with no tag line is
-# emitted byte for byte as before.
-if [ -n "$BRIEF_INCLUDE_BODY" ] && printf '%s\n' "$BRIEF_INCLUDE_BODY" | grep -q '^<!-- \(/\)\{0,1\}project\(: .*\)\{0,1\} -->$'; then
-  BRIEF_INCLUDE_BODY=$(printf '%s\n' "$BRIEF_INCLUDE_BODY" | awk -v repo="${POS[1]:-}" '
-    /^<!-- \/project -->$/ { emit = 1; open = 0; next }
+# Conditional blocks: a line that is exactly `<!-- project: A[, B] -->` opens a
+# block that only a brief for a task whose repo-name is one of the listed names
+# receives, and a line that is exactly `<!-- kind: ship -->` or
+# `<!-- kind: scout -->` opens one that only a brief of that task kind receives.
+# `<!-- /project -->` or the next project tag line closes a project block, and
+# `<!-- /kind -->` or the next kind tag line closes a kind block; the two kinds
+# of block are independent, so a kind tag never closes a project block and a
+# text line is emitted only when both its blocks allow it. The last block of
+# each kind must be closed by its closing line, so a block left open at the end
+# stops the scaffold before anything is written, and a kind other than ship or
+# scout is refused. Tag lines are never emitted, and untagged text always is, so
+# an include with no tag line is emitted byte for byte as before.
+if [ -n "$BRIEF_INCLUDE_BODY" ] && printf '%s\n' "$BRIEF_INCLUDE_BODY" | grep -q '^<!-- \(/\)\{0,1\}\(project\|kind\)\(: .*\)\{0,1\} -->$'; then
+  BRIEF_INCLUDE_BODY=$(printf '%s\n' "$BRIEF_INCLUDE_BODY" | awk -v repo="${POS[1]:-}" -v kind="$KIND" '
+    BEGIN { pemit = 1; kemit = 1 }
+    /^<!-- \/project -->$/ { pemit = 1; popen = 0; next }
     /^<!-- project: .* -->$/ {
-      open = 1
+      popen = 1
       names = $0
       sub(/^<!-- project: /, "", names); sub(/ -->$/, "", names)
-      n = split(names, a, /[ ]*,[ ]*/); emit = 0
-      for (i = 1; i <= n; i++) if (a[i] == repo) emit = 1
+      n = split(names, a, /[ ]*,[ ]*/); pemit = 0
+      for (i = 1; i <= n; i++) if (a[i] == repo) pemit = 1
       next
     }
-    BEGIN { emit = 1 }
-    emit { print }
-    END { if (open) exit 3 }') || {
-    echo "error: $BRIEF_INCLUDE_FILE ends inside a project block that is not closed; end the last block with a line that is exactly <!-- /project -->" >&2
+    /^<!-- \/kind -->$/ { kemit = 1; kopen = 0; next }
+    /^<!-- kind: .* -->$/ {
+      name = $0
+      sub(/^<!-- kind: /, "", name); sub(/ -->$/, "", name)
+      if (name != "ship" && name != "scout") { bad = name; exit 4 }
+      kopen = 1; kemit = (name == kind)
+      next
+    }
+    pemit && kemit { print }
+    END { if (bad == "" && (popen || kopen)) exit (popen ? 3 : 5) }') || {
+    rc=$?
+    case "$rc" in
+      4) echo "error: $BRIEF_INCLUDE_FILE has a kind tag that is not ship or scout; use <!-- kind: ship --> or <!-- kind: scout -->" >&2 ;;
+      5) echo "error: $BRIEF_INCLUDE_FILE ends inside a kind block that is not closed; end the last block with a line that is exactly <!-- /kind -->" >&2 ;;
+      *) echo "error: $BRIEF_INCLUDE_FILE ends inside a project block that is not closed; end the last block with a line that is exactly <!-- /project -->" >&2 ;;
+    esac
     exit 1
   }
   [ -n "$(printf '%s' "$BRIEF_INCLUDE_BODY" | tr -d '[:space:]')" ] || BRIEF_INCLUDE_BODY=
@@ -866,6 +895,14 @@ STATUS_FILE=$(shell_quote "$STATE/$ID.status")
 # file test when the flag is absent. A host without that flag, such as a remote
 # second mate's, runs only the append; the watcher capture is the backstop.
 STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
+# The crewmate's status command (bin/fm-status.sh): it stamps the time, checks the line against
+# bin/fm-classify-lib.sh and appends it, then tells the opt-in fleet ledger. Secondmate charters
+# keep the plain append above.
+STATUS_CMD="FM_HOME=$(shell_quote "$FM_HOME")"
+[ -z "${FM_CLASSIFY_PAUSED_VERB:-}" ] || STATUS_CMD="$STATUS_CMD FM_CLASSIFY_PAUSED_VERB=$(shell_quote "$PAUSED_VERB")"
+[ -z "${FM_STATE_OVERRIDE:-}" ] || STATUS_CMD="$STATUS_CMD FM_STATE_OVERRIDE=$(shell_quote "$STATE")"
+[ -z "${FM_CONFIG_OVERRIDE:-}" ] || STATUS_CMD="$STATUS_CMD FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG")"
+STATUS_CMD="$STATUS_CMD $(shell_quote "$FM_ROOT/bin/fm-status.sh") $(shell_quote "$ID")"
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
 INBOX_TAKE=$(shell_quote "$FM_ROOT/bin/fm-task-inbox.sh")
 LEE_STEP=$(shell_quote "$FM_ROOT/bin/fm-lee-step.sh")
@@ -875,13 +912,11 @@ COMPLAIN_STEP=$(fm_complaint_step "FM_HOME=$(shell_quote "$FM_HOME") $(shell_quo
 # Every blocked and needs-decision line states why the agent cannot go on; the
 # vocabulary and its parser are owned by status_line_cause in bin/fm-classify-lib.sh.
 IFS= read -r -d '' CAUSE_INSTRUCTIONS <<EOF || true
-   Every \`blocked\` and \`needs-decision\` line also states why you cannot go on, as a \`[cause=<cause>]\` tag before the colon, next to the stamp: \`policy\` (a rule or approval reserved to a human), \`credential\` (a login, token or secret you lack), \`sudo\` (needs root), \`tool\` (a tool is missing or broken), \`decision\` (a product or design choice), \`physical\` (needs a person at a machine or device), or \`external\` (a service, machine or other agent you wait on).
-   Pick the one that fits best, for example \`blocked [at=<epoch>] [cause=sudo]: {why}\`; a line without it still works but is recorded as unstated.
-   A service, machine or agent that is merely unreachable is a wait, not a block: append \`$PAUSED_VERB [at=<epoch>] [cause=external]: {dependency} unreachable, expected back {when}; until <YYYY-MM-DDTHH:MMZ>\` and firstmate rechecks it then. Use \`blocked\` for it only when firstmate must act.
-   Tag that wait with what it depends on as \`[dep=<kind>/<ref>]\` before the colon, for example \`[dep=ssh/<host>]\`, \`[dep=https/<host>/<path>]\`, \`[dep=pr/<owner>/<repo>/<number>]\` or \`[dep=task/<id>]\`: firstmate re-checks those on a timer, read-only, and tells you once when the dependency answers, so you are not held on it; any other dependency name needs the \`until\` time, and firstmate reports once when that time passes.
-   The same tag goes on a \`blocked [cause=external]\` line, and firstmate counts repeat waits on one dependency, so a dependency that keeps failing is reported by name instead of re-held each time.
-   When a keyed \`blocked\` or \`needs-decision\` line waits only for another owner to merge a pull request, also tag it \`[dep=pr/<owner>/<repo>/<number>]\` before the colon; firstmate closes it on its own once that pull request merges and then tells you to go on.
-   When the captain must run a command by hand, print it with \`$LEE_STEP --cause <sudo|credential|policy|tool|physical> <host> <script> [arg...]\`, which picks \`bash <script>\` or \`ssh -t <host> ...\` for where the captain's session runs (root work runs as \`sudo -n fleet-admin <recipe>\` yourself; a sudo step is refused unless you add \`--no-recipe '<why no recipe covers it>'\` before the host), and put its output and the same cause tag in your line.
+   Every \`blocked\` and \`needs-decision\` line carries \`--cause\`: \`policy\` (a rule or approval reserved to a human), \`credential\` (a login, token or secret you lack), \`sudo\` (needs root), \`tool\` (a tool is missing or broken), \`decision\` (a product or design choice), \`physical\` (needs a person at a machine or device) or \`external\` (a service, machine or other agent you wait on); without it the line is recorded as unstated.
+   A service, machine or agent that is merely unreachable is a wait, not a block: \`status $PAUSED_VERB --cause external --dep <kind>/<ref> --until <YYYY-MM-DDTHH:MMZ> "{dependency} unreachable, expected back {when}"\`; use \`blocked\` for it only when firstmate must act.
+   \`--dep\` names what a wait (or a \`blocked --cause external\` line) depends on, such as \`ssh/<host>\`, \`https/<host>/<path>\`, \`pr/<owner>/<repo>/<number>\` or \`task/<id>\`: firstmate re-checks it on a timer, read-only, and tells you once when it answers, so you are not held on it; any other name needs \`--until\`, and firstmate reports once when that time passes. Repeat waits on one dependency are counted and reported by name instead of re-held.
+   A keyed \`blocked\` or \`needs-decision\` line that waits only for another owner to merge a pull request also takes \`--dep pr/<owner>/<repo>/<number>\`; firstmate closes it once that pull request merges and then tells you to go on.
+   When the captain must run a command by hand, print it with \`$LEE_STEP --cause <sudo|credential|policy|tool|physical> <host> <script> [arg...]\`, which picks \`bash <script>\` or \`ssh -t <host> ...\` for where the captain's session runs (root work runs as \`sudo -n fleet-admin <recipe>\` yourself; a sudo step is refused unless you add \`--no-recipe '<why no recipe covers it>'\` before the host), and put its output and the same cause in your line.
 EOF
 
 # config/brief-status-first (docs/configuration.md) opts this home into the
@@ -1232,25 +1267,23 @@ The report is the only thing that survives, so anything worth keeping must be in
 # Rules
 1. Never push to any remote and never open a PR.
 2. Stay inside this worktree; outside it, write only the report and status file below, except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done.
-3. Use gh-axi for GitHub operations and $BROWSER_TOOL for browser operations.
-4. Report status by appending one line:
-   \`$STATUS_APPEND\`
-   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-   Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-   Each append wakes firstmate, so report sparingly: only phase changes a supervisor
+3. Use gh-axi for GitHub operations${BROWSER_TAIL}${WRAPPER_NOTE}
+4. Report status with \`$STATUS_CMD <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--wait-job] [--until <time>] "{one short line}"\`, written \`status\` below; it stamps the time and refuses a malformed line.
+   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed. \`resolved\` closes a decision or blocker.
+   Each call wakes firstmate, so report sparingly: only phase changes a supervisor
    would act on and the needs-decision/blocked/paused/done/failed states. No step-by-step
    FYI progress lines; firstmate reads your pane for that.
    Whenever you mention a PR anywhere - a status line, your terminal, a summary - write its full
    https:// URL exactly as the forge printed it, never a bare number such as "PR 108"; firstmate
    copies that URL from your line rather than assembling one.
 $CREWMATE_PAUSE_INSTRUCTIONS
-5. If you hit the same obstacle twice, append \`blocked [at=<epoch>] [cause=<cause>]: {why}\` and stop; firstmate will help.
+5. If you hit the same obstacle twice, run \`status blocked --cause <cause> "{why}"\` and stop; firstmate will help.
 6. If a decision belongs to a human (product choices, destructive actions),
-   append \`needs-decision [at=<epoch>] [cause=<cause>]: {summary of options}\` and stop. Firstmate will reply with the decision.
-   Use \`[cause=policy]\` for approval of a destructive action and \`[cause=decision]\` for a product choice.
+   run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop. Firstmate will reply with the decision.
+   Use \`--cause policy\` for approval of a destructive action and \`--cause decision\` for a product choice.
 $CAUSE_INSTRUCTIONS
    A decision or blocker you opened stays open until a \`resolved\` line carrying its exact key lands; a later \`done:\` or \`working:\` line never closes it, even when the answer is what started that work.
-   Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
+   Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, run \`status resolved [--key <slug>] "{how it cleared}"\` yourself (same key if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 
@@ -1374,11 +1407,9 @@ $RULE1
    Outside the worktree, write only that task material and the status and steering-inbox records authorized below.
    Leave the worktree clean before reporting done.
 3. $FORGE_RULE_LINE
-4. Report status by appending one line:
-   \`$STATUS_APPEND\`
-   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-   Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-   Each append wakes firstmate, so report sparingly: only phase changes a supervisor
+4. Report status with \`$STATUS_CMD <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--wait-job] [--until <time>] "{one short line}"\`, written \`status\` below; it stamps the time and refuses a malformed line.
+   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed. \`resolved\` closes a decision or blocker.
+   Each call wakes firstmate, so report sparingly: only phase changes a supervisor
    would act on (setup done, bug reproduced, fix implemented, validation passed) and the
    needs-decision/blocked/paused/done/failed states. No step-by-step FYI progress lines;
    firstmate reads your pane for that.
@@ -1388,14 +1419,14 @@ $RULE1
    A mid-task \`working:\` line (including setup complete) is nonterminal: do not end the
    turn after it; continue the same stage until a defined \`done:\` gate under Definition of done.
 $CREWMATE_PAUSE_INSTRUCTIONS
-5. If you hit the same obstacle twice, append \`blocked [at=<epoch>] [cause=<cause>]: {why}\` and stop; firstmate will help.
+5. If you hit the same obstacle twice, run \`status blocked --cause <cause> "{why}"\` and stop; firstmate will help.
 6. If a decision belongs above the implementation worker (product choices, destructive actions),
-   append \`needs-decision [at=<epoch>] [cause=<cause>]: {summary of options}\` and stop. Firstmate will reply with the decision.
-   Use \`[cause=policy]\` for approval of a destructive action and \`[cause=decision]\` for a product choice.
+   run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop. Firstmate will reply with the decision.
+   Use \`--cause policy\` for approval of a destructive action and \`--cause decision\` for a product choice.
 $CAUSE_INSTRUCTIONS
 $ASK_USER_BLOCK
    A decision or blocker you opened stays open until a \`resolved\` line carrying its exact key lands; a later \`done:\` or \`working:\` line never closes it, even when the answer is what started that work.
-   Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
+   Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, run \`status resolved [--key <slug>] "{how it cleared}"\` yourself (same key if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When your PR fixes a regression that an earlier merged PR introduced, its body carries one line, \`Fixes-regression-from: <full PR URL>\`, naming that earlier PR.

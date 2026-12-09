@@ -371,6 +371,7 @@ tests/fm-startup-growth-check.test.sh	6702
 tests/fm-startup-memory-budget.test.sh	15108
 tests/fm-startup-network.test.sh	85827
 tests/fm-stat-shadowing.test.sh	462
+tests/fm-status.test.sh	2496
 tests/fm-stow-cascade.test.sh	3603
 tests/fm-stow-guard.test.sh	8018
 tests/fm-subagent-pretool-check.test.sh	1591

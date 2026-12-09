@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# fm-status.sh - a worker's status line, built and checked in code.
+#
+# Usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>]
+#                     [--wait-job] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] "<one short line>"
+#
+# Appends one line to <state>/<task-id>.status, then tells the opt-in fleet ledger
+# (docs/fleet-ledger.md) when config/fleet-ledger exists, exactly as a worker's hand-written
+# append does. The line reads:
+#   <state> [key=<slug>] [cause=<cause>] [dep=<dep>] [wait=job] [corr=<id>] [at=<epoch>]: <text>[; until <time>]
+# The stamp is the clock's own epoch (status_stamp_line), so a worker never types one.
+# bin/fm-classify-lib.sh owns the grammar; this script only checks a line against it and refuses a
+# malformed one with exit 2 before anything is written:
+#   - the state must be working, needs-decision, blocked, done, failed, resolved or the configured
+#     pause verb (FM_CLASSIFY_PAUSED_VERB, default paused);
+#   - --cause takes policy, credential, sudo, tool, decision, physical or external, on blocked,
+#     needs-decision and the pause verb only;
+#   - --dep takes <kind>/<ref> in the A-Za-z0-9._/- charset, on blocked, needs-decision and the pause verb;
+#   - --wait-job is for the pause verb only (a declared wait on the worker's own background job);
+#   - --key takes A-Za-z0-9._- only, --corr exactly 16 hex digits, --until a UTC minute that parses;
+#   - the text is one non-empty line.
+# Home resolution: FM_HOME (default: the code root), with FM_STATE_OVERRIDE and FM_CONFIG_OVERRIDE
+# for the state and config directories, as bin/fm-brief.sh resolves them.
+# Exit codes: 0 appended; 2 refused (nothing written); 1 the append itself failed.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_HOME="${FM_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
+
+die() {
+  echo "fm-status.sh: $*" >&2
+  echo "usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--wait-job] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] \"<one short line>\"" >&2
+  exit 2
+}
+
+[ "$#" -ge 3 ] || die "expected a task id, a state and a line of text"
+TASK=$1
+STATE_WORD=$2
+shift 2
+case "$TASK" in
+'' | *[!A-Za-z0-9._-]* | -*) die "the task id must be A-Za-z0-9._- and not start with a dash: $TASK" ;;
+esac
+
+PAUSED=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
+case "$STATE_WORD" in
+working | needs-decision | blocked | done | failed | resolved) ;;
+"$PAUSED") ;;
+*) die "unknown state '$STATE_WORD'; use working, needs-decision, blocked, $PAUSED, done, failed or resolved" ;;
+esac
+
+KEY=''
+CAUSE=''
+DEP=''
+UNTIL=''
+CORR=''
+WAIT_JOB=0
+TEXT=''
+HAVE_TEXT=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+  --key | --cause | --dep | --until | --corr)
+    [ "$#" -ge 2 ] || die "$1 needs a value"
+    case "$1" in
+    --key) KEY=$2 ;;
+    --cause) CAUSE=$2 ;;
+    --dep) DEP=$2 ;;
+    --until) UNTIL=$2 ;;
+    --corr) CORR=$2 ;;
+    esac
+    shift 2
+    ;;
+  --wait-job)
+    WAIT_JOB=1
+    shift
+    ;;
+  --)
+    shift
+    [ "$#" -eq 1 ] || die "expected exactly one text argument after --"
+    TEXT=$1
+    HAVE_TEXT=1
+    shift
+    ;;
+  -*) die "unknown option $1" ;;
+  *)
+    [ "$HAVE_TEXT" -eq 0 ] || die "expected exactly one text argument"
+    TEXT=$1
+    HAVE_TEXT=1
+    shift
+    ;;
+  esac
+done
+
+[ "$HAVE_TEXT" -eq 1 ] || die "the line of text is missing"
+case "$TEXT" in *$'\n'* | *$'\r'*) die "the text must be one line" ;; esac
+case "$TEXT" in *[![:space:]]*) ;; *) die "the text is empty" ;; esac
+
+waiting=0
+case "$STATE_WORD" in blocked | needs-decision | "$PAUSED") waiting=1 ;; esac
+
+if [ -n "$CAUSE" ]; then
+  [ "$waiting" -eq 1 ] || die "--cause belongs on blocked, needs-decision or $PAUSED, not $STATE_WORD"
+  case "$CAUSE" in
+  policy | credential | sudo | tool | decision | physical | external) ;;
+  *) die "unknown cause '$CAUSE'; use policy, credential, sudo, tool, decision, physical or external" ;;
+  esac
+fi
+if [ -n "$DEP" ]; then
+  [ "$waiting" -eq 1 ] || die "--dep belongs on blocked, needs-decision or $PAUSED, not $STATE_WORD"
+  case "$DEP" in
+  '' | *[!A-Za-z0-9._/-]* | /* | */ | *//*) die "--dep must be <kind>/<ref> in the A-Za-z0-9._/- charset: $DEP" ;;
+  */*) ;;
+  *) die "--dep must be <kind>/<ref>: $DEP" ;;
+  esac
+fi
+if [ "$WAIT_JOB" -eq 1 ] && [ "$STATE_WORD" != "$PAUSED" ]; then
+  die "--wait-job belongs on $PAUSED only"
+fi
+if [ -n "$KEY" ]; then
+  _fm_decision_slug_ok "$KEY" || die "--key must be A-Za-z0-9._- and not empty: $KEY"
+fi
+if [ -n "$CORR" ]; then
+  _fm_classify_is_corr_token "corr=$CORR" || die "--corr must be exactly 16 hex digits: $CORR"
+fi
+if [ -n "$UNTIL" ]; then
+  case "$UNTIL" in
+  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]Z) ;;
+  *) die "--until must be a UTC minute, YYYY-MM-DDTHH:MMZ: $UNTIL" ;;
+  esac
+  fm_utc_iso_to_epoch "$UNTIL" >/dev/null 2>&1 || die "--until is not a real time: $UNTIL"
+  case "$STATE_WORD" in
+  "$PAUSED" | blocked | needs-decision) ;;
+  *) die "--until belongs on blocked, needs-decision or $PAUSED, not $STATE_WORD" ;;
+  esac
+  TEXT="${TEXT%"${TEXT##*[![:space:]]}"}; until $UNTIL"
+fi
+
+HEAD_TAGS=$STATE_WORD
+[ -z "$KEY" ] || HEAD_TAGS="$HEAD_TAGS [key=$KEY]"
+[ -z "$CAUSE" ] || HEAD_TAGS="$HEAD_TAGS [cause=$CAUSE]"
+[ -z "$DEP" ] || HEAD_TAGS="$HEAD_TAGS [dep=$DEP]"
+[ "$WAIT_JOB" -eq 0 ] || HEAD_TAGS="$HEAD_TAGS [wait=job]"
+[ -z "$CORR" ] || HEAD_TAGS="$HEAD_TAGS [corr=$CORR]"
+
+LINE=$(status_stamp_line "$HEAD_TAGS: $TEXT")
+# The stamp is the one thing the clock must supply; a line without it records no time.
+status_line_at_epoch "$LINE" >/dev/null || { echo "fm-status.sh: the clock gave no usable time stamp" >&2; exit 1; }
+
+if [ -n "${FM_STATE_OVERRIDE:-}" ]; then STATE_DIR=$FM_STATE_OVERRIDE; else STATE_DIR="$FM_HOME/state"; fi
+CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+STATUS_FILE="$STATE_DIR/$TASK.status"
+printf '%s\n' "$LINE" >>"$STATUS_FILE" || exit 1
+if [ -e "$CONFIG_DIR/fleet-ledger" ]; then
+  "$SCRIPT_DIR/fm-fleet-ledger.sh" appended "$CONFIG_DIR" "$STATUS_FILE" >/dev/null 2>&1 || true
+fi
+exit 0

@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Behavior tests for bin/fm-status.sh: the lines it writes read back through bin/fm-classify-lib.sh the
+# way hand-written ones do, and a malformed state or tag is refused before anything is written.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+STATUS="$ROOT/bin/fm-status.sh"
+TMP_ROOT=$(fm_test_tmproot fm-status)
+HOME_DIR="$TMP_ROOT/home"
+FILE="$HOME_DIR/state/t1.status"
+mkdir -p "$HOME_DIR/state" "$HOME_DIR/config"
+
+run_status() {  # args...
+  FM_HOME="$HOME_DIR" bash "$STATUS" t1 "$@"
+}
+
+# Run one classifier reader over the last line the helper wrote.
+read_back() {  # <function> [<args>...]
+  local fn=$1
+  shift
+  bash -c '. "$1"; shift; fn=$1; shift; "$fn" "$(tail -n 1 "$FILE")" "$@"' _ \
+    "$ROOT/bin/fm-classify-lib.sh" "$fn" "$@"
+}
+export FILE
+
+test_a_wait_reads_back_like_a_hand_written_line() {
+  local hand now
+  rm -f "$FILE"
+  now=$(date +%s)
+  run_status paused --key wait-pr --cause external --dep pr/o/r/9 --until 2026-12-10T10:00Z "waits on the merge" \
+    || fail "a well-formed wait was refused"
+  [ "$(wc -l < "$FILE" | tr -d ' ')" = 1 ] || fail "expected exactly one appended line"
+  hand="paused [key=wait-pr] [cause=external] [dep=pr/o/r/9] [at=$now]: waits on the merge; until 2026-12-10T10:00Z"
+  for fn in status_line_verb status_line_cause status_line_dep status_line_note status_paused_until; do
+    assert_equals "$(bash -c '. "$1"; "$2" "$3"' _ "$ROOT/bin/fm-classify-lib.sh" "$fn" "$hand")" \
+      "$(read_back "$fn")" "$fn differs between the helper's line and the hand-written one"
+  done
+  assert_equals wait-pr "$(read_back _fm_decision_key)" "the key"
+  bash -c '. "$1"; status_is_paused "$(tail -n 1 "$2")"' _ "$ROOT/bin/fm-classify-lib.sh" "$FILE" \
+    || fail "the helper's wait is not read as paused"
+  pass "a wait written by the helper reads back through the classifier like a hand-written one"
+}
+
+test_the_stamp_is_the_clock_s_epoch() {
+  local before after epoch
+  rm -f "$FILE"
+  before=$(date +%s)
+  run_status working "setup done" || fail "working was refused"
+  after=$(date +%s)
+  epoch=$(read_back status_line_at_epoch)
+  [ "$epoch" -ge "$before" ] && [ "$epoch" -le "$after" ] || fail "stamp $epoch is outside $before..$after"
+  assert_equals "working" "$(read_back status_line_verb)" "verb"
+  pass "the helper stamps the current epoch, which the classifier reads"
+}
+
+test_job_wait_corr_and_blocked_lines() {
+  rm -f "$FILE"
+  run_status paused --wait-job "tests running" || fail "a job wait was refused"
+  bash -c '. "$1"; status_is_job_wait "$(tail -n 1 "$2")"' _ "$ROOT/bin/fm-classify-lib.sh" "$FILE" \
+    || fail "--wait-job did not read back as a job wait"
+  run_status blocked --cause sudo --corr 0123456789abcdef "needs root" || fail "blocked with a corr token was refused"
+  assert_equals blocked "$(read_back status_line_verb)" "verb with a corr token"
+  assert_equals sudo "$(read_back status_line_cause)" "cause"
+  run_status needs-decision --cause decision --key nm-r1-ask "pick one" || fail "needs-decision was refused"
+  assert_equals nm-r1-ask "$(read_back _fm_decision_key)" "decision key"
+  run_status resolved --key nm-r1-ask "answered" || fail "resolved was refused"
+  assert_equals resolved "$(read_back status_line_verb)" "resolved verb"
+  pass "job waits, corr tokens, keyed decisions and resolutions read back"
+}
+
+expect_refused() {  # <label> args...
+  local label=$1 out rc=0
+  shift
+  rm -f "$FILE"
+  out=$(run_status "$@" 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || fail "$label: expected exit 2, got $rc ($out)"
+  [ ! -s "$FILE" ] || fail "$label: a refused line was still written"
+}
+
+test_malformed_input_is_refused_before_anything_is_written() {
+  local rc
+  expect_refused "unknown state" parked "why"
+  expect_refused "bad cause" blocked --cause nope "why"
+  expect_refused "cause on working" working --cause tool "why"
+  expect_refused "bad dep, no kind" blocked --dep nokind "why"
+  expect_refused "bad dep, charset" blocked --dep 'pr/o r/1' "why"
+  expect_refused "dep on done" done --dep pr/o/r/1 "why"
+  expect_refused "bad key" needs-decision --key 'bad key' "why"
+  expect_refused "short corr" blocked --corr abc "why"
+  expect_refused "wait-job off pause" blocked --wait-job "why"
+  expect_refused "bad until" paused --until tomorrow "why"
+  expect_refused "impossible until" paused --until 2026-13-45T99:99Z "why"
+  expect_refused "empty text" done "   "
+  expect_refused "multi-line text" done $'one\ntwo'
+  expect_refused "unknown option" done --bogus "why"
+  expect_refused "missing text" done
+  rc=0
+  FM_HOME="$HOME_DIR" bash "$STATUS" '../x' done "why" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 2 ] || fail "a path-like task id was not refused (exit $rc)"
+  [ ! -e "$HOME_DIR/x.status" ] || fail "a path-like task id wrote outside the state directory"
+  pass "bad states, tags, times and texts are refused with exit 2 and nothing written"
+}
+
+test_a_custom_pause_verb_is_the_pause_state() {
+  rm -f "$FILE"
+  FM_CLASSIFY_PAUSED_VERB=awaiting FM_HOME="$HOME_DIR" bash "$STATUS" t1 awaiting --wait-job "job" \
+    || fail "the configured pause verb was refused"
+  FM_CLASSIFY_PAUSED_VERB=awaiting FM_HOME="$HOME_DIR" bash "$STATUS" t1 paused "job" >/dev/null 2>&1 \
+    && fail "the default pause verb was accepted under an override"
+  pass "the configured pause verb replaces paused"
+}
+
+test_the_fleet_ledger_hears_the_append_only_when_enabled() {
+  rm -f "$FILE" "$HOME_DIR/state/fleet-ledger.jsonl"
+  run_status working "no ledger" || fail "append failed"
+  [ ! -e "$HOME_DIR/state/fleet-ledger.jsonl" ] || fail "the ledger recorded a line with its flag absent"
+  : > "$HOME_DIR/config/fleet-ledger"
+  run_status working "with ledger" || fail "append failed with the ledger on"
+  [ -s "$HOME_DIR/state/fleet-ledger.jsonl" ] || fail "the ledger did not record the append"
+  rm -f "$HOME_DIR/config/fleet-ledger"
+  pass "the fleet ledger is told of the append only when its flag exists"
+}
+
+test_a_failed_append_exits_nonzero() {
+  local rc=0
+  rm -rf "$FILE"
+  mkdir -p "$FILE"
+  run_status working "x" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "the helper succeeded although the append failed"
+  rmdir "$FILE"
+  pass "a failing append exits nonzero"
+}
+
+test_a_wait_reads_back_like_a_hand_written_line
+test_the_stamp_is_the_clock_s_epoch
+test_job_wait_corr_and_blocked_lines
+test_malformed_input_is_refused_before_anything_is_written
+test_a_custom_pause_verb_is_the_pause_state
+test_the_fleet_ledger_hears_the_append_only_when_enabled
+test_a_failed_append_exits_nonzero
+echo "all fm-status tests passed"

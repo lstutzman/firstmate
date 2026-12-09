@@ -278,6 +278,8 @@ test_ship_modes_generate_clean_briefs() {
   pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
 }
 
+DEFAULT_BROWSER_SENTENCE="For browser checks use the project's own screenshot command, else Playwright; use chrome-devtools-axi only where this home's additions allow it."
+
 # config/browser-tool names the browser tool rule 3 requires, so a home whose additions
 # forbid chrome-devtools-axi does not get a brief that both requires and bans it.
 test_browser_tool_comes_from_home_config() {
@@ -316,8 +318,10 @@ test_browser_tool_comes_from_home_config() {
   : > "$home/config/browser-tool"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-browser-empty some-proj --mode direct-PR >/dev/null 2>&1 \
     || fail "an empty config/browser-tool should fall back to the default"
-  assert_grep "chrome-devtools-axi for browser operations." "$home/data/brief-browser-empty/brief.md" \
-    "an empty config/browser-tool must keep the default tool"
+  assert_grep "$DEFAULT_BROWSER_SENTENCE" "$home/data/brief-browser-empty/brief.md" \
+    "an empty config/browser-tool must keep the default browser guidance"
+  ! grep -q "chrome-devtools-axi for browser operations" "$home/data/brief-browser-empty/brief.md" \
+    || fail "the default Rule 3 must not require chrome-devtools-axi"
   pass "fm-brief.sh: config/browser-tool sets the browser tool named in Rule 3"
 }
 
@@ -336,7 +340,7 @@ test_forge_selection_renders_correct_cli() {
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-forge-default some-proj --mode direct-PR >/dev/null 2>&1 \
     || fail "a ship brief with no --forge should still scaffold"
   brief="$home/data/brief-forge-default/brief.md"
-  assert_grep "3. Use gh-axi for GitHub operations and chrome-devtools-axi for browser operations." "$brief" \
+  assert_grep "3. Use gh-axi for GitHub operations. $DEFAULT_BROWSER_SENTENCE" "$brief" \
     "a brief with no --forge must render the exact pre-existing gh-axi Rule 3 line"
   # shellcheck disable=SC2016 # Backticks are literal generated brief text.
   assert_grep 'open a PR with `gh-axi`' "$brief" \
@@ -347,7 +351,7 @@ test_forge_selection_renders_correct_cli() {
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-forge-forgejo some-proj --mode direct-PR --forge forgejo >/dev/null 2>&1 \
     || fail "--forge forgejo should scaffold a direct-PR ship brief"
   brief="$home/data/brief-forge-forgejo/brief.md"
-  assert_grep "3. Use tea for Forgejo operations and chrome-devtools-axi for browser operations." "$brief" \
+  assert_grep "3. Use tea for Forgejo operations. $DEFAULT_BROWSER_SENTENCE" "$brief" \
     "--forge forgejo must render the tea Rule 3 line"
   # shellcheck disable=SC2016 # Backticks are literal generated brief text.
   assert_grep 'open a PR with `tea`' "$brief" \
@@ -368,7 +372,7 @@ test_forge_selection_renders_correct_cli() {
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-forge-nm some-proj --mode no-mistakes --forge forgejo >/dev/null 2>&1 \
     || fail "--forge forgejo should scaffold a no-mistakes ship brief"
   brief="$home/data/brief-forge-nm/brief.md"
-  assert_grep "3. Use tea for Forgejo operations and chrome-devtools-axi for browser operations." "$brief" \
+  assert_grep "3. Use tea for Forgejo operations. $DEFAULT_BROWSER_SENTENCE" "$brief" \
     "a no-mistakes --forge forgejo brief must render the tea Rule 3 line"
   grep -qx "Delivery contract: mode=no-mistakes forge=forgejo" "$brief" \
     || fail "a no-mistakes --forge forgejo brief must mark the delivery contract line"
@@ -900,7 +904,7 @@ test_crewmate_scaffolds_open_with_status_then_work() {
     esac
     count=$(grep -ci 'first action' "$brief")
     [ "$count" = 1 ] || fail "$kind scaffold names $count first actions, want only the opening line"
-    assert_grep "4. Report status by appending one line:" "$brief" \
+    assert_grep "4. Report status with " "$brief" \
       "$kind scaffold lost the rule 4 status protocol the opening points to"
   done
   pass "fm-brief.sh: ship and scout scaffolds open with status-then-work"
@@ -1203,7 +1207,7 @@ test_herdr_lab_contract_applies_to_scouts_but_not_secondmates() {
 }
 
 test_pause_verb_override_renders_all_brief_scaffolds() {
-  local home kind id brief append now epoch templates template line signals
+  local home kind id brief append now epoch templates template line signals cmd
   home="$TMP_ROOT/pause-verb-home"
   mkdir -p "$home/data"
 
@@ -1224,6 +1228,7 @@ test_pause_verb_override_renders_all_brief_scaffolds() {
         ;;
     esac
     brief="$home/data/$id/brief.md"
+    if [ "$kind" = secondmate ]; then
     # Fill the scaffold's generated status-append command the way a worker does
     # and run it. The stamp must be a value the worker supplies, so the command
     # may not carry an unevaluated substitution that a file-write tool would
@@ -1242,11 +1247,11 @@ test_pause_verb_override_renders_all_brief_scaffolds() {
     epoch=$(bash -c '. "$1"; status_line_at_epoch "$(cat "$2")"' _ \
       "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
     [ "$epoch" = "$now" ] || fail "$kind scaffold did not record the worker's event time"
-    # Every status signal the brief instructs a worker to append is a template
-    # the worker fills in and writes verbatim, with or without a shell, not only
-    # rule 4's echo: substitute each one's named placeholders and read the stamp
-    # back. Extracting by "append" as well as by the stamp means dropping a stamp
-    # from any instruction fails here rather than shrinking the set.
+    # Every status signal the secondmate brief instructs it to append is a
+    # template it fills in and writes verbatim: substitute each one's named
+    # placeholders and read the stamp back. Extracting by "append" as well as by
+    # the stamp means dropping a stamp from any instruction fails here rather
+    # than shrinking the set.
     templates=$(grep -o -e "append \`[^\`]*: [^\`]*\`" \
       -e "\`[^\`]*\[at=<epoch>\][^\`]*\`" "$brief" \
       | sed 's/^append //' | tr -d '`' | sort -u)
@@ -1273,11 +1278,35 @@ $templates
 SIGNALS
     [ "$signals" -ge 4 ] \
       || fail "$kind brief instructed only $signals stamped status signals"
+    else
+    # A crewmate brief gives the status command; run it with the configured pause
+    # verb and read the stamp and the wait back through the classifier.
+    # shellcheck disable=SC2016 # Match literal backticks in the generated interface.
+    cmd=$(sed -n 's/^4\. Report status with `\(.*\) <state> \[--key.*$/\1/p' "$brief")
+    [ -n "$cmd" ] || fail "$kind scaffold carries no status command"
+    mkdir -p "$home/state"
+    now=$(date +%s)
+    bash -c "$cmd done 'test event'" || fail "$kind status command failed"
+    epoch=$(bash -c '. "$1"; status_line_at_epoch "$(cat "$2")"' _ \
+      "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
+    [ "$((epoch - now))" -le 5 ] && [ "$epoch" -ge "$now" ] || fail "$kind status command did not record an event time"
+    bash -c "$cmd awaiting --wait-job 'job running'" || fail "$kind status command refused the configured pause verb"
+    FM_CLASSIFY_PAUSED_VERB=awaiting bash -c ". \"\$1\"; status_is_job_wait \"\$(tail -n 1 \"\$2\")\"" _ "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status" \
+      || fail "$kind configured pause verb did not read back as a job wait"
+    if bash -c "$cmd paused 'default verb'" 2>/dev/null; then
+      fail "$kind status command accepted the default pause verb under an override"
+    fi
+    fi
     assert_grep "States: working, needs-decision, blocked, awaiting, done, failed." "$brief" \
       "$kind brief did not render the configured pause verb in its states list"
     # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
-    assert_grep 'Use `awaiting: {why}`' "$brief" \
-      "$kind brief did not instruct the configured pause status"
+    if [ "$kind" = secondmate ]; then
+      assert_grep 'Use `awaiting: {why}`' "$brief" \
+        "$kind brief did not instruct the configured pause status"
+    else
+      assert_grep '`awaiting` is not `blocked`' "$brief" \
+        "$kind brief did not instruct the configured pause status"
+    fi
     # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
     assert_no_grep '`paused: {why}`' "$brief" \
       "$kind brief still instructs the default paused status"
@@ -1577,6 +1606,49 @@ test_home_brief_include_project_blocks() {
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-empty firstmate --scout >/dev/null || fail "all-filtered scaffold failed"
   assert_no_grep '# Home brief additions' "$home/data/tag-empty/brief.md" "an include filtered to nothing still added a section"
   pass "fm-brief.sh: project-tagged include blocks reach only matching projects"
+}
+
+# A kind tag limits an include block to ship or scout briefs, independently of
+# project tags, and a malformed or unclosed one stops the scaffold.
+test_include_kind_tags_reach_only_that_kind() {
+  local home config err
+  home="$TMP_ROOT/include-kind-tags"
+  config="$home/config"
+  mkdir -p "$config"
+  printf '%s\n' 'Shared rule.' '<!-- kind: ship -->' 'Ship-only rule.' '<!-- /kind -->' \
+    '<!-- kind: scout -->' 'Scout-only rule.' '<!-- /kind -->' 'Shared tail.' > "$config/brief-include.md"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" kind-ship firstmate --mode no-mistakes >/dev/null || fail "kind-tagged ship scaffold failed"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" kind-scout firstmate --scout >/dev/null || fail "kind-tagged scout scaffold failed"
+  assert_grep 'Ship-only rule.' "$home/data/kind-ship/brief.md" "a ship brief lost its ship block"
+  assert_no_grep 'Scout-only rule.' "$home/data/kind-ship/brief.md" "a ship brief received a scout block"
+  assert_grep 'Scout-only rule.' "$home/data/kind-scout/brief.md" "a scout brief lost its scout block"
+  assert_no_grep 'Ship-only rule.' "$home/data/kind-scout/brief.md" "a scout brief received a ship block"
+  assert_grep 'Shared tail.' "$home/data/kind-scout/brief.md" "a scout brief lost untagged text after a kind block"
+  assert_no_grep '<!-- ' "$home/data/kind-ship/brief.md" "a kind tag line reached a brief"
+
+  # A kind block closed by the next kind tag, nested inside a project block, leaves that project block open.
+  printf '%s\n' '<!-- project: other -->' 'Other-only rule.' '<!-- kind: ship -->' 'Other ship rule.' '<!-- kind: scout -->' \
+    'Other scout rule.' '<!-- /kind -->' 'Other tail.' '<!-- /project -->' 'Shared tail.' > "$config/brief-include.md"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" kind-nest-other other --scout >/dev/null || fail "nested scaffold failed"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" kind-nest-fm firstmate --scout >/dev/null || fail "nested firstmate scaffold failed"
+  assert_grep 'Other scout rule.' "$home/data/kind-nest-other/brief.md" "a project and kind block lost text for its own project and kind"
+  assert_grep 'Other tail.' "$home/data/kind-nest-other/brief.md" "closing a kind block closed the project block around it"
+  assert_no_grep 'Other ship rule.' "$home/data/kind-nest-other/brief.md" "the next kind tag did not close the earlier kind block"
+  assert_no_grep 'Other-only rule.' "$home/data/kind-nest-fm/brief.md" "a project block leaked to another project"
+  assert_grep 'Shared tail.' "$home/data/kind-nest-fm/brief.md" "text after both blocks was lost"
+
+  printf '%s\n' 'Shared rule.' '<!-- kind: ship -->' 'Ship-only rule.' > "$config/brief-include.md"
+  err=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" kind-open firstmate --scout 2>&1 >/dev/null) \
+    && fail "an include ending inside an open kind block was accepted"
+  printf '%s' "$err" | grep -q 'kind block that is not closed' || fail "the unclosed kind error did not say so: $err"
+  [ ! -e "$home/data/kind-open" ] || fail "an unclosed kind block left a partial scaffold"
+
+  printf '%s\n' '<!-- kind: secondmate -->' 'Charter rule.' '<!-- /kind -->' > "$config/brief-include.md"
+  err=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" kind-bad firstmate --scout 2>&1 >/dev/null) \
+    && fail "an unknown kind tag was accepted"
+  printf '%s' "$err" | grep -q 'not ship or scout' || fail "the unknown kind error did not say so: $err"
+  [ ! -e "$home/data/kind-bad" ] || fail "an unknown kind tag left a partial scaffold"
+  pass "fm-brief.sh: kind-tagged include blocks reach only that task kind"
 }
 
 # A home can carry standing worker instructions in its gitignored
@@ -2149,6 +2221,7 @@ test_scout_and_secondmate_scaffold
 test_scout_lavish_line_follows_presentation_floor
 test_workers_wait_without_spending_turns
 test_wait_no_turns_absent_keeps_the_previous_brief
+test_include_kind_tags_reach_only_that_kind
 test_home_brief_include_is_appended_last
 test_home_brief_include_project_blocks
 test_base_branch_is_rendered_and_bounded
@@ -2208,9 +2281,9 @@ test_crewmate_scaffolds_teach_captain_steps_waits_and_resume_check() {
   assert_grep "$ROOT/bin/fm-lee-step.sh" "$brief" "ship brief did not name the captain-step renderer"
   assert_grep 'physical' "$brief" "ship brief did not offer the physical cause"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
-  assert_grep 'paused [at=<epoch>] [cause=external]: {dependency} unreachable, expected back {when}; until' "$brief" \
+  assert_grep 'status paused --cause external --dep <kind>/<ref> --until <YYYY-MM-DDTHH:MMZ> "{dependency} unreachable, expected back {when}"' "$brief" \
     "ship brief did not turn an unreachable dependency into a timed wait"
-  assert_grep '[dep=pr/<owner>/<repo>/<number>]' "$brief" "ship brief did not teach the pull request dependency tag"
+  assert_grep '--dep pr/<owner>/<repo>/<number>' "$brief" "ship brief did not teach the pull request dependency tag"
   assert_grep "'$ROOT/bin/fm-worktree-assert.sh' $id" "$brief" "ship brief did not name the resume directory check"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-lee-step-scout alpha --scout >/dev/null 2>&1 \
     || fail "fm-brief.sh --scout exited non-zero"
