@@ -269,7 +269,7 @@ A home gets the feed when it fast-forwards to a firstmate that carries the scrip
 | `pr` | The record's `pr=`, else `null` |
 | `started_at` | The epoch in the record's `spawn_gen=`, else the record file's modification time |
 | `last_progress_at` | The newest stamped status line (`state [at=<epoch>]: ...`) other than a `resolved` or `wake` line, else `null` |
-| `state`, `state_note` | The state word and detail of `bin/fm-crew-state.sh <task>` (forge read off: `FM_CREW_STATE_NO_FORGE=1`); an unreadable or timed-out read is `unknown` |
+| `state`, `state_note` | The latest status event other than `wake` supplies the state and note if it declares `paused`, `blocked`, or `needs-decision`. Otherwise use `bin/fm-crew-state.sh <task>` with forge reads off (`FM_CREW_STATE_NO_FORGE=1`); an unreadable or timed-out read is `unknown` |
 | `stalled` | `true` for a worker that should be moving and is not: the state is `unknown` and its detail says the endpoint is gone, dead or unreachable, or the state is `working` and there has been no progress (`last_progress_at`, else `started_at`) for more than 2 hours. A task in a declared wait (`paused`, `blocked`, `needs-decision`) is never stalled |
 | `reason` | The newest `done` line of a parked task: `drain` for "drain", `ci-slots` for "CI slots", `branch-cap` for "branch cap", else `parked-review` |
 | `since` | The record's `parked_at=` epoch, else the newest `done` line's time, else the record's start time |
@@ -277,7 +277,7 @@ A home gets the feed when it fast-forwards to a firstmate that carries the scrip
 `workers` lists each recorded task except a parked branch, and except a task whose `fm-crew-state.sh` state is `done` or `parked`, so it shows what is being worked on now.
 `parked_branches` lists each task whose record has `ready_branch=` and no `pr=` (the list `bin/fm-ready-branch.sh list` prints); `head` is the record's `parked_head=`, else the worktree's head.
 `state_note` and `title` are scrubbed: tokens and secret-shaped values read `<redacted>`, a path inside the home is shown relative to it, any other absolute path reads `<path>`, and `state_note` stops at 200 characters.
-Each crew-state read is bounded at 25 seconds and the whole export at 80 seconds; a task not read in time is `unknown`.
+Each crew-state read is bounded at 25 seconds and the whole export at 80 seconds.
 
 The file is replaced atomically (temp file in `state/`, then rename).
 A failure prints one line to stderr, exits 1, leaves the previous file in place and writes the same line to `state/.fleet-work.error`; the next success removes that file.

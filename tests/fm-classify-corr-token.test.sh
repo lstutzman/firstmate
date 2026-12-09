@@ -582,6 +582,17 @@ test_optional_event_time() {
     [ "$(status_line_note "$line")" = 'choose: A or B' ] \
       || fail "a colon-bearing time garbled the note: [$(status_line_note "$line")] from $line"
   done
+  local wait_note
+  for line in 'paused [wait=job] [at=1796778126]: waiting on gate' \
+    'paused [wait=job] [at=1796778126] [until=2026-12-09T23:15Z]: waiting on gate' \
+    'paused [until=2026-12-09T23:15Z] [at=1796778126] [wait=job]: waiting on gate'; do
+    status_line_note "$line" wait_note
+    [ "$wait_note" = 'waiting on gate' ] || fail "wait metadata garbled the note: [$wait_note]"
+  done
+  line='needs-decision [until=2026-12-09T23:15Z] [key=api-shape]: [key=example] choose: A or B'
+  [ "$(status_line_note "$line")" = '[key=example] choose: A or B' ] \
+    || fail "a key in the note was consumed despite a key in the head"
+  [ "$(_fm_decision_key "$line")" = api-shape ] || fail "wait metadata hid the decision key"
   for line in "done [at=1700000000] [corr=$CORR]: finished" \
     "done [corr=$CORR] [at=1700000000]: finished" \
     "done[at=1700000000] [corr=$CORR]: finished"; do

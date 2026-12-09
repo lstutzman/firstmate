@@ -895,25 +895,27 @@ status_line_verb() {  # <status-line> [<out-var>] -> leading verb word
   esac
   if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$out"; else printf '%s' "$out"; fi
 }
-# 0 when a complete "[key=...]" token sits in the documented position before
-# the line's first colon (or anywhere on a line that has no colon at all).
-_fm_key_before_colon() {  # <status-line>
-  case "${1%%:*}" in
+# A colon inside a complete bracketed tag is part of the head.
+# Retain the legacy separator for malformed lines.
+_fm_status_head() {  # <unstamped-status-line> <out-var>
+  local __fm_head_pattern='^([^:[]|\[[^]]*\])*:'
+  if [[ "$1" =~ $__fm_head_pattern ]]; then
+    printf -v "$2" '%s' "${BASH_REMATCH[0]%:}"
+  else
+    printf -v "$2" '%s' "${1%%:*}"
+  fi
+}
+# 0 when a complete "[key=...]" token sits in the status head.
+_fm_key_in_status_head() {  # <status-head>
+  case "$1" in
     *\[key=*\]*) return 0 ;;
     *) return 1 ;;
   esac
 }
-# Raw slug of a complete "[key=<slug>]" token at the head of the note (the
-# first thing after the line's first colon, ignoring whitespace). Fails when
-# the line has no colon or no complete token there; slug charset validity is
-# the caller's check via _fm_decision_slug_ok, exactly as for the before-colon
-# position.
-_fm_key_at_note_head() {  # <status-line> [<out-var>] -> raw slug
-  local __fm_head_rest
-  case "$1" in
-    *:*) __fm_head_rest=${1#*:} ;;
-    *) return 1 ;;
-  esac
+# Raw slug of a complete "[key=<slug>]" token at the head of the note,
+# ignoring whitespace. The caller checks the slug with _fm_decision_slug_ok.
+_fm_key_at_note_head() {  # <status-note> [<out-var>] -> raw slug
+  local __fm_head_rest=$1
   __fm_head_rest=${__fm_head_rest#"${__fm_head_rest%%[![:space:]]*}"}
   case "$__fm_head_rest" in
     \[key=*\]*) __fm_head_rest=${__fm_head_rest#\[key=}; __fm_head_rest=${__fm_head_rest%%\]*} ;;
@@ -934,18 +936,19 @@ _fm_decision_slug_ok() {  # <slug>
 # and a key sliced out of the timestamp. The line's own bytes are never altered.
 # Like status_line_verb, an <out-var> receives the note without forking a
 # command substitution, and must not be named like one of these locals.
-status_line_note() {  # <status-line> [<out-var>] -> text after the first colon, trimmed
-  local __fm_note_text __fm_note_key __fm_note_unstamped
+status_line_note() {  # <status-line> [<out-var>] -> trimmed note after the status head
+  local __fm_note_text __fm_note_key __fm_note_unstamped __fm_note_head
   _fm_status_unstamped "$1" __fm_note_unstamped
+  _fm_status_head "$__fm_note_unstamped" __fm_note_head
   case "$__fm_note_unstamped" in
-    *:*)
-      __fm_note_text=${__fm_note_unstamped#*:}
+    "$__fm_note_head":*)
+      __fm_note_text=${__fm_note_unstamped#"$__fm_note_head":}
       __fm_note_text=${__fm_note_text#"${__fm_note_text%%[![:space:]]*}"}
       # A note-head token that states this line's key (no before-colon token,
       # valid slug) is key metadata, not note text: strip it so both stated-key
       # positions yield the same note.
-      if ! _fm_key_before_colon "$__fm_note_unstamped" \
-        && _fm_key_at_note_head "$__fm_note_unstamped" __fm_note_key \
+      if ! _fm_key_in_status_head "$__fm_note_head" \
+        && _fm_key_at_note_head "$__fm_note_text" __fm_note_key \
         && _fm_decision_slug_ok "$__fm_note_key"; then
         __fm_note_text=${__fm_note_text#"[key=$__fm_note_key]"}
         __fm_note_text=${__fm_note_text#"${__fm_note_text%%[![:space:]]*}"}
@@ -956,14 +959,14 @@ status_line_note() {  # <status-line> [<out-var>] -> text after the first colon,
   if [ "$#" -gt 1 ]; then printf -v "$2" '%s' "$__fm_note_text"; else printf '%s' "$__fm_note_text"; fi
 }
 _fm_decision_key() {  # <status-line> [<keyless>] [<out-var>] -> key slug, or <keyless> (default "default") when no token
-  local __fm_key_slug __fm_key_unstamped
+  local __fm_key_slug __fm_key_unstamped __fm_key_head
   _fm_status_unstamped "$1" __fm_key_unstamped
-  if _fm_key_before_colon "$__fm_key_unstamped"; then
-    __fm_key_slug=${__fm_key_unstamped%%:*}
-    __fm_key_slug=${__fm_key_slug#*\[key=}
+  _fm_status_head "$__fm_key_unstamped" __fm_key_head
+  if _fm_key_in_status_head "$__fm_key_head"; then
+    __fm_key_slug=${__fm_key_head#*\[key=}
     __fm_key_slug=${__fm_key_slug%%\]*}
     _fm_decision_slug_ok "$__fm_key_slug" || return 1
-  elif _fm_key_at_note_head "$__fm_key_unstamped" __fm_key_slug; then
+  elif _fm_key_at_note_head "${__fm_key_unstamped#"$__fm_key_head":}" __fm_key_slug; then
     _fm_decision_slug_ok "$__fm_key_slug" || return 1
   else
     __fm_key_slug=${2-default}
