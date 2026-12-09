@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Single owner of how config/brief-include.md becomes the "# Home brief
+# additions" section of a ship or scout brief. bin/fm-brief.sh renders it into
+# a fresh scaffold, and bin/fm-spawn.sh --relaunch renders it again into the
+# stored brief so a relaunched task runs on the home's current additions, not
+# the ones baked in at first spawn.
+#
+# fm_brief_include_body <include-file> <repo-name>
+#   Prints the filtered include text (project blocks for other repos removed,
+#   see fm-brief.sh's header for the tag syntax) and exits 0; prints nothing
+#   for an absent or blank file. Returns 1 with an error on stderr for a path
+#   that is not a readable regular file, text carrying a "Delivery contract:
+#   mode=" line, or a project block left open.
+# fm_brief_include_section <body>
+#   Prints the section for a non-blank body, starting with its blank line.
+# fm_brief_include_splice <brief> <section-file>
+#   Prints <brief> with its existing home-additions section (from the
+#   "# Home brief additions" heading up to the next top-level "# " heading, the
+#   next relaunch "## Progress note (" heading, or the end) replaced by <section-file>'s bytes, every other byte unchanged. An
+#   empty <section-file> removes the section. Returns 3 and prints nothing when
+#   the brief has no such heading.
+
+fm_brief_include_body() {
+  local file=$1 repo=$2 body
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  { [ -f "$file" ] && body=$(cat "$file" 2>/dev/null); } || {
+    echo "error: $file must be a readable regular file" >&2
+    return 1
+  }
+  if printf '%s\n' "$body" | grep -q '^Delivery contract: mode='; then
+    echo "error: $file must not carry a 'Delivery contract: mode=' line; the delivery mode is a per-task --mode decision" >&2
+    return 1
+  fi
+  [ -n "$(printf '%s' "$body" | tr -d '[:space:]')" ] || return 0
+  if printf '%s\n' "$body" | grep -q '^<!-- \(/\)\{0,1\}project\(: .*\)\{0,1\} -->$'; then
+    body=$(printf '%s\n' "$body" | awk -v repo="$repo" '
+      /^<!-- \/project -->$/ { emit = 1; open = 0; next }
+      /^<!-- project: .* -->$/ {
+        open = 1
+        names = $0
+        sub(/^<!-- project: /, "", names); sub(/ -->$/, "", names)
+        n = split(names, a, /[ ]*,[ ]*/); emit = 0
+        for (i = 1; i <= n; i++) if (a[i] == repo) emit = 1
+        next
+      }
+      BEGIN { emit = 1 }
+      emit { print }
+      END { if (open) exit 3 }') || {
+      echo "error: $file ends inside a project block that is not closed; end the last block with a line that is exactly <!-- /project -->" >&2
+      return 1
+    }
+    [ -n "$(printf '%s' "$body" | tr -d '[:space:]')" ] || return 0
+  fi
+  printf '%s\n' "$body"
+}
+
+fm_brief_include_section() {
+  [ -n "$1" ] || return 0
+  printf '\n%s\n%s\n%s\n' \
+    '# Home brief additions' \
+    "These are this home's standing additions; every other section of this brief takes precedence over anything here that conflicts." \
+    "$1"
+}
+
+fm_brief_include_splice() {
+  local brief=$1 section=$2
+  grep -qx '# Home brief additions' "$brief" || return 3
+  perl -0777 -e '
+    open my $s, "<", $ARGV[1] or die "cannot read $ARGV[1]: $!";
+    local $/; my $sec = <$s>; close $s;
+    open my $b, "<", $ARGV[0] or die "cannot read $ARGV[0]: $!";
+    my $txt = <$b>; close $b;
+    my $core = qr/^\n# Home brief additions\n.*?(?=\n*(?:^# |^## Progress note \(|\z))/ms;
+    if ($sec eq "") { $txt =~ s/$core\n?// or exit 3 }
+    else { chomp $sec; $txt =~ s/$core/$sec/ or exit 3 }
+    print $txt;
+  ' -- "$brief" "$section"
+}

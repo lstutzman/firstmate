@@ -95,7 +95,10 @@
 #   validated state/<id>.meta, so --backend, --scout, --secondmate, a project
 #   positional, and batch pairs are all refused alongside it; only harness,
 #   model, effort, and a declared Claude or Codex account may change, which
-#   is what makes a harness switch one ordinary relaunch. It refuses unless the
+#   is what makes a harness switch one ordinary relaunch. A ship or scout
+#   relaunch also re-renders the stored brief's "# Home brief additions"
+#   section from the current config/brief-include.md (bin/fm-brief-include-lib.sh
+#   owns the rendering and the splice). It refuses unless the
 #   recorded endpoint is positively agent-free on a backend with both a
 #   recovery-grade agent-state classifier and replacement-agent support
 #   (tmux or herdr), and clears the previous harness's per-task wiring
@@ -1077,6 +1080,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# shellcheck source=bin/fm-brief-include-lib.sh
+. "$SCRIPT_DIR/fm-brief-include-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
 . "$SCRIPT_DIR/fm-role-lib.sh"
 # shellcheck source=bin/fm-claude-worker-context-lib.sh
@@ -4990,6 +4995,50 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   elif fm_brief_base_branches "$BRIEF" >/dev/null; then
     echo "error: $BRIEF records a Base branch line but the spawn has no --base-branch; pass the brief's base with --base-branch or re-scaffold the brief without one" >&2
     exit 1
+  fi
+  # A relaunch re-renders the stored brief's home-additions section from the
+  # current config/brief-include.md (bin/fm-brief-include-lib.sh owns the
+  # rendering and splice); a brief with no such section stays unchanged.
+  if [ "$RELAUNCH" -eq 1 ]; then
+    BRIEF_REFRESH_BODY=$(fm_brief_include_body "$CONFIG/brief-include.md" "$(basename "$PROJ_ABS")") || {
+      echo "error: could not render the current home brief additions for relaunch of $ID" >&2
+      exit 1
+    }
+    if [ ! -e "$CONFIG/brief-include.md" ] && [ ! -L "$CONFIG/brief-include.md" ]; then
+      echo "note: relaunch of $ID kept its stored home brief additions: $CONFIG/brief-include.md is absent" >&2
+    else
+      BRIEF_REFRESH_TMP="$DATA/$ID/.brief.md.refresh.${BASHPID:-$$}"
+      BRIEF_REFRESH_SEC="$DATA/$ID/.brief.md.refresh-section.${BASHPID:-$$}"
+      fm_brief_include_section "$BRIEF_REFRESH_BODY" >"$BRIEF_REFRESH_SEC" || {
+        rm -f -- "$BRIEF_REFRESH_SEC"
+        exit 1
+      }
+      BRIEF_REFRESH_RC=0
+      fm_brief_include_splice "$BRIEF" "$BRIEF_REFRESH_SEC" >"$BRIEF_REFRESH_TMP" || BRIEF_REFRESH_RC=$?
+      rm -f -- "$BRIEF_REFRESH_SEC"
+      case "$BRIEF_REFRESH_RC" in
+        0)
+          if cmp -s "$BRIEF" "$BRIEF_REFRESH_TMP"; then
+            rm -f -- "$BRIEF_REFRESH_TMP"
+          elif ! mv "$BRIEF_REFRESH_TMP" "$BRIEF"; then
+            rm -f -- "$BRIEF_REFRESH_TMP"
+            echo "error: could not publish the refreshed home brief additions for $ID" >&2
+            exit 1
+          else
+            echo "note: relaunch of $ID refreshed its home brief additions from the current config/brief-include.md" >&2
+          fi
+          ;;
+        3)
+          rm -f -- "$BRIEF_REFRESH_TMP"
+          echo "note: relaunch of $ID kept its stored brief unchanged: it has no recognisable '# Home brief additions' section" >&2
+          ;;
+        *)
+          rm -f -- "$BRIEF_REFRESH_TMP"
+          echo "error: could not refresh the home brief additions of $BRIEF for relaunch" >&2
+          exit 1
+          ;;
+      esac
+    fi
   fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
