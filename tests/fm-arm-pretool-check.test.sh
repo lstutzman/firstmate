@@ -145,6 +145,12 @@ matrix_case D73 deny 'for f in bin/fm-watch.sh; do rg --pre bash . "$f"; done'
 matrix_case D74 deny 'for f in bin/fm-watch.sh; do grep foo $(bin/fm-watch-arm.sh); done'
 matrix_case D75 deny 'for f in bin/fm-watch.sh; do source "$f"; done'
 matrix_case D76 deny 'for f in bin/fm-watch.sh; do sed -n "w out" "$f"; done'
+matrix_case D78 deny 'for f in --pre=bash; do rg x "$f"; done; bin/fm-watch.sh'
+matrix_case D79 deny 'for f in --pre=bash bin/fm-watch.sh; do rg x "$f"; done'
+matrix_case D80 deny 'for f in -i bin/fm-watch.sh; do sed -n 1p "$f"; done'
+matrix_case D81 deny 'for f in bin/fm-watch.sh; do grep x $f; done'
+matrix_case D82 deny 'for f in bin/fm-watch.sh; do grep x "-$f"; done'
+matrix_case D83 deny 'for f in bin/fm-watch.sh *; do grep x "$f"; done'
 matrix_case D77 deny 'for f in bin/fm-watch.sh; do grep foo "$f"; done; pkill -f fm-watch'
 
 matrix_case E01 allow "bin/fm-watch-checkpoint.sh --seconds '180;still-one-arg'"

@@ -917,11 +917,16 @@ function blessedProgram(analysis, context) {
 const READ_ONLY_COMMANDS = new Set(["grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "wc", "ls", "sed"]);
 const SED_PRINT_SCRIPT = /^(?:(?:\d+|\$)(?:,(?:\d+|\$))?|\/[^/;&|<>$`\\]*\/)p$/;
 
-function readOnlyCommandNode(tokens) {
+function readOnlyCommandNode(tokens, loopVariable) {
   if (!tokens.every((token) => token.type === "word" && token.subs.length === 0)) return false;
   const words = tokens;
   const name = words[0]?.value || "";
   if (!READ_ONLY_COMMANDS.has(name) || !words[0].literal) return false;
+  // Every argument is literal, or exactly the quoted loop variable (never split). The for-list
+  // is checked in isReadOnlyLoop so that variable can never become an option.
+  const loopReferences = [`$${loopVariable}`, "${" + loopVariable + "}"];
+  const argumentAllowed = (word) => (word.literal && !word.value.includes("$")) || (word.quoted && loopReferences.includes(word.value));
+  if (!words.slice(1).every(argumentAllowed)) return false;
   const args = words.slice(1).map((word) => word.value);
   if (name === "rg" && args.some((arg) => /^--(?:pre|hostname-bin)(?:=|$)/.test(arg))) return false;
   if (name === "sed") {
@@ -943,6 +948,7 @@ function isReadOnlyLoop(command) {
   if (program.separators.some((separator) => ![";", "newline"].includes(separator))) return false;
   let sawFor = false;
   let inLoop = false;
+  let loopVariable = "";
   for (const tokens of program.nodes) {
     if (tokens.length === 0) continue;
     if (!tokens.every((token) => token.type === "word" && token.subs.length === 0)) return false;
@@ -951,6 +957,9 @@ function isReadOnlyLoop(command) {
     if (first === "for") {
       if (sawFor || rest.length < 4 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(rest[1].value) || rest[2].value !== "in") return false;
       if (rest.slice(3).some((word) => hasUnclassifiableProtectedExpansion(word, ""))) return false;
+      // A list word reaches commands as an operand, so it must start like a path: never `-`, a glob, a brace or an expansion.
+      if (rest.slice(3).some((word) => !/^[A-Za-z0-9_./]/.test(word.value) || /\s/.test(word.value))) return false;
+      loopVariable = rest[1].value;
       sawFor = true;
       continue;
     }
@@ -967,7 +976,7 @@ function isReadOnlyLoop(command) {
     } else if (!inLoop) {
       return false;
     }
-    if (!readOnlyCommandNode(rest)) return false;
+    if (!readOnlyCommandNode(rest, loopVariable)) return false;
   }
   return !inLoop && !sawFor;
 }
