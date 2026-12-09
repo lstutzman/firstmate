@@ -3322,6 +3322,17 @@ assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" 'Finished Herdr wo
 stray_ws local "$HOME_FIX" unknown no fix-d "$TOK_D" "$(record_child fix-d false)"
 assert_contains "$(run_alarm check)" 'task fix-d, owned by navigator' 'when the pause clears the report still names the owning home'
 pass 'a stale task record leaves the child unowned and a current task record supplies ownership and pause'
+# FLEET-577: a label_wait row (no journal, no window match, one paused task record) suppresses the report and names no owner.
+herdr_reset; herdr_fleet; : > "$HOME_FIX/state/fleet-alarm.status"
+label_wait_child() { printf '[{"home":"","task":"","token":"","record":false,"landed":false,"paused":false,"workspace_id":"%s","label_task":"%s","label_wait":true}]' "$1" "$2"; }
+stray_ws local "$HOME_FIX" unknown no fix-e "$TOK_D" '[]'
+run_alarm check >/dev/null; age_exit 31
+assert_contains "$(run_alarm check)" 'unowned leftover' 'with no label_wait row an exited unowned child is an unowned leftover'
+stray_ws local "$HOME_FIX" unknown no fix-e "$TOK_D" "$(label_wait_child w7 fix-e)"
+assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'a label_wait row keeps a paused unowned child quiet'
+stray_ws local "$HOME_FIX" unknown no fix-e "$TOK_D" "$(label_wait_child w7 other-task)"
+assert_contains "$(run_alarm check)" 'unowned leftover' 'a label_wait row for another task label suppresses nothing'
+pass 'a label_wait row suppresses the finished report only for its own workspace and label'
 # Remote host (deepthought): its read carries its own children; the timer files the status line and wakes the owner.
 herdr_reset; herdr_fleet; : > "$HOME_FIX/state/fleet-alarm.status"; rm -f "$HOME_FIX/send-calls"
 stray_ws deepthought "$DT" working yes dt-job "$TOK_B" "$(child "$DT" dt-job "$TOK_B" true true)"

@@ -68,16 +68,47 @@ printf 'backend=herdr\nwindow=other-session:w9:p2\n' > "$record"
 printf '%s\n' 'paused [wait=steer]: Waiting on merge' > "${record%.meta}.status"
 run
 [ "$RC" -eq 0 ] || fail "workspace read exited $RC"
-jq -e '[.children[] | select(.workspace_id == "w9")] == []' <<< "$OUT" >/dev/null \
+jq -e '[.children[] | select(.workspace_id == "w9" and .label_wait != true)] == []' <<< "$OUT" >/dev/null \
   || fail "a record in another session claimed w9: $OUT"
 printf 'backend=herdr\nwindow=stub:w9:p2\n' > "$record"
 run
 [ "$RC" -eq 0 ] || fail "workspace read exited $RC"
 jq -e --arg home "$TMP/uhome/fm-homes/other" '
-  [.children[] | select(.workspace_id == "w9")] |
+  [.children[] | select(.workspace_id == "w9" and .label_wait != true)] |
   length == 1 and (.[0] | .home == $home and .task == "awaiting-merge" and .record and .paused)
 ' <<< "$OUT" >/dev/null || fail "the current record must claim its workspace and carry the open pause: $OUT"
 echo 'ok - a journal-free child carries its recorded ownership and wait only in the matching session'
+# FLEET-577: a child-labelled workspace that nothing owns, whose label names exactly one paused task record, gets a
+# suppression-only label_wait row: no home, no record, no token. A done wait, no task and two tasks give no row.
+rm -f "$TMP"/home/state/* "$TMP"/uhome/fm-homes/other/state/*
+printf '%s' '{"result":{"workspaces":[{"workspace_id":"w5","label":"└ relaunched · p:EEEEEEEEEEEEEEEEEEEEEE","agent_status":"unknown"}]}}' > "$TMP/workspaces.json"
+label_wait_rows() { printf '%s' "$OUT" | jq -c '[.children[] | select(.label_wait == true)]'; }
+printf 'backend=herdr\n' > "$TMP/home/state/relaunched.meta"
+printf '%s\n' 'paused [cause=external]: waiting' > "$TMP/home/state/relaunched.status"
+run
+[ "$RC" -eq 0 ] || fail "label_wait read exited $RC"
+[ "$(label_wait_rows)" = '[{"home":"","task":"","token":"","record":false,"landed":false,"paused":false,"workspace_id":"w5","label_task":"relaunched","label_wait":true}]' ] \
+  || fail "one paused task record must give one label_wait row and no owner: $OUT"
+printf '%s\n' 'done: finished' >> "$TMP/home/state/relaunched.status"
+run
+[ "$(label_wait_rows)" = '[]' ] || fail "a done wait must give no label_wait: $OUT"
+printf '%s\n' 'paused [cause=external]: waiting again' >> "$TMP/home/state/relaunched.status"
+printf 'backend=herdr\n' > "$TMP/uhome/fm-homes/other/state/fm-relaunched.meta"
+run
+[ "$(label_wait_rows)" = '[]' ] || fail "two matching tasks must give no label_wait: $OUT"
+rm -f "$TMP/uhome/fm-homes/other/state/fm-relaunched.meta"
+run
+[ "$(label_wait_rows | jq -c '[.[].workspace_id]')" = '["w5"]' ] || fail "one paused task record must give w5 a label_wait: $OUT"
+printf '%s' '{"result":{"workspaces":[{"workspace_id":"w5","label":"└ relaunched · p:EEEEEEEEEEEEEEEEEEEEEE","agent_status":"unknown"},{"workspace_id":"w6","label":"└ relaunched · p:FFFFFFFFFFFFFFFFFFFFFF","agent_status":"unknown"}]}}' > "$TMP/workspaces.json"
+printf 'backend=herdr\nwindow=stub:w6:p2\n' > "$TMP/home/state/relaunched.meta"
+run
+[ "$(label_wait_rows)" = '[]' ] || fail "a leftover workspace of a task already placed in w6 must give no label_wait: $OUT"
+printf 'backend=herdr\n' > "$TMP/home/state/relaunched.meta"
+printf '%s' '{"result":{"workspaces":[{"workspace_id":"w5","label":"└ relaunched · p:EEEEEEEEEEEEEEEEEEEEEE","agent_status":"unknown"}]}}' > "$TMP/workspaces.json"
+printf 'projection_id=EEEEEEEEEEEEEEEEEEEEEE\n' > "$TMP/home/state/relaunched.herdr-presentation"
+run
+[ "$(label_wait_rows)" = '[]' ] || fail "an owned workspace must give no label_wait: $OUT"
+echo 'ok - label_wait marks only an unowned child whose label names exactly one paused task record'
 printf '%s' '{"result":{"workspaces":[{"workspace_id":"w1","label":"Skipper","tab_count":1,"pane_count":2}]}}' > "$TMP/workspaces.json"
 rm -f "$TMP/home/state/"*.herdr-presentation "$TMP/home/state/live.meta"; rm -rf "$TMP/uhome"
 if grep -Eq '^(workspace (create|close|rename)|tab |pane )' "$TMP/calls"; then fail "a changing herdr call was made: $(cat "$TMP/calls")"; fi

@@ -143,7 +143,8 @@ poll that saw it exited (Herdr lists no exit time; the clock is kept in the alar
 it, and a host not read, or whose reader returns no children list yet, keeps it and is not judged), or when its task has no meta left in the owning home (torn down) or the home's summary lists it as
 landed, seen on persist_polls consecutive polls. An owning task's open paused wait suppresses the report while the exit clock
 continues to run. agent_status done is a finished turn of a live agent and is never exited. An exited child with no matching journal
-or task record is reported as an unowned leftover. The check prints the line (main's wake) and the timer appends
+or task record is reported as an unowned leftover, unless its label's task names exactly one task record on that host whose
+declared wait is paused (label_wait, FLEET-577): that suppresses the report only and never makes the label an owner. The check prints the line (main's wake) and the timer appends
 `working [key=stray-<host>-<token>]` (resolved when it clears) and
 sends the same text to the owning home through fm-send.sh fm-<registry id, an office included> (the queue-report path; the home is matched to data/secondmates.md
 by its path), best-effort. Nothing is closed or changed; bin/fm-herdr-session-cleanup.sh stays the closer.
@@ -1108,11 +1109,16 @@ def herdr_strays(started):
                 owned = [c for c in children if c.get('workspace_id') == workspace
                          and c.get('label_task') == task and c.get('record') is True]
             child = owned[0] if len(owned) == 1 else {}
+            # Suppression only (FLEET-577): a label that names exactly one paused task record, with no journal or window
+            # match, is a declared wait, not a finished stray. It gives no owner and no cleanup target.
+            label_wait = not child and workspace and any(
+                c.get('label_wait') is True and c.get('workspace_id') == workspace and c.get('label_task') == task
+                for c in children)
             home = str(child.get('home') or '')
             row = {'key': f'stray:{where}:{token}', 'host': where, 'task': re.sub(r'[^A-Za-z0-9._-]', '?', task)[:60],
                    'owner': Path(home).name if home else None, 'reason': None,
                    'target': owners.get((where, home.rstrip('/'))) if home else None,
-                   'paused': child.get('paused') is True,
+                   'paused': child.get('paused') is True or bool(label_wait),
                    'exited': ws.get('agent_status') == 'unknown' or workspace not in live}
             if child:
                 if not child.get('record'):
