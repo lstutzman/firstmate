@@ -351,7 +351,7 @@ status_is_captain_relevant() {
 
 # 0 when a paused line carries the structured "[wait=job]" tag: the worker
 # declared a wait for its own running background job, so nothing may stop its
-# agent (bin/fm-park.sh refuses). The tag counts before the first colon of the
+# agent (bin/fm-park.sh refuses). The tag counts in the status head (see _fm_status_head) of the
 # unstamped line or as the first thing after it; the note text is never searched.
 status_is_job_wait() {  # <status-line>
   local __fm_jw_unstamped __fm_jw_note __fm_jw_head
