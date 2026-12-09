@@ -958,7 +958,8 @@ function isReadOnlyLoop(command) {
       if (sawFor || rest.length < 4 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(rest[1].value) || rest[2].value !== "in") return false;
       if (rest.slice(3).some((word) => hasUnclassifiableProtectedExpansion(word, ""))) return false;
       // A list word reaches commands as an operand, so it must start like a path: never `-`, a glob, a brace or an expansion.
-      if (rest.slice(3).some((word) => !/^[A-Za-z0-9_./]/.test(word.value) || /\s/.test(word.value))) return false;
+      // A literal word cannot word-split or expand into an option; a glob or brace keeps its literal path prefix.
+      if (rest.slice(3).some((word) => !word.literal || word.value.includes("$") || !/^[A-Za-z0-9_./]/.test(word.value) || /\s/.test(word.value))) return false;
       loopVariable = rest[1].value;
       sawFor = true;
       continue;
