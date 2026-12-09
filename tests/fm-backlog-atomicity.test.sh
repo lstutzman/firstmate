@@ -1412,8 +1412,9 @@ case "$1" in
         ;;
     esac
     ;;
-  kill|keys) : ;;
-  rm) rm "$dir/terminal.json" ;;
+  kill) echo kill >> "$dir/hc-closes" ;;
+  keys) : ;;
+  rm) echo rm >> "$dir/hc-closes"; rm "$dir/terminal.json" ;;
   *) exit 2 ;;
 esac
 SH
@@ -1467,11 +1468,13 @@ test_kept_hc_lease_after_failed_dispatch() {
         "failed dispatch discarded the worker's unpublished commit"
       assert_equals "$(cat "$case_dir/worker-head")" "$(git -C "$case_dir/wt" rev-parse HEAD)" \
         "the worker's commit is no longer checked out"
+      assert_absent "$case_dir/terminal.json" "post-launch abort left the kept terminal running the worker"
+      assert_contains "$(cat "$case_dir/hc-closes" 2>/dev/null)" rm "post-launch abort never closed the kept terminal"
       assert_equals "$id" "$(cat "$case_dir/holder")" "failed dispatch lost the worker's lease"
       assert_contains "$out" "stays leased to $id" "failed dispatch did not point to the retained lease"
     fi
   done
-  pass "kept hc dispatch returns a clean lease before launch and preserves unpublished work and its lease after launch"
+  pass "kept hc dispatch returns a clean lease before launch and, after launch, closes the terminal but keeps unpublished work and its lease"
 }
 
 test_dispatch_reports_an_incomplete_record_rollback() {

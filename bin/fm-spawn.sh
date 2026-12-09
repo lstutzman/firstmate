@@ -2188,8 +2188,9 @@ spawn_abort_cleanup() {
   if [ "$HC_KEEP_LEASED" = 1 ] && [ "$status" -ne 0 ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
     local hc_slot_status
-    if [ "$SPAWN_LAUNCH_SENT" = 0 ] && [ -n "${T:-}" ] &&
+    if [ -n "${T:-}" ] &&
       { [ "$SPAWN_ENDPOINT_CLOSED" = 1 ] || fm_backend_hc_kill "$T" "" "$W"; } &&
+      [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
       hc_slot_status=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null) &&
       [ -z "$hc_slot_status" ] &&
       (cd "$PROJ_ABS" && spawn_treehouse return --force "$WT") >/dev/null 2>&1; then
