@@ -11,7 +11,7 @@
 # The stamp is the clock's own epoch (status_stamp_line), so a worker never types one.
 # bin/fm-classify-lib.sh owns the grammar; this script only checks a line against it and refuses a
 # malformed one with exit 2 before anything is written:
-#   - the state must be working, needs-decision, blocked, done, failed, resolved or the configured
+#   - the state must be working, needs-decision, blocked, done, failed, resolved, note or the configured
 #     pause verb (FM_CLASSIFY_PAUSED_VERB, default paused);
 #   - --cause takes policy, credential, sudo, tool, decision, physical or external, on blocked,
 #     needs-decision and the pause verb only;
@@ -45,9 +45,9 @@ esac
 
 PAUSED=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 case "$STATE_WORD" in
-working | needs-decision | blocked | done | failed | resolved) ;;
+working | needs-decision | blocked | done | failed | resolved | note) ;;
 "$PAUSED") ;;
-*) die "unknown state '$STATE_WORD'; use working, needs-decision, blocked, $PAUSED, done, failed or resolved" ;;
+*) die "unknown state '$STATE_WORD'; use working, needs-decision, blocked, $PAUSED, done, failed, resolved or note" ;;
 esac
 
 KEY=''

@@ -67,7 +67,9 @@ test_job_wait_corr_and_blocked_lines() {
   assert_equals nm-r1-ask "$(read_back _fm_decision_key)" "decision key"
   run_status resolved --key nm-r1-ask "answered" || fail "resolved was refused"
   assert_equals resolved "$(read_back status_line_verb)" "resolved verb"
-  pass "job waits, corr tokens, keyed decisions and resolutions read back"
+  run_status note "pipeline changes: none" || fail "note was refused"
+  assert_equals note "$(read_back status_line_verb)" "note verb"
+  pass "job waits, corr tokens, keyed decisions, resolutions and notes read back"
 }
 
 expect_refused() {  # <label> args...

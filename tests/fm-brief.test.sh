@@ -582,7 +582,7 @@ test_pr_based_dod_requires_non_draft() {
     # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
     assert_grep 'mark it ready with `gh-axi pr ready <number>`' "$brief" \
       "$mode: a draft must be marked ready before done"
-    assert_grep "If you deliberately keep the PR a draft, append \`paused" "$brief" \
+    assert_grep "If you deliberately keep the PR a draft, run \`status paused" "$brief" \
       "$mode: a deliberate draft must declare a wait instead of done"
   done
   pass "fm-brief.sh: PR-based done requires a non-draft PR; a deliberate draft declares a wait"
@@ -722,7 +722,7 @@ test_ask_user_escalation_format() {
   assert_grep "write only the ask-user findings, verbatim and unparaphrased (id, severity, file, line, description, authority)" "$brief" \
     "ship rule 6 must limit the verbatim axi slice to ask-user findings"
   # shellcheck disable=SC2016  # single quotes are deliberate: backticks and the key/findings/file tokens must stay literal
-  assert_grep 'needs-decision [at=<epoch>] [cause=decision] [key=nm-<run>-<step>]: ask-user findings=<id1>,<id2>,... file='"$home/data/$id/nm-<run>-findings.txt" "$brief" \
+  assert_grep 'status needs-decision --cause decision --key nm-<run>-<step> "ask-user findings=<id1>,<id2>,... file='"$home/data/$id/nm-<run>-findings.txt\"" "$brief" \
     "ship rule 6 must render the exact needs-decision ask-user status line"
   assert_grep "$home/data/$id/nm-<run>-findings.txt" "$brief" \
     "ship rule 6 must point the snapshot file under this task's own data directory"
@@ -739,9 +739,9 @@ test_ask_user_escalation_format() {
     "ship rule 6 lost the decline class list"
   assert_grep "after 3 review fix rounds on one run, request no further fix" "$brief" \
     "ship rule 6 lost the 3-round review fix cap"
-  assert_grep "key=nm-<run>-rounds" "$brief" \
+  assert_grep "--key nm-<run>-rounds" "$brief" \
     "ship rule 6 must key the round-cap decision"
-  assert_grep "[cause=tool] [key=nm-<run>-range]" "$brief" \
+  assert_grep "--cause tool --key nm-<run>-range" "$brief" \
     "ship rule 6 must key the wrong-range decision"
   assert_grep "the parent PR's head branch when it is stacked (not the run's base or the repository default), otherwise the default branch" "$brief" \
     "ship rule 6 must name the wrong-range base for stacked and unstacked changes"
@@ -1207,9 +1207,10 @@ test_herdr_lab_contract_applies_to_scouts_but_not_secondmates() {
 }
 
 test_pause_verb_override_renders_all_brief_scaffolds() {
-  local home kind id brief append now epoch templates template line signals cmd
+  local home kind id brief append now epoch templates template line signals cmd before
   home="$TMP_ROOT/pause-verb-home"
-  mkdir -p "$home/data"
+  mkdir -p "$home/data" "$home/config"
+  : >"$home/config/wait-no-turns"
 
   for kind in ship:no-mistakes ship:direct-PR ship:local-only scout secondmate; do
     id="brief-pause-verb-${kind//:/-}"
@@ -1296,6 +1297,33 @@ SIGNALS
     if bash -c "$cmd paused 'default verb'" 2>/dev/null; then
       fail "$kind status command accepted the default pause verb under an override"
     fi
+    # Every other status signal a crewmate brief instructs is a `status ...` call on
+    # that command: fill each one's placeholders the way a worker does, run it, and
+    # read the appended line back. A hand-append template names no status file a
+    # crewmate brief still carries, so none may remain.
+    templates=$(grep -o -e "append \`[^\`]*: [^\`]*\`" \
+      -e "\`[^\`]*\[at=<epoch>\][^\`]*\`" "$brief" | sort -u)
+    [ -z "$templates" ] || fail "$kind brief still instructs a hand-appended status line: $templates"
+    templates=$(grep -o "\`status [^\`]*\`" "$brief" | tr -d '`' | sort -u)
+    signals=0
+    while IFS= read -r template; do
+      [ -n "$template" ] || continue
+      line=$(printf '%s' "$template" | sed -e 's/\[\(--key <slug>\)\]/\1/' \
+        -e 's/<cause>/tool/g' -e 's#<kind>/<ref>#pr/owner/repo/1#g' \
+        -e 's/<YYYY-MM-DDTHH:MMZ>/2099-01-01T00:00Z/g' \
+        -e 's/{[^}]*}/one short line/g' -e 's/<[^>]*>/slug/g')
+      before=$(wc -l <"$home/state/$id.status")
+      bash -c "${cmd} ${line#status }" || fail "$kind brief status signal was refused: $template"
+      [ "$(wc -l <"$home/state/$id.status")" -eq $((before + 1)) ] \
+        || fail "$kind brief status signal appended no line: $template"
+      bash -c '. "$1"; status_line_at_epoch "$(tail -n 1 "$2")"' _ \
+        "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status" >/dev/null \
+        || fail "$kind brief status signal recorded no event time: $template"
+      signals=$((signals + 1))
+    done <<SIGNALS
+$templates
+SIGNALS
+    [ "$signals" -ge 6 ] || fail "$kind brief instructed only $signals status signals"
     fi
     assert_grep "States: working, needs-decision, blocked, awaiting, done, failed" "$brief" \
       "$kind brief did not render the configured pause verb in its states list"
@@ -1344,7 +1372,7 @@ test_ship_and_scout_teach_validation_round_pause() {
     brief="$home/data/$id/brief.md"
     assert_grep "your own validation round, which you declare once just before its blocking hold" "$brief" \
       "$kind brief did not teach workers to declare their validation-round wait before holding it"
-    assert_grep "append \`paused [wait=job] [at=<epoch>]:\` once just before its first blocking command, then stay in the command" "$brief" \
+    assert_grep "run rule 4's \`--wait-job\` status command once just before its first blocking command, then stay in the command" "$brief" \
       "$kind brief's Waiting section does not declare the validation round once and then hold it"
     assert_grep "A step you can perform yourself (a merge, a marker, opening a PR) is finished in the same turn" "$brief" \
       "$kind brief does not forbid declaring a self-performable step as a paused wait"
@@ -1736,7 +1764,7 @@ test_gate_file_scope_is_rendered_and_bounded() {
   assert_no_grep 'are in scope for this task' "$brief" "absent scope named files"
   for brief in "$home/data/gs-named/brief.md" "$home/data/gs-none/brief.md"; do
     assert_grep 'do not retry it and do not work around it' "$brief" "refusal instruction missing in $brief"
-    assert_grep 'blocked [at=<epoch>] [cause=policy]: {file} - {the edit wanted}' "$brief" "blocked line shape missing in $brief"
+    assert_grep 'status blocked --cause policy "{file} - {the edit wanted}"' "$brief" "blocked line shape missing in $brief"
     assert_grep 'carry on with the rest of the task' "$brief" "carry-on instruction missing in $brief"
   done
   for v in "" ",a" "a," "a,,b" "../x" "a/../x" "/abs" "a b" "a*" "a'b" "..,a" "a,..,b" "./x" "a/"; do
@@ -1990,7 +2018,7 @@ test_ship_branch_prefix_override_is_consistent_across_modes() {
   assert_grep "committed on your branch \`contrib/$id\`" "$brief" \
     "local-only: definition-of-done text did not use the configured override"
   # shellcheck disable=SC2016
-  assert_grep "\`done [at=<epoch>]: ready in branch contrib/$id\`" "$brief" \
+  assert_grep "\`status done \"ready in branch contrib/$id\"\`" "$brief" \
     "local-only: status-message text did not use the configured override"
   assert_no_grep "fm/$id" "$brief" \
     "local-only: brief mixed the legacy fm/ prefix in with the configured override"
@@ -2110,7 +2138,7 @@ test_crewmate_scaffolds_forbid_pool_administration() {
     assert_grep "sibling slot" "$brief" \
       "$mode ship brief did not forbid writing into a sibling slot"
     # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
-    assert_grep 'blocked [at=<epoch>] [cause=external]: {what you need}' "$brief" \
+    assert_grep 'status blocked --cause external "{what you need}"' "$brief" \
       "$mode ship brief gave the prohibition no exit for a genuine second-checkout need"
   done
 
@@ -2119,7 +2147,7 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   brief="$home/data/brief-pool-scout/brief.md"
   assert_grep "worktree pool" "$brief" "scout brief did not name the shared worktree pool"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
-  assert_grep 'blocked [at=<epoch>] [cause=external]: {what you need}' "$brief" "scout brief gave the prohibition no exit"
+  assert_grep 'status blocked --cause external "{what you need}"' "$brief" "scout brief gave the prohibition no exit"
 
   # One shared string, not two copies: the emitted rule must be byte-identical
   # across the ship and scout scaffolds so a later edit cannot fix one and miss
@@ -2147,7 +2175,7 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   # The daemon half of the rule survived the fold.
   assert_grep "no-mistakes" "$brief" "scout brief lost the shared no-mistakes daemon rule"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
-  assert_grep 'blocked [at=<epoch>] [cause=tool]: {the daemon error}' "$brief" \
+  assert_grep 'status blocked --cause tool "{the daemon error}"' "$brief" \
     "scout brief lost the daemon-error reporting instruction"
 
   # A secondmate runs its own home and legitimately allocates and returns slots
