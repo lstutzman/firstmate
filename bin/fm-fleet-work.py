@@ -51,8 +51,9 @@ SECRET_RES = [
     re.compile(r"\b(?:gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA|AIza|op://)[A-Za-z0-9_./-]{6,}"),
     re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
     re.compile(r"(?i)\b(token|secret|password|passwd|api[_-]?key|credential)s?\b\s*[=:]\s*\S+"),
-    re.compile(r"\b[A-Fa-f0-9]{32,}\b"),
 ]
+HEX_RE = re.compile(r"\b[A-Fa-f0-9]{32,}\b")
+COMMIT_PREFIX_RE = re.compile(r"\bhttps://github\.com/[\w-]+/[\w.-]+/commit/\Z")
 LONG_TOKEN_RE = re.compile(
     r"\b(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[0-9])"
     r"[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_-])"
@@ -95,6 +96,8 @@ def scrub(text, home_dir):
     text = PATH_RE.sub(path, text)
     for rx in SECRET_RES:
         text = rx.sub("<redacted>", text)
+    text = HEX_RE.sub(lambda m: m.group(0) if len(m.group(0)) == 40 and COMMIT_PREFIX_RE.search(
+        m.string, 0, m.start()) else "<redacted>", text)
     # Separators in known link paths are structural. Keep scanning each segment
     # and retain slash-bearing token detection everywhere else.
     parts = LINK_RE.split(text)

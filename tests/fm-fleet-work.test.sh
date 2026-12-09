@@ -189,14 +189,16 @@ test_pr_urls_survive_scrubbing() {
 }
 
 test_known_links_survive_and_other_urls_stay_redacted() {
-  local h url n=0 tok slack
+  local h url n=0 tok slack hex
+  hex=$(printf '9f%.0s' {1..20})
   tok="Zq9$(printf 'k%.0s' {1..20})$(printf '7%.0s' {1..12})"
   slack="https://hooks.slack.com/services/T0$(printf 'A%.0s' {1..8})/B0$(printf 'B%.0s' {1..8})/x$(printf 'c%.0s' {1..22})"
   for url in https://linear.app/property-compass-uk/issue/FLEET-567 \
     https://linear.app/property-compass-uk/issue/FLEET-567/fix-exporter \
     https://github.com/lstutzman/PropertyCompass2/issues/8123 \
     https://github.com/lstutzman/PropertyCompass2/actions/runs/12345 \
-    https://github.com/lstutzman/PropertyCompass2/pull/8123/files; do
+    https://github.com/lstutzman/PropertyCompass2/pull/8123/files \
+    https://github.com/lstutzman/PropertyCompass2/commit/6af8580995379c5980514870e0cc23adc51212a5; do
     n=$((n + 1)); h=$(make_home "url-keep-$n")
     add_task "$h" "url-$n" kind=ship
     URL_FOR_TEST="$url" run_export "$h" || fail "export"
@@ -204,7 +206,9 @@ test_known_links_survive_and_other_urls_stay_redacted() {
   done
   for url in "$slack" "https://example.com/download?token=$tok" "https://example.com/files/$tok" \
     "https://linear.app/property-compass-uk/issue/FLEET-567/$tok/x" \
-    "https://github.com/lstutzman/PropertyCompass2/pull/8123/$tok"; do
+    "https://github.com/lstutzman/PropertyCompass2/pull/8123/$tok" \
+    "https://github.com/lstutzman/PropertyCompass2/pull/8123/$hex" \
+    "https://example.com/commit/$hex" "https://example.com/x?sha=$hex"; do
     n=$((n + 1)); h=$(make_home "url-redact-$n")
     add_task "$h" "url-$n" kind=ship
     URL_FOR_TEST="$url" run_export "$h" || fail "export"
@@ -213,7 +217,7 @@ test_known_links_survive_and_other_urls_stay_redacted() {
       *) fail "a secret-bearing URL was not redacted: $url" ;;
     esac
     case "$(jq_get "$h" '.workers[0].state_note')" in
-      *"$tok"*|*"$(printf 'c%.0s' {1..22})"*) fail "a URL secret leaked: $url" ;;
+      *"$tok"*|*"$hex"*|*"$(printf 'c%.0s' {1..22})"*) fail "a URL secret leaked: $url" ;;
     esac
   done
   pass "GitHub and Linear work links survive while other URLs keep token redaction"
