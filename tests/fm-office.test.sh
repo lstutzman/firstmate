@@ -1151,6 +1151,33 @@ test_idle_maintenance_older_finished_lane_does_not_satisfy_its_kind() {
   pass 'a lane briefed before the read interval does not satisfy its kind'
 }
 
+test_idle_maintenance_lane_briefed_after_the_episode_opened_holds_off_only_while_live() {
+  local w s
+  w=$(idle_world midep)
+  s="$w/navigator/state"
+  drain_on "$w"
+  printf 'kind=ship\nproject=x\n' > "$s/bosun-mid.meta"
+  idle_check "$w" >/dev/null
+  assert_equals "$(printf 'linear\nsdlc')" "$(idle_requests "$w")" "a live bosun lane holds off bosun when the episode opens"
+  idle_brief "$w" bosun-mid -300
+  rm -f "$s/bosun-mid.meta"
+  idle_check "$w" $((SRC_NOW + 1000)) >/dev/null
+  assert_equals "$(printf 'bosun\nlinear\nsdlc')" "$(idle_requests "$w")" "a lane briefed after the episode opened does not satisfy bosun once it is no longer live"
+  pass 'a lane briefed after the episode opened holds off its kind only while live'
+}
+
+test_idle_maintenance_evidence_config_without_trailing_newline_is_honoured() {
+  local w
+  w=$(idle_world evidnl)
+  drain_on "$w"
+  mkdir -p "$w/navigator/config"
+  printf 'bosun exit 1' > "$w/navigator/config/idle-maintenance-evidence"
+  idle_check "$w" >/dev/null
+  assert_equals "$(printf 'linear\nsdlc')" "$(idle_requests "$w")" "a last line with no trailing newline still skips its kind"
+  assert_contains "$(cat "$w/navigator/data/office/idle-maintenance.log")" " skipped bosun: no new evidence (exit 1)" "the skip logs the command"
+  pass 'an evidence config whose last line has no trailing newline is honoured'
+}
+
 test_idle_maintenance_evidence_hook_exit_one_skips_the_kind() {
   local w
   w=$(idle_world evid1)
@@ -1842,6 +1869,8 @@ test_idle_maintenance_reads_the_drain_at_most_every_interval
 test_idle_maintenance_project_off_github_does_not_hold_the_episode_open
 test_idle_maintenance_recent_finished_lane_satisfies_its_kind
 test_idle_maintenance_older_finished_lane_does_not_satisfy_its_kind
+test_idle_maintenance_lane_briefed_after_the_episode_opened_holds_off_only_while_live
+test_idle_maintenance_evidence_config_without_trailing_newline_is_honoured
 test_idle_maintenance_evidence_hook_exit_one_skips_the_kind
 test_idle_maintenance_evidence_hook_exit_zero_absent_or_broken_sends
 test_idle_maintenance_source_registers_and_validates

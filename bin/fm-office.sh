@@ -1065,9 +1065,10 @@ idle_lane_live() {
   return 1
 }
 
-# idle_lane_dispatched_since <comma-separated prefixes> <epoch>: 0 when a data/<prefix>*/brief.md of this home was written at or
-# after <epoch>, whether or not that lane is still live; sets IM_LANE to the task id and IM_LANE_AT to the brief's mtime.
-idle_lane_dispatched_since() {
+# idle_lane_dispatched_between <comma-separated prefixes> <from> <to>: 0 when a data/<prefix>*/brief.md of this home was
+# written at or after <from> and before <to>, whether or not that lane is still live; sets IM_LANE to the task id and
+# IM_LANE_AT to the brief's mtime.
+idle_lane_dispatched_between() {
   local prefix f t
   IM_LANE='' IM_LANE_AT=''
   for prefix in ${1//,/ }; do
@@ -1075,7 +1076,7 @@ idle_lane_dispatched_since() {
       [ -f "$f" ] || continue
       t=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) || continue
       [[ "$t" =~ ^[0-9]+$ ]] || continue
-      if [ "$t" -ge "$2" ]; then IM_LANE=$(basename "$(dirname "$f")"); IM_LANE_AT=$t; return 0; fi
+      if [ "$t" -ge "$2" ] && [ "$t" -lt "$3" ]; then IM_LANE=$(basename "$(dirname "$f")"); IM_LANE_AT=$t; return 0; fi
     done
   done
   return 1
@@ -1094,7 +1095,7 @@ idle_log() {
 idle_no_new_evidence() {
   local cfg="$CONFIG/idle-maintenance-evidence" k cmd rc
   [ -f "$cfg" ] || return 1
-  while read -r k cmd; do
+  while read -r k cmd || [ -n "$k" ]; do
     [ "$k" = "$1" ] && [ -n "$cmd" ] || continue
     rc=0
     ( cd "$FM_HOME" 2>/dev/null && bounded 10 bash -c "$cmd" ) >/dev/null 2>&1 </dev/null || rc=$?
@@ -1164,7 +1165,7 @@ $sent
 " in *"
 $ep $kind
 "*) continue ;; esac
-    if idle_lane_dispatched_since "$prefixes" $((ep - interval)); then
+    if idle_lane_dispatched_between "$prefixes" $((ep - interval)) "$ep"; then
       printf '%s %s\n' "$ep" "$kind" >> "$DATA/office/idle-maintenance.sent" 2>/dev/null || true
       idle_log "$now" "skipped $kind: lane $IM_LANE dispatched in the read interval before episode $ep (brief at $IM_LANE_AT)"
       continue
