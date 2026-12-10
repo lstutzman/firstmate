@@ -274,6 +274,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 # shellcheck source=bin/fm-operational-input.sh
 . "$SCRIPT_DIR/fm-operational-input.sh"
+# shellcheck source=bin/fm-brief-include-lib.sh
+. "$SCRIPT_DIR/fm-brief-include-lib.sh"
 
 POLL=${FM_CONTROL_POLL:-0.5}
 SETTLE_WAIT=${FM_CONTROL_SETTLE_WAIT:-5}
@@ -1365,6 +1367,11 @@ do_relaunch() {
         || die "task $ID has no instructions at $RELAUNCH_BRIEF; refusing to relaunch a worker with nothing to work from"
       [ "$NOTE_SET" = 1 ] && [ -n "$NOTE" ] \
         || die "relaunch of a $KIND task requires --note (or --note-file): the replacement worker inherits the local copy but none of the conversation, so it must be told what happened"
+      # fm-spawn --relaunch re-renders the home brief additions after the stop;
+      # refuse an unusable include here, before the running agent is touched.
+      fm_brief_include_body "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/brief-include.md" \
+        "$(basename "$(fm_meta_get "$META" project)")" "$KIND" >/dev/null \
+        || die "task $ID's home brief additions (config/brief-include.md) cannot be rendered, so its replacement could not launch; fix the include before relaunching"
       ;;
     secondmate)
       # The charter in the secondmate's own home is its instruction source and

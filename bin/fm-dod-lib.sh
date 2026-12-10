@@ -541,45 +541,6 @@ fm_brief_intent_address_line() {  # <file>
   '
 }
 
-# fm_brief_include_filter <include-file> <repo-name> <kind> [kind-only]
-# Filters a home brief-include body (stdin) to what a brief of <kind> for
-# <repo-name> receives (bin/fm-brief.sh's header owns the tag grammar). With
-# kind-only, it prints only the lines inside a block tagged for <kind>, so
-# bin/fm-promote.sh can hand a promoted scout the ship-only text its scout brief
-# never carried without repeating the untagged text it already has. A malformed
-# tag prints an error naming <include-file> and returns 1.
-fm_brief_include_filter() {
-  local rc=0 out
-  out=$(awk -v repo="$2" -v kind="$3" -v only="${4:-}" '
-    BEGIN { pemit = 1; kemit = 1 }
-    /^<!-- \/project -->$/ { pemit = 1; popen = 0; next }
-    /^<!-- project: .* -->$/ {
-      popen = 1
-      names = $0
-      sub(/^<!-- project: /, "", names); sub(/ -->$/, "", names)
-      n = split(names, a, /[ ]*,[ ]*/); pemit = 0
-      for (i = 1; i <= n; i++) if (a[i] == repo) pemit = 1
-      next
-    }
-    /^<!-- \/kind -->$/ { kemit = 1; kopen = 0; next }
-    /^<!-- kind: .* -->$/ {
-      name = $0
-      sub(/^<!-- kind: /, "", name); sub(/ -->$/, "", name)
-      if (name != "ship" && name != "scout") { bad = name; exit 4 }
-      kopen = 1; kemit = (name == kind)
-      next
-    }
-    pemit && kemit && (only == "" || kopen) { print }
-    END { if (bad == "" && (popen || kopen)) exit (popen ? 3 : 5) }') || rc=$?
-  case "$rc" in
-    0) printf '%s\n' "$out"; return 0 ;;
-    4) echo "error: $1 has a kind tag that is not ship or scout; use <!-- kind: ship --> or <!-- kind: scout -->" >&2 ;;
-    5) echo "error: $1 ends inside a kind block that is not closed; end the last block with a line that is exactly <!-- /kind -->" >&2 ;;
-    *) echo "error: $1 ends inside a project block that is not closed; end the last block with a line that is exactly <!-- /project -->" >&2 ;;
-  esac
-  return 1
-}
-
 # The `nm-<run>-<step>` decision key this block mandates is load-bearing beyond
 # the brief itself: the watcher binds an open `needs-decision` to the run a
 # crew's current state reports by matching exactly that shape

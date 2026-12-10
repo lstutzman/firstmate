@@ -277,6 +277,8 @@ esac
 . "$SCRIPT_DIR/fm-marker-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-brief-include-lib.sh
+. "$SCRIPT_DIR/fm-brief-include-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
@@ -794,19 +796,7 @@ fi
 # unusable file never leaves a partial scaffold behind.
 BRIEF_INCLUDE_FILE="$CONFIG/brief-include.md"
 BRIEF_INCLUDE_BODY=
-if [ "$KIND" != secondmate ] && { [ -e "$BRIEF_INCLUDE_FILE" ] || [ -L "$BRIEF_INCLUDE_FILE" ]; }; then
-  { [ -f "$BRIEF_INCLUDE_FILE" ] && BRIEF_INCLUDE_BODY=$(cat "$BRIEF_INCLUDE_FILE" 2>/dev/null); } || {
-    echo "error: $BRIEF_INCLUDE_FILE must be a readable regular file" >&2
-    exit 1
-  }
-  if printf '%s\n' "$BRIEF_INCLUDE_BODY" | grep -q '^Delivery contract: mode='; then
-    echo "error: $BRIEF_INCLUDE_FILE must not carry a 'Delivery contract: mode=' line; the delivery mode is a per-task --mode decision" >&2
-    exit 1
-  fi
-  [ -n "$(printf '%s' "$BRIEF_INCLUDE_BODY" | tr -d '[:space:]')" ] || BRIEF_INCLUDE_BODY=
-fi
-
-# Conditional blocks: a line that is exactly `<!-- project: A[, B] -->` opens a
+# Conditional blocks (tag grammar; rendering is in the include lib): a line that is exactly `<!-- project: A[, B] -->` opens a
 # block that only a brief for a task whose repo-name is one of the listed names
 # receives, and a line that is exactly `<!-- kind: ship -->` or
 # `<!-- kind: scout -->` opens one that only a brief of that task kind receives.
@@ -818,18 +808,16 @@ fi
 # stops the scaffold before anything is written, and a kind other than ship or
 # scout is refused. Tag lines are never emitted, and untagged text always is, so
 # an include with no tag line is emitted byte for byte as before.
-if [ -n "$BRIEF_INCLUDE_BODY" ] && printf '%s\n' "$BRIEF_INCLUDE_BODY" | grep -q '^<!-- \(/\)\{0,1\}\(project\|kind\)\(: .*\)\{0,1\} -->$'; then
-  BRIEF_INCLUDE_BODY=$(printf '%s\n' "$BRIEF_INCLUDE_BODY" | fm_brief_include_filter "$BRIEF_INCLUDE_FILE" "${POS[1]:-}" "$KIND") || exit 1
-  [ -n "$(printf '%s' "$BRIEF_INCLUDE_BODY" | tr -d '[:space:]')" ] || BRIEF_INCLUDE_BODY=
+# The include's rendering (project and kind block filters, refusals) is owned by
+# bin/fm-brief-include-lib.sh, which fm-spawn.sh --relaunch reuses.
+if [ "$KIND" != secondmate ]; then
+  BRIEF_INCLUDE_BODY=$(fm_brief_include_body "$BRIEF_INCLUDE_FILE" "${POS[1]:-}" "$KIND") || exit 1
 fi
 
 # Append the include as the last section of a ship or scout scaffold.
 append_brief_include() {
   [ -n "$BRIEF_INCLUDE_BODY" ] || return 0
-  printf '\n%s\n%s\n%s\n' \
-    '# Home brief additions' \
-    "These are this home's standing additions; every other section of this brief takes precedence over anything here that conflicts." \
-    "$BRIEF_INCLUDE_BODY" >> "$BRIEF"
+  fm_brief_include_section "$BRIEF_INCLUDE_BODY" >> "$BRIEF"
 }
 
 BRIEF="$DATA/$ID/brief.md"

@@ -24,6 +24,8 @@ set -u
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-control-lib.sh"
 # shellcheck source=/dev/null
+. "$ROOT/bin/fm-brief-include-lib.sh"
+# shellcheck source=/dev/null
 . "$ROOT/bin/fm-pr-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-trace-context-lib.sh"
@@ -830,6 +832,225 @@ test_relaunch_requires_a_note_for_a_ship_task() {
   [ -z "$(cat "$dir/fake/literal")" ] || fail "a refused relaunch must send nothing"
   [ "$(cat "$dir/fake/command")" = claude ] || fail "a refused relaunch must not stop the agent"
   pass "fm-control relaunch: a ship task refuses without the progress note its replacement needs"
+}
+
+# --- home brief additions on relaunch (FLEET-587) ------------------------------
+
+# seed_include_brief <case-dir> <id> <old-include-text>: append the "# Home brief
+# additions" section in the format scaffolds rendered before the section had an
+# end marker, written out literally as an independent oracle.
+seed_include_brief() {
+  local dir=$1 id=$2 body=$3
+  {
+    printf '\n# Home brief additions\n'
+    printf '%s\n' "These are this home's standing additions; every other section of this brief takes precedence over anything here that conflicts."
+    printf '%s\n' "$body"
+  } >> "$dir/home/data/$id/brief.md"
+}
+
+# scaffold_ship_brief <case-dir> <id> <include-text>: replace the task's brief with
+# a real bin/fm-brief.sh ship scaffold rendered with <include-text> as the home's
+# brief include, so the stored section comes from the scaffold path.
+scaffold_ship_brief() {
+  local dir=$1 id=$2 body=$3 scratch="$1/scaffold-home"
+  mkdir -p "$scratch/config"
+  printf '%s\n' "$body" > "$scratch/config/brief-include.md"
+  FM_HOME="$scratch" "$ROOT/bin/fm-brief.sh" "$id" proj --mode no-mistakes >/dev/null || fail "fm-brief.sh could not scaffold $id"
+  sed -e "s/{TASK}/Exercise relaunch behavior for $id./" -e "s/{FIRSTMATE_SPEC}/Preserve the task while replacing its agent process./" \
+    "$scratch/data/$id/brief.md" > "$dir/home/data/$id/brief.md"
+}
+
+# stored_without_note <brief>: the stored brief with the relaunch progress note cut off,
+# trailing newlines trimmed by the command substitution.
+stored_without_note() {
+  sed '/^## Progress note (/,$d' "$1"
+}
+
+test_relaunch_renders_the_current_brief_include_and_keeps_task_sections() {
+  local dir out rc brief task_part launch
+  dir=$(new_case incl rli1)
+  add_ship_task "$dir" rli1 claude
+  cp "$ROOT/AGENTS.md" "$dir/wt/AGENTS.md"
+  brief="$dir/home/data/rli1/brief.md"
+  task_part=$(cat "$brief")
+  seed_include_brief "$dir" rli1 "retired rule: run pre-handoff --admission"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' "current rule: no admission step" > "$dir/home/config/brief-include.md"
+  out=$(run_control "$dir" rli1 relaunch --note "resume after include change"); rc=$?
+  expect_code 0 "$rc" "relaunch should succeed"$'\n'"$out"
+  assert_grep "current rule: no admission step" "$brief" "the stored brief must carry the current include"
+  if grep -q "retired rule" "$brief"; then fail "the retired include text survived the relaunch"; fi
+  assert_grep "resume after include change" "$brief" "the progress note must survive the section refresh"
+  [ "$(sed '/^# Home brief additions$/,$d' "$brief")" = "$task_part" ] || fail "the task sections changed"
+  launch="$dir/home/data/rli1/launch-brief.md"
+  assert_grep "current rule: no admission step" "$launch" "the replacement worker must receive the current include"
+  if grep -q "retired rule" "$launch"; then fail "the replacement worker received the retired include text"; fi
+  pass "fm-control relaunch: the current brief-include replaces the stored home additions, task sections and note untouched"
+}
+
+test_relaunch_with_an_unchanged_include_leaves_the_brief_byte_identical() {
+  local dir out rc brief before
+  dir=$(new_case inclsame rli2)
+  add_ship_task "$dir" rli2 claude
+  cp "$ROOT/AGENTS.md" "$dir/wt/AGENTS.md"
+  brief="$dir/home/data/rli2/brief.md"
+  scaffold_ship_brief "$dir" rli2 "line one"$'\n'"line two"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' "line one" "line two" > "$dir/home/config/brief-include.md"
+  before=$(cat "$brief")
+  out=$(run_control "$dir" rli2 relaunch --note "again"); rc=$?
+  expect_code 0 "$rc" "relaunch should succeed"$'\n'"$out"
+  [ "$(stored_without_note "$brief")" = "$before" ] || fail "an unchanged include changed the stored brief"
+  pass "fm-control relaunch: an unchanged include leaves the stored brief byte-identical"
+}
+
+test_relaunch_with_an_unchanged_include_keeps_the_bytes_before_a_following_section() {
+  local dir out rc brief before
+  dir=$(new_case inclbytes rli9)
+  add_ship_task "$dir" rli9 claude
+  cp "$ROOT/AGENTS.md" "$dir/wt/AGENTS.md"
+  brief="$dir/home/data/rli9/brief.md"
+  scaffold_ship_brief "$dir" rli9 "line one"
+  promote_brief "$brief" >/dev/null
+  mkdir -p "$dir/home/config"
+  printf '%s\n' "line one" > "$dir/home/config/brief-include.md"
+  before="$dir/brief.before"
+  cp "$brief" "$before"
+  out=$(run_control "$dir" rli9 relaunch --note "again"); rc=$?
+  expect_code 0 "$rc" "relaunch should succeed"$'\n'"$out"
+  # The relaunch only appends a progress note: the stored bytes must be an exact prefix.
+  head -c "$(wc -c < "$before")" "$brief" | cmp -s - "$before" \
+    || fail "an unchanged include changed the bytes before the progress note"$'\n'"$(diff "$before" "$brief")"
+  pass "fm-control relaunch: an unchanged include keeps every byte of a brief whose section is followed by another"
+}
+
+test_relaunch_keeps_a_brief_without_a_home_additions_section_and_says_so() {
+  local dir out rc brief before
+  dir=$(new_case inclnone rli3)
+  add_ship_task "$dir" rli3 claude
+  cp "$ROOT/AGENTS.md" "$dir/wt/AGENTS.md"
+  brief="$dir/home/data/rli3/brief.md"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' "new rule" > "$dir/home/config/brief-include.md"
+  before=$(cat "$brief")
+  out=$(run_control "$dir" rli3 relaunch --note "n"); rc=$?
+  expect_code 0 "$rc" "relaunch should succeed"$'\n'"$out"
+  if grep -q "new rule" "$brief"; then fail "a section was invented in a brief that had none"; fi
+  assert_contains "$out" "no recognisable '# Home brief additions' section" "the relaunch output must say the brief was kept unchanged"
+  [ "$(stored_without_note "$brief")" = "$before" ] || fail "the brief changed"
+  pass "fm-control relaunch: a brief with no home additions section is kept and the output says so"
+}
+
+test_relaunch_with_an_absent_or_blank_include_removes_the_section() {
+  local dir out rc brief
+  dir=$(new_case inclblank rli4)
+  add_ship_task "$dir" rli4 claude
+  cp "$ROOT/AGENTS.md" "$dir/wt/AGENTS.md"
+  brief="$dir/home/data/rli4/brief.md"
+  seed_include_brief "$dir" rli4 "stored rule"
+  out=$(run_control "$dir" rli4 relaunch --note "a"); rc=$?
+  expect_code 0 "$rc" "relaunch with an absent include should succeed"$'\n'"$out"
+  if grep -q "stored rule" "$brief"; then fail "an absent include left the stored additions in place"; fi
+  if grep -q "^# Home brief additions" "$brief"; then fail "an absent include left the section heading"; fi
+  scaffold_ship_brief "$dir" rli4 "stored rule"
+  mkdir -p "$dir/home/config"
+  printf '\n  \n' > "$dir/home/config/brief-include.md"
+  out=$(run_control "$dir" rli4 relaunch --note "b"); rc=$?
+  expect_code 0 "$rc" "relaunch with a blank include should succeed"$'\n'"$out"
+  if grep -q "stored rule" "$brief"; then fail "a blank include left the stored additions in place"; fi
+  if grep -q "^# Home brief additions" "$brief"; then fail "a blank include left the section heading"; fi
+  if grep -q "home brief additions -->" "$brief"; then fail "a blank include left the section end marker"; fi
+  assert_grep "## Progress note" "$brief" "the progress notes must survive"
+  pass "fm-control relaunch: an absent or blank include removes the stored section"
+}
+
+test_relaunch_unusable_include_refuses_and_keeps_the_stored_brief() {
+  local dir out rc brief
+  dir=$(new_case inclbad rli5)
+  add_ship_task "$dir" rli5 claude
+  cp "$ROOT/AGENTS.md" "$dir/wt/AGENTS.md"
+  brief="$dir/home/data/rli5/brief.md"
+  seed_include_brief "$dir" rli5 "stored rule"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' "Delivery contract: mode=local-only" > "$dir/home/config/brief-include.md"
+  out=$(run_control "$dir" rli5 relaunch --note "c"); rc=$?
+  [ "$rc" -ne 0 ] || fail "a malformed include must not relaunch"$'\n'"$out"
+  assert_contains "$out" "must not carry a 'Delivery contract: mode=' line" "the refusal should name the include defect"
+  assert_grep "stored rule" "$brief" "a malformed include must leave the stored additions"
+  if grep -q "Delivery contract: mode=local-only" "$brief"; then fail "malformed include text reached the stored brief"; fi
+  if grep -q '^## Progress note (' "$brief"; then fail "a relaunch refused for its include must not record the progress note"; fi
+  [ -z "$(cat "$dir/fake/literal")" ] || fail "a relaunch refused for its include must send nothing"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a relaunch refused for its include must not stop the running agent"
+  pass "fm-control relaunch: a malformed include refuses before the agent is stopped and the stored section stays"
+}
+
+test_relaunch_applies_the_project_block_filter() {
+  local dir out rc brief
+  dir=$(new_case inclproj rli6)
+  add_ship_task "$dir" rli6 claude
+  cp "$ROOT/AGENTS.md" "$dir/wt/AGENTS.md"
+  brief="$dir/home/data/rli6/brief.md"
+  seed_include_brief "$dir" rli6 "old"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' "for everyone" "<!-- project: proj -->" "for proj only" "<!-- project: other -->" "for other only" "<!-- /project -->" > "$dir/home/config/brief-include.md"
+  out=$(run_control "$dir" rli6 relaunch --note "d"); rc=$?
+  expect_code 0 "$rc" "relaunch should succeed"$'\n'"$out"
+  assert_grep "for everyone" "$brief" "untagged text must reach the brief"
+  assert_grep "for proj only" "$brief" "the task's own project block must reach the brief"
+  if grep -q "for other only" "$brief"; then fail "another project's block reached the brief"; fi
+  pass "fm-control relaunch: the project block filter applies to the refreshed section"
+}
+
+# promote_brief <brief>: append the sections bin/fm-promote.sh writes below a
+# scout brief, and print them as the oracle the relaunch must keep verbatim.
+promote_brief() {
+  local promoted
+  promoted=$(printf '%s\n' "# Current ship Firstmate spec" "Ship the promoted change." "" \
+    "# Current delivery mode contract" "This task is now kind=ship with mode=no-mistakes.")
+  printf '\n\n%s\n' "$promoted" >> "$1"
+  printf '%s\n' "$promoted"
+}
+
+test_relaunch_replaces_a_whole_scaffolded_section_and_keeps_promoted_sections() {
+  local dir out rc brief promoted
+  dir=$(new_case inclfence rli7)
+  add_ship_task "$dir" rli7 claude
+  cp "$ROOT/AGENTS.md" "$dir/wt/AGENTS.md"
+  brief="$dir/home/data/rli7/brief.md"
+  scaffold_ship_brief "$dir" rli7 "$(printf '%s\n' "rule A" '```bash' "# run X" '```' "retired rule B")"
+  promoted=$(promote_brief "$brief")
+  mkdir -p "$dir/home/config"
+  printf '%s\n' "current rule C" > "$dir/home/config/brief-include.md"
+  out=$(run_control "$dir" rli7 relaunch --note "after promotion"); rc=$?
+  expect_code 0 "$rc" "relaunch should succeed"$'\n'"$out"
+  assert_grep "current rule C" "$brief" "the stored brief must carry the current include"
+  for stale in "rule A" "# run X" "retired rule B"; do
+    if grep -qF -- "$stale" "$brief"; then fail "stale include text survived the relaunch: $stale"; fi
+  done
+  [ "$(sed -n '/^# Current ship Firstmate spec$/,$p' "$brief" | sed '/^## Progress note (/,$d')" = "$promoted" ] \
+    || fail "the promoted ship spec and delivery contract did not survive verbatim"$'\n'"$(cat "$brief")"
+  assert_grep "after promotion" "$brief" "the progress note must survive"
+  pass "fm-control relaunch: a scaffolded section with a fenced '# ' line is replaced whole and promoted sections stay"
+}
+
+test_relaunch_of_a_promoted_legacy_brief_keeps_the_promoted_sections() {
+  local dir out rc brief promoted
+  dir=$(new_case incllegacy rli8)
+  add_ship_task "$dir" rli8 claude
+  cp "$ROOT/AGENTS.md" "$dir/wt/AGENTS.md"
+  brief="$dir/home/data/rli8/brief.md"
+  seed_include_brief "$dir" rli8 "retired legacy rule"
+  promoted=$(promote_brief "$brief")
+  mkdir -p "$dir/home/config"
+  printf '%s\n' "current rule D" > "$dir/home/config/brief-include.md"
+  out=$(run_control "$dir" rli8 relaunch --note "legacy resume"); rc=$?
+  expect_code 0 "$rc" "relaunch should succeed"$'\n'"$out"
+  assert_grep "current rule D" "$brief" "the stored brief must carry the current include"
+  if grep -q "retired legacy rule" "$brief"; then fail "the retired legacy include text survived the relaunch"; fi
+  [ "$(sed -n '/^# Current ship Firstmate spec$/,$p' "$brief" | sed '/^## Progress note (/,$d')" = "$promoted" ] \
+    || fail "the promoted ship spec and delivery contract did not survive verbatim"$'\n'"$(cat "$brief")"
+  assert_grep "legacy resume" "$brief" "the progress note must survive"
+  pass "fm-control relaunch: a legacy brief without the end marker keeps its promoted sections"
 }
 
 # --- 2. harness switch -------------------------------------------------------
@@ -3616,6 +3837,15 @@ test_disabled_relaunch_clears_prior_trace_context
 test_relaunch_appends_the_progress_note_to_the_instructions
 test_relaunch_note_inbox_listing_is_safe_on_empty_inbox
 test_relaunch_requires_a_note_for_a_ship_task
+test_relaunch_renders_the_current_brief_include_and_keeps_task_sections
+test_relaunch_with_an_unchanged_include_leaves_the_brief_byte_identical
+test_relaunch_with_an_unchanged_include_keeps_the_bytes_before_a_following_section
+test_relaunch_keeps_a_brief_without_a_home_additions_section_and_says_so
+test_relaunch_with_an_absent_or_blank_include_removes_the_section
+test_relaunch_replaces_a_whole_scaffolded_section_and_keeps_promoted_sections
+test_relaunch_of_a_promoted_legacy_brief_keeps_the_promoted_sections
+test_relaunch_unusable_include_refuses_and_keeps_the_stored_brief
+test_relaunch_applies_the_project_block_filter
 test_harness_switch_moves_the_record_and_clears_prior_wiring
 test_refused_relaunch_onto_polytoken_keeps_the_project_hook_layer
 test_refused_polytoken_profile_leaves_the_running_agent

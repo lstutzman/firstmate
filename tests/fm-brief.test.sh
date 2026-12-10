@@ -1609,7 +1609,8 @@ test_home_brief_include_project_blocks() {
   assert_no_grep 'PC-only rule.' "$fm" "a firstmate brief received a PropertyCompass2 block"
   assert_grep 'Shared rule.' "$fm" "a firstmate brief lost untagged text before the block"
   assert_grep 'Shared tail.' "$fm" "a firstmate brief lost untagged text after the block"
-  assert_no_grep '<!-- ' "$pc" "a tag line reached a brief"
+  assert_no_grep '<!-- project' "$pc" "a tag line reached a brief"
+  assert_no_grep '<!-- /project' "$pc" "a closing tag line reached a brief"
   # The PropertyCompass2 brief equals the untagged brief with the tag lines removed.
   grep -v '^<!-- ' "$tagged" > "$config/brief-include.md"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ref2 PropertyCompass2 --scout >/dev/null || fail "ref2 scaffold failed"
@@ -1658,7 +1659,8 @@ test_include_kind_tags_reach_only_that_kind() {
   assert_grep 'Scout-only rule.' "$home/data/kind-scout/brief.md" "a scout brief lost its scout block"
   assert_no_grep 'Ship-only rule.' "$home/data/kind-scout/brief.md" "a scout brief received a ship block"
   assert_grep 'Shared tail.' "$home/data/kind-scout/brief.md" "a scout brief lost untagged text after a kind block"
-  assert_no_grep '<!-- ' "$home/data/kind-ship/brief.md" "a kind tag line reached a brief"
+  assert_no_grep '<!-- kind' "$home/data/kind-ship/brief.md" "a kind tag line reached a brief"
+  assert_no_grep '<!-- /kind' "$home/data/kind-ship/brief.md" "a kind close line reached a brief"
 
   # A kind block closed by the next kind tag, nested inside a project block, leaves that project block open.
   printf '%s\n' '<!-- project: other -->' 'Other-only rule.' '<!-- kind: ship -->' 'Other ship rule.' '<!-- kind: scout -->' \
