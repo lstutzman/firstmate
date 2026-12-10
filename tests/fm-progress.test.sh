@@ -3,8 +3,8 @@
 # (bin/fm-lint.sh, bin/fm-test-run.sh): one start line naming the expected
 # runtime, then a progress line at the FM_PROGRESS_SECS interval, until the
 # tool stops it. FLEET-583.
-set -u
 # shellcheck disable=SC2016,SC2094 # Inner shells expand their own variables; the tests deliberately wait on the log the child writes.
+set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
