@@ -1001,6 +1001,67 @@ test_relaunch_applies_the_project_block_filter() {
   pass "fm-control relaunch: the project block filter applies to the refreshed section"
 }
 
+# A promoted scout's brief must carry the home's kind: ship additions in its one
+# home-additions section, so a relaunch after an include edit renders the current
+# ship text exactly once, whether or not the scout brief had a section of its own.
+test_relaunch_after_promotion_renders_the_current_ship_additions_once() {
+  local shared id dir home brief out n expect
+  for shared in yes no; do
+    id="rl-promoted-ship-incl-$shared"
+    dir=$(new_case "promoted-ship-incl-$shared" "$id")
+    home="$dir/home"
+    fm_git_worktree "$dir/proj" "$dir/wt" "task-$id"
+    mkdir -p "$home/config"
+    {
+      [ "$shared" = no ] || printf '%s\n' 'Shared home rule.'
+      printf '%s\n' '<!-- kind: ship -->' 'Ship rule v1.' '<!-- /kind -->'
+    } > "$home/config/brief-include.md"
+    FM_HOME="$home" "$BRIEF" "$id" proj --scout >/dev/null \
+      || fail "$shared: could not scaffold the scout brief"
+    brief="$home/data/$id/brief.md"
+    sed 's/{TASK}/Promote and relaunch./; s/{FIRSTMATE_SPEC}/Keep one current ship section./' \
+      "$brief" > "$brief.filled"
+    mv "$brief.filled" "$brief"
+    {
+      echo "window=fmses:fm-$id"
+      echo "endpoint_task_id=$id"
+      echo "worktree=$dir/wt"
+      echo "project=$dir/proj"
+      echo "harness=claude"
+      echo "kind=scout"
+      echo "tasktmp=/tmp/fm-$id"
+      echo "model=default"
+      echo "effort=default"
+    } > "$home/state/$id.meta"
+    printf '%s\n' "fm-$id" > "$dir/fake/windows"
+    printf '%s' "$dir/wt" > "$dir/fake/cwd"
+    out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      "$PROMOTE" "$id" --mode local-only --yolo off 2>&1) \
+      || fail "$shared: scout promotion should succeed: $out"
+    assert_grep 'Ship rule v1.' "$home/data/$id/ship-instructions.md" \
+      "$shared: promotion did not deliver the ship-only addition"
+    [ "$(grep -cxF 'Ship rule v1.' "$brief")" = 1 ] \
+      || fail "$shared: the promoted brief does not carry the ship rule exactly once"$'\n'"$(cat "$brief")"
+    {
+      [ "$shared" = no ] || printf '%s\n' 'Shared home rule.'
+      printf '%s\n' '<!-- kind: ship -->' 'Ship rule v2.' '<!-- /kind -->'
+    } > "$home/config/brief-include.md"
+    printf 'zsh' > "$dir/fake/command"
+    out=$(run_spawn "$dir" "$id" --relaunch) \
+      || fail "$shared: promoted scout relaunch should succeed: $out"
+    if grep -qF 'Ship rule v1.' "$brief"; then fail "$shared: the stale ship rule survived the relaunch"$'\n'"$(cat "$brief")"; fi
+    expect=('Ship rule v2.')
+    [ "$shared" = no ] || expect+=('Shared home rule.')
+    for n in "${expect[@]}"; do
+      [ "$(grep -cxF "$n" "$brief")" = 1 ] \
+        || fail "$shared: the relaunched brief does not carry '$n' exactly once"$'\n'"$(cat "$brief")"
+    done
+    assert_grep 'Ship rule v2.' "$home/data/$id/launch-brief.md" \
+      "$shared: the replacement worker did not receive the current ship rule"
+  done
+  pass "fm-promote + relaunch: a promoted scout's ship additions are refreshed once, never duplicated or stale"
+}
+
 # promote_brief <brief>: append the sections bin/fm-promote.sh writes below a
 # scout brief, and print them as the oracle the relaunch must keep verbatim.
 promote_brief() {
@@ -3846,6 +3907,7 @@ test_relaunch_replaces_a_whole_scaffolded_section_and_keeps_promoted_sections
 test_relaunch_of_a_promoted_legacy_brief_keeps_the_promoted_sections
 test_relaunch_unusable_include_refuses_and_keeps_the_stored_brief
 test_relaunch_applies_the_project_block_filter
+test_relaunch_after_promotion_renders_the_current_ship_additions_once
 test_harness_switch_moves_the_record_and_clears_prior_wiring
 test_refused_relaunch_onto_polytoken_keeps_the_project_hook_layer
 test_refused_polytoken_profile_leaves_the_running_agent

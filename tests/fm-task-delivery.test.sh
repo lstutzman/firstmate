@@ -577,9 +577,11 @@ test_promotion_delivers_ship_only_home_additions() {
   assert_no_grep 'Shared home rule.' "$instructions" "promotion repeated untagged home text"
   assert_no_grep 'Scout-only home rule.' "$instructions" "promotion delivered scout-only home text"
   assert_no_grep 'Other project ship rule.' "$instructions" "promotion delivered another project's ship text"
-  for n in 'Shared home rule.' 'Scout-only home rule.' 'Ship-only home rule.'; do
+  for n in 'Shared home rule.' 'Ship-only home rule.'; do
     [ "$(grep -cxF "$n" "$brief")" = 1 ] || fail "the promoted brief does not carry '$n' exactly once"
   done
+  assert_no_grep 'Scout-only home rule.' "$brief" "the promoted brief kept scout-only home text"
+  assert_no_grep 'Other project ship rule.' "$brief" "the promoted brief carried another project's ship text"
   pass "fm-promote: a promoted scout receives the home's ship-only additions exactly once"
 }
 
