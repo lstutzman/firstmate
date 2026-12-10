@@ -25,8 +25,9 @@
 # a supervisor needs no second read; every other section prints as before.
 # On a home that keeps the config/wake-auto-ack file, a --summary drain by main
 # whose rows are all `no-action` and whose presentation printed nothing else
-# (no unread status, open decision, divergence, due default, branch outcome or
-# supervision alarm) acknowledges the batch itself through the same
+# (no unread status outside the rows' own annotations, which the classifier
+# judged, and no changed open decision, divergence, due default, branch outcome
+# or supervision alarm) acknowledges the batch itself through the same
 # --ack-through path and prints one WAKE AUTO-ACKED line; any other batch
 # acknowledges nothing and prints the usual WAKE_ACK_REQUIRED command. Without
 # --summary the output and behavior are unchanged.
@@ -34,8 +35,9 @@
 # --quiet-ack is the same decision for a caller with no model to show anything
 # to: bin/fm-claude-stop-autoarm.sh runs it before deciding to wake the
 # supervisor. It prints nothing and exits 0 when the whole batch was classified
-# no-action and acknowledged (it also leaves one line in state/.wake-auto-acked,
-# which the next --summary drain reports and clears), 10 when a model is needed
+# no-action and acknowledged (it also leaves one line in state/.wake-auto-acked
+# and the folded status lines in state/.wake-auto-acked.lines, which the next
+# --summary drain reports and clears), 10 when a model is needed
 # (nothing is acknowledged and no status presentation is consumed, so the
 # supervisor's own drain shows everything), and 11 when the mode does not apply
 # (no config/wake-auto-ack, or not the main actor). The supervision guard is not
@@ -1051,6 +1053,25 @@ print_auto_ack_notice() {
   rm -f -- "$claimed"
   printf 'WAKE AUTO-ACKED WHILE NO MODEL WAS WOKEN: %s wake(s) in %s batch(es) since epoch %s (%s); each was classified no-action and acknowledged by the Stop hook (config/wake-auto-ack), so nothing needed you.\n' \
     "$wakes" "$batches" "$first" "$kinds"
+  print_auto_acked_lines
+}
+
+# print_auto_acked_lines: the folded status lines those batches consumed, newest
+# FM_WAKE_AUTO_ACKED_LINES_MAX (default 40), claimed by an atomic rename like the record.
+print_auto_acked_lines() {
+  local pending="$STATE/.wake-auto-acked.lines" claimed total max=${FM_WAKE_AUTO_ACKED_LINES_MAX:-40}
+  case "$max" in ''|*[!0-9]*|0) max=40 ;; esac
+  [ -s "$pending" ] || return 0
+  claimed="$pending.reading.$$"
+  mv -f -- "$pending" "$claimed" 2>/dev/null || return 0
+  total=$(awk 'END { print NR }' "$claimed")
+  if [ "$total" -gt "$max" ]; then
+    printf 'FOLDED STATUS LINES (newest %s of %s):\n' "$max" "$total"
+  else
+    printf 'FOLDED STATUS LINES:\n'
+  fi
+  tail -n "$max" "$claimed"
+  rm -f -- "$claimed"
 }
 
 # summary_tail <deduped-rows> <ack-through|""> <generation|"">: the --summary
@@ -1151,8 +1172,10 @@ EOF
   fi
   [ -n "$through" ] || return 0
   config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+  # Annotations come only from signal rows, and the classifier judged each row on its own
+  # annotations, so an all no-action batch already covers every annotated line.
   if [ "$quiet" -eq 0 ] && [ "$ACTOR" = main ] && [ -e "$config/wake-auto-ack" ] \
-    && [ -z "$annotations" ] && [ -z "$other_sections" ] && [ "$od_unchanged" = true ] && [ -z "$outcomes" ] && [ "$outcomes_rc" -eq 0 ] && [ -z "$guard_out" ]; then
+    && [ -z "$other_sections" ] && [ "$od_unchanged" = true ] && [ -z "$outcomes" ] && [ "$outcomes_rc" -eq 0 ] && [ -z "$guard_out" ]; then
     ack_rc=0
     ack_out=$("$SCRIPT_DIR/fm-wake-drain.sh" --ack-through "$through" --recovery-generation "$generation" 2>&1) || ack_rc=$?
     if [ "$ack_rc" -eq 0 ] && [ -z "$ack_out" ]; then
@@ -1165,6 +1188,8 @@ EOF
         kinds=$(printf '%s\n' "$rows" | awk -F '\t' 'NF >= 5 { c[$3]++ } END { for (k in c) printf "%s%s=%d", (s++ ? "," : ""), k, c[k] }')
         [ -n "$kinds" ] || kinds=recovery=1
         printf '%s\t%s\t%s\n' "$(date +%s)" "$((count > 0 ? count : 1))" "$kinds" >> "$STATE/.wake-auto-acked" 2>/dev/null || true
+        # The folded status lines this batch consumed, so the next real drain still shows them.
+        [ -z "$annotations" ] || printf '%s\n' "$annotations" >> "$STATE/.wake-auto-acked.lines" 2>/dev/null || true
         QUIET_EXIT=0
         return 0
       fi
