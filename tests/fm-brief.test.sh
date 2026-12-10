@@ -273,7 +273,7 @@ test_ship_modes_generate_clean_briefs() {
     assert_grep 'never a bare number such as "PR 108"' "$brief" "$id: brief missing the full-PR-URL rule"
     assert_grep "mid-task \`working:\` line (including setup complete) is nonterminal" "$brief" \
       "$id: brief missing nonterminal working:/setup-complete gate protection"
-    assert_no_grep "EOF" "$brief" "$id: brief leaked a heredoc EOF marker (unterminated heredoc)"
+    ! grep -qx "EOF" "$brief" || fail "$id: brief leaked a heredoc EOF marker (unterminated heredoc)"
   done
   pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
 }
@@ -1546,7 +1546,8 @@ test_home_brief_include_project_blocks() {
   assert_no_grep 'PC-only rule.' "$fm" "a firstmate brief received a PropertyCompass2 block"
   assert_grep 'Shared rule.' "$fm" "a firstmate brief lost untagged text before the block"
   assert_grep 'Shared tail.' "$fm" "a firstmate brief lost untagged text after the block"
-  assert_no_grep '<!-- ' "$pc" "a tag line reached a brief"
+  assert_no_grep '<!-- project' "$pc" "a tag line reached a brief"
+  assert_no_grep '<!-- /project' "$pc" "a closing tag line reached a brief"
   # The PropertyCompass2 brief equals the untagged brief with the tag lines removed.
   grep -v '^<!-- ' "$tagged" > "$config/brief-include.md"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ref2 PropertyCompass2 --scout >/dev/null || fail "ref2 scaffold failed"

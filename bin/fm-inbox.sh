@@ -23,7 +23,7 @@
 #   fm-inbox.sh note [--request-id <id>] [--json] [--] <text>...
 #   fm-inbox.sh note [--request-id <id>] [--json] -   (body from stdin)
 #   fm-inbox.sh announce [--json] <id>
-#   fm-inbox.sh reply [--json] <id> <text>... | reply [--json] <id> -
+#   fm-inbox.sh reply [--json] <id> [--] <text>... | reply [--json] <id> -
 #   fm-inbox.sh receipts [--after <cursor>] [--all-pending] [--all-handled] [--all-replies]
 #   fm-inbox.sh ready
 #   fm-inbox.sh say  [<file.wav>]       (default: audio on stdin)
@@ -74,7 +74,9 @@
 # `reply` is how the primary publishes its actual answer against a note id.
 # Each reply is stamped with a durable per-home sequence, so the receipts cursor
 # is a strict total order and two replies recorded in the same second are both
-# readable. One reply per note: a second one is refused.
+# readable. One reply per note: a second one is refused. Because a reply
+# cannot be changed, a body whose first word starts with `-` is refused unless
+# `--` precedes it; `-h` and `--help` print usage instead of replying.
 # A reply whose body starts with `declined:` declines the note: the progress
 # officer does not re-send a declined start request to this home until its
 # evidence changes or 14 days pass. Any other reply, an acceptance included,
@@ -671,16 +673,28 @@ cmd_reply() {
     shift
   fi
   id=${1:-}
-  [ -n "$id" ] || die "usage: fm-inbox.sh reply [--json] <id> <text>... (or: reply [--json] <id> -)"
+  case "$id" in
+    -h|--help) printf '%s\n' "usage: fm-inbox.sh reply [--json] <id> [--] <text>... (or: reply [--json] <id> -)"; exit 0 ;;
+  esac
+  [ -n "$id" ] || die "usage: fm-inbox.sh reply [--json] <id> [--] <text>... (or: reply [--json] <id> -)"
   shift
   valid_note_id "$id" || die "invalid note id"
   path=$(note_path "$id") || die "no such note: $id"
   if [ "$#" -eq 0 ]; then
-    die "usage: fm-inbox.sh reply [--json] <id> <text>... (or: reply [--json] <id> -)"
+    die "usage: fm-inbox.sh reply [--json] <id> [--] <text>... (or: reply [--json] <id> -)"
   elif [ "$1" = "-" ]; then
     [ "$#" -eq 1 ] || die "usage: fm-inbox.sh reply [--json] <id> -"
     body=$(cat; printf .)
     body=${body%.}
+  elif [ "$1" = "--" ]; then
+    shift
+    [ "$#" -gt 0 ] || die "usage: fm-inbox.sh reply [--json] <id> [--] <text>... (or: reply [--json] <id> -)"
+    body="$*"
+  elif [ "${1#-}" != "$1" ]; then
+    case "$1" in
+      -h|--help) printf '%s\n' "usage: fm-inbox.sh reply [--json] <id> [--] <text>... (or: reply [--json] <id> -)"; exit 0 ;;
+    esac
+    die "refusing to record a reply that starts with '$1': a note takes one reply and it cannot be changed; put -- before text that starts with '-'"
   else
     body="$*"
   fi

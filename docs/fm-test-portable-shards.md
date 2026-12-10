@@ -67,6 +67,9 @@ Do not discount a local speedup from CI packing weights; refresh from CI artifac
 `tests/fm-backend-t3code.test.sh` and `tests/fm-t3-mcp.test.sh` run in the portable parallel lanes, so their hints sit in `tests/fm-test-ci-timings.tsv` and follow the 2026-11-07 parallel refresh above: every case id the backend suite spawns carries a per-run suffix and its cleanup removes only the `$TMPDIR/fm-<id>` directories that run created, and both suites passed running concurrently with each other and beside another parallel suite (see [`fm-test-isolation-proof.md`](fm-test-isolation-proof.md)).
 
 The new `tests/fm-ask-freshness.test.sh` serial hint is provisionally 1000 ms, above the slowest of five successful local macOS arm64 `bin/fm-test-run.sh` samples (613-635 ms) on 2026-11-13, until the next CI refresh replaces it with an Ubuntu timing-artifact median.
+The 2026-12-02 `tests/fm-abacusai-harness.test.sh` serial hint of 15000 ms is provisional pending a Linux CI measurement, lowered so the suite packs into the existing 19 serial shards; local runs took about 35000 ms on Linux arm64 and up to 46979 ms on macOS arm64.
+The 2026-11-30 `tests/fm-abacusai-signals-live-e2e.test.sh` hint of 345 ms is the slowest of three skipped opt-in runs (328-345 ms) on a macOS arm64 host.
+Replace both with Ubuntu timing-artifact maxima at the next CI refresh; this is not whole-shard CI timing evidence.
 
 ## Parallel lanes
 
@@ -141,6 +144,7 @@ The report prints `FM_CI_RUNNING script=<path> elapsed_s=<n>` for every script t
 A coverage-guard job that hangs after printing `FM_TEST_COVERAGE ok` has no running script, so its report is the process tree alone.
 The header of `bin/fm-ci-hang-watch.sh` owns the commands; `tests/fm-ci-hang-watch.test.sh` proves them against a runner killed mid-script.
 A report is at most one sample old, so it shows what was alive within the last 20 seconds, not the instant of cancellation.
+A job-level timeout cancels the report step with the job, so a lane reports a hang only when a step tripwire fires first; of the lanes above, only the portable serial shards carry one (see [Timeouts](#timeouts)).
 
 ## Lint partitions and end-to-end latency
 
@@ -188,6 +192,11 @@ A lane that reaches its tier bound needs investigation and a distribution or run
 | Normal | lint partitions, portable parallel shards, portable serial shards, macOS stock Bash | 30 minutes, one value shared by every job in the tier | One shared hang tripwire keeps every ordinary test and lint lane on the same policy instead of allowing per-lane packing estimates or one-off caps to set the bound. |
 | Heavy | Herdr | family-run step 20 minutes under a 75-minute job-level last-resort backstop | Healthy runs finish in about 7-10 minutes, so the step tripwire fails a wedged suite while the `always()` cleanup and timing upload still run, and the job cap only catches a hang outside that step. |
 
+A job-level timeout cancels the job and every later step, so it leaves no report.
+Each portable serial shard therefore also carries a 27-minute step tripwire on its test step, above the slowest healthy shard (1442 s, 24.03 minutes, across 27 CI runs from 2026-12-05 to 2026-12-10) and 3 minutes inside the 30-minute job limit.
+A hung shard fails that step, and the `if: always()` report and evidence steps then run: `bin/fm-ci-hang-watch.sh report` prints the running script and last process tree, and the `fm-hang-evidence-portable-serial-<shard>` artifact keeps `report.txt`, the progress journal and the last process-tree sample for a job whose log was lost (FLEET-594).
+The step tripwire changes no job-level value, so the three tiers above are unchanged.
+
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) holds the executable values and names each job's tier beside its `timeout-minutes`.
-[`tests/fm-ci-workflow.test.sh`](../tests/fm-ci-workflow.test.sh) holds the policy against the parsed workflow: every job belongs to exactly one tier, the workflow carries exactly three distinct job-level values, the fast tier stays within 5-10 minutes, the normal jobs share one 30-minute budget, and the Herdr family-run step is the 20-minute tripwire below its job backstop with an `always()` teardown after it.
+[`tests/fm-ci-workflow.test.sh`](../tests/fm-ci-workflow.test.sh) holds the policy against the parsed workflow: every job belongs to exactly one tier, the workflow carries exactly three distinct job-level values, the fast tier stays within 5-10 minutes, the normal jobs share one 30-minute budget, the Herdr family-run step is the 20-minute tripwire below its job backstop with an `always()` teardown after it, and the portable serial test step trips above its healthy maximum and at least 3 minutes inside its job, with a hang evidence upload after the report step that runs whenever the job did not succeed.
 A passing coverage guard does not establish a healthy job duration; refresh the healthy figures above from the lanes' uploaded timing artifacts.

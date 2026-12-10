@@ -17,7 +17,9 @@
 #   fm-ci-hang-watch.sh report <dir>
 #       Stop the watcher and print the report: every script the journal shows
 #       as begun and not ended, with how long it had been running, then the
-#       last process-tree sample and its age. Always exits 0.
+#       last process-tree sample and its age. The same text is saved to
+#       <dir>/report.txt so an artifact upload keeps it when the job log is
+#       lost. Always exits 0.
 #
 # The journal format is documented in bin/fm-test-run.sh. A script that is
 # unreaped in a parallel lane when the job dies is reported as running; that is
@@ -72,17 +74,8 @@ cmd_start() {
   printf 'FM_TEST_PROGRESS_FILE=%s\n' "$dir/progress.tsv"
 }
 
-cmd_report() {
-  local dir=${1:-} pid now
-  [ -n "$dir" ] || die "report needs a directory"
-  if [ -r "$dir/watch.pid" ]; then
-    pid=$(cat "$dir/watch.pid" 2>/dev/null || true)
-    case "$pid" in
-      '' | *[!0-9]*) ;;
-      *) kill "$pid" 2>/dev/null || true ;;
-    esac
-  fi
-  now=$(date +%s)
+print_report() {  # <dir> <now>
+  local dir=$1 now=$2
   printf '::group::FM_CI_HANG_REPORT\n'
   if [ -s "$dir/progress.tsv" ]; then
     # begin<TAB>epoch<TAB>script and end<TAB>epoch<TAB>script lines; a script
@@ -113,6 +106,23 @@ cmd_report() {
     printf 'No process tree sample was recorded.\n'
   fi
   printf '::endgroup::\n'
+}
+
+cmd_report() {
+  local dir=${1:-} pid now out
+  [ -n "$dir" ] || die "report needs a directory"
+  if [ -r "$dir/watch.pid" ]; then
+    pid=$(cat "$dir/watch.pid" 2>/dev/null || true)
+    case "$pid" in
+      '' | *[!0-9]*) ;;
+      *) kill "$pid" 2>/dev/null || true ;;
+    esac
+  fi
+  now=$(date +%s)
+  out=$(print_report "$dir" "$now")
+  printf '%s\n' "$out"
+  # A directory that cannot be written still gets the printed report.
+  printf '%s\n' "$out" >"$dir/report.txt" 2>/dev/null || true
   return 0
 }
 
