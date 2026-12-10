@@ -35,7 +35,7 @@ Accept it with Enter and verify the instructions begin processing.
 The decision persists per path in `~/.pi/agent/trust.json`, or in the pinned root's `trust.json` under a worker account pin, so later spawns in the same pooled slot under that root skip it.
 For unattended seeded-secondmate launches, `../../../bin/fm-spawn.sh --help` owns the capability-gated project-trust approval mechanics; [runtime verification](../../../../../docs/verification/runtime-backends.md#pi-seeded-secondmate-project-trust) owns the regression evidence.
 
-Pi 1.9.1 and later play a one-time Radius intro in fullscreen mode that covers the screen and takes the keyboard until Escape; Enter opens the Radius sign-up.
+Pi 1.9.1 plays a one-time Radius intro in fullscreen mode that covers the screen and takes the keyboard until Escape; Enter opens the Radius sign-up.
 Spawned Pi sessions launch with `--tui-mode regular`, where it never plays; a live guard that launches Pi fullscreen seeds its private agent directory as [runtime verification](../../../../../docs/verification/runtime-backends.md#pi-one-time-radius-intro) records.
 
 ## Worker turn-end extension

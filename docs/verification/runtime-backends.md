@@ -634,7 +634,6 @@ Pi writes that key when the intro plays, so each agent directory sees it once.
 The intro covers the transcript and takes the keyboard until Escape, and Enter opens the Radius sign-up, so a live guard that types into a fullscreen Pi in a fresh agent directory fails.
 Spawned Pi sessions launch with `--tui-mode regular` (pinned by `tests/fm-spawn-dispatch-profile.test.sh`), where the intro never plays.
 The fullscreen live guards (`tests/fm-pr-follow-live-e2e.test.sh`, `tests/fm-pi-branch-responsiveness-live-e2e.test.sh`, `tests/fm-calm-pi-queue-retention-live-e2e.test.sh`, the offline Pi race arm of `tests/fm-sessionstart-hook-live-e2e.test.sh`, and the launch-auth arm of `tests/fm-launch-prompt-signals-live-e2e.test.sh`) write `{"radiusIntroShown":true}` into their private agent directory before launch.
-A prompt-submitting guard that uses the operator's own agent directory meets the intro once if that directory has never started Pi 1.9.1 in fullscreen.
 
 Verified 2026-12-10 on Linux with Pi 1.9.1, launched in tmux with `--offline -ne -ns -np -nc --no-themes` and a scratch `PI_CODING_AGENT_DIR`:
 
