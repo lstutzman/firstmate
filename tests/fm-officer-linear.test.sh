@@ -687,6 +687,57 @@ EOF
   pass "fm-officer-linear: a reserved class is one keyed needs-decision and never starts; a rubric only narrows"
 }
 
+# The payments-billing class is matched by the action it asks for, not by a word (FLEET-604). The fixtures quote the text that
+# made the 2026-12-09 digest hold FLEET-225, PC-5604 and PC-5378 as payments-billing, plus real payments and billing asks.
+test_payments_billing_is_matched_by_the_action_not_the_word() {
+  local out k
+  out=$(LIB="$LIB" python3 -I - <<'DRIVER'
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("lib", os.environ["LIB"])
+lib = importlib.util.module_from_spec(spec)
+sys.modules["lib"] = lib
+spec.loader.exec_module(lib)
+
+def klass(title, summary=""):
+    return lib.reserved_class({"title": title, "summary": summary, "location": "", "evidence": {}})
+
+cases = {
+    # the three held items: the exact text that matched, inside the rest of each description
+    "FLEET-225": klass("Captain's Log re-asks a settled card when a related hold is re-filed under a new -2 key",
+        "the holds captain-hold-pc-2567-money-gaps-followup-2 and captain-hold-refund-sweep-guard-2 each re-asked the settled card "
+        "payments-merge-words-1125.\n\nFix: a settled card stays settled when a related hold is re-filed under a new key, with a test."),
+    "PC-5604": klass("Automated findings: infrastructure (code review) part 4",
+        "### infra/modules/alerts.bicep\n\n- [ ] surgeon-fp:77fea The description at line 56 says `dependencyAlertsEnabled` declares "
+        "'the Stripe and Auth0 dependency failure-rate alerts' (low)\n\n### scripts/ops/verify-stripe-webhook-events.sh\n\n- [ ] surgeon-fp:2a69 "
+        "Line 68 checks `enabled_events` for exact names with `index($event_type)`, so an endpoint subscribed to the wildcard `*` (low)"),
+    "PC-5378": klass("manual-onboarding: screen built, OFF in production; turn-on needs Lee's word",
+        "Production OFF, staging ON. Nothing is left to build to \"surface\" it; the open step is turning it on in production, which needs "
+        "Lee's word (fleet rules §4a), after a flag-on end-to-end run on staging. It takes payments through Stripe, so the turn-on is a payments call."),
+    # real payments and billing asks still hold
+    "update-refund-flow": klass("Update the payment refund flow"),
+    "fix-billing": klass("Fix billing rounding"),
+    "change-payments": klass("Change payments behavior"),
+    "add-direct-debit": klass("Add a direct debit option to checkout"),
+    "invoice-code": klass("Rework invoice generation"),
+    "stripe-webhook": klass("Stripe webhook handling drops events"),
+    "billing-bug": klass("Billing bug: members are charged twice"),
+    "refund-member": klass("Refund the member for the failed renewal"),
+    "in-summary": klass("Bug: checkout fails", "Finding: the code needs to update the Stripe subscription before the invoice is sent."),
+    # a title names the item's subject, so an identifier in it still counts (the page-check officer titles by object id alone)
+    "title-id": klass("Runs: page-old stripe-billing-sync", "officer bosun: health failing. Route: page owner: fix the job."),
+}
+print(json.dumps(cases, sort_keys=True))
+DRIVER
+) || fail "classifier driver must succeed"
+  assert_equals "null" "$(jq -c '."FLEET-225"' <<<"$out")" "a card id and a hold key that contain payments or refund are not a payments ask"
+  assert_equals "null" "$(jq -c '."PC-5604"' <<<"$out")" "a Stripe mention in a comment-accuracy finding and a file name are not a payments ask"
+  assert_equals '"production-actions"' "$(jq -c '."PC-5378"' <<<"$out")" "a production flag turn-on is a production change, not payments"
+  for k in update-refund-flow fix-billing change-payments add-direct-debit invoice-code stripe-webhook billing-bug refund-member in-summary title-id; do
+    assert_equals '"payments-billing"' "$(jq -c --arg k "$k" '.[$k]' <<<"$out")" "a real payments or billing ask still holds: $k"
+  done
+  pass "fm-officer-linear: payments-billing is matched by the action it asks for, not by a payments word in an identifier or prose"
+}
+
 test_fleet_findings_file_in_team_fleet_with_one_type_label() {
   local out
   world fleet '{}'
@@ -1575,6 +1626,7 @@ test_found_count_is_raised_in_place_once_a_day
 test_score_is_the_found_count_lever
 test_cap_overflow_is_listed_and_budget_stops_the_run
 test_reserved_class_becomes_one_keyed_needs_decision
+test_payments_billing_is_matched_by_the_action_not_the_word
 test_fleet_findings_file_in_team_fleet_with_one_type_label
 test_a_missing_fleet_type_label_is_not_filed
 test_a_propertycompass2_finding_is_unchanged

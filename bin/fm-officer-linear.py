@@ -147,8 +147,19 @@ DEFAULT_START_WORD = "Each officer should have a different rubric for what they 
 DEFAULT_START_SOURCE = "Lee, main chat 2026-11-05T17:59:01Z"
 
 # The reserved classes: always held, whatever a rubric says. docs/officers/contract.md lists them.
+# payments-billing is matched by the action, as its siblings are (FLEET-604): in the summary, location and cause, a payments
+# word counts only as a change target, not inside a card id, hold key or file name (`payments-merge-words-1125`,
+# `verify-stripe-webhook-events.sh`) or as a bare noun. A title is the officer's own statement of what the item is about (the
+# page-check officer names its object by id alone, `Runs: page-old stripe-billing-sync`), so a title keeps the bare word match.
+_PAYMENTS_WORD = r"(?<![\w/.-])(?:payments?|billing|invoices?|refunds?|stripe|direct debit)(?![\w/-]|\.\w)"
+_PAYMENTS_VERB = (r"(?<![\w-])(?:add|alter|build|change|correct|create|disable|enable|fix|implement|integrate|introduce|migrate|modify|"
+                  r"reconcile|refactor|remove|replace|retry|rewrite|rework|set up|switch|turn(?:ing|s|ed)? (?:it )?o(?:n|ff)|update|wire)\w*\b")
 RESERVED = collections.OrderedDict([
-    ("payments-billing", re.compile(r"\b(payments?|billing|invoices?|refunds?|stripe|direct debit)\b", re.I)),
+    ("payments-billing", re.compile(
+        _PAYMENTS_VERB + r"[^.;:!?\n]{0,40}?" + _PAYMENTS_WORD + "|"
+        + _PAYMENTS_WORD + r"(?: [\w'-]+){0,2} (?:flow|logic|code|handling|behaviou?r|rounding|calculations?|bugs?|errors?|exports?|"
+        r"fail\w*|webhooks?|integrations?|processing|migrations?|changes?|rules?|amounts?|totals?|settings|config\w*)\b|"
+        r"(?<![\w/.-])refund(?:s|ed|ing)? (?:the |a |an |all |every )?(?:customers?|members?|users?|subscribers?)\b", re.I)),
     ("legal", re.compile(r"\b(terms (of|and) (service|use)|privacy policy|legal text|cookie banner|gdpr|licen[cs]e text)\b", re.I)),
     ("product", re.compile(r"\b(product (decision|change)s?|(change|raise|lower|set|move)[a-z]* (the )?(prices?|pricing|plan limits?|paywall))\b", re.I)),
     ("member-copy", re.compile(r"\b(change|update|reword|rewrite|edit|replace)[a-z]*\b.{0,40}?\b(wording|copy|text|microcopy)\b.{0,40}?"
@@ -158,10 +169,12 @@ RESERVED = collections.OrderedDict([
                                r"api[- ]?keys?|tokens?|(access|account|storage|signing|private|ssh|encryption) keys?|"
                                r"(database|db|admin|service account) passwords?|connection strings?)\b", re.I)),
     ("production-actions", re.compile(r"\b((deploy|restart|promot|releas)[a-z]* (it |this )?to (production|prod)|production (deploy|restart|promotion)s?|"
+                                      r"turn(ing|s|ed)?[- ](it |this |that |the [\w-]+ )?on( [\w-]+){0,3}? in (production|prod)|(production|prod);? turn-on|"
                                       r"(change|update|edit|set|scale|write)[a-z]* (to )?(the )?(production|prod) (database|data|config|configuration|settings?))\b", re.I)),
     ("data-rewriting", re.compile(r"\b(drop (table|column)|rename (column|table)|data[- ]rewriting|(migration|backfill|script)\b.{0,40}?\b(delet|updat|rewrit)[a-z]* (all |the )?existing (rows|records|data)|"
                                   r"truncate table|remov[a-z]* (an )?enum value)\b", re.I)),
 ])
+TITLE_PATTERNS = {"payments-billing": re.compile(r"\b(payments?|billing|invoices?|refunds?|stripe|direct debit)\b", re.I)}
 MECHANICAL = re.compile(r"\b(unused|null (check|reference)|dispos|await|async void|\.result\b|string concat|sql|hard-?coded|"
                         r"console\.log|magic number|empty catch|missing using|swallow|unchecked|todo|dead (code|branch))", re.I)
 
@@ -280,9 +293,9 @@ def apply_found(findings, found, ledger):
 
 def reserved_class(f):
     """The reserved class a finding asks for (matched by the action, not the word), or None."""
-    fields = [f["title"], f["summary"], f["location"], text(f["evidence"].get("cause"))]
+    fields = [f["summary"], f["location"], text(f["evidence"].get("cause"))]
     for name, rx in RESERVED.items():
-        if any(rx.search(field) for field in fields):
+        if TITLE_PATTERNS.get(name, rx).search(f["title"]) or any(rx.search(field) for field in fields):
             return name
     return None
 
