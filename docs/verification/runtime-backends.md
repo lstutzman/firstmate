@@ -1825,7 +1825,7 @@ The Herdr lab was not running, so the Herdr path is covered by the existing fake
 Typing `/exit` while a background shell is still running opens a picker whose selected row is "Exit and stop tasks" and whose footer is "Enter to confirm · Esc to cancel".
 That screen still classifies as pending, the same verdict as unsubmitted composer text.
 A second Enter would confirm the selected row.
-The picker is recognised by its recorded structure only: the heading on its own line, then the selected row alone on its row, with `Enter to confirm · Esc to cancel` as the last non-blank row.
+The picker is recognised by its recorded structure only: the heading on its own line, then the selected row alone on its row, with `Enter to confirm · Esc to cancel` (either case of `Enter` and `Esc`, see the 2.1.341 note below) as the last non-blank row.
 The same strings quoted above a normal composer, as a diff, this note, or a test fixture shows them, are not a picker.
 Submit retries now stop after the Enter that opened the picker and report unknown.
 A typed submit to a pane that already shows the picker types nothing and sends no Enter.
@@ -1845,6 +1845,14 @@ Pressing `1` then Enter, or Enter alone on the selected first row, ended the age
 `bin/fm-control.sh <id> exit --stop-background` is the opt-in that sends that one Enter, and only while the first row is the selected row.
 A Herdr lab run on the same build (real Claude Code, a live `sleep 733` background shell, `/exit` typed by hand) exited at once with no picker and the shell gone, so the picker did not reproduce there; why is unconfirmed (a stop-on-exit mod or setting active on that seat is the likely cause, not checked).
 The flag's Enter path is therefore covered by `tests/fm-control.test.sh` fakes built on the recorded screen, not by a live Herdr measurement.
+
+Re-measured on Claude Code 2.1.341 (2026-12-10, FLEET-597) in an isolated Herdr lab with the `lee-mods` plugin disabled (`--settings '{"enabledPlugins":{"lee-mods@lee-plugins":false}}'`), and a live `sleep 300` background shell.
+With the plugin enabled, `/exit` exited at once with no picker, as in the 2.1.318 run.
+The picker rows and order are unchanged, but the footer is now lower case, `enter to confirm · esc to cancel`, and a border row of `▔` sits above the heading.
+The matcher required the capitalised footer, so it missed this screen: `exit` reported the composer as not proven empty, and `exit --stop-background` never sent its Enter.
+The matcher now takes either case of the footer.
+In the same lab, `fm_composer_blocking_dialog` named the live picker, and one Enter on the selected first row ended Claude and its background shell.
+`tests/fixtures/claude-2.1.341-exit-picker.txt` is the recorded viewport; `tests/fm-control.test.sh` and `tests/fm-composer-lib.test.sh` drive it.
 
 ### Claude plugin band focus
 

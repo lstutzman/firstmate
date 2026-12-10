@@ -1237,6 +1237,62 @@ exit_picker_screen() {
     'Enter to confirm · Esc to cancel'
 }
 
+# The picker as Claude Code 2.1.341 draws it (real viewport, lab capture for
+# FLEET-597): a border row, indented rows, and a lower-case footer.
+real_picker_screen() {
+  cat "$ROOT/tests/fixtures/claude-2.1.341-exit-picker.txt"
+}
+
+test_exit_names_the_recorded_2_1_341_picker() {
+  local dir out rc
+  dir=$(new_case real-picker)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  real_picker_screen > "$dir/fake/pane"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 3 "$rc" "the recorded 2.1.341 picker should refuse with the picker status"$'\n'"$out"
+  assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" \
+    "the refusal should name the dialog"
+  assert_contains "$out" "--stop-background" "the refusal should name the opt-in"
+  [ ! -s "$dir/fake/literal" ] || fail "an open picker must not be typed into"
+  [ ! -s "$dir/fake/keys" ] || fail "an open picker must receive no keys"
+  pass "fm-control exit: the recorded 2.1.341 picker is named and left alone"
+}
+
+test_stop_background_confirms_the_recorded_2_1_341_picker() {
+  local dir out rc enters
+  dir=$(new_case real-picker-sb)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  real_picker_screen > "$dir/fake/pane"
+  printf '1' > "$dir/fake/enter-stops-at"
+  out=$(run_control "$dir" t1 exit --stop-background); rc=$?
+  expect_code 0 "$rc" "--stop-background should close an agent parked on the 2.1.341 picker"$'\n'"$out"
+  assert_contains "$out" "stopped background-tasks=stopped" "the stop should be reported"
+  [ ! -s "$dir/fake/literal" ] || fail "nothing may be typed into an open picker, got: $(literals "$dir")"
+  enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
+  [ "$enters" -eq 1 ] || fail "exactly one confirming Enter should be sent, got $enters"
+  pass "fm-control exit --stop-background: the recorded 2.1.341 picker is confirmed with one Enter"
+}
+
+test_stop_background_confirms_the_recorded_picker_the_exit_command_opens() {
+  local dir out rc enters
+  dir=$(new_case real-picker-submit)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  real_picker_screen > "$dir/fake/after-enter"
+  printf '2' > "$dir/fake/enter-stops-at"
+  out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
+    FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 \
+    "$CONTROL" t1 exit --stop-background 2>&1); rc=$?
+  expect_code 0 "$rc" "--stop-background should answer the 2.1.341 picker /exit opens"$'\n'"$out"
+  assert_contains "$out" "stopped background-tasks=stopped" "the stop should be reported"
+  [ "$(literals "$dir")" = /exit ] || fail "the exit command should be typed once, got '$(literals "$dir")'"
+  enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
+  [ "$enters" -eq 2 ] || fail "the submit Enter and one confirming Enter only, got $enters"
+  pass "fm-control exit --stop-background: the recorded 2.1.341 picker the exit command opens is confirmed once"
+}
+
 test_exit_refuses_an_open_background_picker() {
   local dir out rc
   dir=$(new_case open-picker)
@@ -2129,6 +2185,9 @@ test_busy_agent_is_interrupted_before_the_exit_command
 test_idle_agent_is_not_interrupted
 test_exit_drops_meta_busy_gen_with_the_sidecar
 test_exit_refuses_an_open_background_picker
+test_exit_names_the_recorded_2_1_341_picker
+test_stop_background_confirms_the_recorded_2_1_341_picker
+test_stop_background_confirms_the_recorded_picker_the_exit_command_opens
 test_exit_refuses_the_confirming_enter
 test_exit_names_a_picker_that_renders_after_the_submit
 test_refusal_names_the_stop_background_opt_in
