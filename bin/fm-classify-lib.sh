@@ -2507,6 +2507,49 @@ _fm_presentation_manifest_preload() {  # <state>
   fi
 }
 
+# Presentation prefix fingerprints. <state>/.status-presentation-prefix holds one
+# "<task>\t<ident>\t<offset>\t<sha256>" row per committed cursor, where the hash
+# covers the (up to) 4096 bytes that end at the cursor. A status file replaced
+# under a new identity keeps its cursor only when it still holds those same
+# bytes at the same offset, the shape of a rewrite that kept the old lines as a
+# prefix; any other replacement resets the cursor to 0, and the drain caps that
+# replay (FM_STATUS_REPLAY_MAX_LINES in bin/fm-wake-drain.sh).
+# _fm_status_prefix_fingerprints reads "<path>\t<offset>" rows on stdin and
+# prints one hash per row, "-" when the bytes cannot be read.
+_fm_status_prefix_fingerprints() {
+  LC_ALL=C perl -MDigest::SHA=sha256_hex -ne '
+    chomp;
+    my ($path, $offset) = split /\t/, $_, 2;
+    my $fp = "-";
+    if (defined $offset && $offset =~ /^\d+$/ && $offset > 0 && open(my $fh, "<", $path)) {
+      binmode $fh;
+      my $start = $offset > 4096 ? $offset - 4096 : 0;
+      my $want = $offset - $start;
+      if (seek($fh, $start, 0)) {
+        my $got = read($fh, my $buf, $want);
+        $fp = sha256_hex($buf) if defined $got && $got == $want;
+      }
+    }
+    print "$fp\n";
+  '
+}
+
+# 0 when <file>, now under a new identity, still holds the bytes its recorded
+# cursor <offset> under <ident> was committed on.
+_fm_status_prefix_kept() {  # <state> <task> <ident> <offset> <file>
+  local store="$1/.status-presentation-prefix" row_task row_ident row_offset row_fp current
+  [ -f "$store" ] && [ -r "$store" ] && [ ! -L "$store" ] || return 1
+  while IFS=$(printf '\t') read -r row_task row_ident row_offset row_fp; do
+    [ "$row_task" = "$2" ] || continue
+    [ "$row_ident" = "$3" ] && [ "$row_offset" = "$4" ] || return 1
+    case "$row_fp" in ''|-) return 1 ;; esac
+    current=$(printf '%s\t%s\n' "$5" "$4" | _fm_status_prefix_fingerprints) || return 1
+    [ "$current" = "$row_fp" ]
+    return
+  done < "$store"
+  return 1
+}
+
 status_presentation_cursor_offset() {  # <status-file>
   local f=$1 state task manifest offset ident cur_ident size legacy row cached=false _FM_PM_ROWS='' _FM_PM_ROW=''
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
@@ -2542,7 +2585,11 @@ status_presentation_cursor_offset() {  # <status-file>
   _fm_status_read_ident_size "$f" || return 1
   cur_ident=$_FM_STAT_IDENTITY size=${_FM_STAT_SIZE//[[:space:]]/}
   case "$size:$offset" in *[!0-9:]*) return 1 ;; esac
-  if [ "$ident" != "$cur_ident" ] || [ "$offset" -gt "$size" ]; then offset=0; fi
+  if [ "$offset" -gt "$size" ]; then
+    offset=0
+  elif [ "$ident" != "$cur_ident" ] && ! { [ "$offset" -gt 0 ] && _fm_status_prefix_kept "$state" "$task" "$ident" "$offset" "$f"; }; then
+    offset=0
+  fi
   printf '%s' "$offset"
 }
 
@@ -2953,6 +3000,25 @@ EOF
 $snapshot
 EOF
   mv -f "$tmp" "$state/.status-presentation-cursor" || { rm -f "$tmp"; return 1; }
+  status_record_presentation_prefix "$state" || true
+}
+
+# Record the prefix fingerprint of every committed cursor (see
+# _fm_status_prefix_fingerprints). Best effort: a missing record only means a
+# later rewrite resets that cursor, as it did before the record existed.
+status_record_presentation_prefix() {  # <state>
+  local state=$1 manifest="$1/.status-presentation-cursor" tmp
+  [ -f "$manifest" ] || return 1
+  tmp="$state/.status-presentation-prefix.tmp.$$"
+  if awk -F '\t' -v dir="$state" 'NF >= 3 { print dir "/" $1 ".status\t" $3 }' "$manifest" \
+    | _fm_status_prefix_fingerprints \
+    | paste "$manifest" - \
+    | awk -F '\t' 'NF >= 5 { print $1 "\t" $2 "\t" $3 "\t" $NF }' > "$tmp"; then
+    mv -f "$tmp" "$state/.status-presentation-prefix" || { rm -f "$tmp"; return 1; }
+  else
+    rm -f "$tmp"
+    return 1
+  fi
 }
 
 scan_open_decisions_snapshot() {  # <state> <task-and-endpoint-snapshot>

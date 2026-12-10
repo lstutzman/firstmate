@@ -516,6 +516,30 @@ EOF
   fi
 }
 
+# fm_status_replay_cap <state>: filter "<task>\t<line>" rows on stdin so no task
+# shows more than FM_STATUS_REPLAY_MAX_LINES (default 200) of them: a longer run,
+# such as a whole log replayed after its cursor reset, keeps its newest lines
+# behind one line naming how many older ones were skipped and the file. The
+# cursor still advances past every line; open decisions in the skipped part
+# still print under OPEN DECISIONS, which folds the whole log.
+fm_status_replay_cap() {
+  local max=${FM_STATUS_REPLAY_MAX_LINES:-200}
+  case "$max" in ''|*[!0-9]*|0) max=200 ;; esac
+  awk -F '\t' -v max="$max" -v dir="$1" '
+    { row[NR] = $0; task[NR] = $1; count[$1]++ }
+    END {
+      for (i = 1; i <= NR; i++) {
+        t = task[i]; seen[t]++
+        if (count[t] > max && seen[t] <= count[t] - max) {
+          if (seen[t] == 1)
+            printf "%s\t[%d older unread lines skipped from %s/%s.status; any open decision among them is listed under OPEN DECISIONS]\n", t, count[t] - max, dir, t
+          continue
+        }
+        print row[i]
+      }
+    }'
+}
+
 # Print still-unread informational status lines (note: answers and pending-reply
 # resolutions) that the OPEN DECISIONS fold never carries. Uses the same
 # cursor-backed unread span as the annotation path, and runs on every drain -
@@ -531,6 +555,7 @@ print_unread_status_section() {
     unread=$(scan_unread_surface_lines "$STATE") || return 1
   fi
   [ -n "$unread" ] || return 0
+  unread=$(printf '%s\n' "$unread" | fm_status_replay_cap "$STATE")
 
   while IFS=$(printf '\t') read -r task line; do
     [ -n "$task" ] || continue
