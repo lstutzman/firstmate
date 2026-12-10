@@ -274,6 +274,8 @@ esac
 . "$SCRIPT_DIR/fm-marker-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-brief-include-lib.sh
+. "$SCRIPT_DIR/fm-brief-include-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
@@ -791,52 +793,16 @@ fi
 # unusable file never leaves a partial scaffold behind.
 BRIEF_INCLUDE_FILE="$CONFIG/brief-include.md"
 BRIEF_INCLUDE_BODY=
-if [ "$KIND" != secondmate ] && { [ -e "$BRIEF_INCLUDE_FILE" ] || [ -L "$BRIEF_INCLUDE_FILE" ]; }; then
-  { [ -f "$BRIEF_INCLUDE_FILE" ] && BRIEF_INCLUDE_BODY=$(cat "$BRIEF_INCLUDE_FILE" 2>/dev/null); } || {
-    echo "error: $BRIEF_INCLUDE_FILE must be a readable regular file" >&2
-    exit 1
-  }
-  if printf '%s\n' "$BRIEF_INCLUDE_BODY" | grep -q '^Delivery contract: mode='; then
-    echo "error: $BRIEF_INCLUDE_FILE must not carry a 'Delivery contract: mode=' line; the delivery mode is a per-task --mode decision" >&2
-    exit 1
-  fi
-  [ -n "$(printf '%s' "$BRIEF_INCLUDE_BODY" | tr -d '[:space:]')" ] || BRIEF_INCLUDE_BODY=
-fi
-
-# Project-conditional blocks: a line that is exactly `<!-- project: A[, B] -->`
-# opens a block that only a brief for a task whose repo-name is one of the
-# listed names receives; `<!-- /project -->` or the next tag line closes it,
-# and the last block must be closed by `<!-- /project -->`, so a block left open
-# at the end stops the scaffold before anything is written. Tag lines are never
-# emitted, and untagged text always is, so an include with no tag line is
-# emitted byte for byte as before.
-if [ -n "$BRIEF_INCLUDE_BODY" ] && printf '%s\n' "$BRIEF_INCLUDE_BODY" | grep -q '^<!-- \(/\)\{0,1\}project\(: .*\)\{0,1\} -->$'; then
-  BRIEF_INCLUDE_BODY=$(printf '%s\n' "$BRIEF_INCLUDE_BODY" | awk -v repo="${POS[1]:-}" '
-    /^<!-- \/project -->$/ { emit = 1; open = 0; next }
-    /^<!-- project: .* -->$/ {
-      open = 1
-      names = $0
-      sub(/^<!-- project: /, "", names); sub(/ -->$/, "", names)
-      n = split(names, a, /[ ]*,[ ]*/); emit = 0
-      for (i = 1; i <= n; i++) if (a[i] == repo) emit = 1
-      next
-    }
-    BEGIN { emit = 1 }
-    emit { print }
-    END { if (open) exit 3 }') || {
-    echo "error: $BRIEF_INCLUDE_FILE ends inside a project block that is not closed; end the last block with a line that is exactly <!-- /project -->" >&2
-    exit 1
-  }
-  [ -n "$(printf '%s' "$BRIEF_INCLUDE_BODY" | tr -d '[:space:]')" ] || BRIEF_INCLUDE_BODY=
+# The include's rendering (project-block filter, refusals) is owned by
+# bin/fm-brief-include-lib.sh, which fm-spawn.sh --relaunch reuses.
+if [ "$KIND" != secondmate ]; then
+  BRIEF_INCLUDE_BODY=$(fm_brief_include_body "$BRIEF_INCLUDE_FILE" "${POS[1]:-}") || exit 1
 fi
 
 # Append the include as the last section of a ship or scout scaffold.
 append_brief_include() {
   [ -n "$BRIEF_INCLUDE_BODY" ] || return 0
-  printf '\n%s\n%s\n%s\n' \
-    '# Home brief additions' \
-    "These are this home's standing additions; every other section of this brief takes precedence over anything here that conflicts." \
-    "$BRIEF_INCLUDE_BODY" >> "$BRIEF"
+  fm_brief_include_section "$BRIEF_INCLUDE_BODY" >> "$BRIEF"
 }
 
 BRIEF="$DATA/$ID/brief.md"
