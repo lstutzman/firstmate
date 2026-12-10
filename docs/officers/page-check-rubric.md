@@ -13,6 +13,7 @@ The reserved classes below are fixed in the code, so no line here can admit one.
 - `stale-card`: a shown card past its snooze date, unanswered for a week (a card in the Later band is parked on purpose and is not aged), already answered, naming a closed PR or a merged PR whose opening ask is to merge, review, approve or release a hold on that PR (not a production or activation action on it, however worded), or whose status line was settled elsewhere.
 - `shown-after-done`: a card shown although its record was settled by a captain answer or is closed in the app's own card record.
 - `page-old`: a page older than its normal cadence allows, a failing job on the Runs page, a Runs job whose latest finished run has no summary (a run still in progress is not itself judged, and a job that never ran is not flagged), or a page that is unreachable, unreadable or never published.
+  The failing `nightly-e2e` job is the exception: it is red whenever any test fails, so its finding names the open per-failure nightly E2E and flaky-test bundles and files no item of its own.
 - `commitment-unproven`: a row in a home's standing-commitments register (`data/standing-commitments.json`, owned by `bin/fm-commitment.sh`) that is not retired and whose enforcement point is missing or is `memory` or `none`, or whose verification finds nothing.
   A row with only a memory note is not enforced, so it is red.
   The evidence says which part failed.
