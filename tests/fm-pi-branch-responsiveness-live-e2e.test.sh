@@ -21,11 +21,12 @@
 #
 # Nothing global is touched: a scratch FM_HOME, a scratch project holding a
 # copy of the tracked extension, a private tmux socket, a scratch session
-# directory, --approve (trust for this run only), and --offline. Pi reads the
-# operator's own agent directory because a Pi with no model renders a setup
-# screen instead of a usable TUI, but nothing there is written and NO model
-# turn is ever started: /new is a local command, and it re-fires session_start,
-# which runs the same reconcile-and-deliver chain an arriving outcome runs.
+# directory, a scratch agent directory, --approve (trust for this run only),
+# and --offline. Pi writes settings into its agent directory at startup, so the
+# operator's own is never used; the scratch one has no model, which still draws
+# a usable TUI. NO model turn is ever started: /new is a local command, and it
+# re-fires session_start, which runs the same reconcile-and-deliver chain an
+# arriving outcome runs.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -42,7 +43,12 @@ LAB="$TMP_ROOT/lab"
 PROJECT="$LAB/project"
 HOME_DIR="$LAB/fmhome"
 SESSION_DIR="$LAB/sessions"
-mkdir -p "$PROJECT/.pi/extensions/lib" "$HOME_DIR/state" "$HOME_DIR/config" "$SESSION_DIR"
+AGENT_DIR="$LAB/agent"
+mkdir -p "$PROJECT/.pi/extensions/lib" "$HOME_DIR/state" "$HOME_DIR/config" "$SESSION_DIR" "$AGENT_DIR"
+# Pi 1.9.1 plays a one-time fullscreen Radius intro that takes the keyboard
+# until Escape, unless the agent directory has already recorded it as shown.
+# Seed that steady state so every arm measures the TUI an operator types into.
+printf '{"radiusIntroShown":true}\n' > "$AGENT_DIR/settings.json"
 
 cleanup() {
   "$TMUX" -L "$SOCKET" kill-server 2>/dev/null || true
@@ -180,7 +186,7 @@ run_arm() {
     pi_args+=(-ne)
   fi
   "$TMUX" -L "$SOCKET" new-session -d -s "$SESSION" -x 200 -y 50 \
-    "FM_HOME='$HOME_DIR' FM_STATE_OVERRIDE='$HOME_DIR/state' FM_CONFIG_OVERRIDE='$HOME_DIR/config' \
+    "PI_CODING_AGENT_DIR='$AGENT_DIR' FM_HOME='$HOME_DIR' FM_STATE_OVERRIDE='$HOME_DIR/state' FM_CONFIG_OVERRIDE='$HOME_DIR/config' \
      FM_ROOT_OVERRIDE='$ROOT' LAB_PROJECT='$PROJECT' '$LAB/launch.sh' ${pi_args[*]@Q}"
   # The lab project path in Pi's own status line is the readiness signal: it
   # appears only once the TUI has drawn, unlike any prompt character.

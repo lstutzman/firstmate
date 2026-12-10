@@ -196,6 +196,11 @@ EOF
   for h in pi pi-signed; do
     bin=$(command -v "$h" 2>/dev/null) || { note "$h not installed - launch-auth signature not checked"; continue; }
     VERSION_OUT=$("$bin" --version 2>&1) || fail "$h --version failed: $VERSION_OUT"
+    # Pi 1.9.1 plays a one-time fullscreen Radius intro over the screen until
+    # Escape, unless the agent directory has already recorded it as shown. Seed
+    # that steady state so the capture reads the sign-in prompt beneath it.
+    mkdir -p "$PI_HOME_LAB/auth-$h"
+    printf '{"radiusIntroShown":true}\n' > "$PI_HOME_LAB/auth-$h/settings.json"
     check_harness "$h" "fm-lp-auth-$h-$$" '' '' '/login to log into a provider|to re-authenticate' '' 'unknown launch-auth' \
       env -i PATH="$PATH" HOME="$PI_HOME_LAB" PI_CODING_AGENT_DIR="$PI_HOME_LAB/auth-$h" PI_OFFLINE=1 TERM=xterm-256color \
       "$bin" -e "$PI_HOME_LAB/launch-auth.ts" --model fm-local-auth-guard/tiny --session-dir "$PI_HOME_LAB/sessions-$h" hello
