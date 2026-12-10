@@ -236,7 +236,7 @@ An unreachable app is a finding, not a failed run.
 ### Page-check officer and Linear
 
 With `writes: linear` the page-check officer follows the shared [officer contract](../officers/contract.md) with its rubric [`docs/officers/page-check-rubric.md`](../officers/page-check-rubric.md), which owns what counts as work, how a finding is scored and what starts.
-Every open finding is filed once in team FLEET, with the label Bug, as a line on its page's [bundle](../officers/contract.md#bundles), grouped by route; a finding seen on a later day raises its own found count, which is the priority lever.
+Every open finding except the failing `nightly-e2e` job's (the [rubric](../officers/page-check-rubric.md) owns that exception) is filed once in team FLEET, with the label Bug, as a line on its page's [bundle](../officers/contract.md#bundles), grouped by route; a finding seen on a later day raises its own found count, which is the priority lever.
 The shared [filing rules](../officers/contract.md#file) own duplicates, recurrences and the call budget, and the item names a card by its id and never carries the card's words.
 A `page-old` or `shown-after-done` finding whose item exists is handed to the Quartermaster as a start request; that routing needs `start-home: quartermaster` on the registry line, as in the example above, and without it the request goes to the home running the officer.
 A `standing-rule`, `stale-card`, `commitment-unproven` or `commitment-unrecorded` finding is filed so its card or commitment is cleared and never starts a fix.
