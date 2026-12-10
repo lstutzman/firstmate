@@ -1065,11 +1065,58 @@ idle_lane_live() {
   return 1
 }
 
+# idle_lane_dispatched_since <comma-separated prefixes> <epoch>: 0 when a data/<prefix>*/brief.md of this home was written at or
+# after <epoch>, whether or not that lane is still live; sets IM_LANE to the task id and IM_LANE_AT to the brief's mtime.
+idle_lane_dispatched_since() {
+  local prefix f t
+  IM_LANE='' IM_LANE_AT=''
+  for prefix in ${1//,/ }; do
+    for f in "$DATA/$prefix"*/brief.md; do
+      [ -f "$f" ] || continue
+      t=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) || continue
+      [[ "$t" =~ ^[0-9]+$ ]] || continue
+      if [ "$t" -ge "$2" ]; then IM_LANE=$(basename "$(dirname "$f")"); IM_LANE_AT=$t; return 0; fi
+    done
+  done
+  return 1
+}
+
+# idle_log <epoch> <text>: appends one UTC-stamped line to data/office/idle-maintenance.log.
+idle_log() {
+  local stamp
+  stamp=$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ)
+  printf '%s %s\n' "$stamp" "$2" >> "$DATA/office/idle-maintenance.log" 2>/dev/null || true
+}
+
+# idle_no_new_evidence <kind> <epoch>: 0 (and logs "skipped <kind>: no new evidence (<command>)") when the optional
+# config/idle-maintenance-evidence line "<kind> <command>" exits 1. Any other result (exit 0, no line, no file) returns 1;
+# a command that errors, is missing or times out (10 s) keeps today's behaviour and is logged.
+idle_no_new_evidence() {
+  local cfg="$CONFIG/idle-maintenance-evidence" k cmd rc
+  [ -f "$cfg" ] || return 1
+  while read -r k cmd; do
+    [ "$k" = "$1" ] && [ -n "$cmd" ] || continue
+    rc=0
+    ( cd "$FM_HOME" 2>/dev/null && bounded 10 bash -c "$cmd" ) >/dev/null 2>&1 </dev/null || rc=$?
+    case "$rc" in
+      0) return 1 ;;
+      1) idle_log "$2" "skipped $1: no new evidence ($cmd)"; return 0 ;;
+      124) idle_log "$2" "evidence $1: timed out ($cmd); sending" ;;
+      *) idle_log "$2" "evidence $1: exit $rc ($cmd); sending" ;;
+    esac
+    return 1
+  done < "$cfg"
+  return 1
+}
+
 # check_idle_maintenance: the opt-in idle-maintenance source (listed in the office's sources:). When a listed project's
 # PR drain reads "on", forward work is parked, so it enqueues one start request per kind of maintenance lane (Bosun
 # clean-up, Linear triage and validation, SDLC review) into this office's own inbox through fm-inbox.sh note
 # --request-id, for the office to dispatch as ordinary routed work. A kind is skipped when a live task has one of its
-# id prefixes, when its request is still unhandled in the inbox, or when it was already sent in this episode (an episode
+# id prefixes, when its request is still unhandled in the inbox, when a lane of its prefixes was dispatched (its
+# data/<id>/brief.md written) in the read interval before the episode opened, live or finished (recorded in .sent), when the
+# optional config/idle-maintenance-evidence line "<kind> <command>" exits 1 (no new evidence; logged as "skipped"), or
+# when it was already sent in this episode (an episode
 # runs from the first "on" to the next "off"; records: data/office/idle-maintenance.episode and .sent). The drain is read
 # at most every FM_OFFICE_IDLE_MAINT_SECS (default 900); "unknown" and "none" change nothing, and a project that reads
 # "none" (no GitHub remote) is left out of the episode-end count. The PR drain is the only trigger wired: a demo
@@ -1077,7 +1124,7 @@ idle_lane_live() {
 # nothing (the inbox note wakes the office) and logs each start to data/office/idle-maintenance.log.
 check_idle_maintenance() {
   local interval=${FM_OFFICE_IDLE_MAINT_SECS:-900} now last ep sent project dir state on_project='' off=0 read=0
-  local brief kind prefixes ask rid first body line
+  local brief kind prefixes ask rid first body
   local -a drain_cmd
   case "$interval" in ''|*[!0-9]*) interval=900 ;; esac
   mkdir -p "$DATA/office" 2>/dev/null || return 0
@@ -1117,16 +1164,21 @@ $sent
 " in *"
 $ep $kind
 "*) continue ;; esac
+    if idle_lane_dispatched_since "$prefixes" $((ep - interval)); then
+      printf '%s %s\n' "$ep" "$kind" >> "$DATA/office/idle-maintenance.sent" 2>/dev/null || true
+      idle_log "$now" "skipped $kind: lane $IM_LANE dispatched in the read interval before episode $ep (brief at $IM_LANE_AT)"
+      continue
+    fi
     idle_lane_live "$prefixes" && continue
     # shellcheck disable=SC2144 # the glob matches at most the inbox's own note files
     grep -ls "^request_id=idle-maint-$kind-" "$STATE"/inbox/*.note >/dev/null 2>&1 && continue
+    idle_no_new_evidence "$kind" "$now" && continue
     rid=$(printf 'idle-maint-%s-%x' "$kind" "$ep")
     first=${prefixes%%,*}
     body="Idle maintenance ($kind): forward work is parked (PR drain is on for $on_project), so a maintenance lane runs instead of idling. $ask Dispatch one lane with a task id beginning with $first (lanes are recognised by the prefixes $prefixes). One request per kind per idle episode."
     if FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-inbox.sh" note --request-id "$rid" --json -- "$body" >/dev/null 2>&1; then
       printf '%s %s\n' "$ep" "$kind" >> "$DATA/office/idle-maintenance.sent" 2>/dev/null || true
-      line=$(date -u -d "@$now" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$now" +%Y-%m-%dT%H:%M:%SZ)
-      printf '%s started %s request %s (PR drain on for %s)\n' "$line" "$kind" "$rid" "$on_project" >> "$DATA/office/idle-maintenance.log" 2>/dev/null || true
+      idle_log "$now" "started $kind request $rid (PR drain on for $on_project)"
     fi
   done <<EOF
 $IM_BRIEFS
