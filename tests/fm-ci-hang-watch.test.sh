@@ -73,6 +73,25 @@ test_killed_runner_names_the_script() {
   pass "a killed runner leaves the running script and a process tree in the report"
 }
 
+# The report also lands in <dir>/report.txt, so an artifact upload keeps what a
+# cancelled job's log may never store (FLEET-594).
+test_report_is_saved_for_an_artifact() {
+  local repo="$TMP_ROOT/saved" dir="$TMP_ROOT/saved-hw" out
+  make_fixture "$repo"
+  "$WATCH" start "$dir" 1 >/dev/null || fail "start failed"
+  FM_TEST_PROGRESS_FILE="$dir/progress.tsv" \
+    timeout -s KILL 2 bash "$repo/bin/fm-test-run.sh" tests/stuck.test.sh \
+    >"$TMP_ROOT/saved.out" 2>&1
+  out=$("$WATCH" report "$dir") || fail "report must exit 0"
+  [ -s "$dir/report.txt" ] || fail "report must save report.txt in the directory"
+  [ "$(cat "$dir/report.txt")" = "$out" ] || fail "report.txt must hold exactly what report printed"
+  case "$(cat "$dir/report.txt")" in
+    *"FM_CI_RUNNING script=tests/stuck.test.sh elapsed_s="*) ;;
+    *) fail "report.txt must name the running script: $(cat "$dir/report.txt")" ;;
+  esac
+  pass "report saves what it printed to report.txt"
+}
+
 test_report_stops_the_watcher() {
   local dir="$TMP_ROOT/stop-hw" pid i
   "$WATCH" start "$dir" 1 >/dev/null || fail "start failed"
@@ -114,6 +133,7 @@ test_rejects_bad_usage() {
 test_journal_pairs_a_finished_script
 test_journal_unset_writes_nothing
 test_killed_runner_names_the_script
+test_report_is_saved_for_an_artifact
 test_report_stops_the_watcher
 test_report_without_a_journal
 test_rejects_bad_usage

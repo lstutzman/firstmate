@@ -188,6 +188,11 @@ A lane that reaches its tier bound needs investigation and a distribution or run
 | Normal | lint partitions, portable parallel shards, portable serial shards, macOS stock Bash | 30 minutes, one value shared by every job in the tier | One shared hang tripwire keeps every ordinary test and lint lane on the same policy instead of allowing per-lane packing estimates or one-off caps to set the bound. |
 | Heavy | Herdr | family-run step 20 minutes under a 75-minute job-level last-resort backstop | Healthy runs finish in about 7-10 minutes, so the step tripwire fails a wedged suite while the `always()` cleanup and timing upload still run, and the job cap only catches a hang outside that step. |
 
+A job-level timeout cancels the job and every later step, so it leaves no report.
+Each portable serial shard therefore also carries a 27-minute step tripwire on its test step, above the slowest healthy shard (1442 s, 24.03 minutes, across 27 CI runs from 2026-12-05 to 2026-12-10) and 3 minutes inside the 30-minute job limit.
+A hung shard fails that step, and the `if: always()` report and evidence steps then run: `bin/fm-ci-hang-watch.sh report` prints the running script and last process tree, and the `fm-hang-evidence-portable-serial-<shard>` artifact keeps `report.txt`, the progress journal and the process tree samples for a job whose log was lost (FLEET-594).
+The step tripwire changes no job-level value, so the three tiers above are unchanged.
+
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) holds the executable values and names each job's tier beside its `timeout-minutes`.
 [`tests/fm-ci-workflow.test.sh`](../tests/fm-ci-workflow.test.sh) holds the policy against the parsed workflow: every job belongs to exactly one tier, the workflow carries exactly three distinct job-level values, the fast tier stays within 5-10 minutes, the normal jobs share one 30-minute budget, and the Herdr family-run step is the 20-minute tripwire below its job backstop with an `always()` teardown after it.
 A passing coverage guard does not establish a healthy job duration; refresh the healthy figures above from the lanes' uploaded timing artifacts.

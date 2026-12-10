@@ -657,6 +657,64 @@ LANES
   pass "each heavy lane keeps a 20 minute step tripwire under a $heavy minute job backstop"
 }
 
+# A job-level timeout cancels the job and every later step with it, so the
+# hang report and its artifact never run (FLEET-594: serial shard 9 of PR 507
+# ran 35 minutes, left no log and no timing artifact). The serial shard's test
+# step therefore owns a tripwire that fires first: above the slowest healthy
+# shard so a healthy run is never cut short, and leaving the job at least three
+# minutes (setup is before it) for the report and the evidence upload, both of
+# which must run when that step fails or is cancelled. The healthy maximum is
+# measured: 1442 s (24.03 minutes) across 27 CI runs from 2026-12-05 to
+# 2026-12-10, so 25 minutes is the floor. Re-measure before raising it.
+SERIAL_STEP_ID='run-portable-serial-shard'
+SERIAL_HEALTHY_MAX_MIN=25
+test_serial_shard_step_tripwire_leaves_room_to_report() {
+  local job step
+  job=$(job_timeout tests-portable-serial) || fail "could not read the serial job timeout"
+  step=$(ruby -ryaml -e '
+steps = YAML.load_file(ARGV[0]).fetch("jobs").fetch("tests-portable-serial").fetch("steps")
+index = steps.index { |s| s["id"] == ARGV[1] }
+raise "no #{ARGV[1]} step" unless index
+puts steps[index].fetch("timeout-minutes", "none")
+' "$CI_WORKFLOW" "$SERIAL_STEP_ID") || fail "could not read the serial shard test step"
+  case "$step" in ''|*[!0-9]*) fail "the serial shard test step needs its own timeout-minutes, got $step" ;; esac
+  [ "$step" -gt "$SERIAL_HEALTHY_MAX_MIN" ] \
+    || fail "the serial step tripwire ($step) must exceed the measured ${SERIAL_HEALTHY_MAX_MIN}-minute healthy maximum"
+  [ "$step" -le $((job - 3)) ] \
+    || fail "the serial step tripwire ($step) must leave 3 minutes of the $job-minute job for reporting"
+  pass "the serial shard test step trips at $step minutes, inside the $job-minute job"
+}
+
+# The report step prints the evidence to a log that a cancelled job may never
+# store, so the same evidence is also uploaded as an artifact, from a step that
+# runs exactly when the job did not succeed.
+test_serial_shard_uploads_hang_evidence() {
+  local body out
+  body=$(cat <<'RUBY'
+doc = YAML.load_file(ARGV[0])
+steps = doc.fetch("jobs").fetch("tests-portable-serial").fetch("steps")
+up = steps.select { |s| s["uses"].to_s.start_with?("actions/upload-artifact@") && s.dig("with", "name").to_s.include?("hang") }
+raise "tests-portable-serial needs exactly one hang evidence upload, found #{up.length}" unless up.length == 1
+up = up.first
+report = steps.index { |s| Shellwords.split(s["run"].to_s).first(2) == ["bin/fm-ci-hang-watch.sh", "report"] }
+raise "no hang report step" unless report
+raise "the evidence upload must follow the report step" unless steps.index(up) > report
+base = simulated_context(doc.fetch("name"), ["event=push"])
+%w[success failure cancelled].each do |status|
+  ctx = base.merge("needs.select.outputs.full" => "true", "job.status" => status)
+  got = Expression.condition(up["if"], ctx)
+  raise "the evidence upload must run exactly when the job did not succeed (job=#{status}: got #{got})" unless got == (status != "success")
+end
+raise "the evidence upload must name the hang directory" unless up.dig("with", "path").to_s.include?("fm-hang")
+raise "the evidence upload must name its shard" unless up.dig("with", "name").to_s.include?("matrix.shard")
+puts "ok"
+RUBY
+)
+  out=$(ruby -ryaml -rshellwords -e "$EXPRESSION_RUBY" -e "$CONTEXT_RUBY" -e "$body" "$CI_WORKFLOW" 2>&1) \
+    || fail "serial hang evidence upload: $out"
+  pass "the serial shard uploads its hang evidence whenever the job did not succeed"
+}
+
 # The fork switches are opt-in: with none set every job runs on main pushes and
 # pull requests, and a scheduled run does nothing. FM_CI_SKIP_PUSH=1 empties
 # only the push run, FM_CI_SKIP_MACOS=1 removes only the macOS job,
@@ -1176,3 +1234,5 @@ test_every_job_belongs_to_exactly_one_timeout_tier
 test_fast_tier_shares_one_short_tripwire
 test_normal_tier_shares_one_budget
 test_heavy_tier_keeps_a_step_tripwire_under_a_job_backstop
+test_serial_shard_step_tripwire_leaves_room_to_report
+test_serial_shard_uploads_hang_evidence
