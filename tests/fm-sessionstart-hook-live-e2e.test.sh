@@ -345,6 +345,10 @@ probe_pi_sessionstart_prerequisite() {
   config="$lab/config"
   sessions="$lab/sessions"
   mkdir -p "$project/.pi/extensions/lib" "$project/bin" "$home/state" "$config" "$sessions"
+  # Pi 1.9.1 plays a one-time fullscreen Radius intro that takes the keyboard
+  # until Escape, unless the agent directory has already recorded it as shown;
+  # typing /new into it opens the Radius login instead. Seed that steady state.
+  printf '{"radiusIntroShown":true}\n' > "$config/settings.json"
   git init -q -b main "$project"
   git -C "$project" config user.email fmtest@example.invalid
   git -C "$project" config user.name fmtest

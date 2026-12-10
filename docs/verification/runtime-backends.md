@@ -627,6 +627,42 @@ ok - unseeded path without --approve still prompts on Trust project folder?
 
 Portable launch-command coverage lives in `tests/fm-spawn-dispatch-profile.test.sh` (`test_pi_seeded_secondmate_preapproves_project_trust`, `test_pi_worker_launch_omits_seeded_home_approve`, `test_pi_approve_probe_omits_unsupported_flag`).
 
+## Pi one-time Radius intro
+
+Pi 1.9.1 plays a one-time "Pi to Radius" intro at interactive startup, only in fullscreen mode, and only while the agent directory's `settings.json` lacks `"radiusIntroShown": true`.
+Pi writes that key when the intro plays, so each agent directory sees it once.
+The intro covers the transcript and takes the keyboard until Escape, and Enter opens the Radius sign-up, so a live guard that types into a fullscreen Pi in a fresh agent directory fails.
+Spawned Pi sessions launch with `--tui-mode regular` (pinned by `tests/fm-spawn-dispatch-profile.test.sh`), where the intro never plays.
+The fullscreen live guards (`tests/fm-pr-follow-live-e2e.test.sh`, `tests/fm-pi-branch-responsiveness-live-e2e.test.sh`, `tests/fm-calm-pi-queue-retention-live-e2e.test.sh`, the offline Pi race arm of `tests/fm-sessionstart-hook-live-e2e.test.sh`, and the launch-auth arm of `tests/fm-launch-prompt-signals-live-e2e.test.sh`) write `{"radiusIntroShown":true}` into their private agent directory before launch.
+A prompt-submitting guard that uses the operator's own agent directory meets the intro once if that directory has never started Pi 1.9.1 in fullscreen.
+
+Verified 2026-12-10 on Linux with Pi 1.9.1, launched in tmux with `--offline -ne -ns -np -nc --no-themes` and a scratch `PI_CODING_AGENT_DIR`:
+
+```
+fresh: INTRO SHOWN
+fresh settings: {"lastChangelogVersion":"1.9.1","radiusIntroShown":true}
+seeded: no intro
+seeded settings: {"radiusIntroShown":true,"lastChangelogVersion":"1.9.1"}
+regular: no intro
+regular settings: {"lastChangelogVersion":"1.9.1"}
+fresh-second: no intro
+fresh-second settings: {"lastChangelogVersion":"1.9.1","radiusIntroShown":true}
+```
+
+Here `fresh` is an empty agent directory, `seeded` holds `{"radiusIntroShown":true}`, `regular` adds `--tui-mode regular` to an empty directory, and `fresh-second` relaunches `fresh`.
+Each guard listed above passed against both Pi 1.9.0 and Pi 1.9.1 with the seed in place, for example:
+
+```sh
+FM_PR_FOLLOW_LIVE_E2E=1 bash tests/fm-pr-follow-live-e2e.test.sh
+FM_PI_BRANCH_RESPONSIVENESS_E2E=1 bash tests/fm-pi-branch-responsiveness-live-e2e.test.sh
+```
+
+```
+ok - pi 1.9.1: three taskless forge changes produced three visible lines, no primary turn or wake
+pi 1.9.1 keystroke echo, worst observed: floor 16.6 ms, extension idle 14.8 ms, extension delivering 5.5 ms
+ok - supervision outcome delivery keeps the real Pi 1.9.1 TUI echoing keystrokes at its unloaded floor
+```
+
 ## Launch-prompt backstop signatures
 
 `bin/fm-busy-lib.sh`'s launch-prompt backstop (`fm_busy_launch_prompt_parked`) reclassifies a launch whose busy record is still pinned at the fm-spawn seed as `unknown launch-prompt`, rather than `busy fm-spawn`, when the captured pane matches that harness's own recognized trust, sign-in, or first-run dialog.
