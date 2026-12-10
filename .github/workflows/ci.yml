@@ -582,7 +582,7 @@ jobs:
         if: ${{ always() && needs.select.outputs.full == 'true' && job.status != 'success' }}
         run: bin/fm-ci-hang-watch.sh report "$RUNNER_TEMP/fm-hang"
       # The job log of a cancelled job can be lost (BlobNotFound), so keep the
-      # report, the journal and the last process tree samples as an artifact.
+      # report, the journal and the last process-tree sample as an artifact.
       - name: Upload portable serial shard ${{ matrix.shard }} hang evidence
         if: ${{ always() && needs.select.outputs.full == 'true' && job.status != 'success' }}
         uses: actions/upload-artifact@v4
