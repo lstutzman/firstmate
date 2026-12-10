@@ -132,7 +132,7 @@ The source prints nothing, because the inbox note wakes the office, and it appen
 The optional local `config/idle-maintenance-evidence` holds lines `<kind> <command>`: before a request is sent, the command runs from the home under a 10-second timeout, and exit 1 skips that kind and logs `<UTC time> skipped <kind>: no new evidence (<command>)`.
 Exit 0, no line for the kind or no file keeps the request; a command that errors or times out also sends and logs an `evidence <kind>: ...; sending` line.
 A skipped kind is not recorded in `.sent`, so the command runs again at the next read and a later exit 0 still sends within the same episode.
-Every skip writes its own `skipped` line, so a check of the log can tell "nothing new" from "the source stopped".
+A kind skipped for no new evidence, or for a lane dispatched before the episode opened, writes its own `skipped <kind>: ...` line, so a check of the log can tell "nothing new" from "the source stopped".
 It reads the drain at most every `FM_OFFICE_IDLE_MAINT_SECS` seconds (default 900); its other records are `idle-maintenance.try`, `.episode` and `.sent` in the office's `data/office/`.
 On the Quartermaster's line only, the `tick` check also runs `bin/fm-session-weight.sh`, which wakes the office at most once per UTC day with one line when a `claude` or `codex` process is older than 24 hours (home lock holders, recorded-task agents and "Lee steps"/"Terminal" panes are exempt from the age check) or on a retired model (default pattern `claude-opus-4`, overridable in the local `config/session-weight-retired`); it infers context from account-level request sizes, never per session, and never signals a process (its header owns the details).
 
