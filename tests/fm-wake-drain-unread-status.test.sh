@@ -122,6 +122,26 @@ test_unreadable_prefix_record_resets_then_recovers() {
   pass "a corrupt prefix record resets the cursor, and the next valid record keeps it again"
 }
 
+# A replacement that lands after the cursor is committed but before its prefix is hashed
+# must not pair the presented identity with the new file's bytes: the record is not
+# proof of a kept prefix, so the next drain resets the cursor and shows the new lines.
+test_replacement_before_prefix_record_is_not_a_kept_prefix() {
+  local dir state out status
+  dir=$(make_case rewrite-race); state="$dir/state"; out="$dir/drain.out"
+  status="$state/nav.status"
+  prime_cursor "$state" "$status"
+  printf 'note: presented history line\n' >> "$status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null || fail "drain over the history failed"
+  sed 's/presented history line/rewritten history line/' "$status" > "$dir/rewritten"
+  replace_status "$status" "$dir/rewritten"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-classify-lib.sh"; status_record_presentation_prefix "$STATE"' _ "$ROOT" \
+    || fail "recording the prefix failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain after the raced replacement failed"
+  grep -F 'nav note: rewritten history line' "$out" >/dev/null \
+    || fail "the replaced bytes were skipped as an already-presented prefix: $(cat "$out")"
+  pass "a replacement between the cursor commit and the prefix hash does not keep the cursor"
+}
+
 # A signal row's annotations are capped the same way, and the skip line makes the row ACTION.
 test_signal_annotation_replay_is_capped() {
   local dir state out status i
@@ -559,6 +579,7 @@ test_incident_note_answer_buried_under_routine_note_surfaces_both
 test_rewrite_keeping_the_prefix_keeps_the_cursor
 test_rewrite_replay_is_capped_and_keeps_open_decisions
 test_unreadable_prefix_record_resets_then_recovers
+test_replacement_before_prefix_record_is_not_a_kept_prefix
 test_signal_annotation_replay_is_capped
 test_already_presented_notes_are_not_replayed
 test_brand_new_note_after_presentation_is_surfaced

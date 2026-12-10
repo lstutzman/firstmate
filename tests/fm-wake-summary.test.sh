@@ -728,8 +728,11 @@ test_recovery_only_drain_is_auto_acked() {
   pass "a recovery episode with no queued rows is retired by the auto-ack when the home opts in"
 }
 
-# FLEET-617: the Stop hook retires a recovery episode with no queued rows in code, so the
-# rearm-resurface close it receives wakes no model and the episode is not announced again.
+# Pins existing behavior, not a FLEET-617 fix: with config/wake-auto-ack, the Stop hook
+# already retires a recovery episode with no queued rows without a model. FLEET-617 has no
+# code change; a non-successor recovery with queued rows holds only unacknowledged rows,
+# which must be re-presented, and homes without the opt-in or a non-Claude primary still
+# wake the model on every rearm-resurface.
 test_quiet_ack_retires_an_empty_recovery_episode() {
   local d state rc=0 token out
   d=$(make_case quiet-recovery); state="$d/state"

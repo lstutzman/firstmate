@@ -2514,14 +2514,18 @@ _fm_presentation_manifest_preload() {  # <state>
 # bytes at the same offset, the shape of a rewrite that kept the old lines as a
 # prefix; any other replacement resets the cursor to 0, and the drain caps that
 # replay (FM_STATUS_REPLAY_MAX_LINES in bin/fm-wake-drain.sh).
-# _fm_status_prefix_fingerprints reads "<path>\t<offset>" rows on stdin and
-# prints one hash per row, "-" when the bytes cannot be read.
+# _fm_status_prefix_fingerprints reads "<path>\t<offset>\t<ident>" rows on stdin
+# and prints one hash per row, "-" when the bytes cannot be read or the open file
+# is not the device:inode <ident> names.
 _fm_status_prefix_fingerprints() {
   LC_ALL=C perl -MDigest::SHA=sha256_hex -ne '
     chomp;
-    my ($path, $offset) = split /\t/, $_, 2;
+    my ($path, $offset, $ident) = split /\t/, $_, 3;
     my $fp = "-";
-    if (defined $offset && $offset =~ /^\d+$/ && $offset > 0 && open(my $fh, "<", $path)) {
+    my ($dev, $ino) = (defined $ident && $ident =~ /^(?:strong|weak):(\d+):(\d+)(?::|$)/) ? ($1, $2) : ();
+    my ($fh, @st);
+    if (defined $offset && $offset =~ /^\d+$/ && $offset > 0 && defined $ino
+      && open($fh, "<", $path) && (@st = stat($fh)) && $st[0] == $dev && $st[1] == $ino) {
       binmode $fh;
       my $start = $offset > 4096 ? $offset - 4096 : 0;
       my $want = $offset - $start;
@@ -2536,14 +2540,14 @@ _fm_status_prefix_fingerprints() {
 
 # 0 when <file>, now under a new identity, still holds the bytes its recorded
 # cursor <offset> under <ident> was committed on.
-_fm_status_prefix_kept() {  # <state> <task> <ident> <offset> <file>
+_fm_status_prefix_kept() {  # <state> <task> <ident> <offset> <file> <current-ident>
   local store="$1/.status-presentation-prefix" row_task row_ident row_offset row_fp current
   [ -f "$store" ] && [ -r "$store" ] && [ ! -L "$store" ] || return 1
   while IFS=$(printf '\t') read -r row_task row_ident row_offset row_fp; do
     [ "$row_task" = "$2" ] || continue
     [ "$row_ident" = "$3" ] && [ "$row_offset" = "$4" ] || return 1
     case "$row_fp" in ''|-) return 1 ;; esac
-    current=$(printf '%s\t%s\n' "$5" "$4" | _fm_status_prefix_fingerprints) || return 1
+    current=$(printf '%s\t%s\t%s\n' "$5" "$4" "$6" | _fm_status_prefix_fingerprints) || return 1
     [ "$current" = "$row_fp" ]
     return
   done < "$store"
@@ -2587,7 +2591,7 @@ status_presentation_cursor_offset() {  # <status-file>
   case "$size:$offset" in *[!0-9:]*) return 1 ;; esac
   if [ "$offset" -gt "$size" ]; then
     offset=0
-  elif [ "$ident" != "$cur_ident" ] && ! { [ "$offset" -gt 0 ] && _fm_status_prefix_kept "$state" "$task" "$ident" "$offset" "$f"; }; then
+  elif [ "$ident" != "$cur_ident" ] && ! { [ "$offset" -gt 0 ] && _fm_status_prefix_kept "$state" "$task" "$ident" "$offset" "$f" "$cur_ident"; }; then
     offset=0
   fi
   printf '%s' "$offset"
@@ -3010,7 +3014,7 @@ status_record_presentation_prefix() {  # <state>
   local state=$1 manifest="$1/.status-presentation-cursor" tmp
   [ -f "$manifest" ] || return 1
   tmp="$state/.status-presentation-prefix.tmp.$$"
-  if awk -F '\t' -v dir="$state" 'NF >= 3 { print dir "/" $1 ".status\t" $3 }' "$manifest" \
+  if awk -F '\t' -v dir="$state" 'NF >= 3 { print dir "/" $1 ".status\t" $3 "\t" $2 }' "$manifest" \
     | _fm_status_prefix_fingerprints \
     | paste "$manifest" - \
     | awk -F '\t' 'NF >= 5 { print $1 "\t" $2 "\t" $3 "\t" $NF }' > "$tmp"; then
