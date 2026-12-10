@@ -74,7 +74,9 @@
 # `reply` is how the primary publishes its actual answer against a note id.
 # Each reply is stamped with a durable per-home sequence, so the receipts cursor
 # is a strict total order and two replies recorded in the same second are both
-# readable. One reply per note: a second one is refused.
+# readable. One reply per note: a second one is refused. Because a reply
+# cannot be changed, a body whose first word starts with `-` is refused unless
+# `--` precedes it; `-h` and `--help` print usage instead of replying.
 # A reply whose body starts with `declined:` declines the note: the progress
 # officer does not re-send a declined start request to this home until its
 # evidence changes or 14 days pass. Any other reply, an acceptance included,
