@@ -1582,6 +1582,28 @@ seed_single() {
   printf '%s' "${4:-$own}" > "$LDIR/desc.$3"
 }
 
+# A Surgeon single is kept open as a reserved class the way lib.reserved_class matches a finding: a title keeps the plain
+# payments word match, while a payments word inside an identifier in the description does not hold it (FLEET-604).
+test_single_kept_matches_a_payments_title_like_reserved_class() {
+  local out t
+  out=$(SURGEON="$ROOT/bin/fm-officer-surgeon.py" python3 -I - <<'DRIVER'
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("fm_officer_surgeon", os.environ["SURGEON"])
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+desc = s.FOLD_OPENING + "nightly run.\n\nSee the hold payments-merge-words-1125.\nsurgeon-fp:abc"
+titles = ["Billing service null reference", "Stripe customer id is logged", "Invoice PDF missing VAT number",
+          "Refund endpoint lacks authorization", "Unpinned api version in alerts.bicep"]
+print(json.dumps({t: s.single_kept({"title": t, "description": desc, "stateType": "unstarted"})[0] for t in titles}))
+DRIVER
+) || fail "single_kept driver must succeed"
+  for t in "Billing service null reference" "Stripe customer id is logged" "Invoice PDF missing VAT number" "Refund endpoint lacks authorization"; do
+    assert_equals '"reserved class: payments-billing"' "$(jq -c --arg t "$t" '.[$t]' <<<"$out")" "a payments title keeps its single open: $t"
+  done
+  assert_equals null "$(jq -c '."Unpinned api version in alerts.bicep"' <<<"$out")" "a payments word in a description identifier does not keep it open"
+  pass "fm-officer surgeon: a single's title is matched for a reserved class as reserved_class matches a finding's title"
+}
+
 test_absorbed_singles_are_marked_duplicate_of_their_bundle() {
   local home json bundle state="$TMP_ROOT/dupes/home/data/officers/surgeon/bundles.json"
   make_world dupes "$LINEAR_ON"; home=$WORLD_HOME
@@ -1719,6 +1741,7 @@ test_visual_recurrence_of_a_closed_item_gets_its_screenshot
 test_visual_registry_fields_are_validated
 test_run_host_joins_sessions_through_the_home_mirror
 test_preflight_checks_what_the_surgeon_needs_on_the_run_host
+test_single_kept_matches_a_payments_title_like_reserved_class
 test_absorbed_singles_are_marked_duplicate_of_their_bundle
 test_writes_none_marks_nothing_and_rate_limit_stops_marking
 test_overrides_drop_wont_fix_and_fixed_and_track

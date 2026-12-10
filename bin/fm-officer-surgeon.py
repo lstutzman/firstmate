@@ -1071,9 +1071,9 @@ MARK_CALLS = 7  # relation and state (dry-run, verify, and a re-read if the veri
 RESERVED_LABELS = ("payments", "billing", "legal", "member copy", "member-copy", "data-rewriting", "data rewriting", "product")
 
 
-def reserved_in(*texts):
-    """The reserved class any of the texts asks for (lib.RESERVED, matched by the action), or None."""
-    return next((name for name, rx in lib.RESERVED.items() if any(rx.search(t) for t in texts if t)), None)
+def reserved_in(title, desc):
+    """The reserved class an item asks for, matched as lib.reserved_class matches a finding, or None."""
+    return next((name for name, rx in lib.RESERVED.items() if lib.TITLE_PATTERNS.get(name, rx).search(title) or rx.search(desc)), None)
 
 
 def single_kept(issue):

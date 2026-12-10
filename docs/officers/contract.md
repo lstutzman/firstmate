@@ -100,12 +100,12 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
 
   | Class | The finding asks for |
   |---|---|
-  | `payments-billing` | payments, billing, invoice, refund, Stripe or direct debit work |
+  | `payments-billing` | changing payments, billing, invoice, refund, Stripe or direct debit behavior; in a finding's body, a payments word inside an identifier, file name or plain prose does not count; a title keeps the plain word match |
   | `legal` | terms, privacy policy, cookie banner or licence text |
   | `product` | a product decision or change, or changing prices, plan limits or the paywall |
   | `member-copy` | changing the wording, copy or text shown to members |
   | `credentials` | rotating, revoking, regenerating, reissuing, creating or resetting a secret, key, token or password |
-  | `production-actions` | deploying, restarting or promoting to production, or changing production data, config or settings |
+  | `production-actions` | deploying, restarting or promoting to production, turning a flag on in production, or changing production data, config or settings |
   | `data-rewriting` | dropping or renaming a table or column, a migration or script that updates or deletes existing rows, removing an enum value |
 
 - A rubric can only narrow.
