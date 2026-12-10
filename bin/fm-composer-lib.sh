@@ -2314,6 +2314,7 @@ _fm_composer_claude_limit_dialog() {  # <plain-screen> -> dialog name
 _fm_composer_plain_blocking_dialog_codes() {  # <plain-screen> -> dialog name
   printf '%s\n' "$1" | LC_ALL=C awk '
     # Claude Code 2.1.289: /exit while a background shell is still running.
+    # 2.1.341 draws the footer in lower case; the footer test below takes both.
     /^[ \t]*Background work is running[ \t\r]*$/ { claude_heading = 1 }
     claude_heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { claude_selected = 1 }
 
@@ -2342,7 +2343,7 @@ _fm_composer_plain_blocking_dialog_codes() {  # <plain-screen> -> dialog name
 
     /[^ \t\r]/ { last = $0 }
     END {
-      if (claude_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/)
+      if (claude_selected && last ~ /^[ \t]*[Ee]nter to confirm · [Ee]sc to cancel[ \t\r]*$/)
         printf "%s", "Claude background-task exit picker"
       else if (picker == 5 && last ~ /^[ \t]*(enter confirm · esc skip|Press enter to confirm or esc to go back)[ \t\r]*$/)
         printf "%s", "Codex hook review picker"

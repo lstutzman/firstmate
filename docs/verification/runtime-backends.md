@@ -1846,6 +1846,14 @@ Pressing `1` then Enter, or Enter alone on the selected first row, ended the age
 A Herdr lab run on the same build (real Claude Code, a live `sleep 733` background shell, `/exit` typed by hand) exited at once with no picker and the shell gone, so the picker did not reproduce there; why is unconfirmed (a stop-on-exit mod or setting active on that seat is the likely cause, not checked).
 The flag's Enter path is therefore covered by `tests/fm-control.test.sh` fakes built on the recorded screen, not by a live Herdr measurement.
 
+Re-measured on Claude Code 2.1.341 (2026-12-10, FLEET-597) in an isolated Herdr lab with the `lee-mods` plugin disabled (`--settings '{"enabledPlugins":{"lee-mods@lee-plugins":false}}'`), and a live `sleep 300` background shell.
+With the plugin enabled, `/exit` exited at once with no picker, as in the 2.1.318 run.
+The picker rows and order are unchanged, but the footer is now lower case, `enter to confirm · esc to cancel`, and a border row of `▔` sits above the heading.
+The matcher required the capitalised footer, so it missed this screen: `exit` reported the composer as not proven empty, and `exit --stop-background` never sent its Enter.
+The matcher now takes either case of the footer.
+In the same lab, `fm_composer_blocking_dialog` named the live picker, and one Enter on the selected first row ended Claude and its background shell.
+`tests/fixtures/claude-2.1.341-exit-picker.txt` is the recorded viewport; `tests/fm-control.test.sh` and `tests/fm-composer-lib.test.sh` drive it.
+
 ### Claude plugin band focus
 
 Measured 2026-11-10 against Claude Code 2.1.322 on herdr 0.9.5 (Linux x86_64), in isolated Herdr lab sessions.
