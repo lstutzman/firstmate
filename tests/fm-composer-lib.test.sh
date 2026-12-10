@@ -2075,8 +2075,29 @@ test_background_exit_picker_matches_the_recorded_2_1_341_screen() {
   pass 'fm_composer_blocking_dialog: the recorded 2.1.341 picker, lower-case footer included, is recognised'
 }
 
+# The usage-limit prompt shares the picker footer, so a build that draws it
+# in lower case, as 2.1.341 does for the exit picker, must still be read as
+# the limit prompt; a footer with other words must not.
+test_limit_dialog_matches_a_lower_case_footer() {
+  local out rc
+  out=$(fm_composer_blocking_dialog "$(printf '%s\n' \
+    'What do you want to do?' \
+    '❯ 1. Stop and wait for limit to reset' \
+    '  2. Switch account' \
+    'enter to confirm · esc to cancel')"); rc=$?
+  [ "$rc" -eq 0 ] || fail "a limit prompt with a lower-case footer should match"
+  [ "$out" = 'Claude usage-limit prompt' ] || fail "dialog name was '$out'"
+  out=$(fm_composer_blocking_dialog "$(printf '%s\n' \
+    'What do you want to do?' \
+    '❯ 1. Stop and wait for limit to reset' \
+    'enter to continue · esc to cancel')"); rc=$?
+  [ "$rc" -eq 1 ] || fail "a limit prompt with another footer must not match"
+  pass 'fm_composer_blocking_dialog: the usage-limit prompt is recognised with a lower-case footer'
+}
+
 test_background_exit_picker_stays_pending_and_blocks_retry
 test_background_exit_picker_matches_the_recorded_2_1_341_screen
+test_limit_dialog_matches_a_lower_case_footer
 test_codex_hook_screens_hide_the_composer
 test_dialog_heading_and_footer_must_be_the_recorded_lines
 test_dialog_classification_without_a_sink

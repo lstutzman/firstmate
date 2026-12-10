@@ -2303,7 +2303,7 @@ _fm_composer_claude_limit_dialog() {  # <plain-screen> -> dialog name
     /[^ \t\r]/ { n++ }
     /^[ \t]*What do you want to do\?[ \t\r]*$/ { q = n }
     /^[^0-9]*[0-9]+\.[ \t]+Stop( and wait for limit to reset)?[ \t\r]*$/ { o = n }
-    /^[ \t]*Enter to confirm[^[:alnum:]]+Esc to cancel[ \t\r]*$/ { f = n }
+    /^[ \t]*[Ee]nter to confirm[^[:alnum:]]+[Ee]sc to cancel[ \t\r]*$/ { f = n }
     END {
       if (q && o && f && q < o && o < f && n - f <= 2) printf "%s", "'"$FM_COMPOSER_CLAUDE_LIMIT_DIALOG_NAME"'"
       else exit 1
