@@ -82,7 +82,7 @@ test_lint_prints_start_and_progress_lines() {
   cp "$ROOT/bin/fm-timeout-lib.sh" "$tree/bin/" 2>/dev/null || true
   printf '#!/usr/bin/env bash\necho ok\n' >"$tree/tests-target.sh"
   # Explicit path run: fm-lint.sh must announce itself before any root finishes.
-  (cd "$tree" && FM_PROGRESS_SECS=1 FM_LINT_ROOT_CGROUP_MIB=off bin/fm-lint.sh --fast tests-target.sh) >"$TMP_ROOT/lint.out" 2>"$err"
+  (cd "$tree" && FM_PROGRESS_SECS=1 FM_LINT_ROOT_CGROUP_MIB=off bin/fm-lint.sh tests-target.sh) >"$TMP_ROOT/lint.out" 2>"$err"
   rc=$?
   case "$rc" in
     0|1) ;;
