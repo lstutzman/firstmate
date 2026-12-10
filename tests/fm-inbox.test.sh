@@ -571,3 +571,61 @@ run_inbox "$home" drain --ack "$first" >/dev/null || fail "drain --ack of a real
 again=$(run_inbox "$home" drain --ack "$first") || fail "re-acking a handled note should succeed"
 assert_contains "$again" "already-acked $first" "a handled note reports already-acked"
 pass "drain --ack refuses joined or unknown ids and acks nothing on refusal"
+
+# --- reply refuses flag-looking bodies: a reply is permanent -----------------
+home=$(make_home reply-flags)
+mkdir -p "$home/state/inbox"
+rid="1700000001-flagzz"
+printf 'id=%s\nat=2026-01-01T00:00:00Z\nsource=text\nannounce_marker=1\n--\nask\n' \
+  "$rid" > "$home/state/inbox/$rid.note"
+
+for flag in --help -h; do
+  set +e
+  out=$(run_inbox "$home" reply "$rid" "$flag" 2>&1)
+  code=$?
+  set -e
+  expect_code 0 "$code" "reply <id> $flag exits 0"
+  assert_contains "$out" "usage: fm-inbox.sh reply" "reply <id> $flag prints usage"
+  assert_absent "$home/state/inbox/.replies/$rid" "reply <id> $flag records nothing"
+done
+
+for args in "--json x" "-x"; do
+  set +e
+  # shellcheck disable=SC2086
+  out=$(run_inbox "$home" reply "$rid" $args 2>&1)
+  code=$?
+  set -e
+  expect_code 1 "$code" "reply <id> $args is refused"
+  assert_contains "$out" "starts with '-'" "the refusal explains the dash"
+  assert_absent "$home/state/inbox/.replies/$rid" "reply <id> $args records nothing"
+done
+
+set +e
+out=$(run_inbox "$home" reply --help 2>&1)
+code=$?
+set -e
+expect_code 0 "$code" "reply --help in the id position exits 0"
+assert_contains "$out" "usage: fm-inbox.sh reply" "reply --help in the id position prints usage"
+
+set +e
+out=$(run_inbox "$home" reply "$rid" -- 2>&1)
+code=$?
+set -e
+expect_code 1 "$code" "reply <id> -- with no text is refused"
+assert_absent "$home/state/inbox/.replies/$rid" "an empty -- reply records nothing"
+
+run_inbox "$home" reply "$rid" -- --help >/dev/null || fail "reply <id> -- --help failed"
+assert_contains "$(cat "$home/state/inbox/.replies/$rid")" "--help" "-- records text that starts with a dash"
+
+rid2="1700000002-flagzz"
+printf 'id=%s\nat=2026-01-01T00:00:00Z\nsource=text\nannounce_marker=1\n--\nask\n' \
+  "$rid2" > "$home/state/inbox/$rid2.note"
+printf 'from stdin\n' | run_inbox "$home" reply "$rid2" - >/dev/null || fail "reply <id> - failed"
+assert_contains "$(cat "$home/state/inbox/.replies/$rid2")" "from stdin" "reply <id> - still reads stdin"
+
+rid3="1700000003-flagzz"
+printf 'id=%s\nat=2026-01-01T00:00:00Z\nsource=text\nannounce_marker=1\n--\nask\n' \
+  "$rid3" > "$home/state/inbox/$rid3.note"
+run_inbox "$home" reply --json "$rid3" plain text >/dev/null || fail "reply --json <id> text failed"
+assert_contains "$(cat "$home/state/inbox/.replies/$rid3")" "plain text" "reply --json <id> text still records"
+pass "reply refuses flag-looking bodies, prints usage, and accepts -- to escape"
