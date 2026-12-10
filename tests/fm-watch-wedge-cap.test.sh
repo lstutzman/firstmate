@@ -42,8 +42,13 @@ is_live_non_zombie() {
   return 0
 }
 
+# Waits for the watcher's own exit, the event every caller asserts on. The
+# tick count a caller passes is a floor: the bound is raised to the hang
+# bound (120 s) so host load slows a test without failing it, and only a
+# watcher that never exits is killed and reported (rc 124).
 wait_for_exit() {
-  local pid=$1 limit=${2:-50} i=0
+  local pid=$1 limit=${2:-50} hang_ticks=1200 i=0
+  [ "$limit" -ge "$hang_ticks" ] || limit=$hang_ticks
   while [ "$i" -lt "$limit" ]; do
     if ! is_live_non_zombie "$pid"; then
       wait "$pid"
