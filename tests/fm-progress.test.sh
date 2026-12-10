@@ -4,26 +4,37 @@
 # runtime, then a progress line at the FM_PROGRESS_SECS interval, until the
 # tool stops it. FLEET-583.
 set -u
+# shellcheck disable=SC2016,SC2094 # Inner shells expand their own variables; the tests deliberately wait on the log the child writes.
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-progress)
 
+# Every wait below is on a condition under a bounded timeout, never a fixed
+# sleep, so a loaded host slows the test without failing it.
 test_library_prints_start_line_then_progress_lines() {
-  local err="$TMP_ROOT/lib.err"
+  local err="$TMP_ROOT/lib.err" final="$TMP_ROOT/lib.final"
   FM_PROGRESS_SECS=1 bash -c '
     . "$1/bin/fm-progress-lib.sh"
     fm_progress_detail() { printf "2 of 5 done"; }
     fm_progress_start demo-tool "about 9s"
-    sleep 3
+    n=0
+    until [ "$(grep -c "^demo-tool: still running, " "$2")" -ge 2 ]; do
+      n=$((n + 1)); [ "$n" -le 600 ] || exit 3
+      sleep 0.1
+    done
+    heartbeat=$FM_PROGRESS_PID
     fm_progress_stop
-    sleep 2
-  ' _ "$ROOT" 2>"$err" || fail "progress library run failed: $(cat "$err")"
+    wait "$heartbeat" 2>/dev/null
+    kill -0 "$heartbeat" 2>/dev/null && exit 4
+    grep -c "^demo-tool: still running, " "$2" >"$3"
+  ' _ "$ROOT" "$err" "$final" 2>"$err" || fail "progress library run failed: $(cat "$err")"
   grep -Eq "^demo-tool: started 20[0-9-]+T[0-9:]+Z UTC, expected runtime about 9s, progress line every 1s\$" "$err" || fail "no start line with the expected runtime"
-  [ "$(grep -c '^demo-tool: still running, ' "$err")" -ge 2 ] || fail "fewer than two progress lines in 3 seconds: $(cat "$err")"
+  [ "$(cat "$final")" -ge 2 ] || fail "fewer than two progress lines before fm_progress_stop: $(cat "$err")"
   grep -Eq "still running, [0-9]+s elapsed, expected about 9s; 2 of 5 done" "$err" || fail "progress line lost elapsed time, expected runtime or detail"
-  [ "$(grep -c '^demo-tool: still running, ' "$err")" -le 4 ] || fail "progress lines continued after fm_progress_stop: $(cat "$err")"
+  # The heartbeat had exited when the count was taken, so any line after it is a line after stop.
+  [ "$(grep -c '^demo-tool: still running, ' "$err")" = "$(cat "$final")" ] || fail "progress lines continued after fm_progress_stop: $(cat "$err")"
   pass "fm-progress-lib.sh: one start line, a progress line per interval, none after stop"
 }
 
@@ -36,27 +47,26 @@ test_library_heartbeat_exits_with_its_caller() {
     kill -KILL $$
   ' _ "$ROOT" "$pidfile" 2>"$err"; } 2>/dev/null
   pid=$(cat "$pidfile")
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.5
+  i=0
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 300 ]; do
+    i=$((i + 1))
+    sleep 0.2
   done
   ! kill -0 "$pid" 2>/dev/null || { kill "$pid" 2>/dev/null; fail "heartbeat outlived its killed caller"; }
   pass "fm-progress-lib.sh: the heartbeat exits when its caller is killed"
 }
 
 test_library_stop_releases_captured_output() {
-  local start elapsed out
-  start=$(date +%s)
-  out=$(FM_PROGRESS_SECS=5 bash -c '
+  local out
+  # With a 120 s interval, a heartbeat that held the pipe would make this
+  # capture wait 120 s; the bounded wait fails the test long before that.
+  out=$(FM_PROGRESS_SECS=120 timeout 60 bash -c '
     . "$1/bin/fm-progress-lib.sh"
     fm_progress_start capture-tool "about 1s"
-    sleep 0.5
     fm_progress_stop
     echo finished
-  ' _ "$ROOT" 2>&1)
-  elapsed=$(( $(date +%s) - start ))
+  ' _ "$ROOT" 2>&1) || fail "captured run did not finish in 60s: $out"
   case "$out" in *finished*) ;; *) fail "captured run lost its output: $out" ;; esac
-  [ "$elapsed" -lt 4 ] || fail "captured run waited ${elapsed}s for the heartbeat after fm_progress_stop"
   pass "fm-progress-lib.sh: fm_progress_stop releases a captured caller's output at once"
 }
 
@@ -65,9 +75,10 @@ test_test_runner_prints_start_and_progress_lines() {
   mkdir -p "$tree/bin" "$tree/tests"
   cp "$ROOT/bin/fm-test-run.sh" "$ROOT/bin/fm-progress-lib.sh" "$ROOT/bin/fm-timeout-lib.sh" "$tree/bin/"
   cp "$ROOT"/tests/git-config-helpers.sh "$tree/tests/"
-  printf '#!/usr/bin/env bash\nsleep 3\necho "ok - slow fixture"\n' >"$tree/tests/slow.test.sh"
+  # The fixture runs until the runner's own stderr shows a progress line.
+  printf '#!/usr/bin/env bash\nn=0\nuntil grep -q "still running" "$FM_PROGRESS_FIXTURE_ERR"; do\n  n=$((n + 1)); [ "$n" -le 600 ] || exit 3\n  sleep 0.1\ndone\necho "ok - slow fixture"\n' >"$tree/tests/slow.test.sh"
   chmod +x "$tree/tests/slow.test.sh"
-  (cd "$tree" && FM_PROGRESS_SECS=1 bin/fm-test-run.sh tests/slow.test.sh) >"$TMP_ROOT/runner.out" 2>"$err"
+  (cd "$tree" && FM_PROGRESS_FIXTURE_ERR="$err" FM_PROGRESS_SECS=1 bin/fm-test-run.sh tests/slow.test.sh) >"$TMP_ROOT/runner.out" 2>"$err"
   rc=$?
   expect_code 0 "$rc" "runner fixture run failed: $(cat "$err")"
   grep -Eq "^fm-test-run.sh: started .* expected runtime about [0-9]+s of recorded CI time for 1 scripts" "$err" || fail "runner printed no start line with an expected runtime"
