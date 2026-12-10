@@ -558,7 +558,14 @@ jobs:
         if: ${{ needs.select.outputs.full == 'true' }}
         run: bin/fm-ci-hang-watch.sh start "$RUNNER_TEMP/fm-hang" >> "$GITHUB_ENV"
       - name: Run portable serial shard ${{ matrix.shard }}
+        id: run-portable-serial-shard
         if: ${{ needs.select.outputs.full == 'true' }}
+        # Step tripwire above the slowest healthy shard (24.03 minutes
+        # measured, 2026-12-05 to 2026-12-10) and 3 minutes inside the job's
+        # own limit: a hung shard fails this step, so the report and evidence
+        # steps still run. A job-level timeout cancels them and leaves no
+        # evidence (FLEET-594).
+        timeout-minutes: 27
         env:
           # job-total rather than a literal, so shrinking or growing the matrix
           # without matching bin/fm-test-run.sh is refused instead of quietly
@@ -574,6 +581,15 @@ jobs:
       - name: Report what was running
         if: ${{ always() && needs.select.outputs.full == 'true' && job.status != 'success' }}
         run: bin/fm-ci-hang-watch.sh report "$RUNNER_TEMP/fm-hang"
+      # The job log of a cancelled job can be lost (BlobNotFound), so keep the
+      # report, the journal and the last process-tree sample as an artifact.
+      - name: Upload portable serial shard ${{ matrix.shard }} hang evidence
+        if: ${{ always() && needs.select.outputs.full == 'true' && job.status != 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fm-hang-evidence-portable-serial-${{ matrix.shard }}
+          path: ${{ runner.temp }}/fm-hang
+          if-no-files-found: warn
       - name: Upload portable serial shard ${{ matrix.shard }} timing artifact
         if: ${{ always() && needs.select.outputs.full == 'true' }}
         uses: actions/upload-artifact@v4
