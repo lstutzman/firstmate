@@ -537,6 +537,179 @@ test_signal_pause_batch_is_auto_acked_and_a_new_decision_is_not() {
   pass "a fresh pause wakes the supervisor, a presented one is auto-acked, and a following needs-decision wake is not"
 }
 
+# fresh_status_line <state> <task> <line> [<payload>]: a status file whose earlier lines were
+# already presented, then one new line and its signal wake, as the watcher queues it.
+fresh_status_line() {
+  local state=$1 task=$2 line=$3 payload=${4:-signal: $2.status}
+  [ -e "$state/$task.status" ] || printf 'note: bootstrap\n' > "$state/$task.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null 2>&1
+  printf '%s\n' "$line" >> "$state/$task.status"
+  crew_state "$state" "$task" 'state: paused · source: status-log · x'
+  append_wake "$state" signal "$task.status" "$payload"
+}
+
+# FLEET-615 / FLEET-616: a first-sight declared wait, a routine working line and a resolved line
+# fold into the Stop hook's acknowledgement, and the next real drain still shows each line.
+test_first_sight_routine_lines_fold_and_still_print() {
+  local d state rc line n=0 out
+  opt_in
+  for line in \
+    'paused [wait=job] [at=1794000000]: no-mistakes run; until 2099-01-01T00:00Z' \
+    'paused [cause=external] [dep=pr/o/r/9]: waiting on the parent PR' \
+    'paused [cause=external]: waiting on the vendor; until 2099-01-01T00:00Z' \
+    'working: tests written, implementing the fix' \
+    'resolved [key=k1]: cleared on its own'; do
+    n=$((n + 1))
+    d=$(make_case "fold-$n"); state="$d/state"
+    fresh_status_line "$state" f1 "$line"
+    rc=0; quiet_ack "$state" || rc=$?
+    assert_equals 0 "$rc" "the Stop hook acknowledges a batch whose only unread line is: $line"
+    [ "$(queue_rows "$state")" = 0 ] || fail "the folded wake must be acknowledged: $line"
+    out=$(drain_summary "$state")
+    assert_contains "$out" "WAKE AUTO-ACKED WHILE NO MODEL WAS WOKEN: 1 wake(s)" "the next real drain reports the fold"
+    assert_contains "$out" "FOLDED STATUS LINES:" "with the folded lines"
+    assert_contains "$out" "f1.status: $line" "the folded line itself is shown: $line"
+    out=$(drain_summary "$state")
+    assert_not_contains "$out" "FOLDED STATUS LINES" "and only once"
+  done
+  # The supervisor's own --summary drain folds the same batch in its turn.
+  d=$(make_case fold-summary); state="$d/state"
+  fresh_status_line "$state" f1 'working: rebasing onto main'
+  out=$(drain_summary "$state")
+  assert_contains "$out" "signal f1.status: no-action - folded 1 routine line(s)" "the verdict names the fold"
+  assert_contains "$out" "working: rebasing onto main" "the folded line prints in the same drain"
+  assert_contains "$out" "WAKE AUTO-ACKED: 1 wake(s)" "and the batch is acknowledged"
+  # The folded worker then goes quiet: the watcher's stale-pane wake for it still needs action
+  # (tests/fm-watch-triage-pause.test.sh proves the watcher queues it for a working: line).
+  printf 'window=fm:fm-f1\nkind=ship\n' > "$state/f1.meta"
+  crew_state "$state" f1 'state: unknown · source: none · no current-state source available'
+  append_wake "$state" stale fm:fm-f1 'stale: fm:fm-f1'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a stale pane behind a folded working line wakes the model"
+  opt_out
+  pass "a first-sight declared wait, a routine working line and a resolved line fold, the next real drain shows them, and a later stale pane still wakes"
+}
+
+# Every captain-relevant line still wakes: nothing is acknowledged and nothing consumed.
+test_captain_relevant_lines_still_wake() {
+  local d state rc line n=0 out
+  opt_in
+  for line in \
+    'needs-decision [key=pick]: REST or RPC' \
+    'blocked [cause=tool]: the linter crashes' \
+    'done: PR https://github.com/o/r/pull/12 checks green' \
+    'done: finished, no PR' \
+    'failed: the gate failed twice' \
+    'working: opened https://github.com/o/r/pull/13' \
+    'working: is the base branch staging?' \
+    'working: the build failed, retrying' \
+    'paused [cause=external]: waiting on the vendor' \
+    'paused [cause=decision] [dep=pr/o/r/9]: waiting on the captain' \
+    'paused [wait=job]: CI; until 2020-01-01T00:00Z' \
+    'note: the captain said use REST'; do
+    n=$((n + 1))
+    d=$(make_case "wake-$n"); state="$d/state"
+    case "$line" in
+      needs-decision*) fresh_status_line "$state" f1 "$line" 'needs-decision:f1.status' ;;
+      *) fresh_status_line "$state" f1 "$line" ;;
+    esac
+    rc=0; quiet_ack "$state" || rc=$?
+    assert_equals 10 "$rc" "a model is needed for: $line"
+    [ "$(queue_rows "$state")" = 1 ] || fail "nothing may be acknowledged for: $line"
+    out=$(drain_summary "$state")
+    assert_contains "$out" "signal f1.status: ACTION" "the supervisor's drain calls it ACTION: $line"
+    assert_contains "$out" "$line" "and still shows the unread line: $line"
+    assert_not_contains "$out" "AUTO-ACKED" "never auto-acked: $line"
+  done
+  # A folded line next to a captain-relevant one wakes as today.
+  d=$(make_case wake-mixed); state="$d/state"
+  printf 'note: bootstrap\n' > "$state/f1.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null 2>&1
+  printf 'working: almost there\ndone: PR https://github.com/o/r/pull/14 checks green\n' >> "$state/f1.status"
+  append_wake "$state" signal f1.status 'signal: f1.status'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a batch with one waking line wakes"
+  # A merge on a live task and a captain inbox note still wake.
+  d=$(make_case wake-merge); state="$d/state"
+  printf 'window=fm:fm-live\n' > "$state/live.meta"
+  merge_row "$state" live
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a merge on a live task wakes"
+  d=$(make_case wake-inbox); state="$d/state"
+  append_wake "$state" check inbox:n1 'check: captain inbox note n1'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a captain inbox note wakes"
+  opt_out
+  pass "needs-decision, blocked, done with or without a PR, failed, a working line with a PR, question or failure, an undeclared pause, a merge and an inbox note all still wake"
+}
+
+# FLEET-619: an identical repeat of an ask already presented and still open folds; a changed
+# text, a new key, or a key reopened after a resolve still wakes.
+test_repeated_decision_folds_only_when_identical_and_open() {
+  local d state rc out
+  opt_in
+  d=$(make_case repeat-ask); state="$d/state"
+  fresh_status_line "$state" r1 'needs-decision [key=fleet-alarm] [at=1794000000]: 1) restart the gate? yes accepts' 'needs-decision:r1.status'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "the first ask wakes"
+  drain_summary "$state" > "$d/first.out"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through 1 --recovery-generation "$(sed -n 's/.*--recovery-generation //p' "$d/first.out" | head -1)" >/dev/null 2>&1 \
+    || fail "the first ask could not be acknowledged: $(cat "$d/first.out")"
+
+  printf '%s\n' 'needs-decision [key=fleet-alarm] [at=1794000300]: 1) restart the gate? yes accepts' >> "$state/r1.status"
+  append_wake "$state" signal r1.status 'needs-decision:r1.status'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 0 "$rc" "an identical repeat of a presented, open ask is acknowledged without a model"
+  [ "$(queue_rows "$state")" = 0 ] || fail "the repeat must be acknowledged"
+  [ "$(tail -1 "$state/r1.status")" = 'needs-decision [key=fleet-alarm] [at=1794000300]: 1) restart the gate? yes accepts' ] \
+    || fail "the repeat is still recorded in the status log"
+
+  printf '%s\n' 'needs-decision [key=fleet-alarm] [at=1794000600]: 1) restart the gate now? yes accepts' >> "$state/r1.status"
+  append_wake "$state" signal r1.status 'needs-decision:r1.status'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a changed text wakes"
+  drain_summary "$state" > "$d/changed.out"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through 3 --recovery-generation "$(sed -n 's/.*--recovery-generation //p' "$d/changed.out" | head -1)" >/dev/null 2>&1 || true
+
+  printf '%s\n' 'needs-decision [key=other-ask] [at=1794000700]: 1) restart the gate now? yes accepts' >> "$state/r1.status"
+  append_wake "$state" signal r1.status 'needs-decision:r1.status'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "the same text under a new key wakes"
+  drain_summary "$state" > "$d/newkey.out"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" --ack-through 4 --recovery-generation "$(sed -n 's/.*--recovery-generation //p' "$d/newkey.out" | head -1)" >/dev/null 2>&1 || true
+
+  printf '%s\n' 'resolved [key=other-ask]: yes' 'needs-decision [key=other-ask] [at=1794000800]: 1) restart the gate now? yes accepts' >> "$state/r1.status"
+  append_wake "$state" signal r1.status 'needs-decision:r1.status'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a key reopened after its resolve wakes, even with the same text"
+  out=$(drain_summary "$state")
+  assert_contains "$out" "ACTION - unread needs-decision line" "the reopened ask is named"
+  opt_out
+  pass "an identical repeat of an open ask folds; a changed text, a new key or a reopened key wakes"
+}
+
+# Durable-state recovery: a status log the classifier cannot read, or whose unread block it cannot
+# find, never folds a repeat ask; once the log is readable the same repeat folds.
+test_repeat_ask_with_unreadable_history_wakes_then_recovers() {
+  local d state out rc=0 ann
+  d=$(make_case repeat-unreadable); state="$d/state"
+  crew_state "$state" u1 'state: paused · source: status-log · x'
+  ann=$(annotation u1.status 'needs-decision [key=k] [at=200]: pick A or B')
+  # No status log at all: the history is missing, not empty.
+  out=$(classify "$state" "$(row 1 signal u1.status 'needs-decision:u1.status')" "$ann") || rc=$?
+  assert_equals 1 "$rc" "a missing log is not an empty history"
+  assert_contains "$out" "ACTION - unread needs-decision line" "the ask wakes"
+  # A log that does not hold the annotated block (rotated or rewritten since the drain read it).
+  printf 'needs-decision [key=k] [at=100]: pick A or B\n' > "$state/u1.status"
+  rc=0; out=$(classify "$state" "$(row 1 signal u1.status 'needs-decision:u1.status')" "$ann") || rc=$?
+  assert_equals 1 "$rc" "an unread block not found in the log wakes"
+  # Valid input: the same repeat folds.
+  printf 'needs-decision [key=k] [at=200]: pick A or B\n' >> "$state/u1.status"
+  rc=0; out=$(classify "$state" "$(row 1 signal u1.status 'needs-decision:u1.status')" "$ann") || rc=$?
+  assert_equals 0 "$rc" "with the log readable the repeat folds"
+  pass "a repeat ask whose history is missing or does not match wakes, and folds once the log is readable"
+}
+
 test_recovery_only_drain_is_auto_acked() {
   local d state out
   d=$(make_case drain-recovery); state="$d/state"
@@ -553,6 +726,32 @@ test_recovery_only_drain_is_auto_acked() {
   assert_not_contains "$out" "WAKE_ACK_REQUIRED" "the recovery episode no longer asks for an acknowledgement"
   opt_out
   pass "a recovery episode with no queued rows is retired by the auto-ack when the home opts in"
+}
+
+# Pins existing behavior, not a FLEET-617 fix: with config/wake-auto-ack, the Stop hook
+# already retires a recovery episode with no queued rows without a model. FLEET-617 has no
+# code change; a non-successor recovery with queued rows holds only unacknowledged rows,
+# which must be re-presented, and homes without the opt-in or a non-Claude primary still
+# wake the model on every rearm-resurface.
+test_quiet_ack_retires_an_empty_recovery_episode() {
+  local d state rc=0 token out
+  d=$(make_case quiet-recovery); state="$d/state"
+  opt_out
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_recovery_marker_publish "$STATE/.watcher-down" downtime' _ "$ROOT/bin/fm-wake-lib.sh" \
+    || fail "could not publish the downtime marker"
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 11 "$rc" "without the opt-in the empty episode is left for a model"
+  opt_in
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 0 "$rc" "with the opt-in an empty recovery episode needs no model"
+  token=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_recovery_marker_snapshot "$STATE/.watcher-down"; printf "%s" "$FM_RECOVERY_MARKER_TOKEN"' _ "$ROOT/bin/fm-wake-lib.sh")
+  case "$token" in acked:*) ;; *) fail "the episode must be acknowledged, got: $token" ;; esac
+  out=$(drain_summary "$state")
+  assert_not_contains "$out" "WAKE_ACK_REQUIRED" "nothing is left to acknowledge"
+  assert_contains "$out" "WAKE AUTO-ACKED WHILE NO MODEL WAS WOKEN: 1 wake(s)" "the next real drain reports the retired episode"
+  assert_contains "$out" "recovery=1" "as a recovery"
+  opt_out
+  pass "--quiet-ack retires an empty recovery episode without a model when the home opts in"
 }
 
 test_a_broken_classifier_shows_the_raw_rows_and_acknowledges_nothing() {
@@ -837,6 +1036,11 @@ test_all_no_action_batch_is_auto_acked
 test_mixed_batch_acknowledges_nothing
 test_sections_block_the_auto_ack
 test_recovery_only_drain_is_auto_acked
+test_first_sight_routine_lines_fold_and_still_print
+test_captain_relevant_lines_still_wake
+test_repeated_decision_folds_only_when_identical_and_open
+test_repeat_ask_with_unreadable_history_wakes_then_recovers
+test_quiet_ack_retires_an_empty_recovery_episode
 test_a_broken_classifier_shows_the_raw_rows_and_acknowledges_nothing
 test_non_summary_drain_is_unchanged
 test_summary_flag_is_exclusive

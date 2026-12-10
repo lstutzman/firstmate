@@ -33,6 +33,132 @@ prime_cursor() {  # <state> <status-file>
     || fail "bootstrap drain failed while priming the unread cursor"
 }
 
+# replace_status <file> <content-file>: put <content-file> in place of <file> under a new
+# identity (a fresh inode), the way a tmp+rename writer, a restore or a sync rewrites it.
+replace_status() {
+  cp -- "$2" "$1.replacement" && mv -f -- "$1.replacement" "$1"
+}
+
+ident_of() { FM_STATE_OVERRIDE="$1" bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-classify-lib.sh"; _fm_open_decisions_file_ident "$2"' _ "$ROOT" "$2"; }
+
+# A rewrite that keeps the presented lines as its prefix keeps the cursor: only lines
+# appended after the last drain are shown, not the whole log again.
+test_rewrite_keeping_the_prefix_keeps_the_cursor() {
+  local dir state out status before
+  dir=$(make_case rewrite-prefix); state="$dir/state"; out="$dir/drain.out"
+  status="$state/nav.status"
+  prime_cursor "$state" "$status"
+  printf 'note: october history line\nnote: november history line\n' >> "$status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null || fail "drain over the history failed"
+  before=$(ident_of "$state" "$status")
+  cp -- "$status" "$dir/copy"
+  printf 'note: appended after the last drain\n' >> "$dir/copy"
+  replace_status "$status" "$dir/copy"
+  [ "$(ident_of "$state" "$status")" != "$before" ] || fail "the rewrite must give the file a new identity"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain after the rewrite failed"
+  grep -F 'nav note: appended after the last drain' "$out" >/dev/null \
+    || fail "the new line was not surfaced: $(cat "$out")"
+  if grep -F 'history line' "$out" >/dev/null; then
+    fail "the already-presented history was replayed after a prefix-keeping rewrite: $(cat "$out")"
+  fi
+  pass "a rewrite that keeps the presented lines as a prefix keeps the cursor"
+}
+
+# A rewrite that changes the presented bytes resets the cursor, and the replay is capped:
+# the newest lines plus one line naming how many were skipped and the file, with an open
+# decision among the skipped lines still listed under OPEN DECISIONS.
+test_rewrite_replay_is_capped_and_keeps_open_decisions() {
+  local dir state out status i
+  dir=$(make_case rewrite-cap); state="$dir/state"; out="$dir/drain.out"
+  status="$state/nav.status"
+  prime_cursor "$state" "$status"
+  {
+    printf 'needs-decision [key=old-ask]: an ask buried in the old history\n'
+    i=1
+    while [ "$i" -le 260 ]; do printf 'note: history-%03d\n' "$i"; i=$((i + 1)); done
+  } > "$dir/rewritten"
+  replace_status "$status" "$dir/rewritten"
+  FM_STATE_OVERRIDE="$state" FM_STATUS_REPLAY_MAX_LINES=50 "$DRAIN" > "$out" || fail "drain after a resetting rewrite failed"
+  grep -F "nav [210 older unread lines skipped from $state/nav.status" "$out" >/dev/null \
+    || fail "the skipped count and the file were not named: $(cat "$out")"
+  grep -F 'nav note: history-260' "$out" >/dev/null || fail "the newest line was not shown: $(cat "$out")"
+  grep -F 'nav note: history-211' "$out" >/dev/null || fail "the oldest kept line was not shown: $(cat "$out")"
+  if grep -F 'nav note: history-210' "$out" >/dev/null; then fail "a skipped line was shown: $(cat "$out")"; fi
+  [ "$(grep -c '^nav note: history-' "$out")" = 50 ] || fail "exactly the newest 50 lines are shown: $(cat "$out")"
+  grep -F 'nav [key=old-ask] needs-decision: an ask buried in the old history' "$out" >/dev/null \
+    || fail "the open decision in the skipped part was not listed under OPEN DECISIONS: $(cat "$out")"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/second.out" || fail "the following drain failed"
+  if grep -F 'history-' "$dir/second.out" >/dev/null; then
+    fail "the cursor did not advance past the capped replay: $(cat "$dir/second.out")"
+  fi
+  pass "a resetting rewrite replays only the newest lines, names what it skipped, and keeps open decisions listed"
+}
+
+# Durable state: a missing or corrupt prefix record is not proof of a kept prefix, so the
+# rewrite resets the cursor (capped); once a drain records a valid prefix, the next
+# prefix-keeping rewrite keeps its cursor again.
+test_unreadable_prefix_record_resets_then_recovers() {
+  local dir state out status
+  dir=$(make_case rewrite-record); state="$dir/state"; out="$dir/drain.out"
+  status="$state/nav.status"
+  prime_cursor "$state" "$status"
+  printf 'note: presented history\n' >> "$status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null || fail "drain over the history failed"
+  [ -s "$state/.status-presentation-prefix" ] || fail "a drain must record the prefix fingerprint"
+  printf 'nav\tgarbage\n' > "$state/.status-presentation-prefix"
+  cp -- "$status" "$dir/copy"; printf 'note: after a corrupt record\n' >> "$dir/copy"
+  replace_status "$status" "$dir/copy"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain with a corrupt record failed"
+  grep -F 'nav note: presented history' "$out" >/dev/null \
+    || fail "a corrupt record must not be trusted as a kept prefix: $(cat "$out")"
+  grep -F 'nav note: after a corrupt record' "$out" >/dev/null || fail "the new line was lost: $(cat "$out")"
+  cp -- "$status" "$dir/copy"; printf 'note: after a valid record\n' >> "$dir/copy"
+  replace_status "$status" "$dir/copy"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain after recovery failed"
+  grep -F 'nav note: after a valid record' "$out" >/dev/null || fail "the new line was lost: $(cat "$out")"
+  if grep -F 'presented history' "$out" >/dev/null || grep -F 'after a corrupt record' "$out" >/dev/null; then
+    fail "the recovered record did not keep the cursor: $(cat "$out")"
+  fi
+  pass "a corrupt prefix record resets the cursor, and the next valid record keeps it again"
+}
+
+# A replacement that lands after the cursor is committed but before its prefix is hashed
+# must not pair the presented identity with the new file's bytes: the record is not
+# proof of a kept prefix, so the next drain resets the cursor and shows the new lines.
+test_replacement_before_prefix_record_is_not_a_kept_prefix() {
+  local dir state out status
+  dir=$(make_case rewrite-race); state="$dir/state"; out="$dir/drain.out"
+  status="$state/nav.status"
+  prime_cursor "$state" "$status"
+  printf 'note: presented history line\n' >> "$status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null || fail "drain over the history failed"
+  sed 's/presented history line/rewritten history line/' "$status" > "$dir/rewritten"
+  replace_status "$status" "$dir/rewritten"
+  FM_STATE_OVERRIDE="$state" bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-classify-lib.sh"; status_record_presentation_prefix "$STATE"' _ "$ROOT" \
+    || fail "recording the prefix failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain after the raced replacement failed"
+  grep -F 'nav note: rewritten history line' "$out" >/dev/null \
+    || fail "the replaced bytes were skipped as an already-presented prefix: $(cat "$out")"
+  pass "a replacement between the cursor commit and the prefix hash does not keep the cursor"
+}
+
+# A signal row's annotations are capped the same way, and the skip line makes the row ACTION.
+test_signal_annotation_replay_is_capped() {
+  local dir state out status i
+  dir=$(make_case annotation-cap); state="$dir/state"; out="$dir/drain.out"
+  status="$state/nav.status"
+  prime_cursor "$state" "$status"
+  i=1
+  while [ "$i" -le 30 ]; do printf 'working: step-%02d\n' "$i" >> "$status"; i=$((i + 1)); done
+  append_wake "$state" signal nav.status 'signal: nav.status'
+  FM_STATE_OVERRIDE="$state" FM_STATUS_REPLAY_MAX_LINES=10 "$DRAIN" --summary > "$out" 2>&1 || fail "summary drain failed"
+  grep -F "nav.status: [20 older unread lines skipped from $state/nav.status" "$out" >/dev/null \
+    || fail "the annotation skip line is missing: $(cat "$out")"
+  [ "$(grep -c 'wake annotation:.*working: step-' "$out")" = 10 ] || fail "exactly the newest 10 annotations are shown: $(cat "$out")"
+  grep -F 'signal nav.status: ACTION' "$out" >/dev/null || fail "a capped replay is never folded: $(cat "$out")"
+  pass "a signal row's annotation replay is capped and the row needs action"
+}
+
 test_incident_note_answer_buried_under_routine_note_surfaces_both() {
   local dir state out status
   dir=$(make_case incident-buried-note)
@@ -450,6 +576,11 @@ test_routine_working_and_covered_done_stay_silent_on_the_empty_queue() {
 }
 
 test_incident_note_answer_buried_under_routine_note_surfaces_both
+test_rewrite_keeping_the_prefix_keeps_the_cursor
+test_rewrite_replay_is_capped_and_keeps_open_decisions
+test_unreadable_prefix_record_resets_then_recovers
+test_replacement_before_prefix_record_is_not_a_kept_prefix
+test_signal_annotation_replay_is_capped
 test_already_presented_notes_are_not_replayed
 test_brand_new_note_after_presentation_is_surfaced
 test_signal_annotation_surfaces_every_unread_note_not_only_the_newest
