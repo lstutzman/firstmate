@@ -130,7 +130,8 @@ pattern-memory start request (except a failing job, route "page owner: fix the j
 once their finding is over (auto_close: the card settled, or the finding absent from two checks), each after one
 Linear comment giving the reason (docs/officers/page-check-rubric.md "Closing its own items" owns the rules). Without writes: linear nothing is filed,
 closed or started. What the create cap, call budget or a rate limit leaves unfiled is named
-in the digest.
+in the digest. The failing nightly-e2e job's finding is an umbrella over the surgeon's per-failure items: it is never filed,
+reopened or bumped, and its digest line names the open nightly E2E and flaky-test bundles of teams PC and FLEET (FLEET-607).
 """
 
 import argparse
@@ -575,6 +576,50 @@ def fix_view(lf):
 
 
 NO_PATTERN_ROUTES = ("page owner: fix the job",)
+# The nightly E2E job is red whenever any test fails, so its failing-job finding is an umbrella over the per-failure items the
+# surgeon officer files (bin/fm-officer-surgeon.py fa_title): it names the open ones and never files an item of its own.
+NIGHTLY_JOB = "nightly-e2e"
+NIGHTLY_ID = "page-old:Runs:" + NIGHTLY_JOB
+NIGHTLY_BUNDLE_RE = re.compile(r"^Automated findings: .+ \((?:nightly E2E|flaky tests)\)(?: part \d+)?$")
+
+
+def is_nightly_health(lf):
+    """The failing nightly-e2e job's finding (route 'page owner: fix the job'), not any other finding on that job."""
+    return lf["raw"]["id"] == NIGHTLY_ID and lf["raw"]["route"] in NO_PATTERN_ROUTES
+
+
+def per_failure_items(lib, off, lin, args, key):
+    """(open per-failure item ids, why they are not known): the open nightly E2E and flaky-test bundles of the page check's
+    own team (PC, where the surgeon files them) and team FLEET. An unreadable list of either team returns (None, reason),
+    never a partial or empty list, so a failed read is not taken for 'none open'."""
+    stopped = lib.paused_until(args.out, args.now)
+    if stopped:
+        return None, "per-failure items not read: %s" % stopped
+    try:
+        filer = lib.Filer(off, lin, args.team, key[:10], args.out, {}, {}, None, 0)
+        index = [h for team in dict.fromkeys((args.team, lib.FLEET_TEAM)) for h in filer.title_index(False, team)]
+    except lib.LinearError as exc:
+        if exc.code == "RATE_LIMITED":
+            lib.pause_for_rate_limit(args.out, args.now)
+        return None, "per-failure items not read: %s" % exc
+    hits = [h["identifier"] for h in index if NIGHTLY_BUNDLE_RE.match(str(h.get("title") or "")) and not lib.is_closed(h)]
+    return sorted(hits, key=lambda i: (int(re.sub(r"\D", "", i) or 0), i)), None
+
+
+def name_per_failure_items(lib, off, lin, args, key, nightly):
+    """Points the nightly finding at the open per-failure items; nothing is filed, reopened or bumped for it."""
+    if not nightly:
+        return
+    lib.apply_found(nightly, {}, {})
+    items, why = per_failure_items(lib, off, lin, args, key)
+    if items is None:
+        reason = "%s; no umbrella item opened" % why
+    elif items:
+        reason = "open per-failure items: %s" % ", ".join(items)
+    else:
+        reason = "no open per-failure item; no umbrella item opened"
+    for f in nightly:
+        f["filing"] = {"action": "per-failure", "reason": reason, "per_failure_items": items or []}
 
 
 def pattern_findings(lib, findings):
@@ -826,20 +871,24 @@ def linear_pass(raw, args, key, docs, unread_kinds):
     state = lib.read_json(os.path.join(out, lib.STATE_FILE), {})
     found = lib.read_json(os.path.join(out, lib.FOUND_FILE), {})
     ledger = lib.read_json(os.path.join(out, lib.LEDGER_FILE), {})
-    findings = lib_findings(lib, raw)
+    every = lib_findings(lib, raw)
+    nightly = [f for f in every if is_nightly_health(f)]
+    findings = [f for f in every if not is_nightly_health(f)]
     rubric = lib.load_rubric(args.rubric, off)
     jev = lib.Jev(args.jev)
     lib.apply_found(findings, found, ledger)
     writes, blocked = file_findings(lib, off, findings, args, key, ledger, found, jev, lin) if linear else ([], None)
     lib.apply_found(findings, found, ledger)
+    if linear:
+        name_per_failure_items(lib, off, lin, args, key, nightly)
     closes, close_notes = [], []
     if linear:
         absent = state.setdefault("autoclose", {}).setdefault("absent", {})
-        for f in findings:
+        for f in every:
             absent.pop(f["fingerprint"], None)
     if linear and not blocked:
         try:
-            auto_close(lib, lin, args, key, ledger, found, state, findings, docs, unread_kinds, closes, close_notes)
+            auto_close(lib, lin, args, key, ledger, found, state, every, docs, unread_kinds, closes, close_notes)
         except lib.LinearError as exc:
             if exc.code == "RATE_LIMITED":
                 lib.pause_for_rate_limit(out, args.now)
@@ -871,12 +920,12 @@ def linear_pass(raw, args, key, docs, unread_kinds):
     raw.extend(sample)
     gaps.extend(sample_coverage)
     patterns = store.get("patterns", {})
-    for lf in findings:
+    for lf in every:
         lf["raw"]["linear"] = {"severity": lf["severity"], "found": lf["found"], "score": lf["score"],
-                               **{k: v for k, v in (lf["filing"] or {}).items() if k in ("action", "issue", "reason", "found", "recurrence_of")}}
+                               **{k: v for k, v in (lf["filing"] or {}).items() if k in ("action", "issue", "reason", "found", "recurrence_of", "per_failure_items")}}
     return {"source": "page-check-officer", "generated_at": lib.iso(args.now), "writes": args.writes, "writes_done": writes,
             "writes_blocked": blocked, "closed_own_items": closes, "close_notes": close_notes, "linear_calls": lin.n, "linear_call_budget": lin.budget, "linear_gaps": gaps,
-            "not_filed": lib.not_filed_lines(findings), "held": held, "asks_for_lee": asks, "start_requests": starts,
+            "not_filed": lib.not_filed_lines(every), "held": held, "asks_for_lee": asks, "start_requests": starts,
             "patterns": {"total": len(patterns), "new": [dict(id=i, line=p["line"], count=p["count"]) for i, p in sorted(patterns.items()) if p["first"] == day],
                          "captures": captures, "lint": lint}}
 

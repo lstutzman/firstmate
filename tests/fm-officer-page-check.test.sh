@@ -53,7 +53,11 @@ case "$1 $2" in
     if [ -n "$q" ] && grep -qF -- "$q" "$d/exists.txt" 2>/dev/null; then
       echo '{"ok":true,"data":{"issues":[{"identifier":"PC-55"}]}}'
     else echo '{"ok":true,"data":{"issues":[]}}'; fi ;;
-  "issue list") echo '{"ok":true,"data":{"issues":[]}}' ;;  # no open bundle of an exact title yet
+  "issue list")  # no open bundle of an exact title yet, unless a test seeds issues.<team>.json or list-fail.<team>
+    t=; prev=; for a in "$@"; do [ "$prev" = "--team" ] && t=$a; prev=$a; done
+    if [ -f "$d/list-fail.$t" ]; then echo '{"ok":false,"error":{"code":"UNKNOWN","message":"list refused"}}'; exit 1; fi
+    if [ -f "$d/issues.$t.json" ]; then echo '{"ok":true,"data":{"issues":'"$(cat "$d/issues.$t.json")"'}}'
+    else echo '{"ok":true,"data":{"issues":[]}}'; fi ;;
   "issue view")
     if [ -f "$d/view.$3" ]; then echo '{"ok":true,"data":{"issue":'"$(cat "$d/view.$3")"'}}'; exit 0; fi
     st=$(cat "$d/state.$3" 2>/dev/null || echo Todo)
@@ -572,6 +576,73 @@ test_a_fix_in_a_reserved_class_is_held_for_lee() {
   assert_equals "page-check-holds-2026-11-01" "$(jq -r '.asks_for_lee[0].key' "$json")" "it is keyed for the day"
   assert_contains "$(jq -r '.asks_for_lee[0].line' "$json")" "Runs job stripe-billing-sync: page-old (payments-billing)" "the line names the finding and its reserved class"
   pass "fm-officer page-check: a finding whose own fix is in a reserved class is filed and held for Lee, never started"
+}
+
+nightly_world() {  # <name>: a failing nightly-e2e job whose finding the ledger already ties to the legacy umbrella PC-4420
+  local name=$1 fp
+  linear_world "$name"
+  jq '.jobs += [{id: "nightly-e2e", label: "Nightly E2E", officer: "surgeon", state: "live", health: "failing", nextDueAt: "2026-11-01T00:00:00Z"}]' \
+    "$TMP_ROOT/$name/pages/_api_runs" > "$TMP_ROOT/$name/runs.json"
+  cp "$TMP_ROOT/$name/runs.json" "$TMP_ROOT/$name/pages/_api_runs"
+  fp=$(printf '%s\0%s\0%s' page-old Runs "page-old:Runs:nightly-e2e" | sha256sum | cut -d' ' -f1)
+  mkdir -p "$LW_HOME/data/officers/page-check"
+  jq -n --arg fp "$fp" '{($fp): "PC-4420"}' > "$LW_HOME/data/officers/page-check/filed-fingerprints.json"
+}
+
+test_the_nightly_job_finding_names_per_failure_items_and_files_no_umbrella() {
+  local json log
+  nightly_world nightly
+  printf '%s\n' '[{"identifier":"PC-190","title":"Automated findings: Explore (nightly E2E)","stateType":"unstarted"},
+{"identifier":"PC-191","title":"Automated findings: Billing (flaky tests) part 2","stateType":"started"},
+{"identifier":"PC-192","title":"Automated findings: Old (nightly E2E)","stateType":"completed"},
+{"identifier":"PC-193","title":"Automated findings: Explore (code review)","stateType":"unstarted"}]' > "$FAKE_LINEAR_DIR/issues.PC.json"
+  printf '%s\n' '[{"identifier":"FLEET-90","title":"Automated findings: fleet-app (nightly E2E)","stateType":"unstarted"}]' > "$FAKE_LINEAR_DIR/issues.FLEET.json"
+  officer nightly run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$LW_HOME/data/officers/page-check/$KEY.json"
+  log="$FAKE_LINEAR_DIR/log"
+  assert_equals "per-failure" "$(jq -r '.findings[] | select(.id == "page-old:Runs:nightly-e2e") | .linear.action' "$json")" \
+    "the nightly-e2e finding is reported as pointing at per-failure items"
+  assert_equals "null" "$(jq -r '.findings[] | select(.id == "page-old:Runs:nightly-e2e") | .linear.issue' "$json")" "and it carries no item of its own"
+  assert_equals "FLEET-90 PC-190 PC-191" "$(jq -r '.findings[] | select(.id == "page-old:Runs:nightly-e2e") | .linear.per_failure_items | join(" ")' "$json")" \
+    "it names the open nightly E2E and flaky-test bundles of teams PC and FLEET, not a closed one or another family"
+  assert_no_grep "PC-4420" "$log" "the legacy umbrella is never viewed, reopened or bumped"
+  assert_no_grep "nightly-e2e" "$FAKE_LINEAR_DIR/bodies" "no item or bundle line is filed for the umbrella finding"
+  assert_not_contains "$(jq -r '.findings[] | select(.id == "page-old:Runs:bad-job") | .linear.issue' "$json")" "null" "other Runs jobs are still filed"
+  assert_contains "$(cat "$LW_HOME/data/officers/page-check/$KEY.md")" "FLEET-90, PC-190, PC-191" "the digest names the per-failure items"
+  pass "fm-officer page-check: a failing nightly-e2e job names the surgeon's open per-failure items and files no umbrella item"
+}
+
+test_the_nightly_job_finding_with_no_open_item_is_reported_and_files_nothing() {
+  local json
+  nightly_world nightlynone
+  printf '%s\n' '[{"identifier":"PC-192","title":"Automated findings: Old (nightly E2E)","stateType":"completed"}]' > "$FAKE_LINEAR_DIR/issues.PC.json"
+  officer nightlynone run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$LW_HOME/data/officers/page-check/$KEY.json"
+  assert_equals "1" "$(jq '[.findings[] | select(.id == "page-old:Runs:nightly-e2e")] | length' "$json")" "the finding is still in the digest"
+  assert_contains "$(jq -r '.findings[] | select(.id == "page-old:Runs:nightly-e2e") | .linear.reason' "$json")" "no open per-failure item" \
+    "which says no per-failure item is open"
+  assert_no_grep "PC-4420" "$FAKE_LINEAR_DIR/log" "and the umbrella is left alone"
+  assert_no_grep "nightly-e2e" "$FAKE_LINEAR_DIR/bodies" "and nothing is filed for it"
+  pass "fm-officer page-check: a failing nightly-e2e job with no open per-failure item stays in the digest and opens no item"
+}
+
+test_an_unreadable_item_list_is_not_read_as_no_open_item() {
+  local json reason
+  nightly_world nightlyfail
+  : > "$FAKE_LINEAR_DIR/list-fail.PC"
+  printf '%s\n' '[{"identifier":"FLEET-90","title":"Automated findings: fleet-app (nightly E2E)","stateType":"unstarted"}]' > "$FAKE_LINEAR_DIR/issues.FLEET.json"
+  officer nightlyfail run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$LW_HOME/data/officers/page-check/$KEY.json"
+  reason=$(jq -r '.findings[] | select(.id == "page-old:Runs:nightly-e2e") | .linear.reason' "$json")
+  assert_contains "$reason" "not read" "an unreadable list says so"
+  assert_not_contains "$reason" "no open per-failure item" "and is never reported as an empty list"
+  assert_not_contains "$reason" "FLEET-90" "nor as the readable team's items alone"
+  rm -f "$FAKE_LINEAR_DIR/list-fail.PC"
+  printf '%s\n' '[{"identifier":"PC-190","title":"Automated findings: Explore (nightly E2E)","stateType":"unstarted"}]' > "$FAKE_LINEAR_DIR/issues.PC.json"
+  later_day nightlyfail 2026-11-01T14 >/dev/null || fail "a later run must succeed"
+  assert_equals "FLEET-90 PC-190" "$(jq -r '.findings[] | select(.id == "page-old:Runs:nightly-e2e") | .linear.per_failure_items | join(" ")' \
+    "$LW_HOME/data/officers/page-check/2026-11-01T14.json")" "the next run with a readable list names the open item"
+  pass "fm-officer page-check: an unreadable PC item list is reported as not read, and the next readable run recovers"
 }
 
 test_a_page_defect_pattern_is_remembered_once() {
@@ -1115,6 +1186,9 @@ test_no_writes_a_missing_label_and_the_cap
 test_a_closed_item_reopens
 test_a_settled_production_card_shown_again_starts_its_page_fix
 test_a_fix_in_a_reserved_class_is_held_for_lee
+test_the_nightly_job_finding_names_per_failure_items_and_files_no_umbrella
+test_the_nightly_job_finding_with_no_open_item_is_reported_and_files_nothing
+test_an_unreadable_item_list_is_not_read_as_no_open_item
 test_a_page_defect_pattern_is_remembered_once
 test_the_officer_closes_its_own_items_when_the_finding_is_over
 test_the_officer_leaves_items_it_may_not_close
