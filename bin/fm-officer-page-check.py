@@ -131,7 +131,7 @@ once their finding is over (auto_close: the card settled, or the finding absent 
 Linear comment giving the reason (docs/officers/page-check-rubric.md "Closing its own items" owns the rules). Without writes: linear nothing is filed,
 closed or started. What the create cap, call budget or a rate limit leaves unfiled is named
 in the digest. The failing nightly-e2e job's finding is an umbrella over the surgeon's per-failure items: it is never filed,
-reopened or bumped, and its digest line names the open nightly E2E and flaky-test bundles of team FLEET (FLEET-607).
+reopened or bumped, and its digest line names the open nightly E2E and flaky-test bundles of teams PC and FLEET (FLEET-607).
 """
 
 import argparse
@@ -589,13 +589,15 @@ def is_nightly_health(lf):
 
 
 def per_failure_items(lib, off, lin, args, key):
-    """(open per-failure item ids, why they are not known): the open nightly E2E and flaky-test bundles of team FLEET.
-    An unreadable list returns (None, reason), never an empty list, so a failed read is not taken for 'none open'."""
+    """(open per-failure item ids, why they are not known): the open nightly E2E and flaky-test bundles of the page check's
+    own team (PC, where the surgeon files them) and team FLEET. An unreadable list of either team returns (None, reason),
+    never a partial or empty list, so a failed read is not taken for 'none open'."""
     stopped = lib.paused_until(args.out, args.now)
     if stopped:
         return None, "per-failure items not read: %s" % stopped
     try:
-        index = lib.Filer(off, lin, args.team, key[:10], args.out, {}, {}, None, 0).title_index(False, lib.FLEET_TEAM)
+        filer = lib.Filer(off, lin, args.team, key[:10], args.out, {}, {}, None, 0)
+        index = [h for team in dict.fromkeys((args.team, lib.FLEET_TEAM)) for h in filer.title_index(False, team)]
     except lib.LinearError as exc:
         if exc.code == "RATE_LIMITED":
             lib.pause_for_rate_limit(args.out, args.now)
