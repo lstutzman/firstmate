@@ -704,48 +704,30 @@ fresh_task_lines() {
 # FLEET-618: a secondmate's relay of an event it already handled folds in the parent home; the
 # next real drain still shows each line.
 test_secondmate_relay_lines_fold_and_still_print() {
-  local d state rc n=0 out set line
+  local d state rc out
   local delivered='working [at=1794000000]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/21'
-  local ready='done [key=child-pr-c1] [at=1794000000]: child c1 PR ready: https://github.com/o/r/pull/22 mode=direct-PR yolo=on'
-  local ready_delivered='working [at=1794000005]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/22'
   opt_in
-  for set in delivered pair; do
-    n=$((n + 1))
-    d=$(make_case "mate-fold-$n"); state="$d/state"
-    case "$set" in
-      delivered) fresh_task_lines "$state" nav secondmate "$delivered" ;;
-      pair) fresh_task_lines "$state" nav secondmate "$ready" "$ready_delivered" ;;
-    esac
-    rc=0; quiet_ack "$state" || rc=$?
-    assert_equals 0 "$rc" "the Stop hook acknowledges a secondmate's $set relay without a model"
-    [ "$(queue_rows "$state")" = 0 ] || fail "the folded $set wake must be acknowledged"
-    out=$(drain_summary "$state")
-    assert_contains "$out" "FOLDED STATUS LINES:" "the next real drain shows the folded $set lines"
-    for line in "$delivered" "$ready" "$ready_delivered"; do
-      case "$set:$line" in
-        delivered:"$delivered"|pair:"$ready"|pair:"$ready_delivered") assert_contains "$out" "nav.status: $line" "the folded line is shown: $line" ;;
-      esac
-    done
-  done
+  d=$(make_case mate-fold); state="$d/state"
+  fresh_task_lines "$state" nav secondmate "$delivered"
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 0 "$rc" "the Stop hook acknowledges a secondmate's merge handoff delivery without a model"
+  [ "$(queue_rows "$state")" = 0 ] || fail "the folded delivery wake must be acknowledged"
+  out=$(drain_summary "$state")
+  assert_contains "$out" "FOLDED STATUS LINES:" "the next real drain shows the folded line"
+  assert_contains "$out" "nav.status: $delivered" "the folded line is shown: $delivered"
   # The supervisor's own --summary drain names the fold (its auto-ack also needs a live
   # watcher, which a home with a task record asserts and this fixture does not run).
   d=$(make_case mate-fold-summary); state="$d/state"
   fresh_task_lines "$state" nav secondmate "$delivered"
   out=$(drain_summary "$state")
   assert_contains "$out" "signal nav.status: no-action - folded 1 routine line(s)" "the verdict names the fold"
-  # The same lines from a crewmate still wake: the fold is for a secondmate's relays only.
-  for set in delivered pair; do
-    n=$((n + 1))
-    d=$(make_case "ship-wake-$n"); state="$d/state"
-    case "$set" in
-      delivered) fresh_task_lines "$state" w1 ship "$delivered" ;;
-      pair) fresh_task_lines "$state" w1 ship "$ready" "$ready_delivered" ;;
-    esac
-    rc=0; quiet_ack "$state" || rc=$?
-    assert_equals 10 "$rc" "a crewmate's $set lines still wake"
-  done
+  # The same line from a crewmate still wakes: the fold is for a secondmate's relays only.
+  d=$(make_case ship-wake); state="$d/state"
+  fresh_task_lines "$state" w1 ship "$delivered"
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a crewmate's merge handoff delivery still wakes"
   opt_out
-  pass "a secondmate's merge handoff delivery and a child PR ready line handed off in the same batch fold; the next drain shows them; a crewmate's do not fold"
+  pass "a secondmate's merge handoff delivery folds; the next drain shows it; a crewmate's does not fold"
 }
 
 # FLEET-618: every secondmate line that asks the parent for something, reports a merge, a failure
@@ -779,8 +761,16 @@ test_secondmate_captain_relevant_lines_still_wake() {
     out=$(drain_summary "$state")
     assert_contains "$out" "signal nav.status: ACTION" "the supervisor's drain calls it ACTION: $line"
   done
-  # A ready line whose batch hands off a different PR, or hands it off before the ready line,
-  # was not acted on in that batch and still wakes.
+  # A ready line still wakes, whether its batch also delivers that PR's handoff, another PR's
+  # handoff, or the same PR's handoff before it.
+  d=$(make_case mate-wake-pair); state="$d/state"
+  fresh_task_lines "$state" nav secondmate "$ready" \
+    'working [at=1794000005]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/22'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a ready line followed by its own PR's handoff wakes"
+  [ "$(queue_rows "$state")" = 1 ] || fail "nothing may be acknowledged for a ready line and its handoff"
+  out=$(drain_summary "$state")
+  assert_contains "$out" "signal nav.status: ACTION" "the supervisor's drain calls a ready line and its handoff ACTION"
   d=$(make_case mate-wake-other-url); state="$d/state"
   fresh_task_lines "$state" nav secondmate "$ready" \
     'working [at=1794000005]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/99'
@@ -792,7 +782,7 @@ test_secondmate_captain_relevant_lines_still_wake() {
   rc=0; quiet_ack "$state" || rc=$?
   assert_equals 10 "$rc" "a ready line after the handoff line wakes"
   opt_out
-  pass "a secondmate's merge record, unpaired PR ready, handoff-tagged, correlated, note, decision, hold, blocked, failed and done-with-PR lines all still wake"
+  pass "a secondmate's merge record, PR ready (with or without its handoff), handoff-tagged, correlated, note, decision, hold, blocked, failed and done-with-PR lines all still wake"
 }
 
 # Durable-state recovery: a status file whose task record is missing or unreadable is not a

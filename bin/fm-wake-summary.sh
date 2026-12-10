@@ -33,8 +33,7 @@
 #         A changed note, a new key, or a key reopened after it was resolved does not fold;
 #       - in a secondmate's status file (its task record reads `kind=secondmate`), a relay of an
 #         event the secondmate already handled: bin/fm-pr-check.sh's `working: merge handoff
-#         delivered to home <home> inbox: <url>`, and its `done [key=child-pr-<id>]: child <id>
-#         PR ready: <url>` when a later unread line delivers the same <url>'s handoff.
+#         delivered to home <home> inbox: <url>`.
 #     A line carrying a `[handoff=<home>]` tag folds only as a repeat ask: the parent must relay
 #     it. A decision-owned payload (`needs-decision:`) with no unread line stays ACTION.
 #   - stale: bin/fm-crew-state.sh reports the task paused, its newest status line is such a
@@ -181,26 +180,8 @@ repeat_decision_folds() {
   [ "$cnote" = "$note" ]
 }
 
-# The two secondmate relay lines bin/fm-pr-check.sh publishes, stamped as status_stamp_line
-# stamps them. BASH_REMATCH[2] of the first and [5] of the second is the PR URL.
+# The secondmate relay line bin/fm-pr-check.sh publishes, stamped as status_stamp_line stamps it.
 MATE_DELIVERED_RE='^working( \[at=[^]]*\])?: merge handoff delivered to home [A-Za-z0-9._-]+ inbox: (https?://[^[:space:]]+)$'
-MATE_READY_RE='^done \[key=child-pr-([A-Za-z0-9._-]+)\]( \[at=[^]]*\])?: child ([A-Za-z0-9._-]+) PR ready: (https?://[^[:space:]]+)( mode=[^[:space:]]+)?( yolo=[^[:space:]]+)?$'
-
-# ready_line_handed_off <unread-lines> <index> <line>: 0 when unread line <index> is a child PR
-# ready line and a later unread line delivers that same PR's merge handoff.
-ready_line_handed_off() {
-  local lines=$1 index=$2 line=$3 url later j=0
-  [[ "$line" =~ $MATE_READY_RE ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[3]}" ] || return 1
-  url=${BASH_REMATCH[4]}
-  while IFS= read -r later || [ -n "$later" ]; do
-    j=$((j + 1))
-    [ "$j" -gt "$index" ] || continue
-    [[ "$later" =~ $MATE_DELIVERED_RE ]] && [ "${BASH_REMATCH[2]}" = "$url" ] && return 0
-  done <<EOF
-$lines
-EOF
-  return 1
-}
 
 # unread_lines_fold <status-file> <unread-lines>: 0 when every unread line folds (see the
 # header), printing a short account; otherwise prints the newest line that does not fold and
@@ -240,11 +221,6 @@ unread_line_folds() {
     working)
       working_line_folds "$line" || { [ "$mate" = true ] && [[ "$line" =~ $MATE_DELIVERED_RE ]]; } \
         || { printf 'unread working line: %s' "$(short "$line" 90)"; return 1; }
-      ;;
-    done)
-      if [ "$mate" != true ] || ! ready_line_handed_off "$lines" "$i" "$line"; then
-        printf 'unread done line: %s' "$(short "$line" 90)"; return 1
-      fi
       ;;
     "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}") ;;
     needs-decision)
