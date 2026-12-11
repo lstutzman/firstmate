@@ -1616,6 +1616,14 @@ EOF
   assert_dated '.counts.dated_wait_in_flight == 0' "a child paused with no until time is not a dated wait"
   printf 'working [at=1000]: building; until 2026-12-18T00:00Z\n' > "$home/state/dated-item.status"
   assert_dated '.counts.dated_wait_in_flight == 0' "a working child is not a dated wait"
+  write_dated_backlog " (hold: audit waits for the copy) (hold-kind: time) (hold-until: 2026-12-18)"
+  fm_write_meta "$home/state/dated-item.meta" \
+    "window=firstmate:fm-dated-item" "worktree=$home/projects/dated" \
+    "project=alpha" "harness=claude" "kind=ship" "mode=no-mistakes" "ready_branch=fm/dated-item"
+  printf 'done [at=1000]: branch fm/dated-item pushed, no PR\n' > "$home/state/dated-item.status"
+  assert_dated '.valid == true and .counts.in_flight == 1 and .counts.waiting_on_merge == 1
+    and .counts.dated_wait_in_flight == 0' \
+    "a held item with hold-until ahead whose child waits on merge is counted once, as waiting on merge"
   unset -f write_dated_backlog assert_dated
   pass "home-summary counts dated in-flight waits"
 }
