@@ -90,6 +90,11 @@
 #     Each structured-home record carries active_children, decisions_open, holds,
 #     queued, landed, endpoints, counts, and omitted. counts.held_in_flight is the
 #     untruncated number of in-flight items waiting on a live captain hold, and
+#     counts.dated_wait_in_flight is the number of in-flight items in a declared wait whose
+#     time is still ahead and that no other wait count holds: a non-captain hold with hold-until
+#     after today and no working child, or a child whose latest line is paused with an `until`
+#     time or `[until=]` tag ahead; counts.dated_wait_child_holds
+#     is the paused-child subset, which is also counted in child_holds.
 #     counts.child_holds is the untruncated number of child-state holds rows (the
 #     holds array is capped, so backlog rows can push child rows out of it). A
 #     child-state holds row also carries the child's state (parked, paused or blocked).
@@ -1219,6 +1224,24 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
            then {id,pr:((.pr.url // null) | if . == null then null else trunc(500) end),hold_kind:"external"}
            elif .pr.ready_branch_waiting == true and .pr.url == null then {id,pr:null,ready_branch:true}
            else {id,pr:(.pr.url | trunc(500))} end ]) as $waiting_on_merge
+    | def dated_until_ahead($raw):
+        [ ($raw // "")
+          | (match("[[:space:]]until[[:space:]]+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})(?::[0-9]{2})?Z"; "gi"),
+             match("^[^[:space:]:\\[]*(?:[[:space:]]*\\[[^\\]]*\\])*?[[:space:]]*\\[until=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})(?::[0-9]{2})?Z\\]"))
+          | .captures[0].string ]
+        | any(. > $generated[:16]);
+      ([ $owned_in_flight[]
+         | select(.current_role == "held" and .hold_kind != "captain"
+                  and .hold_until != null and .hold_until > $today)
+         | select(.id as $id | any($tasks[]; .id == $id and .current_state.state == "working") | not)
+         | select(.id as $id | ($external_wait_ids | index($id)) == null
+                  and ([ $waiting_on_merge[].id ] | index($id)) == null)
+         | .id ]) as $dated_held_ids
+    | ([ $owned_in_flight[] as $work
+         | $tasks[]
+         | select(.kind != "secondmate" and .id == $work.id and .current_state.state == "paused"
+                  and ($work.current_role == "worker") and dated_until_ahead(.hints.last_event_text))
+         | .id ]) as $dated_paused_ids
     | ([if $backlog.present != true then
           {kind:"missing_backlog",ids:[],reason:"missing structured backlog"}
         else empty end,
@@ -1345,6 +1368,8 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           child_holds:([ $holds_all[] | select(.source == "child-state") ] | length),
           waiting_on_merge:($waiting_on_merge | length),
           external_wait_in_flight:($external_wait_ids | length),
+          dated_wait_in_flight:(($dated_held_ids + $dated_paused_ids) | unique | length),
+          dated_wait_child_holds:($dated_paused_ids | length),
           queued:($queued_all | length),
           queued_unheld:($queued_unheld | length),
           queued_oldest_since:([ $queued_unheld[] | .since | select(type == "string") | .[:10] ] | min),

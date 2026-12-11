@@ -522,8 +522,23 @@ def work_counts(summary, counts):
     external = counts.get('external_wait_in_flight', 0)
     if type(external) is not int or external < 0:
         raise ValueError('invalid work counts')
-    work[0] = max(0, work[0] - waiting - external)
+    # An in-flight item in a declared wait whose until time is still ahead is waiting too; the
+    # snapshot counts only waits not yet due and each in-flight item in at most one wait count, so the
+    # waits together never exceed the in-flight items.
+    dated, dated_child = dated_waits(counts)
+    if waiting + external + dated > work[0] or dated_child > dated:
+        raise ValueError('invalid work counts')
+    work[0] = max(0, work[0] - waiting - external - dated)
     return work
+
+
+def dated_waits(counts):
+    # [in-flight items in a dated wait, the paused-child subset] from the summary's counts; an
+    # older summary without the fields has none.
+    dated = [counts.get('dated_wait_in_flight', 0), counts.get('dated_wait_child_holds', 0)]
+    if any(type(n) is not int or n < 0 for n in dated):
+        raise ValueError('invalid work counts')
+    return dated
 
 
 def idle_summary(summary):
@@ -545,7 +560,7 @@ def held_work(summary, counts):
     # An older summary without it falls back: rows the summary truncated cannot be classified, so they count.
     child = counts.get('child_holds')
     if type(child) is int and 0 <= child <= counts['holds']:
-        return child
+        return max(0, child - dated_waits(counts)[1])
     rows = summary.get('holds', [])
     if not isinstance(rows, list):
         return counts['holds']

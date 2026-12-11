@@ -1559,6 +1559,75 @@ EOF
   pass "home-summary counts held in-flight external waits"
 }
 
+# FLEET: an in-flight item that waits until a future time (a held backlog item with hold-until
+# ahead, or a child whose own latest line is paused with an until time ahead) is counted in
+# counts.dated_wait_in_flight, and a paused child also in counts.dated_wait_child_holds, so the
+# silent-mate alarm does not read the wait as silent work. A past or absent time is not a wait.
+test_home_summary_dated_wait_in_flight_is_counted() {
+  local home fakebin out
+  home=$(make_home summary-dated-wait)
+  fakebin=$(make_fakebin "$home")
+  write_dated_backlog() {
+    cat > "$home/data/backlog.md" <<EOF
+## In flight
+- [ ] dated-item - Dated item (repo: alpha) (kind: ship) (since 2026-07-11)$1
+
+## Queued
+
+## Done
+EOF
+  }
+  assert_dated() {
+    out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_NOW=2026-12-11T14:00:00Z "$SNAPSHOT" --secondmate-home-summary)
+    printf '%s' "$out" | jq -e "$1" >/dev/null || fail "$2: $out"
+  }
+  write_dated_backlog " (hold: audit waits for the copy) (hold-kind: time) (hold-until: 2026-12-18)"
+  assert_dated '.counts.in_flight == 1 and .counts.dated_wait_in_flight == 1 and .counts.dated_wait_child_holds == 0' \
+    "a held item with hold-until ahead is a dated wait"
+  write_dated_backlog " (hold: audit waits for the copy) (hold-kind: time) (hold-until: 2026-12-10)"
+  assert_dated '.counts.in_flight == 1 and .counts.dated_wait_in_flight == 0' "a past hold-until is not a wait"
+  write_dated_backlog " (hold: audit waits for the copy) (hold-kind: time)"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a held item with no hold-until is not a dated wait"
+  write_dated_backlog " (hold: choose a route) (hold-kind: captain) (hold-until: 2026-12-18)"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a captain hold is not a dated wait"
+  write_dated_backlog " (hold: waits on the vendor) (hold-kind: external) (hold-until: 2026-12-18)"
+  assert_dated '.counts.in_flight == 1 and .counts.external_wait_in_flight == 1 and .counts.dated_wait_in_flight == 0' \
+    "an external hold with hold-until ahead is counted once, as an external wait"
+  write_dated_backlog ""
+  mkdir -p "$home/projects/dated"
+  fm_write_meta "$home/state/dated-item.meta" \
+    "window=firstmate:fm-dated-item" "worktree=$home/projects/dated" \
+    "project=alpha" "harness=claude" "kind=ship" "mode=no-mistakes"
+  record_claude_idle "$home/state" dated-item
+  printf 'paused [at=1000]: waiting on the copy; until 2026-12-18T00:00Z\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.in_flight == 1 and .counts.child_holds == 1 and .counts.dated_wait_in_flight == 1
+    and .counts.dated_wait_child_holds == 1' "a child paused with an until time ahead is a dated wait"
+  printf 'paused [at=1000]: waiting on the copy; until 2026-12-10T00:00Z\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.child_holds == 1 and .counts.dated_wait_in_flight == 0 and .counts.dated_wait_child_holds == 0' \
+    "a child paused with a past until time is not a wait"
+  printf 'paused [until=2026-12-18T00:00Z] [at=1000]: waiting on the copy\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 1 and .counts.dated_wait_child_holds == 1' \
+    "a child paused with an until tag ahead is a dated wait"
+  printf 'paused [until=2026-12-10T00:00Z] [at=1000]: waiting on the copy\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a child paused with a past until tag is not a wait"
+  printf 'paused [at=1000]: waiting on the copy; see [until=2026-12-18T00:00Z]\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 0' "an until tag after the first colon is not a dated wait"
+  printf 'paused [at=1000]: waiting on the copy\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a child paused with no until time is not a dated wait"
+  printf 'working [at=1000]: building; until 2026-12-18T00:00Z\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a working child is not a dated wait"
+  write_dated_backlog " (hold: audit waits for the copy) (hold-kind: time) (hold-until: 2026-12-18)"
+  fm_write_meta "$home/state/dated-item.meta" \
+    "window=firstmate:fm-dated-item" "worktree=$home/projects/dated" \
+    "project=alpha" "harness=claude" "kind=ship" "mode=no-mistakes" "ready_branch=fm/dated-item"
+  printf 'done [at=1000]: branch fm/dated-item pushed, no PR\n' > "$home/state/dated-item.status"
+  assert_dated '.valid == true and .counts.in_flight == 1 and .counts.waiting_on_merge == 1
+    and .counts.dated_wait_in_flight == 0' \
+    "a held item with hold-until ahead whose child waits on merge is counted once, as waiting on merge"
+  unset -f write_dated_backlog assert_dated
+  pass "home-summary counts dated in-flight waits"
+}
+
 # The holds array is capped (FM_SNAPSHOT_SECONDMATE_QUEUED) while counts.holds is not, so
 # counts.child_holds carries the untruncated child-state hold count the alarm reads.
 test_home_summary_child_holds_count_survives_truncation() {
@@ -1881,6 +1950,7 @@ fm_test_run \
   test_home_summary_ready_branch_waiting_is_declared_wait \
   test_home_summary_external_hold_done_is_declared_wait \
   test_home_summary_external_wait_in_flight_is_counted \
+  test_home_summary_dated_wait_in_flight_is_counted \
   test_home_summary_child_holds_count_survives_truncation \
   test_home_summary_queue_counts_survive_truncation \
   test_home_summary_pipeline_handoff_done_is_live_work \
