@@ -2379,6 +2379,68 @@ tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\
   || fail 'the expired wait must resolve when the secondmate speaks again'
 pass 'an external wait past its recheck time reaches the captain once and resolves on recovery'
 
+# FLEET-653: a mate that holds only queued backlog items (nothing in flight, no child) is not silent work, even
+# when its status log still folds an older captain-hold needs-decision as open and its latest line is done. A
+# silent key stored by an earlier poll then clears, and a genuinely silent mate still re-emits as expired.
+librarian_mate() {
+  local in_flight=$1 pause=${2:-1}
+  printf -- '- mate - test domain (home: %s; scope: test; projects: alpha; added 2026-10-26)\n' "$TMP_ROOT/mate" > "$HOME_FIX/data/secondmates.md"
+  python3 - "$HOME_FIX" "$TMP_ROOT/mate" "$in_flight" "$pause" <<'PY_LIBRARIAN'
+from pathlib import Path
+import json,sys,time
+home,mate=map(Path,sys.argv[1:3])
+in_flight=int(sys.argv[3])
+pause=sys.argv[4]=='1'
+now=int(time.time())
+counts=dict(in_flight=in_flight,held_in_flight=0,active_children=0,decisions_open=0,holds=2,child_holds=0,waiting_on_merge=0,
+            external_wait_in_flight=0,dated_wait_in_flight=0,dated_wait_child_holds=0,queued=2,queued_unheld=0,landed=9,endpoints=0)
+rows=[dict(id=i,source='backlog') for i in ('lib-a','lib-b')]
+summary=dict(schema='fm-secondmate-home-summary.v1',hold_classifier_schema='fm-captain-hold-buckets.v1',home=str(mate),
+             generated_epoch=now,valid=True,invalidity=dict(kind=None,ids=[]),counts=counts,holds=rows,queued=[],decisions_open=[],active_children=[])
+(mate/'state/home-summary.json').write_text(json.dumps(summary))
+old=now-10800
+lines=[f'needs-decision [key=captain-hold-lib-a-1] [cause=decision] [at={old}]: captain hold lib-a: standing order, re-held',
+       f'paused [key=lib-a] [at={old + 60}] [cause=external]: waiting on the Navigator; until {time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(now + 604800))}',
+       f'done [corr=0123456789abcdef] [at={old + 120}]: nothing in flight']
+if not pause:
+    del lines[1]
+(home/'state/mate.status').write_text('\n'.join(lines) + '\n')
+(home/'state/mate.meta').write_text('spawn_gen=\n')
+PY_LIBRARIAN
+}
+backdate_wait() {
+  python3 - "$HOME_FIX/state/.fleet-alarm.json" <<'PY_BACKDATE_LIB'
+import json, sys, time
+path = sys.argv[1]
+record = json.load(open(path))
+record['wait'] = {'since': time.time() - 7200, 'until': time.time() - 60}
+json.dump(record, open(path, 'w'))
+PY_BACKDATE_LIB
+}
+quota 0.2
+mate 0 0 0
+run_alarm timer
+librarian_mate 1 0
+run_alarm timer
+backdate_wait
+run_alarm timer
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^needs-decision .*\[key=fleet-alarm\]: .*down since' \
+  || fail "a genuinely silent mate must still re-emit as expired: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
+jq -e '.conditions | has("silent:mate")' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null || fail 'the silent mate stays recorded'
+librarian_mate 0
+assert_not_contains "$(run_alarm check)" 'holding work silent' 'queued held items only, behind an older open captain hold, are not silent work'
+run_alarm timer
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=fleet-alarm\]: ' \
+  || fail "a silent key stored by an earlier poll must clear, not re-emit: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
+jq -e '.wait == null and (.conditions | has("silent:mate") | not)' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null \
+  || fail "the stored wait record and silent key must be cleared: $(jq -c '{wait, conditions}' "$HOME_FIX/state/.fleet-alarm.json")"
+before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
+run_alarm timer
+[ "$(wc -l < "$HOME_FIX/state/fleet-alarm.status")" -eq "$before" ] || fail 'a cleared wait writes nothing further'
+mate 0 0 0
+run_alarm timer
+pass 'a mate holding only queued items raises no silent finding and clears a stored silent wait; a silent mate still expires'
+
 # A silent mate whose home then goes unreachable still reaches the captain at the recheck time.
 mate 1 0 3601
 run_alarm timer
