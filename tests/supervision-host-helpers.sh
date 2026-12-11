@@ -231,6 +231,37 @@ suite_cleanup() {
 }
 trap suite_cleanup EXIT
 
+# Every pid a home recorded for its session, host, arms, watcher, and orphans.
+home_recorded_pids() {  # <home>
+  local home=$1
+  cut -f1 "$home/state/.supervision-handoff-owner" 2>/dev/null
+  awk -F '\t' '$1 == "host" || $1 == "arm" { print $2 }' "$home/state/.supervision-host" 2>/dev/null
+  cat "$home/state/.watch.lock/pid" "$home/claude-pids" "$home/orphan-pid" 2>/dev/null
+}
+home_processes_gone() {  # <home>
+  local pid
+  for pid in $(home_recorded_pids "$1"); do
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    ! kill -0 "$pid" 2>/dev/null || return 1
+  done
+}
+
+# A parked host's watcher polls every second (FM_POLL=1) until it is stopped,
+# so a home left running for the EXIT trap adds one more live poller to every
+# later case. They accumulated to a dozen by the suite's end and slowed each
+# later case on a small CI runner (FLEET-594). Every case therefore stops each
+# home it made, once, and fails if a recorded process outlives that stop.
+fm_test_after_case() {
+  local home
+  while IFS= read -r home; do
+    [ -n "$home" ] || continue
+    stop_home_processes "$home"
+    wait_until_deadline 10 home_processes_gone "$home" \
+      || fail "teardown: $home left recorded processes running: $(home_recorded_pids "$home" | tr '\n' ' ')"
+  done < <(cat "$HOMES_FILE" 2>/dev/null)
+  : > "$HOMES_FILE"
+}
+
 make_home() {  # <name> <attended|away|quiet> [config line]
   local home="$TMP_ROOT/$1"
   mkdir -p "$home/state" "$home/config" "$home/fakebin"

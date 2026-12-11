@@ -159,6 +159,8 @@ pass() {
 # separately maintained numeral. The names given are the names run.
 # bin/fm-test-tap-verify.sh is the completeness checker the stock macOS Bash
 # job uses against that plan and marker.
+# A suite whose cases start processes that must not outlive the case defines
+# fm_test_after_case; fm_test_run calls it after every case.
 fm_test_run() {
   local name kind
   [ "$#" -gt 0 ] || fail "fm_test_run: no tests registered"
@@ -169,6 +171,9 @@ fm_test_run() {
     kind=$(type -t "$name" 2>/dev/null || true)
     [ "$kind" = function ] || fail "fm_test_run: $name is not a function"
     "$name"
+    if declare -F fm_test_after_case >/dev/null; then
+      fm_test_after_case
+    fi
   done
   printf 'FM_TEST_COMPLETE\n'
 }
