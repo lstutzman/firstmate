@@ -65,7 +65,7 @@ on a task with no captain-hold row of the same id, a truncated decision list, an
 invalidity kind, or in-flight work with no open captain decision still alarms. A child ask on a
 task the mate holds for the captain is suppressed for as long as that hold is open, including a
 later, unrelated ask from the same child.
-A blocked line never exempts, except an open merge handoff (`blocked [key=merge-handoff-<n>]` whose text starts `[handoff=<home>] <url> is ready to merge`), a latest `blocked [cause=external] [dep=pr/<owner>/<repo>/<n>]` line while that PR is open (read once per PR per poll through `gh pr view`, 5 s; merged, closed or unreadable keeps the check), and except that a mate's own paused line carrying the same key covers the open blocked decisions under that key (a [handoff= ask or a different key still counts), and only while the pause's until time holds.
+A blocked line never exempts, except an open merge handoff (`blocked [key=merge-handoff-<n>]` whose text starts `[handoff=<home>] <url> is ready to merge`), a latest `blocked [cause=external] [dep=pr/<owner>/<repo>/<n>]` line that is the only open decision, with no child asking, while that PR is open (read once per PR per poll through `gh pr view`, 5 s; merged, closed or unreadable keeps the check), and except that a mate's own paused line carrying the same key covers the open blocked decisions under that key (a [handoff= ask or a different key still counts), and only while the pause's until time holds.
 A secondmate whose own latest line is a needs-decision with no resolved line for its key is parked
 on an answer and is never silent, whatever the key names, unless a child is asking it something.
 A secondmate whose every in-flight item (not waiting on merge) is a non-secondmate child
@@ -868,9 +868,11 @@ done < "$2"
                 continue
             if working_on_task(summary, counts, open_decisions, last_verb, paused_until, state_age, cfg, cause, plain_asks, covered_blocked):
                 continue
-            # A blocked [cause=external] line waiting on an open PR is a declared wait, not silence. A PR
-            # that is merged, closed or unreadable leaves the ordinary check in force.
-            if dep_pr and dep_pr_open(dep_pr, read, dep_pr_state):
+            # A blocked [cause=external] line waiting on an open PR is a declared wait, not silence, when it
+            # is the mate's only open decision and no child is asking it. A PR that is merged, closed or
+            # unreadable leaves the ordinary check in force.
+            if (dep_pr and open_decisions == '1' and not child_asking(summary, counts)
+                    and dep_pr_open(dep_pr, read, dep_pr_state)):
                 continue
             ages = [] if age == 'null' else [float(age)]
             if bad_activity:

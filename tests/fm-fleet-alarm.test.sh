@@ -1168,6 +1168,25 @@ dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
 [ -z "$(run_dep)" ] || fail 'a blocked external line on an open PR is waiting, not silent'
 assert_contains "$(cat "$HOME_FIX/state/gh-calls")" 'pr view 109 --repo o/r' 'the PR is read through gh'
 [ "$(wc -l < "$HOME_FIX/state/gh-calls")" = 1 ] || fail 'one gh read per PR per poll'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+mkdir -p "$TMP_ROOT/mate2/state"
+python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); v["home"]=sys.argv[3]; json.dump(v, open(sys.argv[2], "w"))' \
+  "$TMP_ROOT/mate/state/home-summary.json" "$TMP_ROOT/mate2/state/home-summary.json" "$TMP_ROOT/mate2"
+cp "$HOME_FIX/state/mate.status" "$HOME_FIX/state/mate2.status"
+cp "$HOME_FIX/state/mate.meta" "$HOME_FIX/state/mate2.meta"
+printf -- '- mate2 - test domain (home: %s; scope: test; projects: alpha; added 2026-10-26)\n' "$TMP_ROOT/mate2" >> "$HOME_FIX/data/secondmates.md"
+[ -z "$(run_dep)" ] || fail 'two mates blocked on the same open PR are waiting, not silent'
+[ "$(wc -l < "$HOME_FIX/state/gh-calls")" = 1 ] || fail 'two mates on the same PR share one gh read per poll'
+rm -f "$HOME_FIX/state/mate2.status" "$HOME_FIX/state/mate2.meta"
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+edit_mate_summary "value['counts']['decisions_open']=1; value['decisions_open']=[dict(id='ask',key='ask',verb='needs-decision',source='status')]"
+assert_contains "$(run_dep)" 'holding work silent' 'a child asking the mate beside an open-PR wait still alarms'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+{
+  printf 'blocked [at=%s] [key=other-step]: a different blocked step\n' "$((now - 9000))"
+  printf 'blocked [at=%s] [cause=external] [dep=pr/o/r/109]: waiting on review\n' "$((now - 7200))"
+} > "$HOME_FIX/state/mate.status"
+assert_contains "$(run_dep)" 'holding work silent' 'another open blocked line beside an open-PR wait still alarms'
 dep_blocked '[cause=external]' OPEN
 assert_contains "$(run_dep)" 'holding work silent' 'a blocked external line with no dep tag still alarms'
 dep_blocked '[cause=tool] [dep=pr/o/r/109]' OPEN
