@@ -654,6 +654,7 @@ test_local_restart_uses_the_home_pin_and_reports_what_ran() {
   arm_answer "$dir" sm1
   printf 'codex\n' > "$dir/home/config/secondmate-harness"
   printf 'codex' > "$dir/fake/becomes"
+  : > "$dir/home/config/fleet-ledger"
 
   out=$(run_restart "$dir" sm1); rc=$?
 
@@ -662,6 +663,9 @@ test_local_restart_uses_the_home_pin_and_reports_what_ran() {
     "the restart should land on this home's pin and report the runtime that actually came up"
   [ "$(grep '^harness=' "$dir/home/state/sm1.meta" | tail -1)" = "harness=codex" ] \
     || fail "the durable record did not follow the replacement onto the pinned runtime"
+  assert_equals '["sm1","secondmate-restart"]' \
+    "$(jq -c 'select(.event == "task.relaunched") | [.task, .text]' "$dir/home/state/fleet-ledger.jsonl")" \
+    "the fleet ledger records the restart as the relaunch reason"
   pass "T8 a local restart re-resolves this home's pin and reports the runtime that came up"
 }
 

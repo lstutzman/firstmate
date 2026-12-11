@@ -452,7 +452,7 @@ park_restore_agent() {  # <why> <retry>
     "You were stopped so your copy could be returned to the pool, but that did not finish: $why." \
     "Nothing in your copy changed, and your branch stays pushed; your earlier conversation is gone." \
     "Read your steering inbox now. If it holds nothing new, your last done line stands: stop." > "$note"
-  if out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" relaunch --note-file "$note" 2>&1); then
+  if out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" relaunch --note-file "$note" --reason park-restore 2>&1); then
     rm -f "$note"
     park_report "$ID was not parked: $why; its agent was relaunched in its copy"
   else
@@ -657,7 +657,7 @@ cmd_unpark() {
     printf '%s\n' \
       "Do not create the branch again: it is checked out. Read your steering inbox now for the instruction that brought you back."
   } > "$note"
-  if ! out=$("$SCRIPT_DIR/fm-control.sh" "$ID" relaunch --note-file "$note" 2>&1); then
+  if ! out=$("$SCRIPT_DIR/fm-control.sh" "$ID" relaunch --note-file "$note" --reason unpark 2>&1); then
     rm -f "$note"
     unpark_relaunch_failed "$branch" "$head" "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"
   fi
@@ -676,7 +676,7 @@ unpark_idle_stop() {
   printf '%s\n' \
     "You were stopped while you waited idle ($(cat "$STATE/$ID.idle-stop")); your copy and branch are as you left them, but your earlier conversation is gone." \
     "Read your steering inbox now for the instruction that brought you back." > "$note"
-  if ! out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" relaunch --note-file "$note" 2>&1); then
+  if ! out=$(FM_CONTROL_LOCK_HELD_BY="$PARK_SELF_PID" "$SCRIPT_DIR/fm-control.sh" "$ID" relaunch --note-file "$note" --reason idle-stop 2>&1); then
     rm -f "$note"
     out="$ID's stopped worker could not be relaunched ($(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)); it stays stopped"
     [ "${FM_TREE_PARK_REPORT:-}" != 1 ] || park_report "$out; a steer waits unread in its inbox, relaunch it with bin/fm-control.sh $ID relaunch --note <text>"

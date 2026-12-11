@@ -101,6 +101,7 @@ for harness in codex claude; do
   pass "$harness publishes a single-linked setting before interrupt and relaunch"
   assert_grep 'task interrupt' "$home/control.log" 'pending turn was not cancelled'
   assert_grep 'task relaunch --note ' "$home/control.log" 'guarded relaunch was not called'
+  assert_grep ' --reason approval-failover' "$home/control.log" 'the failover relaunch did not name its reason'
   before=$(wc -l < "$home/control.log")
   if run_apply; then fail 'repeat failover succeeded'; fi
   [ "$(wc -l < "$home/control.log")" = "$before" ] || fail 'repeat attempt touched the worker'
