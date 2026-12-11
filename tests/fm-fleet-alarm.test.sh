@@ -2383,14 +2383,16 @@ pass 'an external wait past its recheck time reaches the captain once and resolv
 # when its status log still folds an older captain-hold needs-decision as open and its latest line is done. A
 # silent key stored by an earlier poll then clears, and a genuinely silent mate still re-emits as expired.
 librarian_mate() {
-  local in_flight=$1 pause=${2:-1}
+  local in_flight=$1 pause=${2:-1} ask=${3:-captain-hold-lib-a-1} blocked=${4:-0}
   printf -- '- mate - test domain (home: %s; scope: test; projects: alpha; added 2026-10-26)\n' "$TMP_ROOT/mate" > "$HOME_FIX/data/secondmates.md"
-  python3 - "$HOME_FIX" "$TMP_ROOT/mate" "$in_flight" "$pause" <<'PY_LIBRARIAN'
+  python3 - "$HOME_FIX" "$TMP_ROOT/mate" "$in_flight" "$pause" "$ask" "$blocked" <<'PY_LIBRARIAN'
 from pathlib import Path
 import json,sys,time
 home,mate=map(Path,sys.argv[1:3])
 in_flight=int(sys.argv[3])
 pause=sys.argv[4]=='1'
+ask=sys.argv[5]
+blocked=sys.argv[6]=='1'
 now=int(time.time())
 counts=dict(in_flight=in_flight,held_in_flight=0,active_children=0,decisions_open=0,holds=2,child_holds=0,waiting_on_merge=0,
             external_wait_in_flight=0,dated_wait_in_flight=0,dated_wait_child_holds=0,queued=2,queued_unheld=0,landed=9,endpoints=0)
@@ -2399,11 +2401,13 @@ summary=dict(schema='fm-secondmate-home-summary.v1',hold_classifier_schema='fm-c
              generated_epoch=now,valid=True,invalidity=dict(kind=None,ids=[]),counts=counts,holds=rows,queued=[],decisions_open=[],active_children=[])
 (mate/'state/home-summary.json').write_text(json.dumps(summary))
 old=now-10800
-lines=[f'needs-decision [key=captain-hold-lib-a-1] [cause=decision] [at={old}]: captain hold lib-a: standing order, re-held',
+lines=[f'needs-decision [key={ask}] [cause=decision] [at={old}]: captain hold lib-a: standing order, re-held',
        f'paused [key=lib-a] [at={old + 60}] [cause=external]: waiting on the Navigator; until {time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(now + 604800))}',
        f'done [corr=0123456789abcdef] [at={old + 120}]: nothing in flight']
 if not pause:
     del lines[1]
+if blocked:
+    lines.insert(1, f'blocked [key=lib-c] [cause=decision] [at={old + 30}]: needs the captain on lib-c')
 (home/'state/mate.status').write_text('\n'.join(lines) + '\n')
 (home/'state/mate.meta').write_text('spawn_gen=\n')
 PY_LIBRARIAN
@@ -2440,6 +2444,21 @@ run_alarm timer
 mate 0 0 0
 run_alarm timer
 pass 'a mate holding only queued items raises no silent finding and clears a stored silent wait; a silent mate still expires'
+
+# Only the mate's own re-held captain hold on an id it still holds is skipped; any other open line still counts.
+librarian_mate 0 0 needs-captain-lib-a
+assert_contains "$(run_alarm check)" 'holding work silent' 'an open needs-decision with another key is still silent work'
+mate 0 0 0
+run_alarm check >/dev/null
+librarian_mate 0 0 captain-hold-lib-z-1
+assert_contains "$(run_alarm check)" 'holding work silent' 'a captain hold on an id the summary no longer holds is still silent work'
+mate 0 0 0
+run_alarm check >/dev/null
+librarian_mate 0 0 captain-hold-lib-a-1 1
+assert_contains "$(run_alarm check)" 'holding work silent' 'an open blocked line beside the captain hold is still silent work'
+mate 0 0 0
+run_alarm timer
+pass 'a mate with no work and any open line other than a re-held captain hold is still silent'
 
 # A silent mate whose home then goes unreachable still reaches the captain at the recheck time.
 mate 1 0 3601
