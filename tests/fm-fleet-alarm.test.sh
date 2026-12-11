@@ -1181,6 +1181,61 @@ no_work_covered rosetta-step -7200
 assert_contains "$(run_alarm check)" 'holding work silent' 'a no-work mate whose same-key pause is past its until plus the window alarms'
 no_work_covered other-step 3000
 assert_contains "$(run_alarm check)" 'holding work silent' 'a no-work mate with a blocked line under a different key alarms'
+# FLEET-652: work declared by a blocked [cause=external] [dep=pr/...] line is waiting while that PR is open. gh is a fixture.
+mkdir -p "$TMP_ROOT/dep-bin"
+cat > "$TMP_ROOT/dep-bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/state/gh-calls"
+[ ! -f "$FM_HOME/gh-fail" ] || exit 1
+cat "$FM_HOME/gh-state"
+SH
+chmod +x "$TMP_ROOT/dep-bin/gh"
+run_dep() { PATH="$TMP_ROOT/dep-bin:$PATH" run_alarm check; }
+dep_blocked() { # status line tags, gh state
+  mate 0 0 0
+  run_alarm check >/dev/null
+  mate 1 0 7200
+  printf 'blocked [at=%s] %s: waiting on review\n' "$((now - 7200))" "$1" > "$HOME_FIX/state/mate.status"
+  printf '%s\n' "$2" > "$HOME_FIX/gh-state"
+  rm -f "$HOME_FIX/gh-fail" "$HOME_FIX/state/gh-calls"
+}
+dep_blocked '[cause=external] [dep=pr/o/r/109]' CLOSED
+assert_contains "$(run_dep)" 'holding work silent' 'a blocked external line on a closed PR still alarms'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' MERGED
+assert_contains "$(run_dep)" 'holding work silent' 'a blocked external line on a merged PR still alarms'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+touch "$HOME_FIX/gh-fail"
+assert_contains "$(run_dep)" 'holding work silent' 'an unreadable PR state keeps the ordinary check'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+[ -z "$(run_dep)" ] || fail 'a blocked external line on an open PR is waiting, not silent'
+assert_contains "$(cat "$HOME_FIX/state/gh-calls")" 'pr view 109 --repo o/r' 'the PR is read through gh'
+[ "$(wc -l < "$HOME_FIX/state/gh-calls")" = 1 ] || fail 'one gh read per PR per poll'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+mkdir -p "$TMP_ROOT/mate2/state"
+python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); v["home"]=sys.argv[3]; json.dump(v, open(sys.argv[2], "w"))' \
+  "$TMP_ROOT/mate/state/home-summary.json" "$TMP_ROOT/mate2/state/home-summary.json" "$TMP_ROOT/mate2"
+cp "$HOME_FIX/state/mate.status" "$HOME_FIX/state/mate2.status"
+cp "$HOME_FIX/state/mate.meta" "$HOME_FIX/state/mate2.meta"
+printf -- '- mate2 - test domain (home: %s; scope: test; projects: alpha; added 2026-10-26)\n' "$TMP_ROOT/mate2" >> "$HOME_FIX/data/secondmates.md"
+[ -z "$(run_dep)" ] || fail 'two mates blocked on the same open PR are waiting, not silent'
+[ "$(wc -l < "$HOME_FIX/state/gh-calls")" = 1 ] || fail 'two mates on the same PR share one gh read per poll'
+rm -f "$HOME_FIX/state/mate2.status" "$HOME_FIX/state/mate2.meta"
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+edit_mate_summary "value['counts']['decisions_open']=1; value['decisions_open']=[dict(id='ask',key='ask',verb='needs-decision',source='status')]"
+assert_contains "$(run_dep)" 'holding work silent' 'a child asking the mate beside an open-PR wait still alarms'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+{
+  printf 'blocked [at=%s] [key=other-step]: a different blocked step\n' "$((now - 9000))"
+  printf 'blocked [at=%s] [cause=external] [dep=pr/o/r/109]: waiting on review\n' "$((now - 7200))"
+} > "$HOME_FIX/state/mate.status"
+assert_contains "$(run_dep)" 'holding work silent' 'another open blocked line beside an open-PR wait still alarms'
+dep_blocked '[cause=external]' OPEN
+assert_contains "$(run_dep)" 'holding work silent' 'a blocked external line with no dep tag still alarms'
+dep_blocked '[cause=tool] [dep=pr/o/r/109]' OPEN
+assert_contains "$(run_dep)" 'holding work silent' 'a blocked line that is not cause=external still alarms'
+dep_blocked '[cause=external] [dep=task/abc]' OPEN
+assert_contains "$(run_dep)" 'holding work silent' 'a non-PR dep still alarms'
+rm -f "$HOME_FIX/gh-fail" "$HOME_FIX/gh-state"
 mate 0 0 0
 run_alarm check >/dev/null
 now=$(date +%s)

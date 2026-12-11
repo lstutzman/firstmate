@@ -65,7 +65,7 @@ on a task with no captain-hold row of the same id, a truncated decision list, an
 invalidity kind, or in-flight work with no open captain decision still alarms. A child ask on a
 task the mate holds for the captain is suppressed for as long as that hold is open, including a
 later, unrelated ask from the same child.
-A blocked line never exempts, except an open merge handoff (`blocked [key=merge-handoff-<n>]` whose text starts `[handoff=<home>] <url> is ready to merge`) and except that a mate's own paused line carrying the same key covers the open blocked decisions under that key (a [handoff= ask or a different key still counts), and only while the pause's until time holds.
+A blocked line never exempts, except an open merge handoff (`blocked [key=merge-handoff-<n>]` whose text starts `[handoff=<home>] <url> is ready to merge`), a latest `blocked [cause=external] [dep=pr/<owner>/<repo>/<n>]` line that is the only open decision, with no child asking, while that PR is open (read once per PR per poll through `gh pr view`, 5 s; merged, closed or unreadable keeps the check), and except that a mate's own paused line carrying the same key covers the open blocked decisions under that key (a [handoff= ask or a different key still counts), and only while the pause's until time holds.
 A secondmate whose own latest line is a needs-decision with no resolved line for its key is parked
 on an answer and is never silent, whatever the key names, unless a child is asking it something.
 A secondmate whose every in-flight item (not waiting on merge) is a non-secondmate child
@@ -505,6 +505,20 @@ def summary_stale(summary, cfg):
             or generated < 0 or max(0, time.time() - generated) >= cfg['stale_minutes'] * 60)
 
 
+def dep_pr_open(dep, read, cache):
+    # True only when gh reads the PR <owner>/<repo>/<number> as OPEN; any failure reads as not open.
+    # One read per PR per poll: the cache holds the verdict, failures included.
+    if dep not in cache:
+        owner, repo, number = dep.split('/')
+        try:
+            state = read(['gh', 'pr', 'view', number, '--repo', f'{owner}/{repo}', '--json', 'state',
+                          '--jq', '.state'], 1, 5).strip()
+        except (ValueError, OSError):
+            state = ''
+        cache[dep] = state == 'OPEN'
+    return cache[dep]
+
+
 def work_counts(summary, counts):
     # [in flight not waiting, active children, open decisions, held work] from the summary's counts.
     if not isinstance(counts, dict):
@@ -736,7 +750,12 @@ while IFS= read -r line || [ -n "$line" ]; do
       if [ "$verb" = paused ] && [ -n "$until" ] && key=$(_fm_decision_key "$line" "") && [ -n "$key" ]; then
         covered=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k && $2 == "blocked" && $3 !~ /^\[handoff=/' | LC_ALL=C wc -l | tr -d ' ')
       fi
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain" "$covered" "$bad_start" "$bad_at" "$bad_activity" "$bad_ref"
+      # A latest blocked [cause=external] line tagged [dep=pr/<owner>/<repo>/<n>] declares a wait on that PR.
+      dep_pr=
+      if [ "$raw_verb" = blocked ] && [ "$cause" = external ] && dep=$(status_line_dep "$line") && status_dep_pr_url "$dep" >/dev/null; then
+        dep_pr=${dep#pr/}
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain" "$covered" "$bad_start" "$bad_at" "$bad_activity" "$bad_ref" "$dep_pr"
       ;;
   esac
 done < "$2"
@@ -757,6 +776,7 @@ done < "$2"
     with ThreadPoolExecutor(max_workers=max(1, min(len(remote_names), 8))) as pool:
         prefetched = dict(zip(remote_names, pool.map(fetch, remote_names)))
     refresh_left = [REFRESH_BUDGET_SECONDS]
+    dep_pr_state = {}
 
     def refresh_idle_home(argv):
         seconds = min(REFRESH_SECONDS, refresh_left[0])
@@ -770,7 +790,7 @@ done < "$2"
         refresh_left[0] -= time.monotonic() - started
     for index, row in enumerate(routes):
         (name, host, home, age, open_decisions, last_verb, paused_until, asks, cause,
-         state_age, latest_ask, plain_asks, covered_blocked, bad_start, bad_at, bad_activity, bad_ref) = row
+         state_age, latest_ask, plain_asks, covered_blocked, bad_start, bad_at, bad_activity, bad_ref, dep_pr) = row
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name) or name in seen or not Path(home).is_absolute():
             raise ValueError('invalid or duplicate secondmate route')
         seen.add(name)
@@ -862,6 +882,12 @@ done < "$2"
             if latest_ask == '1' and not child_asking(summary, counts):
                 continue
             if working_on_task(summary, counts, open_decisions, last_verb, paused_until, state_age, cfg, cause, plain_asks, covered_blocked):
+                continue
+            # A blocked [cause=external] line waiting on an open PR is a declared wait, not silence, when it
+            # is the mate's only open decision and no child is asking it. A PR that is merged, closed or
+            # unreadable leaves the ordinary check in force.
+            if (dep_pr and open_decisions == '1' and not child_asking(summary, counts)
+                    and dep_pr_open(dep_pr, read, dep_pr_state)):
                 continue
             ages = [] if age == 'null' else [float(age)]
             if bad_activity:
