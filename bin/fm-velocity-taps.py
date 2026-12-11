@@ -239,7 +239,7 @@ def file_card(lib, filer, ctx, reply_ctx, ledger):
     try:
         filer.file_single(f, label_set, describe)
         queued = dict(f["filing"] or {})  # settle_bumps marks a cut-short bump failed; one that landed keeps its match
-        filer.settle_bumps()
+        filer.settle_bumps(label_set, describe)
     except lib.LinearError as exc:
         bumped = (f["filing"] or {}).get("issue")
         if bumped and filer.found.get("issues", {}).get(bumped, {}).get("last") == ctx["date"]:

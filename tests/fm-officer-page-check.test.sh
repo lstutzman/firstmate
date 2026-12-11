@@ -524,7 +524,7 @@ raise_to_start() {
   printf '%s\n' "$LW_HOME/data/officers/page-check/$day2.json"
 }
 
-test_a_closed_item_reopens() {
+test_a_closed_item_is_never_reopened() {
   local home json dir fp n
   linear_world closedprobe
   officer closedprobe run page-check --date "$KEY" >/dev/null || fail "probe run must succeed"
@@ -538,14 +538,12 @@ test_a_closed_item_reopens() {
   echo Done > "$dir/state.PC-55"
   json="$home/data/officers/page-check/$KEY.json"
   officer closedhit run page-check --date "$KEY" >/dev/null || fail "run must succeed"
-  assert_equals "PC-55" "$(jq -r '[.findings[] | select(.id == "page-old:Velocity audit:velocity-audit")][0].linear.issue' "$json")" \
-    "the repeat of a closed item matches it by fingerprint"
-  assert_equals "$((n - 1))" "$(creates "$dir/log")" "and files no new item for it"
-  assert_equals "UPDATE PC-55" "$(cat "$dir/updates")" "its Found line is raised"
-  assert_equals "COMMENT PC-55" "$(cat "$dir/comments")" "with the day's one comment"
-  assert_equals 1 "$(grep '^issue update PC-55 .*--verify' "$dir/log" | grep -c -- '--state Todo')" "the match is reopened in place"
-  assert_equals 0 "$(grep -cF -- "page-check-fp:$fp" "$dir/bodies")" "the recurrence never creates another item"
-  pass "fm-officer page-check: a recurring closed finding reopens its existing item"
+  assert_equals "PC-55" "$(jq -r '[.findings[] | select(.id == "page-old:Velocity audit:velocity-audit")][0].linear.recurrence_of' "$json")" \
+    "the repeat of a closed item matches it by fingerprint and names it"
+  assert_equals 0 "$(grep -cE '^issue (update|comment) PC-55 ' "$dir/log")" "the closed item is never written or commented"
+  assert_equals 1 "$(grep -cF -- "page-check-fp:$fp Velocity audit: page-old velocity-audit" "$dir/bodies")" "the recurrence goes on the page's bundle once"
+  assert_contains "$(cat "$dir/bodies")" "recurred, was in PC-55" "its line names the closed item"
+  pass "fm-officer page-check: a recurring closed finding never reopens its item; it goes to the page's bundle naming it"
 }
 
 test_a_settled_production_card_shown_again_starts_its_page_fix() {
@@ -1183,7 +1181,7 @@ test_scheduled_slot_and_read_only_boundary
 test_findings_are_filed_in_linear_under_the_contract
 test_page_defects_start_and_settled_cards_do_not
 test_no_writes_a_missing_label_and_the_cap
-test_a_closed_item_reopens
+test_a_closed_item_is_never_reopened
 test_a_settled_production_card_shown_again_starts_its_page_fix
 test_a_fix_in_a_reserved_class_is_held_for_lee
 test_the_nightly_job_finding_names_per_failure_items_and_files_no_umbrella

@@ -1481,18 +1481,11 @@ def fold_fleet_app(args, names, idents, date, titles):
         except LinearError as exc:
             print("fm-officer-surgeon fold: reading the %s bundles failed: %s" % (fa_title(key[1], key[2], 1), exc), file=sys.stderr)
             return 1
-        listed = {ln["fingerprint"]: b for b in bundles for ln in b["lines"]}
+        listed = {ln["fingerprint"]: b for b in bundles if not b.get("closed") for ln in b["lines"]}  # a closed bundle is never written
         added, appended_to, news = 0, [], []
         for f in fs:
             if f["fingerprint"] in listed:
-                target = listed[f["fingerprint"]]
-                if target["closed"]:
-                    for line in target["lines"]:
-                        if line["fingerprint"] == f["fingerprint"]:
-                            line.update(done=False, text=f["text"], file=f["file"])
-                    target["dirty"] = True
-                    target["items"].append(f["fold_from"])
-                homes[f["fold_from"]] = target
+                homes[f["fold_from"]] = listed[f["fingerprint"]]
                 continue
             target = next((b for b in bundles if not b.get("closed") and fa_open_count(b) < args.bundle_cap), None)
             if target is None:
@@ -1527,13 +1520,9 @@ def fold_fleet_app(args, names, idents, date, titles):
             try:
                 if b["id"]:
                     issue = filer.view_issue(b["id"])
-                    state = filer.reopen_state(b["id"]) if b.get("closed") else None
-                    if state:
-                        b["head"].append("Reopened after recurrence on %s." % date)
-                        body = fa_render(b)
                     additions = b["additions"]
                     priority = filer.raised_priority(issue, additions) if additions else None
-                    filer.update_body(b["id"], fp, body, state=state, priority=priority)
+                    filer.update_body(b["id"], fp, body, priority=priority)
                 else:
                     wanted = fa_labels(key)
                     missing = [w for w in wanted if w.lower() not in names]
