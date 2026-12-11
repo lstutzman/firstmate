@@ -130,11 +130,10 @@
 # open-PR cap (only the branch cap above holds a ship), and a ship builds to a finished branch whatever the queue. No cap on open
 # PRs exists (Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the
 # number of slots or anything like that. We need to keep pressing."), so the worker's
-# pre-PR step, `bin/fm-pr-drain.py gate`, holds only for a task no-PR order or a PR freeze. A PR waiting for the captain's merge word
-# (fm_ci_slots_held below) and a PR another home holds (a Wednesday pile, a wait for the captain's word),
-# which carries the GitHub label HELD_LABEL (bin/fm-pr-drain.py), use no CI slot, so both leave the
-# CI-slot count. bin/fm-project-mode.sh --ci-slots reads S back; bin/fm-fleet-alarm.py announces P > S. Ready PRs of a remote home's
-# ships that wait for the captain's merge word stay out of the slots too (Remote homes, below).
+# pre-PR step, `bin/fm-pr-drain.py gate`, holds only for a task no-PR order or a PR freeze. A held PR (a Wednesday
+# pile, a wait for the captain's merge word) carries the GitHub label HELD_LABEL (bin/fm-pr-drain.py owns the count,
+# from GitHub alone, so every home on every machine counts the same PRs) and uses no CI slot.
+# bin/fm-project-mode.sh --ci-slots reads S back; bin/fm-fleet-alarm.py announces P > S.
 #
 # PR drain projects: config/pr-drain-projects (one project name per line, same config
 # directory and inheritance as ci-slots) lists the only projects bin/fm-pr-drain.py
@@ -143,7 +142,7 @@
 # project; fm-project-mode.sh --pr-drain-off reads it back.
 #
 # Remote homes: a remote secondmate's task records live on its own host and are
-# never walked. Its ships reach the CI-slot hold count, the landing-lag check and the branch cap through
+# never walked. Its ships reach the landing-lag check and the branch cap through
 # the ships[] list of the home summary bin/fm-fleet-snapshot.sh caches in the root
 # home's state/secondmate-summary-cache (one copy per registered remote home,
 # refreshed whenever the fleet snapshot runs). Only a copy at most
@@ -517,82 +516,6 @@ EOF
       esac
     fi
   done < "$reg"
-  return 0
-}
-
-# Count the ready open PRs of one project that wait for the captain's merge
-# word, so they stay out of the CI slots. <urls> is the newline-separated list
-# of the project's ready open PR URLs. A PR is left out only on positive
-# evidence from a task record of this project in a local home (fm_project_records;
-# remote homes are never walked) whose pr= is in <urls> and whose task either
-# recorded yolo that is not on, which waits for the captain's merge word by
-# definition, or has a backlog row held for the captain that is not done. A
-# record or backlog that cannot be read, or a PR no record owns, leaves the PR
-# counted. A record in <first-state> reads the backlog in <first-config> and
-# <first-data>; one in another local home reads that home's config/ and data/.
-# Sets FM_CI_SLOTS_HELD to the number of distinct PRs left out and
-# FM_CI_SLOTS_HELD_URLS to their URLs, one per line. Returns 1 with
-# FM_PROJECT_CAPACITY_ERROR when fm_project_records does.
-fm_ci_slots_held() {  # <project-lock> <project-dir> <first-state> <first-config> <first-data> <urls>
-  local first=$3 urls=$6 i=0 meta pr state config data id rc row seen=$'\n' yolo held
-  local wedged=$FM_BACKLOG_ROW_SHOW_WEDGED
-  FM_CI_SLOTS_HELD=0
-  FM_CI_SLOTS_HELD_URLS=
-  fm_project_records "$1" "$2" "$3" "" || return 1
-  while [ "$i" -lt "${#FM_PROJECT_RECORDS[@]}" ]; do
-    meta=${FM_PROJECT_RECORDS[$i]}
-    i=$((i + 1))
-    pr=$(fm_meta_get "$meta" pr)
-    [ -n "$pr" ] || continue
-    case "$urls" in
-      "$pr" | "$pr"$'\n'* | *$'\n'"$pr" | *$'\n'"$pr"$'\n'*) ;;
-      *) continue ;;
-    esac
-    case "$seen" in *$'\n'"$pr"$'\n'*) continue ;; esac
-    if [ "$(fm_meta_get "$meta" yolo)" != on ]; then
-      seen="$seen$pr"$'\n'
-      FM_CI_SLOTS_HELD=$((FM_CI_SLOTS_HELD + 1))
-      continue
-    fi
-    state=$(dirname "$meta")
-    if [ "$state" = "$first" ]; then
-      config=$4
-      data=$5
-    else
-      config="$(dirname "$state")/config"
-      data="$(dirname "$state")/data"
-    fi
-    id=$(basename "$meta" .meta)
-    rc=0
-    fm_backlog_transition_applies "$config" "$data" ship || rc=$?
-    [ "$rc" -eq 0 ] || continue
-    fm_backlog_row_probe "$data" "$id" || continue
-    row=${FM_BACKLOG_ROW_STATE%% *}
-    if [ "$row" != "done" ] && [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
-      seen="$seen$pr"$'\n'
-      FM_CI_SLOTS_HELD=$((FM_CI_SLOTS_HELD + 1))
-    fi
-  done
-  # Remote homes: a ready PR of a remote ship that waits for the captain's merge word (yolo not on,
-  # or its remote backlog row held for the captain) is left out like a local one.
-  fm_remote_ship_rows "$(basename "$2")" "$(date +%s)"
-  for row in ${FM_REMOTE_SHIP_ROWS[@]+"${FM_REMOTE_SHIP_ROWS[@]}"}; do
-    IFS=$'\037' read -r _ _ pr _ yolo held _ <<EOF
-$row
-EOF
-    [ -n "$pr" ] || continue
-    case "$urls" in
-      "$pr" | "$pr"$'\n'* | *$'\n'"$pr" | *$'\n'"$pr"$'\n'*) ;;
-      *) continue ;;
-    esac
-    case "$seen" in *$'\n'"$pr"$'\n'*) continue ;; esac
-    if [ "$yolo" != on ] || [ "$held" = true ]; then
-      seen="$seen$pr"$'\n'
-      FM_CI_SLOTS_HELD=$((FM_CI_SLOTS_HELD + 1))
-    fi
-  done
-  FM_BACKLOG_ROW_SHOW_WEDGED=$wedged
-  FM_CI_SLOTS_HELD_URLS=${seen#$'\n'}
   return 0
 }
 
