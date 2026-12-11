@@ -109,7 +109,7 @@ JEV_CANDIDATES = 3
 JEV_CALLS_MAX = 300
 JEV_TIMEOUT = 20
 START_MIN_SCORE = 4.0
-START_ATTEMPT_CAP = 3  # starts across reopens of an issue before the owning office handles the repeat
+START_ATTEMPT_CAP = 3  # starts per finding before the owning office handles the repeat
 PATTERN_BATCH = 40
 TRIAGE_FILE = "triage-state.json"
 TRIAGE_BANDS = ((8.0, "1"), (START_MIN_SCORE, "2"))  # score at or above -> Linear priority; below both -> 3
@@ -1263,7 +1263,7 @@ class Bundles:
         return 0 if b.get("started") else self.cap - sum(1 for m in b["members"].values() if m["state"] == "open")
 
     def check(self, b):
-        """Check whether a bundle is writable and mark recurrences for reopening with the next body update."""
+        """Check whether a bundle is writable; a closed bundle's recurring findings move on to the area's open bundle."""
         issue = self.filer.view_issue(b["issue"])
         b["checked"] = self.filer.date
         self.due.discard(b["fp"])
