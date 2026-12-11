@@ -1672,15 +1672,6 @@ handoff_ingest "$HD" || fail "replaying the PR return ingest failed"
 [ "$(handoff_sends "$HD")" -eq 1 ] || fail "replaying the delta delivered the return twice"
 pass "remote reply ingest routes a PR return once and leaves a silent receipt"
 
-# A remote merger home still on the older release writes the return as blocked; it routes the same way.
-printf '%s\n' "${PR_RETURN_LINE/#paused/blocked}" > "$TMP_ROOT/pr-return-blocked-payload"
-HD=$(handoff_case pr-return-blocked "$TMP_ROOT/pr-return-blocked-payload")
-FM_TEST_INBOX_STATE="$HD/state" handoff_ingest "$HD" || fail "older blocked PR return ingest failed: $(cat "$HD/ingest.out")"
-[ "$(handoff_sends "$HD")" -eq 1 ] || fail "the older blocked return was not sent to its recorded owner"
-assert_grep "PR return delivered to home slarti inbox: $HANDOFF_URL" "$HD/state/ios.status" "the older blocked return left no receipt"
-assert_no_grep 'pr-return-77' "$HD/state/ios.status" "the delivered older blocked return still opens a blocker at the parent"
-pass "remote reply ingest still routes a PR return in the older blocked spelling"
-
 HD=$(handoff_case pr-return-unknown "$TMP_ROOT/pr-return-payload" no-merger-record)
 handoff_ingest "$HD" || fail "a missing owner record stopped ingest"
 [ ! -e "$HD/send.log" ] || fail "a return was sent to an unrecorded owner"

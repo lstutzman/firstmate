@@ -600,7 +600,7 @@ route_merge_handoffs() { # <status-additions> <mate-id>
   out="$additions.routed"
   : > "$out" || return 1
   while IFS= read -r line || [ -n "$line" ]; do
-    if [[ $line == 'paused [key=pr-return-'* || $line == 'blocked [key=pr-return-'* ]] \
+    if [[ $line == 'paused [key=pr-return-'* ]] \
       && route=$(fm_pr_return_route "$line"); then
       owner=${route%% *} url=${route#* }
       if [ "$attempts" -lt 3 ] && [ "$owner" != "$mate" ]; then
