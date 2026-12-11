@@ -30,8 +30,12 @@
 #       - a `resolved` line;
 #       - a keyed `needs-decision` line whose key is still open as a needs-decision in the log
 #         before it, opened by a line with the same note: a repeat of an ask already presented.
-#         A changed note, a new key, or a key reopened after it was resolved does not fold.
-#     A decision-owned payload (`needs-decision:`) with no unread line stays ACTION.
+#         A changed note, a new key, or a key reopened after it was resolved does not fold;
+#       - in a secondmate's status file (its task record reads `kind=secondmate`), a relay of an
+#         event the secondmate already handled: bin/fm-pr-check.sh's `working: merge handoff
+#         delivered to home <home> inbox: <url>`.
+#     A line carrying a `[handoff=<home>]` tag folds only as a repeat ask: the parent must relay
+#     it. A decision-owned payload (`needs-decision:`) with no unread line stays ACTION.
 #   - stale: bin/fm-crew-state.sh reports the task paused, its newest status line is such a
 #     pause, and the wake text is not the watcher's "declared clearing time has passed" recheck.
 #   - check `merge landed: <task> <pr-url>`: the task is already torn down (its record is gone;
@@ -176,15 +180,19 @@ repeat_decision_folds() {
   [ "$cnote" = "$note" ]
 }
 
+# The secondmate relay line bin/fm-pr-check.sh publishes, stamped as status_stamp_line stamps it.
+MATE_DELIVERED_RE='^working( \[at=[^]]*\])?: merge handoff delivered to home [A-Za-z0-9._-]+ inbox: (https?://[^[:space:]]+)$'
+
 # unread_lines_fold <status-file> <unread-lines>: 0 when every unread line folds (see the
 # header), printing a short account; otherwise prints the newest line that does not fold and
 # why, and returns 1.
 unread_lines_fold() {
-  local f=$1 lines=$2 line i=0 folded=0 why miss=''
+  local f=$1 lines=$2 line i=0 folded=0 why miss='' mate=false
+  [ "$(_fm_status_kind "$f" "")" = secondmate ] && mate=true
   while IFS= read -r line || [ -n "$line" ]; do
     i=$((i + 1))
     [ -n "$line" ] || continue
-    if why=$(unread_line_folds "$f" "$lines" "$i" "$line"); then folded=$((folded + 1)); else miss=$why; fi
+    if why=$(unread_line_folds "$f" "$lines" "$i" "$line" "$mate"); then folded=$((folded + 1)); else miss=$why; fi
   done <<EOF
 $lines
 EOF
@@ -192,11 +200,15 @@ EOF
   printf '%s routine line(s)' "$folded"
 }
 
-# unread_line_folds <status-file> <unread-lines> <index> <line>: 0 when the line folds;
-# otherwise prints why not and returns 1.
+# unread_line_folds <status-file> <unread-lines> <index> <line> <mate>: 0 when the line folds;
+# otherwise prints why not and returns 1. <mate> is true for a secondmate's status file.
 unread_line_folds() {
-  local f=$1 lines=$2 i=$3 line=$4 verb why cause
+  local f=$1 lines=$2 i=$3 line=$4 mate=$5 verb why cause
   status_line_verb "$line" verb
+  case "$verb:$line" in
+    needs-decision:*) ;;
+    *'[handoff='*) printf 'unread line to relay: %s' "$(short "$line" 90)"; return 1 ;;
+  esac
   case "$verb" in
     "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}")
       if ! why=$(pause_line_ok "$line"); then printf 'unread paused line: %s (%s)' "$(short "$line" 70)" "$why"; return 1; fi
@@ -207,7 +219,8 @@ unread_line_folds() {
       fi
       ;;
     working)
-      working_line_folds "$line" || { printf 'unread working line: %s' "$(short "$line" 90)"; return 1; }
+      working_line_folds "$line" || { [ "$mate" = true ] && [[ "$line" =~ $MATE_DELIVERED_RE ]]; } \
+        || { printf 'unread working line: %s' "$(short "$line" 90)"; return 1; }
       ;;
     "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}") ;;
     needs-decision)

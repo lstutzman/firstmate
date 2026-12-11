@@ -688,6 +688,125 @@ test_repeated_decision_folds_only_when_identical_and_open() {
   pass "an identical repeat of an open ask folds; a changed text, a new key or a reopened key wakes"
 }
 
+# fresh_task_lines <state> <task> <kind> <line>...: a status file of the given task kind whose
+# earlier lines were already presented, then the new lines and one signal wake for them.
+fresh_task_lines() {
+  local state=$1 task=$2 kind=$3
+  shift 3
+  printf 'kind=%s\n' "$kind" > "$state/$task.meta"
+  printf 'note: bootstrap\n' > "$state/$task.status"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null 2>&1
+  printf '%s\n' "$@" >> "$state/$task.status"
+  crew_state "$state" "$task" 'state: working · source: status-log · x'
+  append_wake "$state" signal "$task.status" "signal: $task.status"
+}
+
+# FLEET-618: a secondmate's relay of an event it already handled folds in the parent home; the
+# next real drain still shows each line.
+test_secondmate_relay_lines_fold_and_still_print() {
+  local d state rc out
+  local delivered='working [at=1794000000]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/21'
+  opt_in
+  d=$(make_case mate-fold); state="$d/state"
+  fresh_task_lines "$state" nav secondmate "$delivered"
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 0 "$rc" "the Stop hook acknowledges a secondmate's merge handoff delivery without a model"
+  [ "$(queue_rows "$state")" = 0 ] || fail "the folded delivery wake must be acknowledged"
+  out=$(drain_summary "$state")
+  assert_contains "$out" "FOLDED STATUS LINES:" "the next real drain shows the folded line"
+  assert_contains "$out" "nav.status: $delivered" "the folded line is shown: $delivered"
+  # The supervisor's own --summary drain names the fold (its auto-ack also needs a live
+  # watcher, which a home with a task record asserts and this fixture does not run).
+  d=$(make_case mate-fold-summary); state="$d/state"
+  fresh_task_lines "$state" nav secondmate "$delivered"
+  out=$(drain_summary "$state")
+  assert_contains "$out" "signal nav.status: no-action - folded 1 routine line(s)" "the verdict names the fold"
+  # The same line from a crewmate still wakes: the fold is for a secondmate's relays only.
+  d=$(make_case ship-wake); state="$d/state"
+  fresh_task_lines "$state" w1 ship "$delivered"
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a crewmate's merge handoff delivery still wakes"
+  opt_out
+  pass "a secondmate's merge handoff delivery folds; the next drain shows it; a crewmate's does not fold"
+}
+
+# FLEET-618: every secondmate line that asks the parent for something, reports a merge, a failure
+# or a decision, or must be relayed still wakes.
+test_secondmate_captain_relevant_lines_still_wake() {
+  local d state rc n=0 out line
+  local ready='done [key=child-pr-c1] [at=1794000000]: child c1 PR ready: https://github.com/o/r/pull/22 mode=direct-PR yolo=on'
+  opt_in
+  for line in \
+    'done [key=merged-c1] [at=1794000000]: merged c1 https://github.com/o/r/pull/22 external' \
+    "$ready" \
+    'working [key=linux-run-pc1] [handoff=deepthought] [at=1794000000]: admission please for PR https://github.com/o/r/pull/23 at head abc' \
+    'working [key=pc1-admit] [handoff=navigator] [at=1794000000]: PR 23 admission started on boat' \
+    'resolved [key=linux-run-pc1] [handoff=deepthought] [at=1794000000]: withdraw the admission ask' \
+    'paused [wait=job] [handoff=navigator] [at=1794000000]: admission run; until 2099-01-01T00:00Z' \
+    'working [handoff=slarti] [at=1794000000]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/21' \
+    'working [corr=0123456789abcdef] [at=1794000000]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/21' \
+    'done [corr=0123456789abcdef] [at=1794000000]: freed 52G on the gate host' \
+    'note [at=1794000000]: heads-up, the retrain timer fires at 18:00Z' \
+    'needs-decision [key=pick] [at=1794000000]: REST or RPC' \
+    'needs-decision [key=captain-hold-x-1] [cause=policy] [at=1794000000]: captain hold x: approve the plan?' \
+    'blocked [key=merge-handoff-25] [cause=external] [dep=pr/o/r/25] [at=1794000000]: [handoff=slarti] https://github.com/o/r/pull/25 is ready to merge' \
+    'failed [at=1794000000]: the gate failed twice' \
+    'done [at=1794000000]: PR https://github.com/o/r/pull/26 checks green'; do
+    n=$((n + 1))
+    d=$(make_case "mate-wake-$n"); state="$d/state"
+    fresh_task_lines "$state" nav secondmate "$line"
+    rc=0; quiet_ack "$state" || rc=$?
+    assert_equals 10 "$rc" "a model is needed for the secondmate line: $line"
+    [ "$(queue_rows "$state")" = 1 ] || fail "nothing may be acknowledged for: $line"
+    out=$(drain_summary "$state")
+    assert_contains "$out" "signal nav.status: ACTION" "the supervisor's drain calls it ACTION: $line"
+  done
+  # A ready line still wakes, whether its batch also delivers that PR's handoff, another PR's
+  # handoff, or the same PR's handoff before it.
+  d=$(make_case mate-wake-pair); state="$d/state"
+  fresh_task_lines "$state" nav secondmate "$ready" \
+    'working [at=1794000005]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/22'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a ready line followed by its own PR's handoff wakes"
+  [ "$(queue_rows "$state")" = 1 ] || fail "nothing may be acknowledged for a ready line and its handoff"
+  out=$(drain_summary "$state")
+  assert_contains "$out" "signal nav.status: ACTION" "the supervisor's drain calls a ready line and its handoff ACTION"
+  d=$(make_case mate-wake-other-url); state="$d/state"
+  fresh_task_lines "$state" nav secondmate "$ready" \
+    'working [at=1794000005]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/99'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a ready line next to another PR's handoff wakes"
+  d=$(make_case mate-wake-order); state="$d/state"
+  fresh_task_lines "$state" nav secondmate \
+    'working [at=1794000000]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/22' "$ready"
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 10 "$rc" "a ready line after the handoff line wakes"
+  opt_out
+  pass "a secondmate's merge record, PR ready (with or without its handoff), handoff-tagged, correlated, note, decision, hold, blocked, failed and done-with-PR lines all still wake"
+}
+
+# Durable-state recovery: a status file whose task record is missing or unreadable is not a
+# secondmate's, so its relay lines wake; once the record names a secondmate the same line folds.
+test_secondmate_fold_needs_a_readable_task_record() {
+  local d state out rc=0 ann
+  local delivered='working [at=1794000000]: merge handoff delivered to home slarti inbox: https://github.com/o/r/pull/21'
+  d=$(make_case mate-record); state="$d/state"
+  printf '%s\n' "$delivered" > "$state/m1.status"
+  ann=$(annotation m1.status "$delivered")
+  out=$(classify "$state" "$(row 1 signal m1.status 'signal: m1.status')" "$ann") || rc=$?
+  assert_equals 1 "$rc" "no task record is not a secondmate"
+  assert_contains "$out" "ACTION - unread working line" "the relay wakes"
+  mkdir "$state/m1.meta"
+  rc=0; out=$(classify "$state" "$(row 1 signal m1.status 'signal: m1.status')" "$ann") || rc=$?
+  assert_equals 1 "$rc" "an unreadable task record is not a secondmate"
+  rmdir "$state/m1.meta"
+  printf 'kind=secondmate\n' > "$state/m1.meta"
+  rc=0; out=$(classify "$state" "$(row 1 signal m1.status 'signal: m1.status')" "$ann") || rc=$?
+  assert_equals 0 "$rc" "with the record readable the relay folds"
+  assert_contains "$out" "no-action - folded 1 routine line(s)" "and the verdict names the fold"
+  pass "a relay line wakes while its task record is missing or unreadable, and folds once the record names a secondmate"
+}
+
 # Durable-state recovery: a status log the classifier cannot read, or whose unread block it cannot
 # find, never folds a repeat ask; once the log is readable the same repeat folds.
 test_repeat_ask_with_unreadable_history_wakes_then_recovers() {
@@ -1040,6 +1159,9 @@ test_first_sight_routine_lines_fold_and_still_print
 test_captain_relevant_lines_still_wake
 test_repeated_decision_folds_only_when_identical_and_open
 test_repeat_ask_with_unreadable_history_wakes_then_recovers
+test_secondmate_relay_lines_fold_and_still_print
+test_secondmate_captain_relevant_lines_still_wake
+test_secondmate_fold_needs_a_readable_task_record
 test_quiet_ack_retires_an_empty_recovery_episode
 test_a_broken_classifier_shows_the_raw_rows_and_acknowledges_nothing
 test_non_summary_drain_is_unchanged
