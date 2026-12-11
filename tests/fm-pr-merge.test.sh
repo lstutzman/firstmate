@@ -968,6 +968,48 @@ test_merger_home_refuses_another_home() {
   pass "fm-pr-merge refuses a merge from a home that is not the project's merger, before any forge call"
 }
 
+# A project that also registers ready-evidence=<n> runs that evidence against
+# the PR's live head before the merger refusal prints its handoff: a fail
+# prints the evidence's reason and no handoff command, records nothing, and a
+# pass prints the handoff as before.
+test_merger_handoff_refusal_runs_ready_evidence() {
+  local case_dir rc head=deadbeefcafefeed0000000000000000deadbeef url=https://github.com/example/repo/pull/9
+  case_dir=$(make_case merger-handoff-evidence)
+  add_gh_mocks "$case_dir" "$head"
+  : > "$case_dir/gh-axi.log"
+  printf '%s\n' '## Projects' '- project [no-mistakes +yolo merger=slarti ready-evidence=pc] - fixture (added 2026-01-01)' \
+    > "$case_dir/home/data/projects.md"
+  mkdir -p "$case_dir/project" "$case_dir/home/config/ready-evidence"
+  printf '%s\n' "printf '%s %s\\n' \"\$1\" \"\$2\" >> '$case_dir/evidence.log'" \
+    "[ ! -e '$case_dir/evidence-missing' ] || { echo 'no review-evidence marker at head deadbeefca'; exit 1; }" \
+    > "$case_dir/home/config/ready-evidence/pc"
+  : > "$case_dir/evidence-missing"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "merger-handoff-evidence: a non-merger home merged"
+  assert_grep "this PR is not ready to hand to it: ready evidence pc refused $url at $head: no review-evidence marker at head deadbeefca" \
+    "$case_dir/stderr" "merger-handoff-evidence: the refusal did not carry the evidence reason"
+  assert_no_grep 'fm-send.sh\|merge-handoff-9\|hand the PR to that home' "$case_dir/stderr" \
+    "merger-handoff-evidence: a handoff was printed without passing evidence"
+  grep -qxF "$url $head" "$case_dir/evidence.log" \
+    || fail "merger-handoff-evidence: the evidence was not given the URL and live head: $(cat "$case_dir/evidence.log" 2>/dev/null)"
+  assert_no_grep '^pr=\|^ready_evidence=' "$case_dir/state/task-x1.meta" \
+    "merger-handoff-evidence: the refusal recorded task metadata"
+
+  rm -f "$case_dir/evidence-missing"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "merger-handoff-evidence: a non-merger home merged with passing evidence"
+  assert_grep 'merged only by home slarti, and this home is main; hand the PR to that home instead' "$case_dir/stderr" \
+    "merger-handoff-evidence: passing evidence did not print the handoff"
+  assert_grep 'fm-send.sh fm-slarti' "$case_dir/stderr" "merger-handoff-evidence: passing evidence printed no handoff command"
+  pass "fm-pr-merge prints a merger handoff only when the project's ready evidence passes at the live head"
+}
+
 test_merger_home_merges() {
   local case_dir rc
   case_dir=$(make_case merger-home-merges)
@@ -6996,6 +7038,7 @@ test_malformed_merge_field_refuses() {
 }
 
 test_merger_home_refuses_another_home
+test_merger_handoff_refusal_runs_ready_evidence
 test_merger_home_merges
 test_no_merger_field_keeps_every_home_merging
 test_malformed_merger_field_refuses

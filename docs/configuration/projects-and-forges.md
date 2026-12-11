@@ -29,7 +29,7 @@ A project whose reviews are created by a review tool that uploads its own snapsh
 ## Merger home (data/projects.md merger= token)
 
 A project entry may name the one home that merges its PRs with `merger=<home>`, the merging home's secondmate id or `main` for the primary home, for example `- PropertyCompass2 [no-mistakes +yolo merger=slarti] - ...`.
-`bin/fm-pr-merge.sh` then refuses a merge from any other home before any forge call, naming the merger and printing the one command that hands the PR to it.
+`bin/fm-pr-merge.sh` then refuses a merge from any other home before any other forge call, naming the merger and printing the one command that hands the PR to it; a project that also registers `ready-evidence=` first passes that evidence (see [Ready evidence](#ready-evidence-dataprojectsmd-ready-evidence-token-configready-evidence)).
 In a secondmate home that command appends a stamped `blocked [key=merge-handoff-<PR number>] [cause=external] [dep=pr/<owner>/<repo>/<PR number>]: [handoff=<home>] <PR URL> is ready to merge` line (a handoff waits on another home, not on the captain, so it is an open blocked wait and never a needs-decision or captain ask; `bin/fm-decision-sweep.sh` settles it once the PR merges; the older `needs-decision [key=merge-handoff-<PR number>] [cause=external]: [handoff=<home>] ...` spelling is still accepted on input) to the home's parent channel (the destination `fm_parent_channel_destination` in [`bin/fm-parent-channel-lib.sh`](../../bin/fm-parent-channel-lib.sh) resolves), and the parent home relays it to the merger; for a remote secondmate home, the parent's reply adapter instead delivers it into the merger's inbox with no model turn as it mirrors the line, when the parent records the merger as a secondmate, and leaves the line to wake the parent when it cannot; in a home with no parent it is `bin/fm-send.sh fm-<home>` with that same line.
 `bin/fm-pr-check.sh` publishes that same line itself when a ship task's PR is registered in any other home, once per PR and head, delivered the same way: on the parent channel, or with `bin/fm-send.sh fm-<home>` in a home with no parent; a secondmate home with a local parent route whose parent records the merger as a secondmate instead delivers it straight into the merger's inbox through that parent home's `bin/fm-send.sh` (fire-and-forget, one delivery id per PR head) and leaves only a silent `working` line on the parent channel, falling back to the keyed `blocked` handoff line, which stays open until `bin/fm-decision-sweep.sh` settles it when the PR merges, when the delivery fails; a task held for the captain and the merger home itself publish none, and its header owns the rules.
 When landing fails and you return a GitHub PR to its owner, run the `bin/fm-secondmate-report.sh --pr-return <PR URL> <one-line cause>` command included in the merger's handoff message.
@@ -227,8 +227,9 @@ A project with no `hooks=` token is never touched, and the registry is not inher
 ## Ready evidence (data/projects.md ready-evidence= token, config/ready-evidence/)
 
 A project entry may name a ready-evidence command set with `ready-evidence=<name>`, for example `- PropertyCompass2 [no-mistakes +yolo merger=slarti ready-evidence=pc-ready] - ...`.
-The command set is the local, gitignored bash file `config/ready-evidence/<name>` in the same home, run from the project clone with the PR or review URL as `$1` and the named head as `$2`, under `bash -e -o pipefail` so every command in it must succeed.
+The command set is the local, gitignored bash file `config/ready-evidence/<name>` in the same home, run from the project clone with the PR or review URL as `$1`, the named head as `$2`, and `FM_BIN` set to the home's `bin` directory, under `bash -e -o pipefail` so every command in it must succeed.
 It runs only where a done is registered: `bin/fm-pr-check.sh`, including the merge-time re-record that runs before the merge, and `bin/fm-review-check.sh`.
+Registration runs it before `bin/fm-pr-check.sh` hands a PR to its `merger=` home, and `bin/fm-pr-merge.sh` runs it, without recording a verdict, before it prints the handoff line on a merger refusal, so a fail hands nothing off; in a home with `config/pr-register-scan`, the next watcher scan sweep runs it again, and elsewhere the PR is registered again by hand.
 Each run records its verdict in the task's metadata as one `ready_evidence=<pass|fail> <head> <url> [<line>]` line, and a fail refuses the registration.
 Every other done check, such as `bin/fm-crew-state.sh` and fleet snapshots, only reads that record and never runs a command: a recorded fail reads blocked with its line, and a done whose URL or head has no matching record reads blocked as not yet checked until registration runs the evidence.
 The file lives in captain-private config rather than the project or the worker's copy, because a worker that can edit its own evidence check has no check.
@@ -238,7 +239,7 @@ Like `merger=`, the registry is not inherited, so every home that checks the pro
 A project with no `ready-evidence=` token keeps today's done gate exactly.
 `bin/fm-project-mode.sh --ready-evidence <name>` reads the binding back, and `bin/fm-dod-lib.sh`'s header owns how the command set runs.
 
-For PropertyCompass2, whose `scripts/claude-hooks/verify-pr-review.py` reads a PreToolUse payload on stdin and always exits 0, the command set tests the hook's decision and the PR body headings:
+For PropertyCompass2, whose `scripts/claude-hooks/verify-pr-review.py` reads a PreToolUse payload on stdin and always exits 0, the command set tests the hook's decision and the PR body headings, then requires the PR's last `pc-pre-handoff:v1` admission receipt and a `review-evidence` marker to name its live head (`bin/fm-pr-head-evidence.sh` owns that check):
 
 ```bash
 decision=$(printf '{"tool_name":"Bash","tool_input":{"command":"gh pr merge %s --merge --match-head-commit %s"}}' "$1" "$2" \
@@ -249,6 +250,7 @@ body=$(gh pr view "$1" --json body -q .body | tr -d '\r')
 for heading in Testing Risk 'How to revert'; do
   grep -Eq "^#+ $heading\$" <<<"$body" || { echo "PR body has no $heading heading"; exit 1; }
 done
+"$FM_BIN/fm-pr-head-evidence.sh" --receipt pc-pre-handoff:v1 admission --marker review-evidence "$1" "$2"
 ```
 
 ## PR text selection (data/projects.md pr= token)

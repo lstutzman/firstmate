@@ -84,7 +84,9 @@
 # passing ready evidence. Its command set is this home's
 # config/ready-evidence/<n>, run from the project clone as
 # `bash -e -o pipefail <file> <url> <head>`, so every command in it must
-# succeed, within FM_READY_EVIDENCE_TIMEOUT seconds (default 30). Only
+# succeed, within FM_READY_EVIDENCE_TIMEOUT seconds (default 30), with FM_BIN
+# set to this home's bin directory so it can call a tracked helper such as
+# bin/fm-pr-head-evidence.sh. Only
 # registration runs it - bin/fm-pr-check.sh and bin/fm-review-check.sh through
 # fm_dod_ready_evidence_register - and records the verdict in the task's meta
 # as one ready_evidence= line bound to that URL and head. Every other gate read
@@ -1381,7 +1383,8 @@ fm_dod_ready_evidence_binding() {  # <project>
 }
 
 # Runs command set <name> for <url> at <head>: 0 and no output when it passes,
-# 1 with a one-line reason otherwise. Only fm_dod_ready_evidence_register calls it.
+# 1 with a one-line reason otherwise. fm_dod_ready_evidence_register calls it,
+# and so does bin/fm-pr-merge.sh before it prints a merger handoff.
 fm_dod_ready_evidence_run() {  # <name> <project> <url> <head>
   local name=$1 project=$2 url=$3 head=$4 file out rc secs=${FM_READY_EVIDENCE_TIMEOUT:-30} lib_dir
   lib_dir=$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)
@@ -1394,7 +1397,7 @@ fm_dod_ready_evidence_run() {  # <name> <project> <url> <head>
     printf '%s\n' "ready evidence $name cannot run: the project clone ${project:-(none)} is missing"
     return 1
   fi
-  out=$(cd "$project" && fm_run_timed "$secs" bash -e -o pipefail "$file" "$url" "$head" 2>&1 </dev/null) && return 0
+  out=$(cd "$project" && fm_run_timed "$secs" env FM_BIN="$lib_dir" bash -e -o pipefail "$file" "$url" "$head" 2>&1 </dev/null) && return 0
   rc=$?
   fm_timed_out "$rc" && out="timed out after ${secs}s"
   out=$(printf '%s' "$out" | tr '\r\n\t' '   ' | cut -c1-500)
