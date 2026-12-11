@@ -541,7 +541,7 @@ The script's header owns the exact conditions.
 - Crashes, lost responses, failed exact-pane cleanup, or human renames can leave quarantined spaces.
   Session start removes only the exact home-local, uniquely journal-correlated, childless idle-shell shape above, the finished-task pass removes only a stopped finished task's own workspace, and the restored-husk pass removes only an empty reopened workspace of a ledger-recorded torn-down task.
 - Spaces have no cross-home cleanup path, and a secondmate child can clean up only from its exact home.
-- Every stale-looking space outside those two narrow proofs still requires manual cleanup in Herdr's UI after human inspection.
+- Every stale-looking space outside those narrow proofs still requires manual cleanup in Herdr's UI after human inspection.
 - Regaining a dedicated space after degradation requires stopping the journal-free task, manually checking the stale projection, and clearing its journal before a genuinely fresh launch.
 - The visible token is only a restart-stable correlator and never substitutes for the exact binding.
 
