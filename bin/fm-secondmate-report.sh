@@ -81,6 +81,11 @@ pr_return_owner() (  # <inbox> <merger> <url>
   printf '%s\n' "$owner"
 )
 
+# A return waits on the owner home, not on the captain, so it is a paused wait
+# and never a blocked or needs-decision line: it opens no decision, so nothing
+# counts it as a captain ask, while bin/fm-classify-lib.sh still surfaces it to
+# the parent, which relays it (docs/configuration/projects-and-forges.md owns
+# the line's shape).
 report_pr_return() {  # <url> <cause>
   local url=$1 cause merger state dest inbox owner='' line dep number
   local LC_ALL=C
@@ -112,7 +117,7 @@ report_pr_return() {  # <url> <cause>
   if [ -z "$owner" ]; then
     cause="$cause (parent relay required because the handoff did not identify an owner home)"
   fi
-  line=$(status_stamp_line "blocked [key=pr-return-$number] [cause=external] [dep=$dep]: ${owner:+[handoff=$owner] }$url returned: $cause")
+  line=$(status_stamp_line "paused [key=pr-return-$number] [cause=external] [dep=$dep]: ${owner:+[handoff=$owner] }$url returned: $cause")
   if [ -n "$owner" ] && [ "$FM_SECONDMATE_PARENT_ROUTE" = local ]; then
     if fm_merge_handoff_deliver "$FM_SECONDMATE_PARENT_HOME" "$owner" "$line" "$merger:$line" \
       "${FM_REMOTE_REPLY_HANDOFF_BUDGET:-10}" "$SCRIPT_DIR/fm-send.sh"; then

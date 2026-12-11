@@ -165,7 +165,7 @@ fm_parent_channel_append() {  # <path> <line>
   local return_body='^(\[handoff=[^] ]+\] )?https://[^ ]+ returned: '
   if [[ $line == working:* || $line == 'working '* ]] \
     && [[ ${line%%:*} =~ $return_key || ${line#*: } =~ $return_body ]]; then
-    printf '%s\n' 'error: write PR returns as blocked [key=pr-return-<n>] [cause=external] [dep=pr/<owner>/<repo>/<n>]: [handoff=<owner-home>] <url> returned: <cause>' >&2
+    printf '%s\n' 'error: write PR returns as paused [key=pr-return-<n>] [cause=external] [dep=pr/<owner>/<repo>/<n>]: [handoff=<owner-home>] <url> returned: <cause>' >&2
     return 1
   fi
   if [ -e "$path" ] || [ -L "$path" ]; then
@@ -242,11 +242,13 @@ fm_merge_handoff_message() {  # <line> <owner-home> <pr-url>
 
 # Return the destination and URL only when the key and dependency both name
 # the same PR. A parent-only return has no handoff tag and never parses here.
+# The older blocked spelling, still written by a remote merger home on an older
+# release, routes the same way.
 fm_pr_return_route() {  # <status-line> -> <owner-home> <pr-url>
   local LC_ALL=C
-  local re='^blocked \[key=pr-return-([0-9]+)\] \[cause=external\] \[dep=(pr/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+)\]( \[at=[0-9]+\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https://[^[:space:][:cntrl:]]+) returned: [^[:space:][:cntrl:]][^[:cntrl:]]*$'
+  local re='^(paused|blocked) \[key=pr-return-([0-9]+)\] \[cause=external\] \[dep=(pr/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+)\]( \[at=[0-9]+\])?: \[handoff=([A-Za-z0-9_-][A-Za-z0-9._-]*)\] (https://[^[:space:][:cntrl:]]+) returned: [^[:space:][:cntrl:]][^[:cntrl:]]*$'
   [[ $1 =~ $re ]] || return 1
-  local number=${BASH_REMATCH[1]} dep=${BASH_REMATCH[2]} owner=${BASH_REMATCH[4]} url=${BASH_REMATCH[5]}
+  local number=${BASH_REMATCH[2]} dep=${BASH_REMATCH[3]} owner=${BASH_REMATCH[5]} url=${BASH_REMATCH[6]}
   [ "${url##*/}" = "$number" ] && [ "$(status_dep_pr_url "$dep")" = "$url" ] || return 1
   printf '%s %s\n' "$owner" "$url"
 }

@@ -1658,7 +1658,7 @@ assert_grep "$(handoff_line 1700000004)" "$HD/state/ios.status" "the fourth hand
 [ "$(handoff_open "$HD")" -eq 1 ] || fail "the fourth handoff in one delta did not stay open as a blocked decision"
 pass "a delta delivers at most three handoffs and leaves the rest to wake the parent"
 
-PR_RETURN_LINE="blocked [key=pr-return-77] [cause=external] [dep=pr/o/r/77] [at=1700000600]: [handoff=slarti] $HANDOFF_URL returned: landing checks failed"
+PR_RETURN_LINE="paused [key=pr-return-77] [cause=external] [dep=pr/o/r/77] [at=1700000600]: [handoff=slarti] $HANDOFF_URL returned: landing checks failed"
 printf '%s\n' "$PR_RETURN_LINE" > "$TMP_ROOT/pr-return-payload"
 HD=$(handoff_case pr-return "$TMP_ROOT/pr-return-payload")
 FM_TEST_INBOX_STATE="$HD/state" handoff_ingest "$HD" || fail "PR return ingest failed: $(cat "$HD/ingest.out")"
@@ -1671,6 +1671,15 @@ if status_span_has_actionable "$HD/state/ios.status" 0; then fail "the confirmed
 handoff_ingest "$HD" || fail "replaying the PR return ingest failed"
 [ "$(handoff_sends "$HD")" -eq 1 ] || fail "replaying the delta delivered the return twice"
 pass "remote reply ingest routes a PR return once and leaves a silent receipt"
+
+# A remote merger home still on the older release writes the return as blocked; it routes the same way.
+printf '%s\n' "${PR_RETURN_LINE/#paused/blocked}" > "$TMP_ROOT/pr-return-blocked-payload"
+HD=$(handoff_case pr-return-blocked "$TMP_ROOT/pr-return-blocked-payload")
+FM_TEST_INBOX_STATE="$HD/state" handoff_ingest "$HD" || fail "older blocked PR return ingest failed: $(cat "$HD/ingest.out")"
+[ "$(handoff_sends "$HD")" -eq 1 ] || fail "the older blocked return was not sent to its recorded owner"
+assert_grep "PR return delivered to home slarti inbox: $HANDOFF_URL" "$HD/state/ios.status" "the older blocked return left no receipt"
+assert_no_grep 'pr-return-77' "$HD/state/ios.status" "the delivered older blocked return still opens a blocker at the parent"
+pass "remote reply ingest still routes a PR return in the older blocked spelling"
 
 HD=$(handoff_case pr-return-unknown "$TMP_ROOT/pr-return-payload" no-merger-record)
 handoff_ingest "$HD" || fail "a missing owner record stopped ingest"
@@ -1710,13 +1719,13 @@ assert_grep "[handoff=ios] $HANDOFF_URL returned: landing checks failed after ha
   'the writer did not recover the owner from the acknowledged handoff'
 pass "a return falls back before the forward handoff arrives and resolves its owner after the merger takes it"
 
-for working_return in "${PR_RETURN_LINE/#blocked/working}" \
+for working_return in "${PR_RETURN_LINE/#paused/working}" \
   "working [key=return-77-allowlist] [handoff=main]: $HANDOFF_URL back to owner"; do
   if bash -c '. "$1"; fm_parent_channel_append "$2" "$3"' bash "$ROOT/bin/fm-parent-channel-lib.sh" \
     "$MERGER_LOG" "$working_return" 2> "$MERGER_HOME/refused.err"; then
     fail "the parent channel accepted a working PR return"
   fi
-  assert_grep 'blocked [key=pr-return-<n>]' "$MERGER_HOME/refused.err" 'the refusal omitted the canonical shape'
+  assert_grep 'paused [key=pr-return-<n>]' "$MERGER_HOME/refused.err" 'the refusal omitted the canonical shape'
   assert_no_grep "$working_return" "$MERGER_LOG" 'the refused working return was written'
 done
 pass "the parent channel refuses working PR returns at write time"

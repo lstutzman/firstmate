@@ -785,6 +785,38 @@ test_secondmate_captain_relevant_lines_still_wake() {
   pass "a secondmate's merge record, PR ready (with or without its handoff), handoff-tagged, correlated, note, decision, hold, blocked, failed and done-with-PR lines all still wake"
 }
 
+# A merger home's PR return (bin/fm-secondmate-report.sh --pr-return) is a paused wait on the
+# owner home, not a captain ask, yet main must relay it, so it wakes even while the merger reads
+# paused: with the owner named, with the owner unconfirmed, and with no owner identified at all.
+# The plain external pause beside them is the control that shows a paused merger does fold.
+test_secondmate_pr_return_lines_wake() {
+  local d state rc n=0 out line
+  local url=https://github.com/o/r/pull/42
+  opt_in
+  for line in \
+    "paused [key=pr-return-42] [cause=external] [dep=pr/o/r/42] [at=1794000000]: [handoff=ios] $url returned: landing checks failed" \
+    "paused [key=pr-return-42] [cause=external] [dep=pr/o/r/42] [at=1794000000]: [handoff=ios] $url returned: landing checks failed (parent relay required because delivery to owner home ios was unconfirmed)" \
+    "paused [key=pr-return-42] [cause=external] [dep=pr/o/r/42] [at=1794000000]: $url returned: landing checks failed (parent relay required because the handoff did not identify an owner home)"; do
+    n=$((n + 1))
+    d=$(make_case "mate-return-$n"); state="$d/state"
+    fresh_task_lines "$state" slarti secondmate "$line"
+    crew_state "$state" slarti 'state: paused · source: status-log · x'
+    rc=0; quiet_ack "$state" || rc=$?
+    assert_equals 10 "$rc" "a model is needed to relay the PR return: $line"
+    [ "$(queue_rows "$state")" = 1 ] || fail "nothing may be acknowledged for: $line"
+    out=$(drain_summary "$state")
+    assert_contains "$out" "signal slarti.status: ACTION" "the supervisor's drain calls the PR return ACTION: $line"
+  done
+  d=$(make_case mate-return-control); state="$d/state"
+  fresh_task_lines "$state" slarti secondmate \
+    'paused [cause=external] [dep=pr/o/r/43] [at=1794000000]: waiting on the other owner merge'
+  crew_state "$state" slarti 'state: paused · source: status-log · x'
+  rc=0; quiet_ack "$state" || rc=$?
+  assert_equals 0 "$rc" "a plain external pause on a paused merger folds, so the cases above are not vacuous"
+  opt_out
+  pass "a secondmate's paused PR return wakes main in all three forms while an ordinary external pause folds"
+}
+
 # Durable-state recovery: a status file whose task record is missing or unreadable is not a
 # secondmate's, so its relay lines wake; once the record names a secondmate the same line folds.
 test_secondmate_fold_needs_a_readable_task_record() {
@@ -1161,6 +1193,7 @@ test_repeated_decision_folds_only_when_identical_and_open
 test_repeat_ask_with_unreadable_history_wakes_then_recovers
 test_secondmate_relay_lines_fold_and_still_print
 test_secondmate_captain_relevant_lines_still_wake
+test_secondmate_pr_return_lines_wake
 test_secondmate_fold_needs_a_readable_task_record
 test_quiet_ack_retires_an_empty_recovery_episode
 test_a_broken_classifier_shows_the_raw_rows_and_acknowledges_nothing

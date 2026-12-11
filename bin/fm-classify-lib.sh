@@ -333,6 +333,10 @@ status_is_captain_relevant() {
   status_line_verb "$line" verb
   case "$verb" in
     working|resolved|captain-held|"${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}")
+      # A merger's PR return (bin/fm-secondmate-report.sh --pr-return) is a
+      # paused wait on the owner home that the parent must relay, so it surfaces.
+      [ "$verb" = "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" ] \
+        && [[ ${line%%:*} =~ \[key=pr-return-[0-9]+\] ]] && return 0
       return 1
       ;;
   esac
