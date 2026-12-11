@@ -130,9 +130,10 @@
 # open-PR cap (only the branch cap above holds a ship), and a ship builds to a finished branch whatever the queue. No cap on open
 # PRs exists (Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the
 # number of slots or anything like that. We need to keep pressing."), so the worker's
-# pre-PR step, `bin/fm-pr-drain.py gate`, holds only for a task no-PR order or a PR freeze. A held PR (a Wednesday
-# pile, a wait for the captain's merge word) carries the GitHub label HELD_LABEL (bin/fm-pr-drain.py owns the count,
-# from GitHub alone, so every home on every machine counts the same PRs) and uses no CI slot.
+# pre-PR step, `bin/fm-pr-drain.py gate`, holds only for a task no-PR order or a PR freeze. The GitHub label
+# HELD_LABEL is the one hold record the drain and CI-slot counts read (bin/fm-pr-drain.py owns the count, from
+# GitHub alone, so every home on every machine counts the same PRs); a home holding a PR for the captain's merge
+# word sets it, automatic labelling is FLEET-635, and docs/configuration/projects-and-forges.md owns the rule.
 # bin/fm-project-mode.sh --ci-slots reads S back; bin/fm-fleet-alarm.py announces P > S.
 #
 # PR drain projects: config/pr-drain-projects (one project name per line, same config
