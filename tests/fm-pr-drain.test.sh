@@ -399,29 +399,34 @@ state_r() {
   FM_HOME="$GATE_HOME" "$DRAIN" state "$PROJECT" r
 }
 
-test_a_recorded_hold_uses_no_slot() {
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
+test_every_home_counts_the_same_prs() {
+  # One open-PR list read by two homes on different machines: home A holds local task records for two of the PRs,
+  # home B holds none.
+  # Counted: plain 1-3 and 10-12, pile members 8-9. Left out: draft 4, promotion 5, labelled held 6, the pile 7.
+  local other="$TMP_ROOT/home-unseen" side
+  mkdir -p "$other/config" "$other/state"
+  printf '%s\n' r > "$other/config/pr-drain-projects"
   rm -f "$GATE_HOME"/state/held-*.meta
-  fm_write_meta "$GATE_HOME/state/held-1.meta" "project=$PROJECT" "kind=ship" "yolo=off" "pr=https://github.com/o/r/pull/1"
-  local labels
-  for labels in '' 1; do
-    python3 -I - "$GHDATA" "$labels" <<'PY2'
+  python3 -I - "$GHDATA" <<'PY2'
 import json, sys
-labelled = {int(n) for n in sys.argv[2].split()}
-json.dump([{'createdAt': '2026-11-01T00:00:00Z', 'isDraft': False, 'url': f'https://github.com/o/r/pull/{n}', 'headRefName': f'fm/b{n}',
-            'labels': [{'name': 'held'}] if n in labelled else []} for n in range(1, 9)], open(sys.argv[1] + '/open.json', 'w'))
+def pr(n, head='fm/b%d', labels=(), isDraft=False):
+    return {'number': n, 'createdAt': '2026-11-01T00:00:00Z', 'isDraft': isDraft, 'url': f'https://github.com/o/r/pull/{n}',
+            'headRefName': head % n if '%d' in head else head, 'labels': [{'name': x} for x in labels], 'body': ''}
+json.dump([pr(1), pr(2), pr(3), pr(4, isDraft=True), pr(5, head='staging'), pr(6, labels=['held']),
+           pr(7, head='landing/pile-x'), pr(8), pr(9), pr(10), pr(11), pr(12)], open(sys.argv[1] + '/open.json', 'w'))
 PY2
-    assert_equals "open o/r 7" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" \
-      "PR 1, recorded as waiting for the captain (labels: '$labels'), took a CI slot or was left out twice"
+  # A yolo-off ship handed to the merger and a yolo-on ship, both with ready PRs, recorded only in home A.
+  fm_write_meta "$GATE_HOME/state/held-10.meta" "project=$PROJECT" "kind=ship" "yolo=off" "pr=https://github.com/o/r/pull/10"
+  fm_write_meta "$GATE_HOME/state/held-11.meta" "project=$PROJECT" "kind=ship" "yolo=on" "pr=https://github.com/o/r/pull/11"
+  assert_equals "open o/r 8" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "home A's local records changed its count"
+  assert_equals "open o/r 8" "$(FM_HOME="$other" "$DRAIN" open "$PROJECT")" "home B, with no records, counted differently"
+  for side in off on; do
+    latch_seed "{\"o/r\": \"$side\"}"
+    assert_equals "on o/r 8" "$(state_r)" "home A did not read the drain on at 8 from a recorded $side"
+    assert_equals "on o/r 8" "$(FM_HOME="$other" "$DRAIN" state "$PROJECT" r)" "home B did not read the same drain as home A"
   done
-  printf '[]' > "$GHDATA/closed.json"
-  printf '%s\n' 'r 7' > "$GATE_HOME/config/ci-slots"
-  latch_seed '{"o/r": "off"}'
-  assert_equals "off o/r 7" "$(state_r)" "a PR recorded as waiting for the captain was counted in the CI-slot count"
-  assert_equals "open o/r 7" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "open counted a PR recorded as waiting for the captain"
-  rm -f "$GATE_HOME/state/held-1.meta"
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  pass "a PR waiting for the captain takes no CI slot, labelled or not"
+  rm -f "$GATE_HOME"/state/held-*.meta
+  pass "every home counts the same PRs from the one GitHub list: drafts, promotion PRs, labelled held PRs and piles are out, and a local task record changes nothing"
 }
 
 # A project's open PRs for the pile tests: plain ready 1-2, draft 3, promotion 4, labelled held 5, then the pile 6 that
@@ -447,11 +452,6 @@ test_a_pile_is_left_out_and_its_members_count_in_every_subcommand() {
   # Counted: plain 1 and 2 and members 7-9. Left out: the pile 6, draft 3, promotion 4, labelled held 5.
   assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "open counted the pile, or dropped a member"
   assert_equals "off o/r 5" "$(state_r)" "state counted the pile, or dropped a member"
-  # A recorded captain hold on plain PR 2 leaves the slot count.
-  fm_write_meta "$GATE_HOME/state/held-2.meta" "project=$PROJECT" "kind=ship" "yolo=off" "pr=https://github.com/o/r/pull/2"
-  assert_equals "open o/r 4" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "open counted a PR recorded as waiting for the captain"
-  assert_equals "off o/r 4" "$(state_r)" "state counted a PR recorded as waiting for the captain"
-  rm -f "$GATE_HOME/state/held-2.meta"
   pass "a landing pile is left out of open and state, its members count, and the two agree on a mixed list"
 }
 
@@ -817,7 +817,7 @@ fm_test_run \
   test_freeze_until_live_follows_the_production_version \
   test_brief_with_no_pr_passes_the_task_id_to_the_gate \
   test_label_held_prs_leave_the_slot_count \
-  test_a_recorded_hold_uses_no_slot \
+  test_every_home_counts_the_same_prs \
   test_branches_ahead_lists_unowned_code_ahead_of_staging \
   test_a_pile_is_left_out_and_its_members_count_in_every_subcommand \
   test_a_pile_is_left_out_whatever_its_body_title_or_draft_state \

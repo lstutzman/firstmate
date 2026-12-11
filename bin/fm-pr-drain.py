@@ -22,9 +22,10 @@ and 8). The drain applies
 only to the projects the home's config/pr-drain-projects lists (one registered project name per line, `#` comments allowed;
 same config directory and inheritance as config/ci-slots); any other project reads `off <owner/repo> <n> (not in
 config/pr-drain-projects: ...)` however many PRs it has, and so does every project when the file is absent. An eligible PR is
-a ready (non-draft) open PR that is not a promotion PR (head branch `staging`) and, where a local task record shows it, not
-waiting for the captain's merge word; a PR held for a release day (Wednesday) or another home's wait is left out when its
-holding home labels it `held`.
+a ready (non-draft) open PR that is not a promotion PR (head branch `staging`) and does not carry the label `held`. The label
+is the one hold signal: a PR waiting for the captain's merge word, held for a release day (Wednesday) or held for another
+home's wait is left out only when its holding home labels it. No local task record or cached home summary is read, so every
+home on every machine counts the same PRs from the same GitHub list.
 One function, tally, counts for state and open, so the two read the same PRs. A landing pile (a PR whose head branch
 starts `landing/pile-`) is a landing vehicle, not work, so it is never counted, whatever its body says and whether or not
 it is a draft; the member PRs it carries stay open and count on their own as ordinary PRs.
@@ -48,8 +49,8 @@ When the home's config/pr-drain-off also lists a listed project (same format and
 switch the drain off for PropertyCompass2 now and amend the rule by PR so only the CI-slot gate holds PRs". A malformed
 pr-drain-off (unreadable, or a project named twice) is named in the line and ignored; a malformed pr-drain-projects makes
 the state unknown. gate, open and the CI-slot count are unchanged.
-open prints one line, the CI-slot count (P: the eligible count state reads, so drafts, promotion PRs, PRs waiting for the
-captain, PRs labelled `held` and landing piles are left out) that bin/fm-fleet-alarm.py compares with a project's
+open prints one line, the CI-slot count (P: the eligible count state reads, so drafts, promotion PRs, PRs labelled `held`
+and landing piles are left out) that bin/fm-fleet-alarm.py compares with a project's
 CI slots (config/ci-slots; bin/fm-project-capacity-lib.sh owns it), from one `gh pr list` read:
   open <owner/repo> <n>        the repository has n eligible open PRs
   unknown <owner/repo> <why>   GitHub could not be read
@@ -129,8 +130,8 @@ THRESHOLD = 8
 # accepting its recommendation (a): keep the start at 8 and lift the drain only at 6.
 LIFT = 6
 PROMOTION_HEAD = 'staging'
-# The one label a holding home sets on a PR it holds (Wednesday pile, waiting for the captain's word) and removes when the
-# hold ends: the PR uses no CI slot, so it leaves the slot counts.
+# The one hold signal: the label a holding home sets on a PR it holds (Wednesday pile, waiting for the captain's word) and
+# removes when the hold ends. The PR uses no CI slot, so it leaves the slot counts; every home reads it from GitHub.
 HELD_LABEL = 'held'
 # A landing pile (Slarti's merge train: several member PRs merged onto one branch, gated once on its merged tree) is a PR
 # whose head branch starts with PILE_HEAD. It is a landing vehicle, not work, so tally leaves it out; its members stay open
@@ -193,23 +194,17 @@ def open_prs(project):
         return f'unknown {repo} GitHub unreadable: {error}'.replace('\n', ' ')
 
 
-def tally(project, prs):
-    """The one count behind `state` and `open`. Returns a dict: `units`, the eligible PRs (ready, not a promotion PR, not a
-    landing pile, not labelled held, not waiting for the captain), and the counts left out of it: `drafts`, `promotion`,
-    `piles` (ready landing piles), `held` (waiting for the captain, by a task record) and `labelled` (labelled held, no
-    record showing them waiting for the captain). `held` and `labelled` PRs use no CI slot, so `units` is the CI-slot
-    count (state and open)."""
+def tally(prs):
+    """The one count behind `state` and `open`, from the GitHub list alone. Returns a dict: `units`, the eligible PRs
+    (ready, not a promotion PR, not a landing pile, not labelled held), and the counts left out of it: `drafts`,
+    `promotion`, `piles` (ready landing piles) and `labelled` (labelled held). `labelled` PRs use no CI slot, so `units`
+    is the CI-slot count (state and open)."""
     piles = [pr for pr in prs if pr['head'].startswith(PILE_HEAD)]
     prs = [pr for pr in prs if not pr['head'].startswith(PILE_HEAD)]
     ready = [pr for pr in prs if not pr['isDraft'] and not pr['promotion']]
-    urls = [pr['url'] for pr in ready]
-    recorded = held_urls(project, urls) if urls else set()
-    held = recorded & {pr['url'] for pr in ready}
-    units = [pr for pr in ready if pr['url'] not in held and not pr['labelHeld']]
-    labelled = sum(1 for pr in ready if pr['labelHeld'] and pr['url'] not in held)
-    return {'units': units, 'drafts': sum(1 for pr in prs if pr['isDraft']),
-            'held': len(held), 'promotion': sum(1 for pr in prs if pr['promotion'] and not pr['isDraft']),
-            'labelled': labelled, 'piles': sum(1 for pr in piles if not pr['isDraft'])}
+    return {'units': [pr for pr in ready if not pr['labelHeld']], 'drafts': sum(1 for pr in prs if pr['isDraft']),
+            'promotion': sum(1 for pr in prs if pr['promotion'] and not pr['isDraft']),
+            'labelled': sum(1 for pr in ready if pr['labelHeld']), 'piles': sum(1 for pr in piles if not pr['isDraft'])}
 
 
 def open_count(project):
@@ -218,7 +213,7 @@ def open_count(project):
     if isinstance(found, str):
         return found
     repo, prs = found
-    return f"open {repo} {len(tally(project, prs)['units'])}"
+    return f"open {repo} {len(tally(prs)['units'])}"
 
 
 def branch_cap():
@@ -287,17 +282,6 @@ def project_mode(flag, name):
     if out.returncode:
         raise ValueError((out.stderr.strip().splitlines() or ['unreadable'])[0][:160])
     return out.stdout.strip()
-
-
-def held_urls(project, urls):
-    """The ready PR URLs that wait for the captain's merge word, an empty set when that cannot be read."""
-    try:
-        out = subprocess.run([os.path.join(BIN, 'fm-ci-slots-held.sh'), project], input='\n'.join(urls) + '\n',
-                             capture_output=True, text=True, check=False,
-                             timeout=float(os.environ.get('FM_PR_DRAIN_TIMEOUT', 20)))
-        return set(out.stdout.split()) & set(urls) if not out.returncode else set()
-    except (OSError, subprocess.TimeoutExpired):
-        return set()
 
 
 TASK_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
@@ -418,7 +402,7 @@ def state(project, name=None):
     found = open_prs(project)
     if isinstance(found, str):
         return found
-    count = len(tally(project, found[1])['units'])
+    count = len(tally(found[1])['units'])
     if not listed:
         return f'off {found[0]} {count} (not in config/pr-drain-projects: the drain applies only to the projects it lists)'
     if switched_off:
