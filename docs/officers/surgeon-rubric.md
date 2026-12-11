@@ -76,7 +76,7 @@ The reserved classes below are fixed in the code, so no line here can admit one.
   A start also needs a score of at least the minimum below, 4.
   A high or critical finding reaches it on first sight (4 and 8 at found 1); a medium finding reaches it at found 3 (2 x log2 4), and a low one never starts.
 - A duplicate whose found count lifts its score to that minimum starts the existing item, the same as a new finding.
-  Once the Surgeon starts or holds an item, later runs follow the reopen rules under [What starts by itself](#what-starts-by-itself).
+  An item is started or held once, and the Surgeon records it, so no later day asks for it again.
 
 ## Patterns worth remembering
 
@@ -109,12 +109,10 @@ When the reviewer's model or instructions change, replay with `no-mistakes eval 
 - PropertyCompass2 findings go to the Navigator.
   Findings in a fleet repository go to the Quartermaster.
   Both use the same start path as the progress officer, so each office's own check delivers its requests.
-- Fixes never chain while the item remains open.
-  When the Surgeon verifies that a recurring finding reopened its item, that reopen allows one new start if the finding still meets the rubric.
-  A rerun for the same reopen uses the existing request.
-- Repeated failure stops at 3 starts across reopens of a Linear item (`START_ATTEMPT_CAP` in `bin/fm-officer-linear.py`).
-  The fourth attempt updates the item and sends a capped-repeat request.
-  The owning office receives the `surgeon-fix-cap` request through the usual start lane.
+- Fixes never chain: an item is started once (the `handled` check in `plan_starts`, `bin/fm-officer-linear.py`), so a later failure of the same open item only raises its Found line.
+- Repeated failure stops at 3 starts: the Surgeon never reopens a closed item, so a recurrence is a new item or a line on an open bundle ([`contract.md`](contract.md#file)), and the Surgeon counts the items started per fingerprint.
+  Once 3 have started (`START_ATTEMPT_CAP` in `bin/fm-officer-linear.py`), the next is filed but not started.
+  It goes to the owning office as a capped-repeat start request (kind `surgeon-fix-cap`) on the same lane a start takes, never into `asks_for_lee`.
   The office dispatches no fourth fix and files the keyed `needs-decision` `surgeon-<issue>-fix-cap`, so Lee decides the next step.
   Three separates a bad first attempt from a wrong diagnosis, and few enough that a stuck finding reaches a person within days.
   The office dispatches no more than 3 fixes for one finding either (`office-roles` "Picking work"); the test is `test_a_finding_that_keeps_coming_back_stops_at_three_starts`.

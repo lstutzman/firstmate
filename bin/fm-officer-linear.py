@@ -15,8 +15,11 @@ how it finds things. This file owns the mechanics every officer shares:
   filing      Filer: consult the filing ledger and search fingerprints and titles across open and closed items.
               Local-jev checks for the same defect, then checks related candidates for one combined fix.
               Exact duplicates update the Found line and add at most one comment per item per day.
-              Reopen closed matches with the latest evidence and raise priority one step for a distinct related instance.
-              A Duplicate match is never reopened: canonical() follows its duplicate-of relation to the item that stands for it.
+              A closed match is never written (state, priority or body): settle_bumps() sends a bundled finding to its area
+              bundle with a `recurred, was in <id>` line and files a single one anew (recur(), `Recurrence of <id>`), each
+              linked to the closed item as related. A distinct related instance raises an open item's priority one step,
+              unless it is assigned or started (raised_priority). A Duplicate match is never itself the match: canonical()
+              follows its duplicate-of relation to the item that stands for it.
               New items carry priority, the team's estimate when enabled, and a code location or the reason it is unknown.
               Every write uses --dry-run then --verify; a create with a body mismatch is recovered from the returned
               identifier or the team's title index, never by submitting the create again.
@@ -35,7 +38,7 @@ how it finds things. This file owns the mechanics every officer shares:
               older item (legacy, bumped until closed), or queues it; dedupe() bumps a queued finding an existing single item
               tracks (fingerprint, then local-jev, never matching a bundle); write() appends the queue to the area's open part
               with room (at most bundle-cap open lines, none on a started part), adopts an existing exact-title item,
-              or creates the next part. Only a recurring finding reopens a closed bundle, with its checklist intact. Each finding keeps
+              or creates the next part. A closed bundle is never written: its recurring findings go to an open part. Each finding keeps
               its own found count in found.json; plan_starts() gives a bundle one start and holds it on any reserved line.
   budget      Linear counts every linear-axi call and direct read against the officer's registry `max-linear-calls`, and Filer stops
               creating at its `max-creates`; whatever is left is reported by not_filed_lines() and filed by the next run
@@ -396,7 +399,7 @@ class Linear:
     def filing_team(self, team):
         if team not in self.teams:
             query = ("query OfficerFilingTeams($keys:[String!]){teams(first:20,filter:{key:{in:$keys}})"
-                     "{nodes{key issueEstimationType defaultIssueState{name type}}}}")
+                     "{nodes{key issueEstimationType}}}")
             data = self.read_graphql(query, {"keys": sorted({team, "PC", "FLEET"})}, "OfficerFilingTeams")
             self.teams.update({t["key"]: t for t in dicts((data.get("teams") or {}).get("nodes"))})
         settings = self.teams.get(team, {})
@@ -427,6 +430,10 @@ LOCATION_LINE = re.compile(r"^[^\S\r\n]*(?:[-*] +)?(?:\*\*)?(?:code )?location(?
 
 def has_location(body):
     return bool(LOCATION_LINE.search(body or ""))
+
+
+def recurrence_line(old, issue):
+    return "Recurrence of %s (closed as %s)." % (old, text(issue.get("state"), 40) or "closed")
 
 
 def location_line(locations):
@@ -745,12 +752,10 @@ class Filer:
             if os.path.exists(path):
                 os.remove(path)
 
-    def update_body(self, ident, fp, body, *, state=None, priority=None):
+    def update_body(self, ident, fp, body, *, priority=None):
         path = self._write_body(fp, body)
         try:
             cmd = ["issue", "update", ident, "--body-file", path]
-            if state:
-                cmd += ["--state", state]
             if priority is not None:
                 cmd += ["--priority", str(priority)]
             self.lin(cmd + ["--dry-run"])
@@ -758,10 +763,9 @@ class Filer:
                 self.lin(cmd + ["--verify"])
             except LinearError as exc:
                 # Linear rewrites a stored body (auto-links, escapes), so a mismatch means written, not failed.
-                if exc.code == "VERIFY_MISMATCH" and (state or priority is not None):
+                if exc.code == "VERIFY_MISMATCH" and priority is not None:
                     self.cache.pop(ident, None)
-                    actual = self.view_issue(ident)
-                    if (state and is_closed(actual)) or (priority is not None and str(actual.get("priority")) != str(priority)):
+                    if str(self.view_issue(ident).get("priority")) != str(priority):
                         raise
                 elif not (exc.written_ident() or exc.code == "VERIFY_MISMATCH"):
                     raise
@@ -769,9 +773,6 @@ class Filer:
             if os.path.exists(path):
                 os.remove(path)
         self.cache.pop(ident, None)
-        if state:
-            item = self.found.setdefault("issues", {}).setdefault(ident, {})
-            item["reopen_generation"] = item.get("reopen_generation", 0) + 1
 
     def title_index(self, refresh=False, team=None):
         """The newest TITLE_INDEX_ITEMS items of `team` (default: this Filer's) as dicts (identifier, title, project, stateType), read once a run.
@@ -816,34 +817,61 @@ class Filer:
         hits = self.open_titles(title, fleet, refresh, exclude)
         return hits[0] if hits and (oldest or len(hits) == 1) else None
 
-    def reopen_state(self, ident):
-        team = ident.rsplit("-", 1)[0]
-        default = self.lin.filing_team(team).get("defaultIssueState") or {}
-        if default.get("type") in ("unstarted", "backlog") and default.get("name"):
-            return default["name"]
-        states = dicts(self.lin(["status", "--team", team]).get("states"))
-        for kind in ("unstarted", "backlog", "triage"):
-            for state in states:
-                if state.get("type") == kind and state.get("name"):
-                    return state["name"]
-        raise LinearError("NO_REOPEN_STATE", "no open workflow state for team " + team)
-
     @staticmethod
     def raised_priority(issue, additions=1):
+        """One step up per addition, capped at Urgent; None (no priority write) for an item a person has in hand:
+        assigned or started."""
+        if issue.get("assignee") or text(issue.get("stateType")).lower() == "started":
+            return None
         current = int(issue.get("priority") or 0)
         return max(1, (current or 5) - additions)
 
+    def relate(self, ident, old):
+        """Links a recurrence to the closed item it repeats; the error text, or None."""
+        try:
+            self.lin(["issue", "relation", "add", ident, "--related", old, "--dry-run"])
+            self.lin(["issue", "relation", "add", ident, "--related", old, "--verify"])
+        except LinearError as exc:
+            if exc.code in RATE_OR_BUDGET:
+                raise
+            return str(exc)
+        return None
+
+    def recur(self, f, old, label_set, describe, priority=None):
+        """A finding whose matched item is closed: the closed item is never written; a new item names and links it."""
+        wanted, reason = self.item_labels(f, label_set)
+        if reason or self.over_cap():
+            self.ledger.pop(f["fingerprint"], None)
+            f["filing"] = {"action": "not-filed", "reason": "%s is closed; %s" % (old, reason or "over max-creates for this run")}
+            return
+        self.ledger.pop(f["fingerprint"], None)
+        recurrence = recurrence_line(old, self.view_issue(old))
+        f["filing"] = {"action": "failed", "reason": "recurrence of closed %s not filed" % old}
+        ident, created, verify = self.create(f["fingerprint"], f["title"], describe(f, recurrence=recurrence), wanted,
+                                             priority or PRIORITY[f["severity"]], f["project"], [f["location"]])
+        self.ledger[f["fingerprint"]] = ident
+        self.found.setdefault("issues", {})[ident] = {"count": 1, "last": self.date}
+        f["filing"] = {"action": "created" if created else "exists", "issue": ident, "recurrence_of": old}
+        f["issue_hint"] = ident
+        if verify:
+            f["filing"]["verify"] = verify
+        error = self.relate(ident, old)
+        if error:
+            f["filing"]["relation_error"] = error
+
     def bump(self, ident, f):
-        """Record the recurrence or combine the new instance on the existing item."""
+        """Record the recurrence or combine the new instance on the existing item; None, with no write, when the item
+        is closed (the caller files the recurrence elsewhere: settle_bumps)."""
         today = self.found.setdefault("issues", {}).setdefault(ident, {})
         issue = self.view_issue(ident)
-        closed = is_closed(issue)
+        if is_closed(issue):
+            return None
         desc = str(issue.get("description") or "")
         marker = "%s:%s" % (self.officer.marker, f["fingerprint"])
         combined = f["filing"]["action"] == "combined" and marker not in desc
         match = self.officer.found_re.search(desc)
         same_day = match and match.group(3) == self.date
-        if not closed and not combined and (same_day or today.get("last") == self.date):
+        if not combined and (same_day or today.get("last") == self.date):
             count = int(match.group(1)) if same_day else today.get("count", 1)
             today.update(count=count, last=self.date)
             today.pop("closed", None)
@@ -851,13 +879,10 @@ class Filer:
         count, first = (int(match.group(1)) + int(not same_day or combined), match.group(2)) if match else (2, self.date)
         found_line = self.officer.found_line(count, first, self.date)
         new = desc[:match.start()] + found_line + desc[match.end():] if match else desc.rstrip("\n") + "\n" + found_line
-        if closed or combined:
-            lead = "Reopened after recurrence" if closed else "Combined related finding"
-            new += "\n\n%s (%s): %s. %s\n%s" % (lead, self.date, f["title"], f["summary"], location_line([f["location"]]))
-            if marker not in desc:
-                new += "\n" + marker
-        self.update_body(ident, f["fingerprint"], new, state=self.reopen_state(ident) if closed else None,
-                         priority=self.raised_priority(issue) if combined else None)
+        if combined:
+            new += "\n\nCombined related finding (%s): %s. %s\n%s" % (self.date, f["title"], f["summary"], location_line([f["location"]]))
+            new += "\n" + marker
+        self.update_body(ident, f["fingerprint"], new, priority=self.raised_priority(issue) if combined else None)
         today.update(count=count, last=self.date)
         today.pop("closed", None)
         if not same_day:
@@ -942,12 +967,24 @@ class Filer:
             if exc.code in RATE_OR_BUDGET:
                 raise
 
-    def settle_bumps(self):
-        """Apply queued recurrence and duplicate updates before filing bundles."""
+    def settle_bumps(self, label_set=None, describe=None, on_closed=None):
+        """Apply queued recurrence and duplicate updates before filing bundles. A match that is closed is never
+        written: on_closed(f, item), when given, takes a bundled finding (to its area bundle); any other is filed
+        as a new item that names and links the closed one (recur), or, with no describe, reported not filed."""
         for f in self.bumps:
             ident = f["filing"]["issue"]
             try:
-                f["filing"]["found"] = self.bump(ident, f)
+                count = self.bump(ident, f)
+                if count is None:
+                    if on_closed and on_closed(f, ident):
+                        continue
+                    if describe is None:
+                        self.ledger.pop(f["fingerprint"], None)
+                        f["filing"] = {"action": "not-filed", "reason": "%s is closed" % ident}
+                        continue
+                    self.recur(f, ident, label_set, describe)
+                    continue
+                f["filing"]["found"] = count
                 f["filing"].pop("closed", None)
                 f["issue_hint"] = ident
             except LinearError as exc:
@@ -1035,11 +1072,14 @@ class Bundles:
         self.seen[fp] = f
         self.count(f)
         b = self.bundles.get(self.member_of.get(fp, ""))
+        if b and b.get("closed") and b.get("issue"):
+            # Its bundle was closed on an earlier run: never written again. The finding goes to the area's open bundle,
+            # its line naming the closed one.
+            del self.member_of[fp]
+            self.unkeyed.append((f, RECUR + b["issue"]))
+            return "queued"
         if b:
             m = b["members"][fp]
-            if m["state"] == "fixed" and b.get("closed"):
-                m["state"] = "open"
-                self.dirty.add(b["fp"])
             if (m["title"], m["file"], m["severity"]) != (f["title"], f["location"], f["severity"]):
                 m.update(title=f["title"], file=f["location"], severity=f["severity"])
                 self.dirty.add(b["fp"])
@@ -1047,7 +1087,7 @@ class Bundles:
                 self.filing(f, b, False)
                 if not self.written(b):
                     self.dirty.add(b["fp"])
-                if b.get("closed") or b.get("checked") != self.filer.date:
+                if b.get("checked") != self.filer.date:
                     self.due.add(b["fp"])  # read once a day, so a bundle a person closed or started is noticed
                 return "bundled"
             self.dirty.add(b["fp"])
@@ -1061,6 +1101,16 @@ class Bundles:
             return "legacy"
         self.unkeyed.append((f, ""))
         return "queued"
+
+    def requeue(self, f, old):
+        """A bundled finding whose matched single item is closed: it goes to its area bundle, its line naming that item."""
+        if not f.get("bundle"):
+            return False
+        self.filer.ledger.pop(f["fingerprint"], None)
+        f["filing"] = None
+        f.pop("issue_hint", None)
+        self.unkeyed.append((f, RECUR + old))
+        return True
 
     def dedupe(self, label_set):
         """Match existing single items before sending unmatched findings to bundles."""
@@ -1200,7 +1250,7 @@ class Bundles:
         closed = is_closed(issue)
         b["closed"] = closed
         if closed:
-            recurring = [fp for fp in b["members"] if fp in self.seen]
+            recurring = [fp for fp in b["members"] if fp in self.seen and self.member_of.get(fp) == b["fp"]]
             if b["fleet"] and not b["issue"].startswith(FLEET_TEAM + "-") and recurring:
                 canonical = self.filer.open_by_title(bundle_title(b["area"], b["family"], b["part"]), fleet=True)
                 if canonical:
@@ -1213,17 +1263,13 @@ class Bundles:
                         b.update(issue=canonical, closed=False, started=actual.get("stateType") == "started")
                         self.dirty.add(b["fp"])
                         return True
-            if not recurring or is_duplicate(issue):
-                self.dirty.discard(b["fp"])
-                return False
-            ticked = {fp for fp, m in bundle_lines(issue.get("description")).items() if m["state"] == "fixed"}
-            for fp, m in b["members"].items():
-                if fp in recurring:
-                    m["state"] = "open"
-                elif fp in ticked:
-                    m["state"] = "fixed"
-            b["last_reopened"] = self.filer.date
-            self.dirty.add(b["fp"])
+            self.dirty.discard(b["fp"])
+            if not is_duplicate(issue):
+                # A closed bundle is never written again: its findings seen this run go to the area's open bundle.
+                for fp in recurring:
+                    del self.member_of[fp]
+                    self.pending.setdefault(self.key_of(b), []).append((self.seen[fp], RECUR + b["issue"]))
+            return False
         b["started"] = text(issue.get("stateType")).lower() == "started"
         return True
 
@@ -1264,7 +1310,7 @@ class Bundles:
     def flush(self, b):
         body = self.body(b)
         sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
-        if b["issue"] and sha == b.get("sha") and not b.get("closed"):
+        if b["issue"] and sha == b.get("sha"):
             self.dirty.discard(b["fp"])
             return None
         verify = None
@@ -1274,9 +1320,7 @@ class Bundles:
             previous = bundle_lines(issue.get("description"))
             additions = len(b["members"].keys() - previous.keys()) if previous else 0
             priority = self.filer.raised_priority(issue, additions) if additions else None
-            state = self.filer.reopen_state(b["issue"]) if b.get("closed") else None
-            self.filer.update_body(b["issue"], b["fp"], body, state=state, priority=priority)
-            b["closed"] = False
+            self.filer.update_body(b["issue"], b["fp"], body, priority=priority)
         else:
             b["issue"], _, verify = self.filer.create(b["fp"], bundle_title(b["area"], b["family"], b["part"]), body, b["labels"],
                                                       PRIORITY[worst], b["project"], size=len(b["members"]))
@@ -1322,8 +1366,9 @@ class Bundles:
                 continue
             if b["issue"] and not self.check(b):
                 for fp in b["members"]:
-                    if fp in self.seen:
+                    if fp in self.seen and self.member_of.get(fp) == b["fp"]:
                         self.seen[fp]["filing"]["closed"] = True
+                queue.extend(self.pending.pop(key, []))
                 continue
             self.fill(b, queue)
             if b["issue"] or b["members"]:
@@ -1346,16 +1391,14 @@ class Bundles:
             elif not b["labels"]:
                 b["labels"], b["project"] = labels, queue[0][0]["project"]
             if b.get("closed"):
-                back = [entry for entry in queue if entry[0]["fingerprint"] in b["members"]]
-                if not back:
-                    continue
-                queue[:] = [entry for entry in queue if entry[0]["fingerprint"] not in b["members"]]
-                b["last_reopened"] = self.filer.date
-                for f, note in back:
-                    self.add(b, f, note)
-                    f["filing"] = {"pending": b["fp"]}
-            else:
-                self.fill(b, queue)
+                # A closed bundle adopted from Linear is never written again: a finding it lists goes on to an open part,
+                # its line naming the closed bundle.
+                for i, (f, note) in enumerate(queue):
+                    if f["fingerprint"] in b["members"] and self.member_of.get(f["fingerprint"]) == b["fp"]:
+                        del self.member_of[f["fingerprint"]]
+                        queue[i] = (f, note or RECUR + b["issue"])
+                continue
+            self.fill(b, queue)
             self.flush_into(b)
         for f, _ in queue:
             f["filing"] = {"action": "not-filed", "reason": "over max-creates for this run" if self.filer.over_cap()
@@ -1377,7 +1420,11 @@ class Bundles:
                 if verify and new:
                     f["filing"]["verify"] = verify
                 if b["members"][fp].get("recurred") and new:
-                    f["filing"]["recurrence_of"] = b["members"][fp]["recurred"]
+                    old = b["members"][fp]["recurred"]
+                    f["filing"]["recurrence_of"] = old
+                    error = self.filer.relate(b["issue"], old) if b.get("issue") and old != b["issue"] else None
+                    if error:
+                        f["filing"]["relation_error"] = error
 
 
 def file_bundled(filer, todo, label_set, describe, bundles):
@@ -1420,7 +1467,7 @@ def file_bundled(filer, todo, label_set, describe, bundles):
             filer.file_single(f, label_set, describe)
     bundles.resolve_duplicates()
     bundles.dedupe(label_set)
-    filer.settle_bumps()
+    filer.settle_bumps(label_set, describe, bundles.requeue)
     bundles.write(label_set)
     return True
 
@@ -1578,7 +1625,7 @@ def plan_starts(officer, findings, rubric, date, writes, main_home, start_homes,
     """(start requests, held findings, asks for Lee): the rubric admits, the reserved classes hold.
 
     An item is handled once per start cycle; `handled` maps its Linear id to the date. A same-day
-    rerun repeats the same request. For Surgeon starts, a verified reopen advances the cycle. A finding whose Found count has lifted its score to the minimum (a medium at found 3)
+    rerun repeats the same request. A reopen generation an earlier version recorded in found.json (officers no longer reopen) still advances the cycle. A finding whose Found count has lifted its score to the minimum (a medium at found 3)
     starts like a new finding, which is how the found count reaches the start decision.
     A finding whose item is still closed never starts.
     A bundled finding starts its bundle: one request per bundle item (BUNDLE_START, unless the finding carries its own wording).
