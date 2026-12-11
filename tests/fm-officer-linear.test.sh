@@ -509,7 +509,9 @@ test_combine_never_reprioritises_an_item_a_person_has_in_hand() {
   dedupe_world "combine-released"
   jq '."PC-52".state = "Released"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
   out=$(drive dedupe) || fail "driver must succeed"
-  assert_equals "created PC-52" "$(jq -r '.filings.c | [.action, .recurrence_of] | join(" ")' <<<"$out")" "a related finding on a Released item is a new item naming it"
+  assert_equals "created PC-52 0.85 " "$(jq -r '.filings.c | [.action, .near_match.issue, (.near_match.confidence | tostring), (.recurrence_of // "")] | join(" ")' <<<"$out")" "a related finding on a Released item is a new item naming it only as a near match"
+  assert_contains "$(issue "$(jq -r '.filings.c.issue' <<<"$out")" .description)" "Near match (not treated as the same issue): PC-52" "its body names the Released item as a near match"
+  assert_not_contains "$(issue "$(jq -r '.filings.c.issue' <<<"$out")" .description)" "Recurrence of" "and does not call it a recurrence"
   assert_equals "Released 3 A different report." "$(issue PC-52 .state) $(issue PC-52 .priority) $(issue PC-52 .description)" "the Released item is untouched"
   pass "fm-officer-linear: combining never re-prioritises an assigned or started item, and never touches a released one"
 }

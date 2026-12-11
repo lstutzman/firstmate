@@ -537,11 +537,11 @@ set_pages() {  # <world> <review findings json> <sweeper bugs json> [e2e shared 
   jq -n --argjson s "${4:-null}" '{run: {}, result: {sha: "x", status: "RED"}, shared: $s}' > "$d/_api_runs_nightly-e2e_results_R1"
 }
 
-fake_jev() {  # <path>: reports 0.91 for "duplicate-me", 0.6 for "near-me", else 0.1; exit 3 when told it is down.
+fake_jev() {  # <path>: reports 0.91 for "duplicate-me", 0.75 for "related-me", 0.6 for "near-me", else 0.1.
   cat > "$1" <<'PY'
 import json, sys
 state = json.loads(sys.argv[sys.argv.index("--state") + 1])["report_a"]
-print(json.dumps({"type": "noul", "noul": 0.91 if "duplicate-me" in state else 0.6 if "near-me" in state else 0.1}))
+print(json.dumps({"type": "noul", "noul": 0.91 if "duplicate-me" in state else 0.75 if "related-me" in state else 0.6 if "near-me" in state else 0.1}))
 PY
 }
 
@@ -724,6 +724,25 @@ test_a_released_item_seen_again_is_never_reopened_or_reprioritised() {
   assert_equals "Released 0" "$(cat "$LDIR/state.PC-9") $(cat "$LDIR/priority.PC-9")" "the Released item is still untouched"
   assert_no_regex "^issue (update|comment) PC-9 " "$LINEAR_LOG" "and still never written"
   pass "fm-officer surgeon: a Released item seen again is never reopened or re-prioritised; one linked regression line is filed"
+}
+
+test_a_related_finding_on_a_released_item_is_a_new_line_not_a_recurrence() {
+  local home json
+  make_world relreleased "${LINEAR_ON}jev: $TMP_ROOT/relreleased/jev.py; "; home=$WORLD_HOME
+  fake_jev "$TMP_ROOT/relreleased/jev.py"
+  touch "$LDIR/persist-state"
+  printf 'Older report.\\nFound: 1 times (first 2026-10-01, last 2026-10-01, by surgeon)' > "$LDIR/pc9.desc"
+  echo Released > "$LDIR/state.PC-9"; echo 0 > "$LDIR/priority.PC-9"
+  set_pages relreleased '[]' '[{"fp":"rel","title":"Crash on save related-me","disposition":"new","severity":"P1"}]'
+  run_surgeon "$home" >/dev/null || fail "the related finding must run"
+  json="$home/data/officers/surgeon/$DATE.json"
+  assert_equals "bundled " "$(row "$json" sweeper rel '[.filing.action,(.filing.recurrence_of // "")]|join(" ")')" "a related finding on a Released item is a new bundle line, not a recurrence"
+  assert_contains "$(cat "$LDIR/bodies")" "Crash on save related-me (high); near match PC-9, local-jev 0.75" "its line names the Released item as a near match"
+  assert_not_contains "$(cat "$LDIR/bodies")" "recurred, was in" "with no recurrence note"
+  assert_equals "" "$(cat "$LDIR/relations" 2>/dev/null)" "and no related link"
+  assert_equals "Released 0" "$(cat "$LDIR/state.PC-9") $(cat "$LDIR/priority.PC-9")" "the Released item keeps its state and priority"
+  assert_no_regex "^issue (update|comment) PC-9 " "$LINEAR_LOG" "and is never written"
+  pass "fm-officer surgeon: a related finding on a Released item files a plain bundle line naming it as a near match"
 }
 
 test_each_recurrence_item_starts_once_until_the_cap() {
@@ -1765,6 +1784,7 @@ test_start_requests_route_by_project_to_the_owning_office
 test_found_count_lifts_a_duplicate_into_the_start_decision
 test_a_finding_that_keeps_coming_back_stops_at_three_starts
 test_a_released_item_seen_again_is_never_reopened_or_reprioritised
+test_a_related_finding_on_a_released_item_is_a_new_line_not_a_recurrence
 test_each_recurrence_item_starts_once_until_the_cap
 test_a_recurrence_of_a_closed_bundle_starts_its_new_part
 test_start_home_reaches_the_surgeon_through_the_registry

@@ -17,7 +17,8 @@ how it finds things. This file owns the mechanics every officer shares:
               Exact duplicates update the Found line and add at most one comment per item per day.
               A closed match is never written (state, priority or body): settle_bumps() sends a bundled finding to its area
               bundle with a `recurred, was in <id>` line and files a single one anew (recur(), `Recurrence of <id>`), each
-              linked to the closed item as related. A distinct related instance raises an open item's priority one step,
+              linked to the closed item as related; a related (combined) match on a closed item files as a new finding
+              naming it only as a near match. A distinct related instance raises an open item's priority one step,
               unless it is assigned or started (raised_priority). A Duplicate match is never itself the match: canonical()
               follows its duplicate-of relation to the item that stands for it.
               New items carry priority, the team's estimate when enabled, and a code location or the reason it is unknown.
@@ -953,23 +954,27 @@ class Filer:
                 if near and near[1] >= JEV_COMBINE:
                     self.queue_match(f, near[0], "combined", near[1])
                     return
-            if self.over_cap():
-                f["filing"] = {"action": "not-filed", "reason": "over max-creates for this run"}
-                return
-            ident, created, verify = self.create(f["fingerprint"], f["title"], describe(f, near=near), wanted,
-                                                 priority or PRIORITY[f["severity"]], f["project"], [f["location"]])
-            self.ledger[f["fingerprint"]] = ident
-            self.found.setdefault("issues", {})[ident] = {"count": 1, "last": self.date} if created else self.found.get("issues", {}).get(ident, {})
-            f["filing"] = {"action": "created" if created else "exists", "issue": ident}
-            f["issue_hint"] = ident
-            if verify:
-                f["filing"]["verify"] = verify
-            if near:
-                f["filing"]["near_match"] = {"issue": near[0], "confidence": round(near[1], 2)}
+            self.file_new(f, wanted, describe, near, priority)
         except LinearError as exc:
             f["filing"] = {"action": "failed", "reason": str(exc)}
             if exc.code in RATE_OR_BUDGET:
                 raise
+
+    def file_new(self, f, wanted, describe, near=None, priority=None):
+        """Creates the finding's own item; near, (item, confidence), names a related item it is not treated as."""
+        if self.over_cap():
+            f["filing"] = {"action": "not-filed", "reason": "over max-creates for this run"}
+            return
+        ident, created, verify = self.create(f["fingerprint"], f["title"], describe(f, near=near), wanted,
+                                             priority or PRIORITY[f["severity"]], f["project"], [f["location"]])
+        self.ledger[f["fingerprint"]] = ident
+        self.found.setdefault("issues", {})[ident] = {"count": 1, "last": self.date} if created else self.found.get("issues", {}).get(ident, {})
+        f["filing"] = {"action": "created" if created else "exists", "issue": ident}
+        f["issue_hint"] = ident
+        if verify:
+            f["filing"]["verify"] = verify
+        if near:
+            f["filing"]["near_match"] = {"issue": near[0], "confidence": round(near[1], 2)}
 
     def settle_bumps(self, label_set=None, describe=None, on_closed=None):
         """Apply queued recurrence and duplicate updates before filing bundles. A match that is closed is never
@@ -985,6 +990,15 @@ class Filer:
                     if describe is None:
                         self.ledger.pop(f["fingerprint"], None)
                         f["filing"] = {"action": "not-filed", "reason": "%s is closed" % ident}
+                        continue
+                    if f["filing"]["action"] == "combined":
+                        near = (ident, f["filing"].get("confidence", JEV_COMBINE))
+                        self.ledger.pop(f["fingerprint"], None)
+                        wanted, reason = self.item_labels(f, label_set)
+                        if reason:
+                            f["filing"] = {"action": "not-filed", "reason": reason}
+                            continue
+                        self.file_new(f, wanted, describe, near)
                         continue
                     self.recur(f, ident, label_set, describe)
                     continue
@@ -1107,13 +1121,15 @@ class Bundles:
         return "queued"
 
     def requeue(self, f, old):
-        """A bundled finding whose matched single item is closed: it goes to its area bundle, its line naming that item."""
+        """A bundled finding whose matched single item is closed: it goes to its area bundle, its line naming that item
+        as recurred, or, for a related (combined) match, keeping only its near-match note."""
         if not f.get("bundle"):
             return False
+        combined = f["filing"]["action"] == "combined"
         self.filer.ledger.pop(f["fingerprint"], None)
         f["filing"] = None
         f.pop("issue_hint", None)
-        self.unkeyed.append((f, RECUR + old))
+        self.unkeyed.append((f, "" if combined else RECUR + old))
         return True
 
     def dedupe(self, label_set):

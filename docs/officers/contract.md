@@ -47,6 +47,7 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
 - Never reopen, re-prioritise or edit a closed match (Done, Released, Canceled or any other completed or canceled state): it is a recurrence (main, corr c06ff0a643818350, 2026-12-11; the fleet Linear rules' call 1 gives an officer no reopen).
   A bundled finding goes to its area's open bundle with a line noting `recurred, was in <id>`; a finding kept single files a new item that says `Recurrence of <id> (closed as <state>)`.
   Either way the new item gets a related link to the closed one, the ledger then names the new item, and a repeat sighting raises that item instead of filing another.
+  A combined match (a related defect, not the same one) on a closed item is not a recurrence: the finding files as a new item or bundle line that names the closed item only as a near match, with no related link.
 - An item in the Duplicate state is never a match itself: follow its duplicate-of relation to the canonical item and treat that item as the match.
   When the canonical item cannot be read, or is a bundle, the Duplicate item is not a match and the search goes on.
 - Combine a closely related finding in the same code area or with the same code smell into the existing open item, and raise the item's priority by one step for each additional instance, up to Urgent; an item that is assigned or started keeps the priority it has.
