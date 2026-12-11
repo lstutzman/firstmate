@@ -269,6 +269,7 @@ test_sweep_reports_a_failure_after_the_agent_stopped_once() {
   case "$out" in *"treehouse return failed"*) fail "sweep-report: the failure was reported twice: $out" ;; esac
   [ "$(meta_value "$dir" worktree)" = "$dir/pool/1/project" ] || fail "sweep-report: a failed return dropped the copy from the record"
   grep -q "^relaunch " "$dir/control.log" || fail "sweep-report: the agent stopped for a return that failed was not relaunched: $(cat "$dir/control.log")"
+  grep -q "^$ID relaunch --note-file .* --reason park-restore$" "$dir/control.log" || fail "sweep-report: the restoring relaunch did not name its reason: $(cat "$dir/control.log")"
   pass "a park that fails after it stopped the agent is reported once and keeps the record naming its copy"
 }
 
@@ -475,6 +476,7 @@ test_steer_unparks_on_the_recorded_head() {
   [ "$(git -C "$new" symbolic-ref --quiet --short HEAD)" = "$BRANCH" ] || fail "unpark: the fresh copy is not on the PR branch"
   grep -qx "relaunch worktree=$new head=$head branch=$BRANCH" "$dir/control.log" \
     || fail "unpark: the worker was not relaunched in the fresh copy at the head: $(cat "$dir/control.log")"
+  grep -q "^$ID relaunch --note-file .* --reason unpark$" "$dir/control.log" || fail "unpark: the relaunch did not name its reason: $(cat "$dir/control.log")"
   assert_grep "$head" "$dir/relaunch-note" "unpark: the relaunch note does not name the head"
   FM_HOME="$dir/home" fm_treehouse_slot_owner_state "$new" "$ID"
   [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ] || fail "unpark: the fresh slot was not claimed for the task"
@@ -1150,7 +1152,7 @@ test_steer_relaunches_a_stopped_worker_in_its_copy() {
   stop_task "$dir" >/dev/null 2>"$dir/err" || fail "stop-steer: setup stop failed: $(cat "$dir/err")"
   out=$(lab_env "$dir" "$dir/root/bin/fm-send.sh" "$ID" "admission passed, hand it off" 2>&1) \
     || fail "stop-steer: the steer to a stopped task failed: $out"
-  grep -q "^$ID relaunch --note-file" "$dir/control.log" || fail "stop-steer: the worker was not relaunched: $(cat "$dir/control.log")"
+  grep -q "^$ID relaunch --note-file .* --reason idle-stop$" "$dir/control.log" || fail "stop-steer: the worker was not relaunched with its reason: $(cat "$dir/control.log")"
   grep -q "^relaunch worktree=$dir/pool/1/project " "$dir/control.log" || fail "stop-steer: the worker was not relaunched in its own copy"
   [ ! -e "$dir/home/state/$ID.idle-stop" ] || fail "stop-steer: the stop record survived the relaunch"
   ! grep -q '^get' "$dir/treehouse.log" || fail "stop-steer: a fresh copy was leased for a task that kept its own"

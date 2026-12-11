@@ -6,6 +6,7 @@
 #        fm-control.sh <task-id> exit [--stop-background]
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
+#                                         [--reason <word>]
 #                                         (--note <text> | --note-file <path>)
 #        fm-control.sh <task-id> submit-pending
 #        fm-control.sh <task-id> clear-pending
@@ -124,6 +125,16 @@
 #              inherits the local copy but none of the conversation; a
 #              secondmate reconciles its own home's records at startup, so its
 #              standing charter is never rewritten.
+#              --reason names why, in one lowercase word of letters and
+#              dashes (at most 32), for the task.relaunched record in the fleet
+#              ledger (docs/fleet-ledger.md); it defaults to "control". Callers
+#              that relaunch on their own pass theirs: idle-stop and unpark
+#              and park-restore (bin/fm-tree-park.sh), review-park
+#              (bin/fm-park.sh), approval-failover (bin/fm-approval-failover.sh),
+#              secondmate-restart (bin/fm-secondmate-restart.sh); an operator
+#              may pass stuck, crash, or quota. It reaches the ledger as
+#              FM_RELAUNCH_REASON on the bin/fm-spawn.sh call only, so a value
+#              inherited from the caller's environment never overrides it.
 #              Records a durable checkpoint and that note, exits the old agent,
 #              then delegates the launch to its single owner,
 #              bin/fm-spawn.sh --relaunch. A failure before publication keeps
@@ -354,6 +365,8 @@ EFFORT_SET=0
 ACCOUNT_SET=0
 NOTE=
 NOTE_SET=0
+REASON=control
+REASON_SET=0
 STOP_BACKGROUND=0
 control_want_value=
 for control_arg in "$@"; do
@@ -366,6 +379,7 @@ for control_arg in "$@"; do
       model) NEW_MODEL=$control_arg; MODEL_SET=1 ;;
       effort) NEW_EFFORT=$control_arg; EFFORT_SET=1 ;;
       account) NEW_ACCOUNT=$control_arg; ACCOUNT_SET=1 ;;
+      reason) REASON=$control_arg; REASON_SET=1 ;;
       note) NOTE=$control_arg; NOTE_SET=1 ;;
       note_file)
         [ -f "$control_arg" ] || die "--note-file '$control_arg' is not a readable file"
@@ -385,6 +399,8 @@ for control_arg in "$@"; do
     --effort=*) NEW_EFFORT=${control_arg#--effort=}; EFFORT_SET=1 ;;
     --account) control_want_value=account ;;
     --account=*) NEW_ACCOUNT=${control_arg#--account=}; ACCOUNT_SET=1 ;;
+    --reason) control_want_value=reason ;;
+    --reason=*) REASON=${control_arg#--reason=}; REASON_SET=1 ;;
     --stop-background) STOP_BACKGROUND=1 ;;
     --note) control_want_value=note ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
@@ -403,9 +419,14 @@ if [ -n "$control_want_value" ]; then
 fi
 
 if [ "$VERB" != relaunch ]; then
-  [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$NOTE_SET" = 0 ] \
-    || die "--harness, --model, --effort, --account, and --note apply to 'relaunch' only"
+  [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$REASON_SET" = 0 ] && [ "$NOTE_SET" = 0 ] \
+    || die "--harness, --model, --effort, --account, --reason, and --note apply to 'relaunch' only"
 fi
+case "$REASON" in
+  [a-z]*) case "$REASON" in *[!a-z-]*) die "--reason must be one lowercase word of letters and dashes" ;; esac ;;
+  *) die "--reason must be one lowercase word of letters and dashes" ;;
+esac
+[ "${#REASON}" -le 32 ] || die "--reason must be at most 32 characters"
 [ "$ACCOUNT_SET" = 0 ] || [ -n "$NEW_ACCOUNT" ] || die "--account requires a non-empty value"
 if [ "$VERB" != exit ] && [ "$STOP_BACKGROUND" = 1 ]; then
   die "--stop-background applies to 'exit' only"
@@ -1491,7 +1512,7 @@ do_relaunch() {
   [ "$TARGET_MODEL" = default ] || spawn_args+=(--model "$TARGET_MODEL")
   [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
   [ -z "$TARGET_ACCOUNT" ] || spawn_args+=(--account "$TARGET_ACCOUNT")
-  if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" \
+  if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_RELAUNCH_REASON="$REASON" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
     RELAUNCH_META_PUBLISHED=1
     # $T was resolved from the record before the launch. When the recorded
