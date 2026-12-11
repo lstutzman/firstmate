@@ -567,6 +567,8 @@ reset_husk; mkdir "$FM_STATE_OVERRIDE/.spawn-$HUSK_TASK.lock"; assert_husk_prese
   || fail "restored husk: a busy spawn lock left the locks changed"
 reset_husk; printf '{"v":1,"ts":1,"event":"task.cleaned_up","task":"fm-%s"}\n' "$HUSK_TASK" >> "$HUSK_LEDGER"
 mkdir "$FM_STATE_OVERRIDE/.spawn-fm-$HUSK_TASK.lock"; assert_husk_preserved "another task with the same label being spawned"
+reset_husk; mkdir "$FM_STATE_OVERRIDE/.spawn-fm-$HUSK_TASK.lock"
+assert_husk_preserved "a new same-label task, not yet in the ledger, being spawned"
 reset_husk; assert_husk_closed "torn-down task with no spawn in flight"
 [ -z "$(find "$FM_STATE_OVERRIDE" "$TMP_ROOT" -maxdepth 1 -name '*.lock')" ] || fail "restored husk: a close left a lock held"
 pass "restored husk: a close releases every lock it took"

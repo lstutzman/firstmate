@@ -70,7 +70,7 @@
 # no registered agent, and a provably idle childless shell. An absent or
 # unreadable ledger proves nothing and preserves the workspace. The same checks
 # are repeated under this home's state/.spawn-<task>.lock of every ledger task
-# with that label (a busy one means a spawn is building that workspace) and the
+# and every existing spawn lock with that label (a busy one means a spawn is building that workspace) and the
 # shared presentation lock, and the close is the exact-pane
 # focus-preserving helper below.
 # The script never calls workspace close. Only the restored-shell pass removes
@@ -694,7 +694,7 @@ fm_herdr_cleanup_husk_unowned() { # <concise-label> <token> <workspace>
 
 fm_herdr_cleanup_husk_one() { # <session> <workspace> <label>
   local session=$1 workspace=$2 label=$3 title token concise presentation_lock
-  local snapshot current pane task
+  local snapshot current pane task lock
   title=$(fm_herdr_cleanup_husk_title "$label")
   token=$(fm_herdr_cleanup_title_token "$title") || return 0
   concise=${title#'└ '}
@@ -707,7 +707,18 @@ fm_herdr_cleanup_husk_one() { # <session> <workspace> <label>
     return 0
   }
   # A spawn of any task with this label holds its spawn lock from before its
-  # workspace exists until its record and ledger entry are written.
+  # workspace exists until its record and ledger entry are written; a new id
+  # is not in the ledger yet, so every existing spawn lock is checked too.
+  for lock in "$STATE"/.spawn-*.lock; do
+    [ -e "$lock" ] || [ -L "$lock" ] || continue
+    task=${lock##*/.spawn-}
+    task=${task%.lock}
+    [ "$(fm_backend_herdr_projection_concise_task_label "$task")" = "$concise" ] || continue
+    case " ${FM_HERDR_HUSK_TASKS[*]} " in
+      *" $task "*) ;;
+      *) FM_HERDR_HUSK_TASKS+=("$task") ;;
+    esac
+  done
   FM_HERDR_CLEANUP_HELD=()
   for task in "${FM_HERDR_HUSK_TASKS[@]}"; do
     if ! fm_herdr_cleanup_take "$STATE/.spawn-$task.lock"; then
