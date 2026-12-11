@@ -227,8 +227,9 @@ A project with no `hooks=` token is never touched, and the registry is not inher
 ## Ready evidence (data/projects.md ready-evidence= token, config/ready-evidence/)
 
 A project entry may name a ready-evidence command set with `ready-evidence=<name>`, for example `- PropertyCompass2 [no-mistakes +yolo merger=slarti ready-evidence=pc-ready] - ...`.
-The command set is the local, gitignored bash file `config/ready-evidence/<name>` in the same home, run from the project clone with the PR or review URL as `$1` and the named head as `$2`, under `bash -e -o pipefail` so every command in it must succeed.
+The command set is the local, gitignored bash file `config/ready-evidence/<name>` in the same home, run from the project clone with the PR or review URL as `$1`, the named head as `$2`, and `FM_BIN` set to the home's `bin` directory, under `bash -e -o pipefail` so every command in it must succeed.
 It runs only where a done is registered: `bin/fm-pr-check.sh`, including the merge-time re-record that runs before the merge, and `bin/fm-review-check.sh`.
+Registration runs it before `bin/fm-pr-check.sh` hands a PR to its `merger=` home, so a fail hands nothing off; in a home with `config/pr-register-scan`, the next watcher scan sweep runs it again, and elsewhere the PR is registered again by hand.
 Each run records its verdict in the task's metadata as one `ready_evidence=<pass|fail> <head> <url> [<line>]` line, and a fail refuses the registration.
 Every other done check, such as `bin/fm-crew-state.sh` and fleet snapshots, only reads that record and never runs a command: a recorded fail reads blocked with its line, and a done whose URL or head has no matching record reads blocked as not yet checked until registration runs the evidence.
 The file lives in captain-private config rather than the project or the worker's copy, because a worker that can edit its own evidence check has no check.
@@ -238,7 +239,7 @@ Like `merger=`, the registry is not inherited, so every home that checks the pro
 A project with no `ready-evidence=` token keeps today's done gate exactly.
 `bin/fm-project-mode.sh --ready-evidence <name>` reads the binding back, and `bin/fm-dod-lib.sh`'s header owns how the command set runs.
 
-For PropertyCompass2, whose `scripts/claude-hooks/verify-pr-review.py` reads a PreToolUse payload on stdin and always exits 0, the command set tests the hook's decision and the PR body headings:
+For PropertyCompass2, whose `scripts/claude-hooks/verify-pr-review.py` reads a PreToolUse payload on stdin and always exits 0, the command set tests the hook's decision and the PR body headings, then requires the PR's last `pc-pre-handoff:v1` admission receipt and a `review-evidence` marker to name its live head (`bin/fm-pr-head-evidence.sh` owns that check):
 
 ```bash
 decision=$(printf '{"tool_name":"Bash","tool_input":{"command":"gh pr merge %s --merge --match-head-commit %s"}}' "$1" "$2" \
@@ -249,6 +250,7 @@ body=$(gh pr view "$1" --json body -q .body | tr -d '\r')
 for heading in Testing Risk 'How to revert'; do
   grep -Eq "^#+ $heading\$" <<<"$body" || { echo "PR body has no $heading heading"; exit 1; }
 done
+"$FM_BIN/fm-pr-head-evidence.sh" --receipt pc-pre-handoff:v1 admission --marker review-evidence "$1" "$2"
 ```
 
 ## PR text selection (data/projects.md pr= token)
