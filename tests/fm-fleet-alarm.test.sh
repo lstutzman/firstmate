@@ -356,6 +356,43 @@ mate 0 0 0
 run_alarm check >/dev/null
 pass 'a declared external wait is not silent held work'
 
+# A home whose every in-flight item is a declared wait with its until time still ahead is waiting, not
+# silent (the librarian shape: two items held until future dates, the mate quiet far past the window).
+# The snapshot counts only waits whose time is ahead, so a past until time leaves the counts out and the
+# finding fires as before; a wait beside other in-flight work, or an older summary, still alarms.
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(in_flight=2, holds=0, dated_wait_in_flight=2, dated_wait_child_holds=0)"
+out=$(run_alarm check)
+[ -z "$out" ] || fail "in-flight items all in a dated wait must not alarm: $out"
+edit_mate_summary "value['counts'].update(in_flight=2, holds=0, dated_wait_in_flight=0, dated_wait_child_holds=0)"
+assert_contains "$(run_alarm check)" 'holding work silent' 'dated waits whose time has passed still alarm'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(in_flight=3, holds=0, dated_wait_in_flight=2, dated_wait_child_holds=0)"
+assert_contains "$(run_alarm check)" 'holding work silent' 'other in-flight work beside dated waits still alarms'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(in_flight=2, holds=0, dated_wait_in_flight=2, dated_wait_child_holds=0, active_children=1)"
+assert_contains "$(run_alarm check)" 'holding work silent' 'a working child beside dated waits still alarms'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(active_children=0, in_flight=1, holds=1, child_holds=1, dated_wait_in_flight=1, dated_wait_child_holds=1)"
+out=$(run_alarm check)
+[ -z "$out" ] || fail "a child paused until a future time must not alarm: $out"
+edit_mate_summary "value['counts'].update(dated_wait_in_flight=1, dated_wait_child_holds=0)"
+assert_contains "$(run_alarm check)" 'holding work silent' 'a paused child with no dated wait still alarms'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(in_flight=1, holds=1, child_holds=1, dated_wait_in_flight=2, dated_wait_child_holds=1)"
+assert_contains "$(run_alarm check)" 'invalid work counts' 'dated waits above the in-flight count are invalid, not hidden'
+mate 0 0 0
+run_alarm check >/dev/null
+pass 'a dated declared wait is not silent held work'
+
 # An offline laptop has no collected inventory, rather than a broken document.
 printf -- '- gilligan - laptop (host: macbook.invalid; root: /remote/code; home: /remote/gilligan; scope: test; projects: alpha; added 2026-10-26)\n' \
   > "$HOME_FIX/data/secondmates.md"
