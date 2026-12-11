@@ -164,7 +164,22 @@ printf 'primary harness defaults\n' > "$PARENT/config/crew-harness"
 
 cat > "$FAKEBIN/fake-ssh" <<'SH'
 #!/usr/bin/env bash
-printf 'call\n' >> "$FM_FAKE_SSH_COUNT"  # one appended line per call: overlapping calls cannot lose or corrupt a count
+# The encoded remote argv is the last argument. Decoding it before the
+# transport checks below counts even a malformed call.
+command_fields=$(perl -MMIME::Base64=decode_base64 -e '
+  my $data=decode_base64($ARGV[0]);
+  my @args=split(/\0/, $data);
+  print join("\t", map { defined $_ ? $_ : "" } @args[0..2]);
+' "${!#}")
+IFS=$'\t' read -r command_name _command_action command_rel <<EOF
+$command_fields
+EOF
+# The remote reply source keeps reading through this transport in the
+# background on its own schedule. Its reads get their own counter, so a counted
+# window holds only the calls the command under test made.
+count_file=$FM_FAKE_SSH_COUNT
+[ "$command_name" != fm-remote-delta-read.sh ] || count_file=$FM_FAKE_SSH_COUNT.reply-source
+printf 'call\n' >> "$count_file"  # one appended line per call: overlapping calls cannot lose or corrupt a count
 # A held call waits for the test to release it, but a test that dies or loses
 # the release must fail the call by name instead of hanging the job.
 hold_until_released() { # <release-file> <what>
@@ -183,15 +198,6 @@ shift 2
 [ "$host" = remote-mac ] || exit 91
 [ "$entry" = fm-remote-entrypoint.sh ] || exit 92
 cd "$FM_FAKE_REMOTE_CWD" || exit 93
-argv_b64=$4
-command_fields=$(perl -MMIME::Base64=decode_base64 -e '
-  my $data=decode_base64($ARGV[0]);
-  my @args=split(/\0/, $data);
-  print join("\t", map { defined $_ ? $_ : "" } @args[0..2]);
-' "$argv_b64")
-IFS=$'\t' read -r command_name _command_action command_rel <<EOF
-$command_fields
-EOF
 case "${FM_FAKE_SSH_MODE:-normal}:$command_name:$command_rel" in
   inherit-partial:fm-remote-inherit.sh:config/crew-harness) exit 255 ;;
   inherit-block:fm-remote-inherit.sh:data/captain-shared.md)
