@@ -523,9 +523,10 @@ def work_counts(summary, counts):
     if type(external) is not int or external < 0:
         raise ValueError('invalid work counts')
     # An in-flight item in a declared wait whose until time is still ahead is waiting too; the
-    # snapshot counts only waits not yet due, and never more of them than in-flight items.
+    # snapshot counts only waits not yet due and each in-flight item in at most one wait count, so the
+    # waits together never exceed the in-flight items.
     dated, dated_child = dated_waits(counts)
-    if dated > work[0] or dated_child > dated:
+    if waiting + external + dated > work[0] or dated_child > dated:
         raise ValueError('invalid work counts')
     work[0] = max(0, work[0] - waiting - external - dated)
     return work

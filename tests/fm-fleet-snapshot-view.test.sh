@@ -1590,6 +1590,9 @@ EOF
   assert_dated '.counts.dated_wait_in_flight == 0' "a held item with no hold-until is not a dated wait"
   write_dated_backlog " (hold: choose a route) (hold-kind: captain) (hold-until: 2026-12-18)"
   assert_dated '.counts.dated_wait_in_flight == 0' "a captain hold is not a dated wait"
+  write_dated_backlog " (hold: waits on the vendor) (hold-kind: external) (hold-until: 2026-12-18)"
+  assert_dated '.counts.in_flight == 1 and .counts.external_wait_in_flight == 1 and .counts.dated_wait_in_flight == 0' \
+    "an external hold with hold-until ahead is counted once, as an external wait"
   write_dated_backlog ""
   mkdir -p "$home/projects/dated"
   fm_write_meta "$home/state/dated-item.meta" \
@@ -1602,6 +1605,13 @@ EOF
   printf 'paused [at=1000]: waiting on the copy; until 2026-12-10T00:00Z\n' > "$home/state/dated-item.status"
   assert_dated '.counts.child_holds == 1 and .counts.dated_wait_in_flight == 0 and .counts.dated_wait_child_holds == 0' \
     "a child paused with a past until time is not a wait"
+  printf 'paused [until=2026-12-18T00:00Z] [at=1000]: waiting on the copy\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 1 and .counts.dated_wait_child_holds == 1' \
+    "a child paused with an until tag ahead is a dated wait"
+  printf 'paused [until=2026-12-10T00:00Z] [at=1000]: waiting on the copy\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a child paused with a past until tag is not a wait"
+  printf 'paused [at=1000]: waiting on the copy; see [until=2026-12-18T00:00Z]\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 0' "an until tag after the first colon is not a dated wait"
   printf 'paused [at=1000]: waiting on the copy\n' > "$home/state/dated-item.status"
   assert_dated '.counts.dated_wait_in_flight == 0' "a child paused with no until time is not a dated wait"
   printf 'working [at=1000]: building; until 2026-12-18T00:00Z\n' > "$home/state/dated-item.status"

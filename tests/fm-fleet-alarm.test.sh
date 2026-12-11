@@ -391,6 +391,11 @@ edit_mate_summary "value['counts'].update(in_flight=1, holds=1, child_holds=1, d
 assert_contains "$(run_alarm check)" 'invalid work counts' 'dated waits above the in-flight count are invalid, not hidden'
 mate 0 0 0
 run_alarm check >/dev/null
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(in_flight=2, holds=0, waiting_on_merge=1, external_wait_in_flight=1, dated_wait_in_flight=1, dated_wait_child_holds=0)"
+assert_contains "$(run_alarm check)" 'invalid work counts' 'wait counts that together exceed the in-flight count are invalid, not hidden'
+mate 0 0 0
+run_alarm check >/dev/null
 pass 'a dated declared wait is not silent held work'
 
 # An offline laptop has no collected inventory, rather than a broken document.
