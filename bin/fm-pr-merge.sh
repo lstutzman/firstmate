@@ -215,7 +215,9 @@
 # a Forgejo API field yet.
 #
 # A project registered with merger=<home> is refused from every other home
-# before any forge command, naming the merger and the handoff line to use; the
+# before any other forge command, naming the merger and the handoff line to
+# use; a project that also registers ready-evidence=<n> first runs that
+# evidence and, on a fail, prints its reason instead of the handoff line. The
 # merger-home block below owns how this home knows its own id.
 #
 # A project registered with admission=<config> is merged only when the captain
@@ -945,12 +947,32 @@ print_merge_handoff() {  # <home> <status-line>
     *) echo "error: this home's parent channel cannot be resolved, so report '$2' to the captain by hand" >&2 ;;
   esac
 }
+# The handoff printed below is gated like bin/fm-pr-check.sh's: a project
+# registered with ready-evidence=<n> runs that command set against the PR's
+# live GitHub head first (an unreadable head is passed as empty), and a fail
+# prints its reason and no handoff. Nothing is recorded in the task metadata.
+merger_handoff_ready_evidence() (
+  local name head=''
+  # shellcheck source=bin/fm-dod-lib.sh
+  . "$SCRIPT_DIR/fm-dod-lib.sh" || { echo "the ready-evidence library cannot be loaded"; exit 1; }
+  name=$(fm_dod_ready_evidence_binding "$MERGE_PROJECT") || { printf '%s\n' "$name"; exit 1; }
+  [ -n "$name" ] || exit 0
+  if [ "$PROVIDER" = github ]; then
+    head=$(cd "$STATE" && gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null) || head=''
+    fm_pr_head_valid "$head" || head=''
+  fi
+  fm_dod_ready_evidence_run "$name" "$MERGE_PROJECT" "$URL" "$head"
+)
 if [ -n "$MERGE_PROJECT" ]; then
   if ! MERGE_MERGER=$("$SCRIPT_DIR/fm-project-mode.sh" --merger "$(basename "$MERGE_PROJECT")" 2>/dev/null); then
     echo "error: PR merge refused: the merger binding for $(basename "$MERGE_PROJECT") cannot be read (run bin/fm-project-mode.sh --merger $(basename "$MERGE_PROJECT") for the refusal)" >&2
     exit 1
   fi
   if [ -n "$MERGE_MERGER" ] && [ "$MERGE_SELF" != "$MERGE_MERGER" ]; then
+    if ! MERGE_EVIDENCE_REASON=$(merger_handoff_ready_evidence); then
+      echo "error: PR merge refused: $(basename "$MERGE_PROJECT") is merged only by home $MERGE_MERGER, and this PR is not ready to hand to it: $MERGE_EVIDENCE_REASON" >&2
+      exit 1
+    fi
     echo "error: PR merge refused: $(basename "$MERGE_PROJECT") is merged only by home $MERGE_MERGER, and this home is $MERGE_SELF; hand the PR to that home instead:" >&2
     print_merge_handoff "$MERGE_MERGER" \
       "$(status_stamp_line "$(fm_merge_handoff_line "$MERGE_MERGER" "$URL")")"

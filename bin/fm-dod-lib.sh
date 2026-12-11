@@ -1383,7 +1383,8 @@ fm_dod_ready_evidence_binding() {  # <project>
 }
 
 # Runs command set <name> for <url> at <head>: 0 and no output when it passes,
-# 1 with a one-line reason otherwise. Only fm_dod_ready_evidence_register calls it.
+# 1 with a one-line reason otherwise. fm_dod_ready_evidence_register calls it,
+# and so does bin/fm-pr-merge.sh before it prints a merger handoff.
 fm_dod_ready_evidence_run() {  # <name> <project> <url> <head>
   local name=$1 project=$2 url=$3 head=$4 file out rc secs=${FM_READY_EVIDENCE_TIMEOUT:-30} lib_dir
   lib_dir=$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)
