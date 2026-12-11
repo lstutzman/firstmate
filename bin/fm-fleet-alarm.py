@@ -582,6 +582,14 @@ def held_work(summary, counts):
     return max(0, counts['holds'] - backlog)
 
 
+def held_asks_only(summary, asks, open_count):
+    # True when every open decision in the mate's status log is its own needs-decision for a captain hold
+    # (captain-hold-<id>-<n>) whose id the summary still holds as a queued or held backlog row.
+    held = {row.get('id') for key in ('holds', 'queued') for row in (summary.get(key) or []) if isinstance(row, dict)}
+    ids = [match[1] for key in asks if (match := re.fullmatch(r'captain-hold-(.+)-[0-9]+', key))]
+    return bool(asks) and len(ids) == len(asks) == open_count and all(i in held for i in ids)
+
+
 def working_on_task(summary, counts, open_decisions, last_verb, paused_until, age, cfg, cause, plain_asks, covered_blocked='0'):
     # The mate's own latest line says it is working, or paused for work it still holds, and
     # nobody is waiting on it: a long task that reports sparingly, not a mate gone quiet. A
@@ -870,6 +878,13 @@ done < "$2"
                            and time.time() <= int(paused_until) + cfg['silent_minutes'] * 60)
             effective_open = int(open_decisions) - (int(covered_blocked) if pause_holds else 0)
             if not any(work) and effective_open == 0:
+                continue
+            # No work in flight, no active, parked or paused child, and the summary counts no open decision: the
+            # mate holds only queued backlog items. A needs-decision its status log still folds as open is then
+            # the captain hold the mate re-held (captain-hold-<id>-<n>, id still held in the summary), not work
+            # that went quiet. Any other open line, or a child asking the mate, still counts.
+            if (not any(work) and counts.get('decisions_open') == 0 and not child_asking(summary, counts)
+                    and held_asks_only(summary, asks.split(), effective_open)):
                 continue
             if waiting_on_captain(summary, counts):
                 continue
