@@ -584,8 +584,9 @@ def held_work(summary, counts):
 
 def held_asks_only(summary, asks, open_count):
     # True when every open decision in the mate's status log is its own needs-decision for a captain hold
-    # (captain-hold-<id>-<n>) whose id the summary still holds as a queued or held backlog row.
-    held = {row.get('id') for key in ('holds', 'queued') for row in (summary.get(key) or []) if isinstance(row, dict)}
+    # (captain-hold-<id>-<n>) whose id the summary still holds as a queued or held backlog row, or lists as
+    # landed (FLEET-659: a hold released and closed with no resolved line stays open in the log).
+    held = {row.get('id') for key in ('holds', 'queued', 'landed') for row in (summary.get(key) or []) if isinstance(row, dict)}
     ids = [match[1] for key in asks if (match := re.fullmatch(r'captain-hold-(.+)-[0-9]+', key))]
     return bool(asks) and len(ids) == len(asks) == open_count and all(i in held for i in ids)
 
@@ -881,7 +882,7 @@ done < "$2"
                 continue
             # No work in flight, no active, parked or paused child, and the summary counts no open decision: the
             # mate holds only queued backlog items. A needs-decision its status log still folds as open is then
-            # the captain hold the mate re-held (captain-hold-<id>-<n>, id still held in the summary), not work
+            # the captain hold the mate re-held (captain-hold-<id>-<n>, id still held or landed in the summary), not work
             # that went quiet. Any other open line, or a child asking the mate, still counts.
             if (not any(work) and counts.get('decisions_open') == 0 and not child_asking(summary, counts)
                     and held_asks_only(summary, asks.split(), effective_open)):
