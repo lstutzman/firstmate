@@ -510,6 +510,18 @@ A live agent, including one idle at its prompt, keeps its workspace.
 It is a dry run unless given `--apply`, reads Herdr only, and rewrites a journal only when a live read confirms the task record's workspace, tab, pane, and token and finds no workspace still carrying the old token, so it closes and deletes nothing.
 The script's header owns the exact conditions.
 
+### Closing a restored husk of a torn-down task
+
+The Herdr app keeps a list of closed workspaces and can reopen one as an empty bare-shell workspace long after its task was torn down.
+Such a husk has no task record, so neither pass above sees it.
+The same run closes it when this home's fleet ledger (`state/fleet-ledger.jsonl`, [`fleet-ledger.md`](fleet-ledger.md)) names its task and that task's last lifecycle record is `task.cleaned_up`.
+The label must be the exact child grammar with an optional `[<n>] ` position prefix, so the Terminal workspace and every home workspace never qualify.
+No task record in any local home may carry the label or workspace id, and no journal in any local home may carry its token.
+The workspace must hold one unfocused tab and one pane with no registered agent and an idle childless shell, rechecked under the shared presentation lock.
+An absent or unreadable ledger preserves the workspace.
+The pass closes the exact pane, like the passes above.
+The script's header owns the exact conditions.
+
 ### Operational compromises
 
 - Grouping is best-effort; only an exact same-identity version 2 binding survives a Herdr restart in place.
@@ -527,7 +539,7 @@ The script's header owns the exact conditions.
 - Existing layouts are not force-renamed or rearranged.
 - Missing or ambiguous restart bindings fall back to a fresh nested workspace without a journal while the old projection remains untouched.
 - Crashes, lost responses, failed exact-pane cleanup, or human renames can leave quarantined spaces.
-  Session start removes only the exact home-local, uniquely journal-correlated, childless idle-shell shape above, and the finished-task pass removes only a stopped finished task's own workspace.
+  Session start removes only the exact home-local, uniquely journal-correlated, childless idle-shell shape above, the finished-task pass removes only a stopped finished task's own workspace, and the restored-husk pass removes only an empty reopened workspace of a ledger-recorded torn-down task.
 - Spaces have no cross-home cleanup path, and a secondmate child can clean up only from its exact home.
 - Every stale-looking space outside those two narrow proofs still requires manual cleanup in Herdr's UI after human inspection.
 - Regaining a dedicated space after degradation requires stopping the journal-free task, manually checking the stale projection, and clearing its journal before a genuinely fresh launch.
