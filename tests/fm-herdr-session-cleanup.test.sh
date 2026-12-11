@@ -560,6 +560,16 @@ reset_husk; : > "$FIXTURE_DIR/error-api-snapshot"; assert_husk_preserved "unread
 reset_husk; : > "$FIXTURE_DIR/error-workspace-list"; assert_husk_preserved "unreadable workspace list"
 reset_husk; : > "$FIXTURE_DIR/focus-refuse"; assert_husk_preserved "focus refusal"
 reset_husk; : > "$FIXTURE_DIR/duplicate-token"; assert_husk_preserved "duplicate token"
+# A re-dispatch holds the task's spawn lock while it builds the workspace,
+# before it writes the task record or its ledger entry.
+reset_husk; mkdir "$FM_STATE_OVERRIDE/.spawn-$HUSK_TASK.lock"; assert_husk_preserved "torn-down task being spawned again"
+[ -d "$FM_STATE_OVERRIDE/.spawn-$HUSK_TASK.lock" ] && [ ! -e "$TMP_ROOT/presentation.lock" ] \
+  || fail "restored husk: a busy spawn lock left the locks changed"
+reset_husk; printf '{"v":1,"ts":1,"event":"task.cleaned_up","task":"fm-%s"}\n' "$HUSK_TASK" >> "$HUSK_LEDGER"
+mkdir "$FM_STATE_OVERRIDE/.spawn-fm-$HUSK_TASK.lock"; assert_husk_preserved "another task with the same label being spawned"
+reset_husk; assert_husk_closed "torn-down task with no spawn in flight"
+[ -z "$(find "$FM_STATE_OVERRIDE" "$TMP_ROOT" -maxdepth 1 -name '*.lock')" ] || fail "restored husk: a close left a lock held"
+pass "restored husk: a close releases every lock it took"
 reset_husk; mkdir "$TMP_ROOT/presentation.lock"; assert_husk_preserved "busy presentation lock"
 rm -rf "$TMP_ROOT/presentation.lock"
 # An earlier close can renumber a husk's "[<n>] " prefix between the list read and the lock.

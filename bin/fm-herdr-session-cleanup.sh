@@ -69,7 +69,9 @@
 # and the named session's snapshot shows one tab, one pane, a non-focused tab,
 # no registered agent, and a provably idle childless shell. An absent or
 # unreadable ledger proves nothing and preserves the workspace. The same checks
-# are repeated under the shared presentation lock, and the close is the exact-pane
+# are repeated under this home's state/.spawn-<task>.lock of every ledger task
+# with that label (a busy one means a spawn is building that workspace) and the
+# shared presentation lock, and the close is the exact-pane
 # focus-preserving helper below.
 # The script never calls workspace close. Only the restored-shell pass removes
 # a journal, after the exact pane is confirmed gone and the task record is still
@@ -643,18 +645,21 @@ fm_herdr_cleanup_husk_ledger_load() {
 }
 
 # True when this home's ledger names at least one task with this concise label
-# and every such task's last lifecycle record is task.cleaned_up.
+# and every such task's last lifecycle record is task.cleaned_up. Leaves those
+# tasks in FM_HERDR_HUSK_TASKS.
+FM_HERDR_HUSK_TASKS=()
 fm_herdr_cleanup_husk_torn_down() { # <concise-label>
-  local concise=$1 task last any=0
+  local concise=$1 task last
+  FM_HERDR_HUSK_TASKS=()
   fm_herdr_cleanup_husk_ledger_load || return 1
   while IFS=$'\t' read -r task last; do
     [ -n "$task" ] || continue
     fm_task_id_creation_valid "$task" || continue
     [ "$(fm_backend_herdr_projection_concise_task_label "$task")" = "$concise" ] || continue
     [ "$last" = task.cleaned_up ] || return 1
-    any=1
+    FM_HERDR_HUSK_TASKS+=("$task")
   done <<< "$FM_HERDR_HUSK_LEDGER_LAST"
-  [ "$any" = 1 ]
+  [ "${#FM_HERDR_HUSK_TASKS[@]}" -gt 0 ]
 }
 
 FM_HERDR_HUSK_LIVE=
@@ -689,7 +694,7 @@ fm_herdr_cleanup_husk_unowned() { # <concise-label> <token> <workspace>
 
 fm_herdr_cleanup_husk_one() { # <session> <workspace> <label>
   local session=$1 workspace=$2 label=$3 title token concise presentation_lock
-  local snapshot current pane
+  local snapshot current pane task
   title=$(fm_herdr_cleanup_husk_title "$label")
   token=$(fm_herdr_cleanup_title_token "$title") || return 0
   concise=${title#'└ '}
@@ -701,11 +706,22 @@ fm_herdr_cleanup_husk_one() { # <session> <workspace> <label>
     fm_herdr_cleanup_warn "restored husk $concise skipped because the shared presentation lock is unavailable"
     return 0
   }
-  if ! fm_lock_try_acquire "$presentation_lock"; then
+  # A spawn of any task with this label holds its spawn lock from before its
+  # workspace exists until its record and ledger entry are written.
+  FM_HERDR_CLEANUP_HELD=()
+  for task in "${FM_HERDR_HUSK_TASKS[@]}"; do
+    if ! fm_herdr_cleanup_take "$STATE/.spawn-$task.lock"; then
+      fm_herdr_cleanup_release_all
+      fm_herdr_cleanup_warn "restored husk $concise preserved because a spawn lock for $task is busy"
+      return 0
+    fi
+  done
+  if ! fm_herdr_cleanup_take "$presentation_lock"; then
+    fm_herdr_cleanup_release_all
     fm_herdr_cleanup_warn "restored husk $concise skipped because the shared presentation lock is busy"
     return 0
   fi
-  # Under the lock: read the workspace's current label (an earlier close can
+  # Under the locks: read the workspace's current label (an earlier close can
   # renumber its "[<n>] " prefix), re-index every home, and read the snapshot.
   snapshot=$(fm_backend_herdr_cli "$session" api snapshot 2>/dev/null) || snapshot=
   current=$(printf '%s' "$snapshot" | jq -er --arg workspace "$workspace" '
@@ -720,14 +736,14 @@ fm_herdr_cleanup_husk_one() { # <session> <workspace> <label>
     || ! fm_herdr_cleanup_husk_unowned "$concise" "$token" "$workspace" \
     || ! fm_herdr_cleanup_snapshot_candidate "$snapshot" "$workspace" "$current" "$token" '' '' ''; then
     fm_herdr_cleanup_warn "restored husk $concise preserved because its locked candidate snapshot was ambiguous"
-    fm_lock_release "$presentation_lock" || true
+    fm_herdr_cleanup_release_all
     return 0
   fi
   pane=$FM_HERDR_CLEANUP_PANE
   if [ "$(fm_backend_herdr_pane_agent_state "$session" "$pane")" != no-agent ] \
     || ! fm_backend_herdr_pane_idle_shell_pid "$session" "$pane" >/dev/null; then
     fm_herdr_cleanup_warn "restored husk $concise preserved because its pane is not a provably idle childless shell"
-    fm_lock_release "$presentation_lock" || true
+    fm_herdr_cleanup_release_all
     return 0
   fi
   fm_backend_herdr_projection_close_pane_focus_preserving \
@@ -735,7 +751,7 @@ fm_herdr_cleanup_husk_one() { # <session> <workspace> <label>
   if [ "$(fm_backend_herdr_pane_agent_state "$session" "$pane")" != dead ]; then
     fm_herdr_cleanup_warn "restored husk $concise preserved because exact pane closure could not be confirmed"
   fi
-  fm_lock_release "$presentation_lock" || true
+  fm_herdr_cleanup_release_all
   return 0
 }
 

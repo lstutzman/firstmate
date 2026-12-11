@@ -517,7 +517,7 @@ Such a husk has no task record, so neither pass above sees it.
 The same run closes it when this home's fleet ledger (`state/fleet-ledger.jsonl`, [`fleet-ledger.md`](fleet-ledger.md)) names its task and that task's last lifecycle record is `task.cleaned_up`.
 The label must be the exact child grammar with an optional `[<n>] ` position prefix, so the Terminal workspace and every home workspace never qualify.
 No task record in any local home may carry the label or workspace id, and no journal in any local home may carry its token.
-The workspace must hold one unfocused tab and one pane with no registered agent and an idle childless shell, rechecked under the shared presentation lock.
+The workspace must hold one unfocused tab and one pane with no registered agent and an idle childless shell, rechecked under the spawn lock of every ledger task with that label and the shared presentation lock; a busy spawn lock means a spawn is building that workspace, so it is preserved.
 An absent or unreadable ledger preserves the workspace.
 The pass closes the exact pane, like the passes above.
 The script's header owns the exact conditions.
