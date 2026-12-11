@@ -1287,17 +1287,18 @@ test_bundle_keeps_single_items_single() {
 test_closed_bundle_is_never_reopened_and_started_parts_stay_separate() {
   local out
   world bundle-closed '{}'
-  bundle '[["a","Alpha","low","api/a.cs","api"]]' >/dev/null || fail "first run must succeed"
+  bundle '[["a","Alpha","low","api/a.cs","api"],["d","Delta","low","api/d.cs","api"]]' >/dev/null || fail "first run must succeed"
   jq '."PC-101".state = "Done"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
-  out=$(bundle '[["a","Alpha","low","api/a.cs","api"],["b","Beta","low","api/b.cs","api"]]' RUN_DATE=2026-11-06) || fail "second run must succeed"
+  out=$(bundle '[["a","Alpha","low","api/a.cs","api"],["d","Delta","low","api/d.cs","api"],["b","Beta","low","api/b.cs","api"]]' RUN_DATE=2026-11-06) || fail "second run must succeed"
   assert_equals "PC-102 PC-102 PC-101" "$(jq -r '[.filings.a.issue, .filings.b.issue, .filings.a.recurrence_of] | join(" ")' <<<"$out")" "the recurring and the new finding go to the next part, the recurrence naming the closed bundle"
   assert_equals "Done 3" "$(issue PC-101 .state) $(issue PC-101 .priority)" "the closed bundle keeps its state and priority"
   assert_no_regex "^issue update PC-101 " "$LDIR/calls" "the closed bundle is never written"
   assert_contains "$(body_of PC-102)" "$(line_of a) Alpha (low); recurred, was in PC-101" "the recurring line names the closed bundle"
-  assert_equals "PC-102 --related PC-101 --verify" "$(cat "$LDIR/relations")" "and the next part is linked to it"
-  assert_contains "$(body_of PC-102)" "Location: api/a.cs, api/b.cs" "the next part includes both code locations"
+  assert_equals "PC-102 PC-101" "$(jq -r '[.filings.d.issue, .filings.d.recurrence_of] | join(" ")' <<<"$out")" "a second recurring line of the closed bundle goes there too"
+  assert_equals "PC-102 --related PC-101 --verify" "$(cat "$LDIR/relations")" "and the next part is linked to the closed bundle once"
+  assert_contains "$(body_of PC-102)" "Location: api/a.cs, api/b.cs, api/d.cs" "the next part includes every code location"
   jq '."PC-102".state = "In Progress"' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
-  out=$(bundle '[["a","Alpha","low","api/a.cs","api"],["b","Beta","low","api/b.cs","api"],["c","Gamma","low","api/c.cs","api"]]' RUN_DATE=2026-11-07) || fail "third run must succeed"
+  out=$(bundle '[["a","Alpha","low","api/a.cs","api"],["d","Delta","low","api/d.cs","api"],["b","Beta","low","api/b.cs","api"],["c","Gamma","low","api/c.cs","api"]]' RUN_DATE=2026-11-07) || fail "third run must succeed"
   assert_equals "PC-102 PC-103" "$(jq -r '[.filings.a.issue, .filings.c.issue] | join(" ")' <<<"$out")" "a repeat sighting stays on its open part, and a started part takes no new line"
   assert_equals "Automated findings: api (code review) part 3" "$(issue PC-103 .title)" "the next part keeps the existing bundle rules"
   pass "fm-officer-linear: a recurrence never reopens a closed bundle; it goes to the next part, and a started part takes no new line"

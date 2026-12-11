@@ -596,6 +596,7 @@ class Filer:
         self.cache, self.creates, self.bumps, self.dups = {}, 0, [], {}
         self.titles = {}  # team -> its newest items for exact-title lookups, read once a run (title_index)
         self.fleet_names = None  # the lower-cased label names of team FLEET, read once a run, only when fleet work is filed
+        self.related = set()  # (item, closed item) links written this run, so several recurring lines link once
 
     def team_for(self, project):
         """The team a finding files in: FLEET for fleet work (fleet_work), else this Filer's own team."""
@@ -827,7 +828,9 @@ class Filer:
         return max(1, (current or 5) - additions)
 
     def relate(self, ident, old):
-        """Links a recurrence to the closed item it repeats; the error text, or None."""
+        """Links a recurrence to the closed item it repeats, once a run per pair; the error text, or None."""
+        if (ident, old) in self.related:
+            return None
         try:
             self.lin(["issue", "relation", "add", ident, "--related", old, "--dry-run"])
             self.lin(["issue", "relation", "add", ident, "--related", old, "--verify"])
@@ -835,6 +838,7 @@ class Filer:
             if exc.code in RATE_OR_BUDGET:
                 raise
             return str(exc)
+        self.related.add((ident, old))
         return None
 
     def recur(self, f, old, label_set, describe, priority=None):

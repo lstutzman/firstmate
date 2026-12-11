@@ -110,7 +110,7 @@ in team FLEET, label Bug alone (no Source, area or project there), keyed by
 its id (kind, page and object), as a line on its page's bundle (docs/officers/contract.md
 "Bundles"), so a finding nobody fixed raises its own found count once a day and that count
 is the priority lever. A card's own words never go to Linear: the line names the card by id.
-A recurring finding reopens the existing item under the filing contract.
+A recurring finding of a closed item never reopens it: it goes to the page's bundle naming it, under the filing contract.
 A daily read-only sample reports recent FLEET and PC items missing filing fields,
 within --max-linear-calls, regardless of --writes. A page-old or shown-after-done
 finding whose open item exists and whose score reaches the rubric minimum gets a start
@@ -791,7 +791,7 @@ def _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, view
 
 def file_findings(lib, off, findings, args, key, ledger, found, jev, lin):
     """Files every open finding, highest score first, in one bundle per fleet-app page (lib.Bundles; the route is the
-    line's place); returns (writes done, why Linear stopped or None). Recurrences reopen their existing items."""
+    line's place); returns (writes done, why Linear stopped or None). A recurrence of a closed item goes to the bundle, never reopening it."""
     day, out = key[:10], args.out
     filer = lib.Filer(off, lin, args.team, day, out, ledger, found, jev, args.max_creates)
     bundles = lib.Bundles(filer, args.bundle_cap, area=lambda f: f["raw"]["page"])
