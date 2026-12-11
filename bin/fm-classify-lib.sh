@@ -320,7 +320,8 @@ status_is_terminal_verb() {
 
 # 0 if the given (last) status line matches a captain-relevant verb.
 # Verb-aware by default: terminal verbs always match; nonterminal progress verbs
-# (working, resolved, captain-held) and paused never match from free-text prose;
+# (working, resolved, captain-held) and paused never match from free-text prose,
+# except a paused PR return keyed pr-return-<n>, which the parent must relay;
 # only lines without those leading verbs may still match free-text tokens for
 # legacy bare lines such as "merged" or "PR ready".
 # Regex matching ignores any emission-time tag before the first colon - here and
@@ -333,6 +334,10 @@ status_is_captain_relevant() {
   status_line_verb "$line" verb
   case "$verb" in
     working|resolved|captain-held|"${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}")
+      # A merger's PR return (bin/fm-secondmate-report.sh --pr-return) is a
+      # paused wait on the owner home that the parent must relay, so it surfaces.
+      [ "$verb" = "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" ] \
+        && [[ ${line%%:*} =~ \[key=pr-return-[0-9]+\] ]] && return 0
       return 1
       ;;
   esac

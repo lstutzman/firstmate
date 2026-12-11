@@ -212,6 +212,26 @@ EOF
   pass "ssh, https, pull request and task dependencies are re-checked read-only"
 }
 
+# A merger's PR return (bin/fm-secondmate-report.sh --pr-return) on its parent channel is a
+# paused wait on the owner home: it opens no decision, and once the returned PR merges this
+# recheck clears it, the merge-time notice the decision sweep gave the older blocked return.
+test_pr_return_clears_on_merge() {
+  local h out
+  h=$(mkhome pr-return)
+  printf 'kind=secondmate\n' > "$h/state/slarti.meta"
+  addlog "$h" slarti <<EOF
+paused [key=pr-return-7] [cause=external] [dep=pr/o/r/7] [at=1790000001]: [handoff=ios] https://github.com/o/r/pull/7 returned: landing checks failed
+EOF
+  : > "$UP/.calls"
+  out=$(recheck "$h")
+  assert_contains "$out" "file=slarti.status dep=pr/o/r/7 verdict=waiting" "an open returned PR waits"
+  [ -z "$(status_open_decisions "$h/state/slarti.status" secondmate)" ] || fail "the PR return opened a decision"
+  printf 'MERGED' > "$UP/https___github.com_o_r_pull_7"
+  out=$(recheck "$h")
+  assert_contains "$out" "file=slarti.status dep=pr/o/r/7 verdict=cleared" "a merged returned PR clears the return"
+  pass "a merger's paused PR return opens no decision and clears once its PR merges"
+}
+
 test_https_refuses_internal_hosts() {
   local h out host n
   h=$(mkhome internal)
@@ -537,6 +557,7 @@ test_flapping_dependency_wakes_once
 test_pass_cap_and_cache
 test_overdue_once
 test_dependency_kinds
+test_pr_return_clears_on_merge
 test_https_refuses_internal_hosts
 test_https_refuses_non_public_resolution
 test_https_pins_public_address

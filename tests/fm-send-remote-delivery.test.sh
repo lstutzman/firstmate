@@ -338,6 +338,23 @@ pr_return_fixture() {  # <name> -> sets dir fb home merger url
   url=https://github.com/o/r/pull/42
 }
 
+# A return waits on the owner home, never on the captain: it opens no decision
+# (so no Captain's Log coverage check counts it as an ask), still reads as a
+# captain-relevant event that wakes the parent, and a later resolved line for
+# its key leaves the open set empty, as it did when the return was blocked.
+pr_return_is_not_an_ask() {  # <parent-channel-status> <case>
+  local status=$1 name=$2 open
+  open=$(bash -c '. "$1"; status_open_decisions "$2" secondmate' bash "$ROOT/bin/fm-classify-lib.sh" "$status") \
+    || fail "$name: the decision fold could not read the parent channel"
+  case "$open" in *pr-return-42*) fail "$name: the return opened a decision, which reads as a captain ask: $open" ;; esac
+  bash -c '. "$1"; status_span_has_actionable "$2" 0' bash "$ROOT/bin/fm-classify-lib.sh" "$status" \
+    || fail "$name: the return no longer wakes the parent"
+  printf 'resolved [key=pr-return-42] [at=%s]: relayed to the owner home\n' "$(date +%s)" >> "$status"
+  open=$(bash -c '. "$1"; status_open_decisions "$2" secondmate' bash "$ROOT/bin/fm-classify-lib.sh" "$status") \
+    || fail "$name: the decision fold could not read the resolved parent channel"
+  [ -z "$open" ] || fail "$name: the resolved return left an open decision: $open"
+}
+
 pr_return_seed_handoff() {  # <home> <owner-home>
   local forward="${FM_FROMFIRST_MARK}delivery=42abcdef01234567 blocked [key=merge-handoff-42] [cause=external] [dep=pr/o/r/42]: [handoff=merger] $url is ready to merge"
   fm_task_inbox_write "$1/state" merger "$forward"$'\nowner-home='"$2" fire-and-forget >/dev/null \
@@ -353,13 +370,14 @@ test_pr_return_unconfirmed_owner_wakes_parent() {
     || fail "the merger could not submit a return whose owner delivery is unavailable"
   [ -z "$(find "$home/state" -path '*/rsm.inbox/*.msg' 2>/dev/null)" ] \
     || fail "an unavailable owner must not receive the return"
-  assert_grep "blocked [key=pr-return-42] [cause=external] [dep=pr/o/r/42]" "$home/state/merger.status" \
-    "an unconfirmed owner delivery must leave a waking blocked return for the parent"
+  assert_grep "paused [key=pr-return-42] [cause=external] [dep=pr/o/r/42]" "$home/state/merger.status" \
+    "an unconfirmed owner delivery must leave a waking paused return for the parent"
   assert_grep "[handoff=rsm] $url returned: landing checks failed (parent relay required because delivery to owner home rsm was unconfirmed)" \
-    "$home/state/merger.status" "the parent's blocked return must name the owner it could not reach"
+    "$home/state/merger.status" "the parent's paused return must name the owner it could not reach"
   assert_no_grep "PR return delivered" "$home/state/merger.status" \
     "an unconfirmed owner delivery must not write a silent receipt"
-  pass "a return whose owner home cannot be reached stays a waking blocked line for the parent"
+  pr_return_is_not_an_ask "$home/state/merger.status" unconfirmed
+  pass "a return whose owner home cannot be reached stays a waking line for the parent and is not a captain ask"
 }
 
 test_pr_return_ambiguous_owner_wakes_parent() {
@@ -374,14 +392,15 @@ test_pr_return_ambiguous_owner_wakes_parent() {
     || fail "the merger could not submit a return with two candidate owners"
   [ -z "$(find "$home/state/rsm.inbox" "$home/state/other.inbox" -name '*.msg' 2>/dev/null)" ] \
     || fail "a return with two candidate owners must not be sent to either"
-  assert_grep "blocked [key=pr-return-42] [cause=external] [dep=pr/o/r/42]" "$home/state/merger.status" \
-    "an ambiguous owner must leave a waking blocked return for the parent"
+  assert_grep "paused [key=pr-return-42] [cause=external] [dep=pr/o/r/42]" "$home/state/merger.status" \
+    "an ambiguous owner must leave a waking paused return for the parent"
   assert_grep "]: $url returned: landing checks failed (parent relay required because the handoff did not identify an owner home)" \
-    "$home/state/merger.status" "the parent's blocked return must say no owner home was identified"
+    "$home/state/merger.status" "the parent's paused return must say no owner home was identified"
   assert_no_grep "[handoff=" "$home/state/merger.status" "an ambiguous return must not name either owner"
   assert_no_grep "PR return delivered" "$home/state/merger.status" \
     "an ambiguous return must not write a silent receipt"
-  pass "a return with two different machine-delivered owners stays a waking blocked line for the parent"
+  pr_return_is_not_an_ask "$home/state/merger.status" ambiguous
+  pass "a return with two different machine-delivered owners stays a waking line for the parent and is not a captain ask"
 }
 
 # A remote mate cannot read this host's files, so a steer naming a path under

@@ -34,8 +34,8 @@
 #       - in a secondmate's status file (its task record reads `kind=secondmate`), a relay of an
 #         event the secondmate already handled: bin/fm-pr-check.sh's `working: merge handoff
 #         delivered to home <home> inbox: <url>`.
-#     A line carrying a `[handoff=<home>]` tag folds only as a repeat ask: the parent must relay
-#     it. A decision-owned payload (`needs-decision:`) with no unread line stays ACTION.
+#     A line carrying a `[handoff=<home>]` tag folds only as a repeat ask, and a merger's paused
+#     PR return (`[key=pr-return-<n>]`) never folds: the parent must relay it. A decision-owned payload (`needs-decision:`) with no unread line stays ACTION.
 #   - stale: bin/fm-crew-state.sh reports the task paused, its newest status line is such a
 #     pause, and the wake text is not the watcher's "declared clearing time has passed" recheck.
 #   - check `merge landed: <task> <pr-url>`: the task is already torn down (its record is gone;
@@ -207,7 +207,8 @@ unread_line_folds() {
   status_line_verb "$line" verb
   case "$verb:$line" in
     needs-decision:*) ;;
-    *'[handoff='*) printf 'unread line to relay: %s' "$(short "$line" 90)"; return 1 ;;
+    *'[handoff='*|"${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}"':'*'[key=pr-return-'*)
+      printf 'unread line to relay: %s' "$(short "$line" 90)"; return 1 ;;
   esac
   case "$verb" in
     "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}")
