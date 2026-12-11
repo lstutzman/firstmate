@@ -1316,15 +1316,21 @@ test_e2e_background_session_keeps_its_lock_across_a_recycled_chain() {
   grep -qx "$frontend" "$dir/state/phase-1/ancestry" || fail "the healthy chain did not reach the front-end"
   expect_phase_owned "$dir" 1 2 "$frontend" "healthy chain"
 
-  # Recycle the bridge: the daemon ends, the pty-host is reparented to init, and
-  # the front-end that holds the lock stays alive.
+  # Recycle the bridge: the daemon ends, the pty-host is reparented away from it
+  # (to init, or to a child subreaper such as systemd --user), and the front-end
+  # that holds the lock stays alive.
   kill -TERM "$daemon"
+  local ptyhost_ppid
   i=0
-  while [ "$i" -lt 200 ] && { kill -0 "$daemon" 2>/dev/null || [ "$(ps -o ppid= -p "$ptyhost" 2>/dev/null | tr -d ' ')" != 1 ]; }; do
+  while :; do
+    ptyhost_ppid=$(ps -o ppid= -p "$ptyhost" 2>/dev/null | tr -d ' ')
+    if ! kill -0 "$daemon" 2>/dev/null && [ -n "$ptyhost_ppid" ] && [ "$ptyhost_ppid" != "$daemon" ]; then
+      break
+    fi
+    [ "$i" -lt 200 ] || fail "the pty-host was not reparented away from the daemon after it ended (ppid ${ptyhost_ppid:-none})"
     sleep 0.05
     i=$((i + 1))
   done
-  [ "$(ps -o ppid= -p "$ptyhost" 2>/dev/null | tr -d ' ')" = 1 ] || fail "the pty-host was not reparented to init after the daemon ended"
   kill -0 "$frontend" 2>/dev/null || fail "the front-end died with the daemon, so the recycled case cannot be exercised"
 
   # Phases 2-4: before the spare proves anything, a different id, the right id
