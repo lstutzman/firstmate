@@ -17,7 +17,11 @@ cat > "$FAKEBIN/gh" <<'SH'
 [ -z "${FAKE_GH_FAIL:-}" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
 if [ "${1:-}" = api ] && [ "${2#repos/}" != "${2:-}" ]; then
   # The drain record, the repository label fm-pr-drain, which GitHub (here label.json) holds for every machine.
-  [ -z "${FAKE_GH_LABEL_FAIL:-}" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
+  case ${FAKE_GH_LABEL_FAIL:-} in
+    '') ;;
+    403) echo "HTTP 403: Resource not accessible by personal access token" >&2; exit 1 ;;
+    *) echo "HTTP 502: bad gateway" >&2; exit 1 ;;
+  esac
   [ -e "$FAKE_GH_DATA/label.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
   cat "$FAKE_GH_DATA/label.json"
   exit 0
@@ -662,6 +666,24 @@ test_two_machines_read_one_drain_record() {
   pass "every home on every machine reads and updates one drain record on GitHub, so a home that missed a crossing still reads its side at 7"
 }
 
+test_a_machine_without_label_access_never_reads_the_drain_off() {
+  # A machine with no gh login reads unknown, as before this record moved to GitHub; a machine whose token can read the
+  # PR list but neither read nor write the label holds 7 on with a note, whatever side the record holds, and writes nothing.
+  local out
+  latch_seed off
+  open_prs 7 0
+  assert_contains "$(FAKE_GH_FAIL=1 state_r)" "unknown o/r GitHub unreadable" "a machine with no gh login did not read unknown"
+  out=$(FAKE_GH_LABEL_FAIL=403 FAKE_GH_LABEL_WRITE_FAIL=1 state_r)
+  assert_equals "on o/r 7 (drain record (label fm-pr-drain on o/r) is unreadable: HTTP 403: Resource not accessible by personal access token; held until 6 or fewer)" \
+    "$out" "a machine that cannot read the label read the drain off at 7"
+  open_prs 8 0
+  assert_equals "on o/r 8" "$(FAKE_GH_LABEL_FAIL=403 FAKE_GH_LABEL_WRITE_FAIL=1 state_r)" "a machine without label access did not read on at 8"
+  open_prs 7 0
+  assert_contains "$(FAKE_GH_LABEL_FAIL=403 FAKE_GH_LABEL_WRITE_FAIL=1 state_r)" "on o/r 7 (" "a machine without label access lifted at 7"
+  assert_equals off "$(latch_side)" "a machine without label access changed the record"
+  pass "a machine with no gh login reads unknown, and one without label access holds 7 on with a note and never reads the drain off"
+}
+
 test_drain_applies_only_to_listed_projects() {
   local other="$TMP_ROOT/other-listed" out
   fm_git_init_commit "$other"
@@ -850,6 +872,7 @@ fm_test_run \
   test_drain_starts_at_eight_and_lifts_only_at_six \
   test_a_missing_or_unreadable_record_never_opens_the_drain_at_seven \
   test_two_machines_read_one_drain_record \
+  test_a_machine_without_label_access_never_reads_the_drain_off \
   test_drain_applies_only_to_listed_projects \
   test_non_github_origin_is_not_applicable \
   test_classes_are_validated \
