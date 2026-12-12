@@ -173,6 +173,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-wake-lib.sh`         | Shared durable wake queue, recovery generations, portable locks, and watcher identity/health helpers |
 | `fm-path-lib.sh`         | Fork-free `dirname`/`basename` equivalents with no source-time side effects             |
 | `fm-classify-lib.sh`     | Shared wake classification, durable keyed-decision folds and scans, unread status selection, home-owned status-append ranges, and bounded latest-event snapshots |
+| `fm-status.sh`           | Append one worker status line, stamped with the clock's epoch and checked against the `fm-classify-lib.sh` grammar, then record it in the opt-in fleet ledger; generated crewmate briefs route every status instruction through it |
 | `fm-send.sh`             | Steer a task via a durable inbox record plus doorbell, or send a supported key or typed harness invocation through the recorded backend |
 | `fm-branch-prompt.sh`    | Emit the shared supervision branch's byte-stable system prompt ([pi-supervision-branch.md](pi-supervision-branch.md), [supervision-host.md](supervision-host.md)) |
 | `fm-branch-outcome.sh`   | Own the supervision branch's append-only outcome store, cursors, bounded status-coverage indexes, and session-start replay |
@@ -216,7 +217,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-admission-lib.sh`    | Load a project's admission config and run its own diff classifier for the merge-time check that flagged classes carry the captain's recorded answer, or are handed to the merger home a route names |
 | `fm-reserved-classify.sh` | Generic path-rule admission classifier: map changed paths to class words from a home-local `<glob> <class>` rules file ([configuration](configuration/projects-and-forges.md#path-rule-classifier-binfm-reserved-classifysh)) |
 | `fm-parent-channel-lib.sh` | Resolve a secondmate home's parent channel and append a captain-facing outcome line to it at most once |
-| `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode, write the ship instructions carrying that mode's definition of done, and supersede the task's brief so a later relaunch cannot revive stale scout delivery text |
+| `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode, write the ship instructions carrying that mode's definition of done, append the home's `<!-- kind: ship -->` brief additions for the task's project, and supersede the task's brief so a later relaunch cannot revive stale scout delivery text |
 | `fm-teardown.sh`         | Fail-closed teardown: return landed ship worktrees, require completed scout deliverables, retire secondmate homes, and stop a worker's own leftover process family first |
 | `fm-proc-family.py`      | Capture a worker shell's session identity at spawn and stop that session's leftover processes (plus, on Linux, marker-carrying build or test processes) at teardown, never by name alone |
 | `fm-harness.sh`          | Detect the running harness, resolve crew or secondmate harness, model, and effort, and validate the native-only `ultra` effort |

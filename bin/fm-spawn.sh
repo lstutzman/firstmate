@@ -5059,7 +5059,7 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   # current config/brief-include.md (bin/fm-brief-include-lib.sh owns the
   # rendering and splice); a brief with no such section stays unchanged.
   if [ "$RELAUNCH" -eq 1 ]; then
-    BRIEF_REFRESH_BODY=$(fm_brief_include_body "$CONFIG/brief-include.md" "$(basename "$PROJ_ABS")") || {
+    BRIEF_REFRESH_BODY=$(fm_brief_include_body "$CONFIG/brief-include.md" "$(basename "$PROJ_ABS")" "$KIND") || {
       echo "error: could not render the current home brief additions for relaunch of $ID" >&2
       exit 1
     }

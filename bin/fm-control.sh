@@ -1474,7 +1474,7 @@ do_relaunch() {
       # fm-spawn --relaunch re-renders the home brief additions after the stop;
       # refuse an unusable include here, before the running agent is touched.
       fm_brief_include_body "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/brief-include.md" \
-        "$(basename "$(fm_meta_get "$META" project)")" >/dev/null \
+        "$(basename "$(fm_meta_get "$META" project)")" "$KIND" >/dev/null \
         || die "task $ID's home brief additions (config/brief-include.md) cannot be rendered, so its replacement could not launch; fix the include before relaunching"
       ;;
     secondmate)

@@ -555,12 +555,12 @@ fm_ask_user_escalation_block() {  # <data-dir> <task-id>
   local data=$1 id=$2
   cat <<EOF
    For a no-mistakes ask-user gate specifically, escalate all ask-user findings as one event plus one snapshot file, using that same shape even when the gate holds only a single ask-user finding: write only the ask-user findings, verbatim and unparaphrased (id, severity, file, line, description, authority), to \`$data/$id/nm-<run>-findings.txt\`, then report the gate with
-   \`needs-decision [at=<epoch>] [cause=decision] [key=nm-<run>-<step>]: ask-user findings=<id1>,<id2>,... file=$data/$id/nm-<run>-findings.txt\`
+   \`status needs-decision --cause decision --key nm-<run>-<step> "ask-user findings=<id1>,<id2>,... file=$data/$id/nm-<run>-findings.txt"\`
    naming every ask-user finding id from that gate. The status line only points at the file; it never restates or summarizes a finding's content.
    For a no-mistakes review gate, three more rules hold; none of them lets you answer an ask-user finding yourself:
-   (a) Wrong range: if every finding in a review round cites files outside this change's own diff (\`git diff --stat <base>...HEAD\`, where <base> is the branch this change should be reviewed against: the parent PR's head branch when it is stacked (not the run's base or the repository default), otherwise the default branch), the review ran on the wrong range, usually because the run's base is the repository default while this branch is stacked on an unmerged PR. Do not fix them: report \`needs-decision [at=<epoch>] [cause=tool] [key=nm-<run>-range]: {range used, base needed}\` naming the range the review used and the base this branch needs, and stop.
+   (a) Wrong range: if every finding in a review round cites files outside this change's own diff (\`git diff --stat <base>...HEAD\`, where <base> is the branch this change should be reviewed against: the parent PR's head branch when it is stacked (not the run's base or the repository default), otherwise the default branch), the review ran on the wrong range, usually because the run's base is the repository default while this branch is stacked on an unmerged PR. Do not fix them: run \`status needs-decision --cause tool --key nm-<run>-range "{range used, base needed}"\` naming the range the review used and the base this branch needs, and stop.
    (b) Declines: every finding you or firstmate leave unfixed gets one line in \`$data/$id/declines.txt\`, formatted \`<run-id> <finding-id> <class> <reason>\`, where class is one of wrong-range, escalated-kept, intentional, deferred:<item>, owned-elsewhere, pre-existing, not-worth-it, false-positive, style, duplicate.
-   (c) Fix-round cap: after 3 review fix rounds on one run, request no further fix; report \`needs-decision [at=<epoch>] [cause=decision] [key=nm-<run>-rounds]: remaining findings=<id1>,<id2>,... file=$data/$id/nm-<run>-rounds.txt\` after writing every remaining finding, verbatim, to \`$data/$id/nm-<run>-rounds.txt\`, and stop.
+   (c) Fix-round cap: after 3 review fix rounds on one run, request no further fix; run \`status needs-decision --cause decision --key nm-<run>-rounds "remaining findings=<id1>,<id2>,... file=$data/$id/nm-<run>-rounds.txt"\` after writing every remaining finding, verbatim, to \`$data/$id/nm-<run>-rounds.txt\`, and stop.
 EOF
 }
 
@@ -635,7 +635,7 @@ Publish from this copy with \`gerrit-axi\`, never with \`git push\`:
    Never pass \`--stack\`: a stack of changes is not published from this fleet until it can be watched by its membership pinned when its watch is armed, and the watch follows exactly one change.
 3. Read the record it prints: \`ok\` must be \`true\`, and the one row of its \`changes\` table is your change. Its \`url\` is the change URL; when \`url\` is null, write \`https://<host>/c/<project>/+/<change>\` from your \`origin\` remote's host and that row's \`project\` and \`change\`.
    A failure prints a typed error record instead; fix what it names and publish again, which updates the same change rather than creating another.
-Then append \`done [at=<epoch>]: PR {change url} published for review\` to the status file and stop. You are finished.
+Then run \`status done "PR {change url} published for review"\` and stop. You are finished.
 That \`done:\` is accepted only when the change's current patch set on the server carries this copy's HEAD tree, so commit nothing after publishing; if you must change the work, commit it and publish again before reporting done.
 A \`done:\` whose URL is not the canonical \`https://<host>/c/<project>/+/<number>\` change URL is refused.
 There is no pull request, no \`gh-axi\` call, and no forge CI result to report: a human reviewer approves and submits the change on the server, and firstmate relays that outcome.
@@ -665,7 +665,7 @@ fm_dod_manual_pr_block() {  # <branch> <forge-cli> <draft-check> <contract-suffi
 This project's pull-request text is written by hand: the pipeline's \`pr\` step would rewrite the title and body you write on every validated push, so **no-mistakes runs here as a validation pass that pushes the branch**, and you then open the PR yourself.
 Pass \`--skip pr,ci\` on every \`no-mistakes axi run\` for this task, and skip nothing else: \`review\`, \`test\`, \`document\`, \`lint\`, and \`push\` still run, and \`ci\` has no pipeline-opened PR to watch.
 The task is complete only when committed on your branch.
-When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
+When you believe it is complete, run \`status done "{summary}"\` and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and push.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
 ${nm_base}
@@ -680,9 +680,9 @@ When the run's outcome is passed, passed-with-skips, or passed-with-override, wr
 4. Wait for the PR's checks with \`$forge_cli pr checks <number> --watch\`, under the ten-minute command limit as the driving block bounds its waits, and run the same command again whenever it returns with checks still pending. \`$forge_cli pr checks\` exits 1 when the project reports no checks at all: that is not a failed check and needs no fix. If a check fails, commit the fix, drive a new run with the same \`--skip pr,ci\`, and update the PR text if the change affects it.
 Then read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
-Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
+Then run \`status done "PR {url} checks green"\` and stop. You are finished.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the last run; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+If you deliberately keep the PR a draft, run \`status ${FM_CLASSIFY_PAUSED_VERB:-paused} "{why the draft is held}"\` instead of done.
 EOF
 }
 
@@ -695,7 +695,7 @@ fm_pr_drain_rule() {  # <fm-root> <branch> [project-name]
   [ -z "$name" ] || printf -v name_q ' %q' "$name"
   cat <<EOF
 PR drain check: just before you open a new pull request (in no-mistakes mode, before you run /no-mistakes, which opens one), run \`python3 $root_q state .$name_q\` from your worktree.
-While it prints \`on\`, the repository is in PR drain and takes no new pull requests, and this overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (PR drain)\` and stop; firstmate decides when that branch's pull request opens.
+While it prints \`on\`, the repository is in PR drain and takes no new pull requests, and this overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, run \`status done "branch $branch pushed, no PR (PR drain)"\` and stop; firstmate decides when that branch's pull request opens.
 When it prints \`off\`, \`unknown\` or \`none\`, open the pull request as the Definition of done says.
 If your branch already has an open pull request, skip this check and finish through the Definition of done, /no-mistakes included.
 EOF
@@ -716,13 +716,13 @@ fm_ci_slots_gate_rule() {  # <fm-root> <branch> <project-name> <task-id> [<no-pr
   if [ -n "$no_pr" ]; then
     cat <<EOF
 CI slots check: this task has a no-PR order. Instead of opening a pull request (in no-mistakes mode, instead of running /no-mistakes, which opens one), run \`python3 $root_q gate . $name_q${task:+ $task_q}\` from your worktree; it prints \`hold <reason>\`.
-Whatever it prints, open no pull request and do not run /no-mistakes: this overrides the rest of the Definition of done. Push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (no-PR order)\` and stop. Nobody opens a pull request for this task later.
+Whatever it prints, open no pull request and do not run /no-mistakes: this overrides the rest of the Definition of done. Push the branch with \`git push -u origin $branch_q\`, run \`status done "branch $branch pushed, no PR (no-PR order)"\` and stop. Nobody opens a pull request for this task later.
 EOF
     return
   fi
   cat <<EOF
 CI slots check: just before you open a new pull request (in no-mistakes mode, before you run /no-mistakes, which opens one), run \`python3 $root_q gate . $name_q${task:+ $task_q}\` from your worktree.
-It measures no CI slots and no cap on open PRs exists; it prints \`hold <reason>\` for a no-PR order on this task or a project PR freeze, and \`unknown <repo> <why>\` when a freeze cannot be read. If it prints \`hold\` or \`unknown\`, that overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (CI slots)\` and stop; firstmate opens the pull request once \`gate\` prints \`open\`.
+It measures no CI slots and no cap on open PRs exists; it prints \`hold <reason>\` for a no-PR order on this task or a project PR freeze, and \`unknown <repo> <why>\` when a freeze cannot be read. If it prints \`hold\` or \`unknown\`, that overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, run \`status done "branch $branch pushed, no PR (CI slots)"\` and stop; firstmate opens the pull request once \`gate\` prints \`open\`.
 When it prints \`open\` or \`none\`, open the pull request as the Definition of done says.
 If your branch already has an open pull request, skip this check and finish through the Definition of done, /no-mistakes included.
 EOF
@@ -789,7 +789,7 @@ This project's review server is Gerrit: it has no pull requests and no forge CI 
 Pass \`--skip push,pr,ci\` on every \`no-mistakes axi run\` for this task, and skip nothing else: \`review\`, \`test\`, \`document\`, and \`lint\` are the whole point of the run.
 Those three are the only steps that reach a forge, and skipping them is a supported outcome, not a degraded one.
 The task is complete only when committed on your branch.
-When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
+When you believe it is complete, run \`status done "{summary}"\` and stop.
 Firstmate will then instruct you to run /no-mistakes to validate.
 That first \`done:\` is the handoff that starts the pipeline; it is not a request to publish.
 
@@ -808,7 +808,7 @@ Your ready report is refused while the run still holds your branch, while its ou
 
 When the run's outcome is passed, passed-with-skips, or passed-with-override and step 3 holds, publish.
 The squashed change carries only the oldest commit's message, so the pipeline's own fix commits never reach the reviewer's description; your report is how they reach the captain.
-After publishing and immediately before your ready report, append one line \`note [at=<epoch>]: pipeline changes: {finding} - {fix it made}; {finding} - {fix it made}\` to the status file, one short clause per finding the run fixed, taken from the run's \`fixes\` table and the gate findings its drive calls returned (\`no-mistakes axi logs --step <step> --full\` has the detail); write \`note [at=<epoch>]: pipeline changes: none\` when it fixed nothing.
+After publishing and immediately before your ready report, run \`status note "pipeline changes: {finding} - {fix it made}; {finding} - {fix it made}"\` once, one short clause per finding the run fixed, taken from the run's \`fixes\` table and the gate findings its drive calls returned (\`no-mistakes axi logs --step <step> --full\` has the detail); run \`status note "pipeline changes: none"\` when it fixed nothing.
 EOF
       fm_gerrit_publish_block
       ;;
@@ -826,7 +826,7 @@ EOF
       cat <<EOF
 Follow the review tool instructions below to validate, upload, and bring the review to the stopping point they name.
 Write the review title and description in plain English for a reviewer who lacks your context, with no direct address.
-Then append \`done [at=<epoch>]: review {url} uploaded for review\` to the status file and stop, with the review's full URL exactly as the tool printed it.
+Then run \`status done "review {url} uploaded for review"\` and stop, with the review's full URL exactly as the tool printed it.
 EOF
       if [ -n "$FM_REVIEW_BACKUP_REMOTE" ]; then
         printf '%s\n' "Commit nothing after uploading; if you must change the work, commit it, refresh the backup copy, and upload again before reporting done."
@@ -849,9 +849,9 @@ The task is complete only when committed on your branch.
 When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
 Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
-Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
+Then run \`status done "PR {url}"\` and stop.
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+If you deliberately keep the PR a draft, run \`status ${FM_CLASSIFY_PAUSED_VERB:-paused} "{why the draft is held}"\` instead of done.
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 Do not start your own review sub-agents or a separate review pass before you open the PR; the merge authority and CI are the checks.
 EOF
@@ -863,7 +863,7 @@ This task ships **local-only**: no remote, no PR, no pipeline.
 The task is complete only when committed on your branch \`$branch\`. Do NOT push, do NOT open a PR, do NOT merge.
 A \`done:\` is accepted when the named head is on this project's shared local branch, not only on a detached copy; the check tests that head, not merely that a branch moved.
 $lo_track
-When it is implemented and committed, append \`done [at=<epoch>]: ready in branch $branch\` to the status file and stop.
+When it is implemented and committed, run \`status done "ready in branch $branch"\` and stop.
 $lo_land
 Do not start your own review sub-agents or a separate review pass before you stop at the ready branch; the merge authority is the check.
 EOF
@@ -878,7 +878,7 @@ EOF
       fm_dod_ship_header "no-mistakes$contract_forge$contract_consent$contract_closes" "$branch"
       cat <<EOF
 The task is complete only when committed on your branch.
-When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
+When you believe it is complete, run \`status done "{summary}"\` and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
 ${nm_base}${nm_closes}
@@ -892,12 +892,12 @@ Then release your pipeline slot, because the run keeps watching CI until the PR 
 1. Run \`no-mistakes axi sync --check\`.
 2. If this copy is already on the pushed head, go to step 3. Otherwise, if the check offers a strict fast-forward or a safe_equivalent_advance, run \`no-mistakes axi sync\`.
    Otherwise, from a clean \`git status\` only, save the old local head as the local ref \`refs/heads/archive/<branch>-prerebase\` with \`git branch archive/<branch>-prerebase <old head>\` and push it to no remote (this copy shares its object store with the home clone, so the ref outlives the copy and nothing is posted outward), confirm with \`git range-diff\` that the pushed head carries it, then run \`git checkout -B <branch> <pushed head>\`.
-   A dirty tree, or a sync that offers neither path, is not yours to force: append \`needs-decision [at=<epoch>] [cause=tool] [key=nm-release-<branch>]: {sync output}\` and stop.
+   A dirty tree, or a sync that offers neither path, is not yours to force: run \`status needs-decision --cause tool --key nm-release-<branch> "{sync output}"\` and stop.
 3. Run \`no-mistakes axi handoff\`, and never \`no-mistakes axi abort\`.
 4. Confirm \`no-mistakes axi status\` reads handed_off for this branch.
-Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
+Then run \`status done "PR {url} checks green"\` and stop. You are finished.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the run; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+If you deliberately keep the PR a draft, run \`status ${FM_CLASSIFY_PAUSED_VERB:-paused} "{why the draft is held}"\` instead of done.
 EOF
       ;;
     *)

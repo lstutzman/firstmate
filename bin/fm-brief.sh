@@ -225,10 +225,13 @@
 # regular file, or text carrying its own "Delivery contract: mode=" line (which
 # a later scout promotion could not outrank), stops the scaffold before
 # anything is written. Secondmate charters never take it. Lines between
-# `<!-- project: Name[, Name] -->` and the next tag line or `<!-- /project -->`
+# `<!-- project: Name[, Name] -->` and the next project tag line or `<!-- /project -->`
 # reach only briefs whose repo-name is listed; untagged text always reaches all.
-# Every block must be closed: the last one by `<!-- /project -->`, or the
-# scaffold stops before anything is written. In a secondmate home
+# Lines between `<!-- kind: ship -->` (or `scout`) and the next kind tag line or
+# `<!-- /kind -->` reach only briefs of that task kind; the two tag kinds nest
+# independently. Every block must be closed: the last one of each kind by
+# `<!-- /project -->` or `<!-- /kind -->`, or the scaffold stops before anything
+# is written. In a secondmate home
 # the file is the primary's text with the home's own lines below it
 # (bin/fm-config-inherit-lib.sh owns that composition).
 # --linear <PC-n> names the Property Compass Linear item the task serves. The
@@ -283,17 +286,6 @@ esac
 # shellcheck source=bin/fm-gate-files-lib.sh
 . "$SCRIPT_DIR/fm-gate-files-lib.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
-IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
-   Use \`$PAUSED_VERB: {why}\` - distinct from \`blocked:\` - only when waiting on a condition you cannot advance yourself: a running gate or CI run, a deploy, another owner's PR head, a captain decision, an unreachable service, machine or agent, or your own background job, pipeline run or validation round that is actually live.
-   Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, append \`$PAUSED_VERB [wait=job] [at=<epoch>]: {job and completion condition}\` to the status file.
-   Name what you are waiting for and what will let you resume; do not repeat the declaration on every poll.
-   Do not declare active implementation or reasoning as a wait.
-   A step you can perform yourself (a merge, a marker, opening a PR) is finished in the same turn; never declare it as a wait, and never end a turn on a bare "in progress" claim with nothing running and nothing named that will wake you.
-   Firstmate may still raise one first-sight alert; the declared wait then uses the existing long recheck cadence instead of repeated possible-wedge alarms.
-   When you know when the wait clears, include \`until <YYYY-MM-DDTHH:MMZ>\` (UTC) for a recheck at that time; for your own background job or command with a timeout, that time is its start plus its timeout, rounded up to the minute.
-   Follow the resolution rule below when the wait clears, then resume the task.
-   Use \`blocked:\` when you are stuck and need help.
-EOF
 
 # fm_linear_quote <PC-n>: print the blockquoted Audience, Entry point and
 # Acceptance text of a Linear item, read-only. Stops with the reason on a bad id
@@ -420,7 +412,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # The browser tool rule 3 names: config/browser-tool (one printable line, at most 80
 # characters) lets a home that forbids chrome-devtools-axi name its own tool, so the
 # brief never requires a tool the home's additions ban. docs/configuration/tools.md owns it.
-BROWSER_TOOL=chrome-devtools-axi
+# Without it the brief names no browser tool as required: it points at the project's own
+# screenshot command, then Playwright, and allows chrome-devtools-axi only where the home does.
+BROWSER_TOOL=
 if [ -f "$CONFIG/browser-tool" ]; then
   BROWSER_TOOL_CONFIGURED=$(head -n 1 "$CONFIG/browser-tool" | tr -d '\r')
   BROWSER_TOOL_CONFIGURED=${BROWSER_TOOL_CONFIGURED#"${BROWSER_TOOL_CONFIGURED%%[![:space:]]*}"}
@@ -438,6 +432,15 @@ if [ -f "$CONFIG/browser-tool" ]; then
     BROWSER_TOOL=$BROWSER_TOOL_CONFIGURED ;;
   esac
 fi
+if [ -n "$BROWSER_TOOL" ]; then
+  BROWSER_TAIL=" and $BROWSER_TOOL for browser operations."
+  BROWSER_TAIL_EXT=", and use $BROWSER_TOOL for browser operations."
+else
+  BROWSER_TAIL=". For browser checks use the project's own screenshot command, else Playwright; use chrome-devtools-axi only where this home's additions allow it."
+  BROWSER_TAIL_EXT=$BROWSER_TAIL
+fi
+# A required wrapper may lack a field a task needs; the plain CLI may then be used, read-only.
+WRAPPER_NOTE=" When a required wrapper lacks a field you need, the plain CLI may be used for read-only calls."
 case "$CONFIG" in /*) ;; *) CONFIG="$PWD/$CONFIG" ;; esac
 KIND=ship
 HERDR_LAB=0
@@ -599,11 +602,11 @@ if [ "$KIND" = ship ]; then
   # forge-CLI rule names it instead of gh-axi; an external review tool has no
   # forge CLI at all; every other forge keeps gh-axi.
   if [ "$FORGE" = forgejo ]; then
-    FORGE_RULE_LINE="Use tea for Forgejo operations and $BROWSER_TOOL for browser operations."
+    FORGE_RULE_LINE="Use tea for Forgejo operations${BROWSER_TAIL}${WRAPPER_NOTE}"
   elif [ "$FORGE" = external ]; then
-    FORGE_RULE_LINE="Publish only through the review tool your Definition of done names, and use $BROWSER_TOOL for browser operations."
+    FORGE_RULE_LINE="Publish only through the review tool your Definition of done names${BROWSER_TAIL_EXT}"
   else
-    FORGE_RULE_LINE="Use gh-axi for GitHub operations and $BROWSER_TOOL for browser operations."
+    FORGE_RULE_LINE="Use gh-axi for GitHub operations${BROWSER_TAIL}${WRAPPER_NOTE}"
   fi
 elif [ "$FORGE_SET" -eq 1 ] || [ "$SHAPE_SET" -eq 1 ] || [ "$PR_TEXT_SET" -eq 1 ]; then
   echo "error: --forge, --shape, and --pr apply only to ship briefs; a scout delivers a report and a secondmate charter is not a delivery contract" >&2
@@ -793,10 +796,22 @@ fi
 # unusable file never leaves a partial scaffold behind.
 BRIEF_INCLUDE_FILE="$CONFIG/brief-include.md"
 BRIEF_INCLUDE_BODY=
-# The include's rendering (project-block filter, refusals) is owned by
+# Conditional blocks (tag grammar; rendering is in the include lib): a line that is exactly `<!-- project: A[, B] -->` opens a
+# block that only a brief for a task whose repo-name is one of the listed names
+# receives, and a line that is exactly `<!-- kind: ship -->` or
+# `<!-- kind: scout -->` opens one that only a brief of that task kind receives.
+# `<!-- /project -->` or the next project tag line closes a project block, and
+# `<!-- /kind -->` or the next kind tag line closes a kind block; the two kinds
+# of block are independent, so a kind tag never closes a project block and a
+# text line is emitted only when both its blocks allow it. The last block of
+# each kind must be closed by its closing line, so a block left open at the end
+# stops the scaffold before anything is written, and a kind other than ship or
+# scout is refused. Tag lines are never emitted, and untagged text always is, so
+# an include with no tag line is emitted byte for byte as before.
+# The include's rendering (project and kind block filters, refusals) is owned by
 # bin/fm-brief-include-lib.sh, which fm-spawn.sh --relaunch reuses.
 if [ "$KIND" != secondmate ]; then
-  BRIEF_INCLUDE_BODY=$(fm_brief_include_body "$BRIEF_INCLUDE_FILE" "${POS[1]:-}") || exit 1
+  BRIEF_INCLUDE_BODY=$(fm_brief_include_body "$BRIEF_INCLUDE_FILE" "${POS[1]:-}" "$KIND") || exit 1
 fi
 
 # Append the include as the last section of a ship or scout scaffold.
@@ -832,6 +847,14 @@ STATUS_FILE=$(shell_quote "$STATE/$ID.status")
 # file test when the flag is absent. A host without that flag, such as a remote
 # second mate's, runs only the append; the watcher capture is the backstop.
 STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
+# The crewmate's status command (bin/fm-status.sh): it stamps the time, checks the line against
+# bin/fm-classify-lib.sh and appends it, then tells the opt-in fleet ledger. Secondmate charters
+# keep the plain append above.
+STATUS_CMD="FM_HOME=$(shell_quote "$FM_HOME")"
+[ -z "${FM_CLASSIFY_PAUSED_VERB:-}" ] || STATUS_CMD="$STATUS_CMD FM_CLASSIFY_PAUSED_VERB=$(shell_quote "$PAUSED_VERB")"
+[ -z "${FM_STATE_OVERRIDE:-}" ] || STATUS_CMD="$STATUS_CMD FM_STATE_OVERRIDE=$(shell_quote "$STATE")"
+[ -z "${FM_CONFIG_OVERRIDE:-}" ] || STATUS_CMD="$STATUS_CMD FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG")"
+STATUS_CMD="$STATUS_CMD $(shell_quote "$FM_ROOT/bin/fm-status.sh") $(shell_quote "$ID")"
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
 INBOX_TAKE=$(shell_quote "$FM_ROOT/bin/fm-task-inbox.sh")
 LEE_STEP=$(shell_quote "$FM_ROOT/bin/fm-lee-step.sh")
@@ -840,15 +863,6 @@ COMPLAIN_STEP=$(fm_complaint_step "FM_HOME=$(shell_quote "$FM_HOME") $(shell_quo
 
 # Every blocked and needs-decision line states why the agent cannot go on; the
 # vocabulary and its parser are owned by status_line_cause in bin/fm-classify-lib.sh.
-IFS= read -r -d '' CAUSE_INSTRUCTIONS <<EOF || true
-   Every \`blocked\` and \`needs-decision\` line also states why you cannot go on, as a \`[cause=<cause>]\` tag before the colon, next to the stamp: \`policy\` (a rule or approval reserved to a human), \`credential\` (a login, token or secret you lack), \`sudo\` (needs root), \`tool\` (a tool is missing or broken), \`decision\` (a product or design choice), \`physical\` (needs a person at a machine or device), or \`external\` (a service, machine or other agent you wait on).
-   Pick the one that fits best, for example \`blocked [at=<epoch>] [cause=sudo]: {why}\`; a line without it still works but is recorded as unstated.
-   A service, machine or agent that is merely unreachable is a wait, not a block: append \`$PAUSED_VERB [at=<epoch>] [cause=external]: {dependency} unreachable, expected back {when}; until <YYYY-MM-DDTHH:MMZ>\` and firstmate rechecks it then. Use \`blocked\` for it only when firstmate must act.
-   Tag that wait with what it depends on as \`[dep=<kind>/<ref>]\` before the colon, for example \`[dep=ssh/<host>]\`, \`[dep=https/<host>/<path>]\`, \`[dep=pr/<owner>/<repo>/<number>]\` or \`[dep=task/<id>]\`: firstmate re-checks those on a timer, read-only, and tells you once when the dependency answers, so you are not held on it; any other dependency name needs the \`until\` time, and firstmate reports once when that time passes.
-   The same tag goes on a \`blocked [cause=external]\` line, and firstmate counts repeat waits on one dependency, so a dependency that keeps failing is reported by name instead of re-held each time.
-   When a keyed \`blocked\` or \`needs-decision\` line waits only for another owner to merge a pull request, also tag it \`[dep=pr/<owner>/<repo>/<number>]\` before the colon; firstmate closes it on its own once that pull request merges and then tells you to go on.
-   When the captain must run a command by hand, print it with \`$LEE_STEP --cause <sudo|credential|policy|tool|physical> <host> <script> [arg...]\`, which picks \`bash <script>\` or \`ssh -t <host> ...\` for where the captain's session runs (root work runs as \`sudo -n fleet-admin <recipe>\` yourself; a sudo step is refused unless you add \`--no-recipe '<why no recipe covers it>'\` before the host), and put its output and the same cause tag in your line.
-EOF
 
 # config/brief-status-first (docs/configuration.md) opts this home into the
 # status-then-work opening: a second line telling the worker to append its
@@ -894,7 +908,7 @@ INBOX_SECTION=${INBOX_SECTION%$'\n'}
 IFS= read -r -d '' WAIT_SECTION <<'EOF' || true
 # Waiting
 Every turn you take resends your whole context, so a wait must cost no turns.
-After you append `needs-decision:` or `blocked:`, end your turn at once: do not check the inbox, the status file, or anything else, because the answer arrives as a terminal message that starts your next turn.
+After you report `needs-decision` or `blocked`, end your turn at once: do not check the inbox, the status file, or anything else, because the answer arrives as a terminal message that starts your next turn.
 Wait on anything external - a pipeline gate, PR checks - with ONE blocking shell command that returns when the state changes: `no-mistakes axi run` or `respond` with `--wait`, `gh pr checks <pr> --watch`, or `until <condition>; do sleep 30; done` for anything else.
 Never spend turns on `sleep` followed by a status check, and never background a command in order to poll it.
 In Claude Code that `until` loop in a single Bash call is the sanctioned foreground wait: when the harness refuses a sleep-then-check command and points you at backgrounding instead, reissue the wait as the loop rather than accepting the background.
@@ -902,7 +916,7 @@ Bound that command by what your harness lets one command run: in Pi pass the bas
 Give any `--wait` a duration a little under that bound.
 When the bound passes with nothing changed, run the same blocking command again, with no status check in between.
 The one exception is `respond`: it sent its answer before it began waiting, so reattach with `no-mistakes axi run --wait` instead, and never send the same `respond` again, because it would answer whichever gate parks next without you reading it.
-A wait your shell can watch this way needs no `paused:` line, except your own pipeline run, a long foreground command, or your own validation round, which you declare once just before its blocking hold: append `paused [wait=job] [at=<epoch>]:` once just before its first blocking command, then stay in the command, and never append it again as you reissue that command.
+A wait your shell can watch this way needs no `paused:` line, except your own pipeline run, a long foreground command, or your own validation round, which you declare once just before its blocking hold: run rule 4's `--wait-job` status command once just before its first blocking command, then stay in the command, and never append it again as you reissue that command.
 EOF
 WAIT_SECTION=${WAIT_SECTION%$'\n'}
 WAIT_BLOCK=
@@ -1129,9 +1143,9 @@ IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
 7. Never administer infrastructure that every lane shares. Two things are shared:
    - The `no-mistakes` daemon - one instance serving every lane/home, so stopping, restarting, or
      updating it kills other lanes' in-flight pipeline runs; only firstmate manages the daemon.
-     Before you append `blocked:` about the pipeline, run `no-mistakes daemon status` and
-     `no-mistakes axi status`. If the daemon socket refuses connections or is missing, append
-     `blocked [at=<epoch>] [cause=tool]: {the daemon error}` and stop even when the local run record still says running or
+     Before you report `blocked` about the pipeline, run `no-mistakes daemon status` and
+     `no-mistakes axi status`. If the daemon socket refuses connections or is missing, run
+     `status blocked --cause tool "{the daemon error}"` and stop even when the local run record still says running or
      fixing, because that record can be stale after the daemon exits. A run record failed with a
      daemon error is also a real block.
      Only after ruling out socket refusal, if the run is still running or fixing, reattach and keep
@@ -1146,8 +1160,8 @@ IFS= read -r -d '' SHARED_INFRA_RULE <<'EOF' || true
      get/return/remove/prune, the equivalent operations on any other worktree provider or runtime
      backend, and `git worktree add|remove|move|prune`. A slot that looks unused is not evidence
      that it is free, and returning your own worktree is firstmate's job at cleanup, not yours.
-   If you genuinely need a second checkout, another slot, or the daemon touched, append
-   `blocked [at=<epoch>] [cause=external]: {what you need}` and stop; firstmate arranges it.
+   If you genuinely need a second checkout, another slot, or the daemon touched, run
+   `status blocked --cause external "{what you need}"` and stop; firstmate arranges it.
 EOF
 SHARED_INFRA_RULE=${SHARED_INFRA_RULE%$'\n'}
 
@@ -1178,7 +1192,8 @@ After any restart or resume of this session, before other work, run \`$WT_ASSERT
 
 if [ "$KIND" = scout ]; then
 if "$SCRIPT_DIR/fm-bootstrap.sh" lavish-compatible >/dev/null 2>&1; then
-  LAVISH_LINE='If your deliverable is a visual artifact the captain will review and iterate on, use the lavish-axi rule: arm your board with bin/fm-procevent-lavish.sh arm <artifact.html> --for <task-id>; never run lavish-axi poll yourself. Re-arm with the reply after each nonterminal round to acknowledge it, route the board feedback through your steering inbox, write needs-decision [key=board-review] [cause=decision] with the live board URL when the captain owes a decision, and stop at session_ended or an empty End without re-arming - acknowledge that final round with bin/fm-procevent.sh handled <source-id> <sequence> to conclude and retire your board.'
+  # shellcheck disable=SC2016 # The backticks are literal brief text.
+  LAVISH_LINE='If your deliverable is a visual artifact the captain will review and iterate on, use the lavish-axi rule: arm your board with bin/fm-procevent-lavish.sh arm <artifact.html> --for <task-id>; never run lavish-axi poll yourself. Re-arm with the reply after each nonterminal round to acknowledge it, route the board feedback through your steering inbox, run `status needs-decision --cause decision --key board-review "{the live board URL}"` when the captain owes a decision, and stop at session_ended or an empty End without re-arming - acknowledge that final round with bin/fm-procevent.sh handled <source-id> <sequence> to conclude and retire your board.'
 else
   LAVISH_LINE='Lavish is unavailable (lavish-axi is missing or below its supported version floor), so deliver your findings as a text report without Lavish, even for a visual deliverable.'
 fi
@@ -1198,25 +1213,18 @@ The report is the only thing that survives, so anything worth keeping must be in
 # Rules
 1. Never push to any remote and never open a PR.
 2. Stay inside this worktree; outside it, write only the report and status file below, except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done.
-3. Use gh-axi for GitHub operations and $BROWSER_TOOL for browser operations.
-4. Report status by appending one line:
-   \`$STATUS_APPEND\`
-   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-   Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-   Each append wakes firstmate, so report sparingly: only phase changes a supervisor
-   would act on and the needs-decision/blocked/paused/done/failed states. No step-by-step
-   FYI progress lines; firstmate reads your pane for that.
-   Whenever you mention a PR anywhere - a status line, your terminal, a summary - write its full
-   https:// URL exactly as the forge printed it, never a bare number such as "PR 108"; firstmate
-   copies that URL from your line rather than assembling one.
-$CREWMATE_PAUSE_INSTRUCTIONS
-5. If you hit the same obstacle twice, append \`blocked [at=<epoch>] [cause=<cause>]: {why}\` and stop; firstmate will help.
-6. If a decision belongs to a human (product choices, destructive actions),
-   append \`needs-decision [at=<epoch>] [cause=<cause>]: {summary of options}\` and stop. Firstmate will reply with the decision.
-   Use \`[cause=policy]\` for approval of a destructive action and \`[cause=decision]\` for a product choice.
-$CAUSE_INSTRUCTIONS
-   A decision or blocker you opened stays open until a \`resolved\` line carrying its exact key lands; a later \`done:\` or \`working:\` line never closes it, even when the answer is what started that work.
-   Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
+3. Use gh-axi for GitHub operations${BROWSER_TAIL}${WRAPPER_NOTE}
+4. Report status with \`$STATUS_CMD <state> [options] "{one short line}"\`, written \`status\` below.
+   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed; \`resolved\` closes a decision or blocker.
+   Each call wakes firstmate: report \`working\` only for a phase change a supervisor would act on, never step-by-step FYI. Write a PR only as its full https:// URL, never "PR 108".
+   \`$PAUSED_VERB\` is a wait you cannot advance yourself (a gate or CI run, a deploy, another owner's PR head, a captain decision, an unreachable service or agent, your own live background job or validation round), declared once before you end your turn or wait: \`status $PAUSED_VERB --wait-job "{job and condition}"\`, or \`status $PAUSED_VERB --cause external --dep <kind>/<ref> --until <YYYY-MM-DDTHH:MMZ> "{dependency} unreachable, expected back {when}"\`.
+   Do not declare active implementation or reasoning as a wait. A step you can perform yourself (a merge, a marker, opening a PR) is finished in the same turn, and never end a turn on a bare "in progress" claim.
+   \`blocked\` means stuck and in need of help.
+5. If you hit the same obstacle twice, run \`status blocked --cause <cause> "{why}"\` and stop; firstmate will help.
+6. If a decision belongs to a human (product choices, destructive actions), run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop; firstmate will reply.
+   \`--cause\` (policy, credential, sudo, tool, decision, physical, external) is required on \`blocked\` and \`needs-decision\`: \`policy\` is approval reserved to a human, a destructive action included. A line that waits only for another owner's merge also takes \`--dep pr/<owner>/<repo>/<number>\`.
+   If the captain must run a command by hand, print it with \`$LEE_STEP --cause <cause> <host> <script>\`.
+   A decision or blocker stays open until a \`resolved\` line with its exact key lands; a later \`done:\` or \`working:\` never closes it. Firstmate's reply normally writes that line; when it clears WITHOUT a reply, run \`status resolved --key <slug> "{how}"\` yourself.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 
@@ -1232,7 +1240,7 @@ This exception permits only that command, not direct metadata edits, another tas
 If any captain call remains, ask firstmate to register the inventory and attest completion before you report done.
 If the command refuses, report the refusal to firstmate and stop rather than bypassing the completion gate.
 $COMPLAIN_STEP
-When the report is complete, append \`done [at=<epoch>]: {one-line conclusion}\` to the status file and stop.
+When the report is complete, run \`status done "{one-line conclusion}"\` and stop.
 If your findings reveal work that should ship (e.g. you reproduced a bug and the fix is clear), say so in the report; firstmate may promote this task in place, and you would then receive mode-specific ship instructions as a follow-up message.
 EOF
 append_brief_include
@@ -1269,7 +1277,7 @@ fi
 GATE_SCOPE_SECTION="# Gate-file scope
 $GATE_SCOPE_LINE
 If a gate-integrity guard or protected-file check refuses an edit, do not retry it and do not work around it.
-Append one \`blocked [at=<epoch>] [cause=policy]: {file} - {the edit wanted}\` line to the status file so firstmate can grant it through \`fm-gate-grant.sh\` or route it, and carry on with the rest of the task."
+Run \`status blocked --cause policy \"{file} - {the edit wanted}\"\` once so firstmate can grant it through \`fm-gate-grant.sh\` or route it, and carry on with the rest of the task."
 DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES") || exit 1
 # A repository in PR drain takes branches, not new PRs; the worker reads the live state just before it opens one.
 PR_DRAIN_RULE=$(fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "$REPO")
@@ -1330,7 +1338,7 @@ $SETUP_BASE
 
 **Verify isolation before anything else.** Run \`pwd -P\` and \`git rev-parse --show-toplevel\`; both must resolve to the disposable task worktree you were launched in, such as a treehouse pool path or an Orca-managed worktree, not the primary checkout firstmate operates from.
 The path check is authoritative: \`git rev-parse --git-dir\` and \`git rev-parse --git-common-dir\` can help inspect the repo, but they do not prove you are outside the primary checkout.
-If the top-level path is the primary checkout or not the worktree you were launched in, STOP - do not branch or commit here - append \`blocked [at=<epoch>] [cause=tool]: launched in primary checkout, not an isolated worktree\` to the status file and stop.
+If the top-level path is the primary checkout or not the worktree you were launched in, STOP - do not branch or commit here - run \`status blocked --cause tool "launched in primary checkout, not an isolated worktree"\` and stop.
 
 1. ${BRANCH_STEP_LEAD}reate your branch: \`git checkout -b $BRANCH_Q --\`$SETUP2
 
@@ -1340,28 +1348,19 @@ $RULE1
    Outside the worktree, write only that task material and the status and steering-inbox records authorized below.
    Leave the worktree clean before reporting done.
 3. $FORGE_RULE_LINE
-4. Report status by appending one line:
-   \`$STATUS_APPEND\`
-   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-   Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-   Each append wakes firstmate, so report sparingly: only phase changes a supervisor
-   would act on (setup done, bug reproduced, fix implemented, validation passed) and the
-   needs-decision/blocked/paused/done/failed states. No step-by-step FYI progress lines;
-   firstmate reads your pane for that.
-   Whenever you mention a PR anywhere - a status line, your terminal, a summary - write its full
-   https:// URL exactly as the forge printed it, never a bare number such as "PR 108"; firstmate
-   copies that URL from your line rather than assembling one.
-   A mid-task \`working:\` line (including setup complete) is nonterminal: do not end the
-   turn after it; continue the same stage until a defined \`done:\` gate under Definition of done.
-$CREWMATE_PAUSE_INSTRUCTIONS
-5. If you hit the same obstacle twice, append \`blocked [at=<epoch>] [cause=<cause>]: {why}\` and stop; firstmate will help.
-6. If a decision belongs above the implementation worker (product choices, destructive actions),
-   append \`needs-decision [at=<epoch>] [cause=<cause>]: {summary of options}\` and stop. Firstmate will reply with the decision.
-   Use \`[cause=policy]\` for approval of a destructive action and \`[cause=decision]\` for a product choice.
-$CAUSE_INSTRUCTIONS
+4. Report status with \`$STATUS_CMD <state> [options] "{one short line}"\`, written \`status\` below.
+   States: working, needs-decision, blocked, $PAUSED_VERB, done, failed; \`resolved\` closes a decision or blocker.
+   Each call wakes firstmate: report \`working\` only for a phase change a supervisor would act on, never step-by-step FYI. Write a PR only as its full https:// URL, never "PR 108".
+   A mid-task \`working:\` line (including setup complete) is nonterminal: continue until the \`done:\` gate under Definition of done.
+   \`$PAUSED_VERB\` is a wait you cannot advance yourself (a gate or CI run, a deploy, another owner's PR head, a captain decision, an unreachable service or agent, your own live background job or validation round), declared once before you end your turn or wait: \`status $PAUSED_VERB --wait-job "{job and condition}"\`, or \`status $PAUSED_VERB --cause external --dep <kind>/<ref> --until <YYYY-MM-DDTHH:MMZ> "{dependency} unreachable, expected back {when}"\`.
+   Do not declare active implementation or reasoning as a wait. A step you can perform yourself (a merge, a marker, opening a PR) is finished in the same turn, and never end a turn on a bare "in progress" claim.
+   \`blocked\` means stuck and in need of help.
+5. If you hit the same obstacle twice, run \`status blocked --cause <cause> "{why}"\` and stop; firstmate will help.
+6. If a decision belongs above the implementation worker (product choices, destructive actions), run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop; firstmate will reply.
+   \`--cause\` (policy, credential, sudo, tool, decision, physical, external) is required on \`blocked\` and \`needs-decision\`: \`policy\` is approval reserved to a human, a destructive action included. A line that waits only for another owner's merge also takes \`--dep pr/<owner>/<repo>/<number>\`.
+   If the captain must run a command by hand, print it with \`$LEE_STEP --cause <cause> <host> <script>\`.
 $ASK_USER_BLOCK
-   A decision or blocker you opened stays open until a \`resolved\` line carrying its exact key lands; a later \`done:\` or \`working:\` line never closes it, even when the answer is what started that work.
-   Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
+   A decision or blocker stays open until a \`resolved\` line with its exact key lands; a later \`done:\` or \`working:\` never closes it. Firstmate's reply normally writes that line; when it clears WITHOUT a reply, run \`status resolved --key <slug> "{how}"\` yourself.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When your PR fixes a regression that an earlier merged PR introduced, its body carries one line, \`Fixes-regression-from: <full PR URL>\`, naming that earlier PR.

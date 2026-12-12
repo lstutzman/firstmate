@@ -502,7 +502,7 @@ STUB
   assert_grep "write only the ask-user findings, verbatim and unparaphrased (id, severity, file, line, description, authority)" "$payload" \
     "promoted no-mistakes worker did not receive the ask-user-only snapshot contract"
   # shellcheck disable=SC2016  # single quotes are deliberate: the placeholders must stay literal
-  assert_grep 'needs-decision [at=<epoch>] [cause=decision] [key=nm-<run>-<step>]: ask-user findings=<id1>,<id2>,... file='"$home/data/promote-dod-no-mistakes/nm-<run>-findings.txt" "$payload" \
+  assert_grep 'status needs-decision --cause decision --key nm-<run>-<step> "ask-user findings=<id1>,<id2>,... file='"$home/data/promote-dod-no-mistakes/nm-<run>-findings.txt\"" "$payload" \
     "promoted no-mistakes worker did not receive the structured escalation event"
   assert_grep "NEVER pass \`--yes\` (or \`-y\`)" "$payload" \
     "promoted no-mistakes worker did not receive the --yes prohibition"
@@ -548,6 +548,41 @@ test_promotion_persists_the_selected_ship_branch() {
     "promotion did not deliver the selected immutable branch contract"
   assert_contains "$out" "promoted $id to ship" "branch-prefix promotion did not complete normally"
   pass "fm-promote: a selected branch prefix reaches both worker instructions and durable task state"
+}
+
+# A home's kind: ship brief additions never reach a scout brief, so promotion
+# must deliver them; the scout brief already carries the untagged and
+# scout-only text, so neither is repeated, and another project's ship text stays out.
+test_promotion_delivers_ship_only_home_additions() {
+  local home id meta instructions brief n
+  home="$TMP_ROOT/promote-include/home"
+  id=promote-include-e1
+  meta="$home/state/$id.meta"
+  mkdir -p "$home/state" "$home/config"
+  printf '%s\n' 'Shared home rule.' '<!-- kind: ship -->' 'Ship-only home rule.' '<!-- /kind -->' \
+    '<!-- kind: scout -->' 'Scout-only home rule.' '<!-- /kind -->' \
+    '<!-- project: other -->' '<!-- kind: ship -->' 'Other project ship rule.' '<!-- /kind -->' '<!-- /project -->' \
+    > "$home/config/brief-include.md"
+  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nproject=/tmp/fixture-project\n' "$id" > "$meta"
+  FM_HOME="$home" "$BRIEF" "$id" fixture-project --scout >/dev/null 2>&1 \
+    || fail "include promotion scout brief should scaffold"
+  brief="$home/data/$id/brief.md"
+  assert_no_grep 'Ship-only home rule.' "$brief" "a scout brief carried ship-only home text"
+  fill_brief_subsections "$brief" "Promote the include fixture." "Carry the ship-only additions."
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode local-only --yolo off >/dev/null \
+    || fail "include promotion should succeed"
+  instructions="$home/data/$id/ship-instructions.md"
+  assert_grep 'Ship-only home rule.' "$instructions" "promotion did not deliver the ship-only home addition"
+  assert_grep 'Ship-only home rule.' "$brief" "the promoted brief lost the ship-only home addition for relaunches"
+  assert_no_grep 'Shared home rule.' "$instructions" "promotion repeated untagged home text"
+  assert_no_grep 'Scout-only home rule.' "$instructions" "promotion delivered scout-only home text"
+  assert_no_grep 'Other project ship rule.' "$instructions" "promotion delivered another project's ship text"
+  for n in 'Shared home rule.' 'Ship-only home rule.'; do
+    [ "$(grep -cxF "$n" "$brief")" = 1 ] || fail "the promoted brief does not carry '$n' exactly once"
+  done
+  assert_no_grep 'Scout-only home rule.' "$brief" "the promoted brief kept scout-only home text"
+  assert_no_grep 'Other project ship rule.' "$brief" "the promoted brief carried another project's ship text"
+  pass "fm-promote: a promoted scout receives the home's ship-only additions exactly once"
 }
 
 # --closes on promotion must reach the same places it reaches from a brief: the
@@ -949,7 +984,7 @@ test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
   assert_grep 'Never post a comment or review' "$brief" "the worker was not kept from posting comments"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_grep 'gh-axi pr checks <number> --watch' "$brief" "the worker was not told how to wait for the PR's checks"
-  assert_grep 'done [at=<epoch>]: PR {url} checks green' "$brief" "the CI-green ready report was lost"
+  assert_grep 'status done "PR {url} checks green"' "$brief" "the CI-green ready report was lost"
   assert_grep 'is one the /no-mistakes run pushed' "$brief" "the named-head rule was lost"
   assert_grep 'ask-user findings are never yours to answer' "$brief" "the ask-user escalation rule was lost"
   assert_no_grep 'checks-passed' "$brief" "the worker was told to wait for a return its skipped ci step never gives"
@@ -1834,13 +1869,13 @@ test_forge_gerrit_changes_what_no_mistakes_means() {
     "the worker was not told to publish through the forge tool"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_grep 'Never pass `--stack`' "$brief" "the worker was not kept off an unwatchable stack"
-  assert_grep 'done [at=<epoch>]: PR {change url} published for review' "$brief" \
+  assert_grep 'status done "PR {change url} published for review"' "$brief" \
     "the gerrit contract did not end at a published change"
-  assert_grep 'note [at=<epoch>]: pipeline changes: {finding} - {fix it made}' "$brief" \
+  assert_grep 'status note "pipeline changes: {finding} - {fix it made}' "$brief" \
     "the gerrit worker was not told to report each pipeline fix the squash hides"
   assert_grep 'pipeline changes: none' "$brief" \
     "the gerrit worker was not told what to report when the pipeline fixed nothing"
-  assert_no_grep 'done [at=<epoch>]: PR {url} checks green' "$brief" \
+  assert_no_grep 'status done "PR {url} checks green"' "$brief" \
     "the gerrit contract still demands a PR with green checks this forge cannot produce"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_grep 'Never run `gerrit-axi submit`, never vote or review a change by any path' "$brief" \
@@ -2121,7 +2156,7 @@ STUB
     "the promoted worker was not given the skip vocabulary the forge requires"
   assert_grep 'You may not publish until you have closed that gap' "$payload" \
     "the promoted worker was not required to recover custody before publishing"
-  assert_no_grep 'done [at=<epoch>]: PR {url} checks green' "$payload" \
+  assert_no_grep 'status done "PR {url} checks green"' "$payload" \
     "the promoted worker was still told to report a PR with green checks"
 
   # Both real generation paths must end in the same contract, as they do for every
@@ -2205,7 +2240,7 @@ test_forge_gerrit_direct_pr_publishes_one_change() {
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_grep 'Run `gerrit-axi publish --squash --json`' "$brief" \
     "the direct-PR worker was not told to publish through the forge tool"
-  assert_grep 'done [at=<epoch>]: PR {change url} published for review' "$brief" \
+  assert_grep 'status done "PR {change url} published for review"' "$brief" \
     "the direct-PR contract did not end at a published change"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_no_grep 'open a PR with `gh-axi`' "$brief" \
@@ -2323,6 +2358,7 @@ test_spawn_requires_the_brief_to_carry_the_selected_branch
 test_spawn_notices_a_ship_branch_against_the_registry_prefix
 test_spawn_refuses_a_registry_forge_it_cannot_read
 test_promotion_carries_the_forge_binding
+test_promotion_delivers_ship_only_home_additions
 test_forge_forgejo_rides_the_same_binding
 test_pr_manual_brief_hands_the_pr_text_to_the_worker
 test_pr_manual_is_refused_where_it_cannot_apply

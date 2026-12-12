@@ -17,8 +17,8 @@ The address selects the existing shared server; it does not authorize starting o
 
 The optional local, gitignored `config/browser-tool` names the browser tool that Rule 3 of every generated ship and scout brief requires.
 It holds one printable line of at most 80 characters, such as `Playwright (npm run shot)`; surrounding whitespace is trimmed.
-When the file is absent or empty, the brief keeps `chrome-devtools-axi`.
-Set it in a home whose brief additions forbid `chrome-devtools-axi`, so the brief never requires a tool that its own additions ban.
+When the file is absent or empty, Rule 3 requires no browser tool: it says to use the project's own screenshot command, else Playwright, and `chrome-devtools-axi` only where the home's brief additions allow it.
+Set it in a home that wants one named tool required, so the brief and its own additions agree.
 `bin/fm-brief.sh` owns the read and refuses an over-long or non-printable value.
 
 ## Lavish URL domain map (config/lavish-url-domains)
