@@ -123,7 +123,14 @@ bin/fm-pr-drain.py thresholds. Each clone gets an equal share of the budget left
 read failed or found GitHub unreadable is named at the end of the timer's RUN-RESULT summary. check prints one line per change, which reaches main as its check
 wake; timer appends a `working [key=pr-drain-<owner>-<repo>]` line on drain-on and a `resolved`
 line with the same key on drain-off to state/fleet-alarm.status, each asking main to relay the
-change to every home.
+change to every home as a notice with no corr and no reply expected (FLEET-662; the line carries the relay text, with the live
+count and bounds, so a home with no parked ship work for that repository posts nothing).
+/tmp file quota (FLEET-662): when config/tmp-quota-limit holds the machine's per-user /tmp file limit (one positive integer;
+no file, no check), each poll reads `df --output=iused /tmp` (the inode count, one statfs, never a walk of /tmp; GNU df rejects
+`-i` together with `--output`, and a host whose df fails keeps the previous state) and announces only a change: one line when the count reaches 60% of the limit and one
+when it falls back below, so a machine at the limit is reported once per episode. check prints the line, timer appends a
+`working [key=tmp-quota-<host>]` line and a `resolved` line with the same key. Each machine runs its own alarm with its own
+limit file. FM_TMP_DF replaces the df command (tests).
 Herdr mate workspaces (FLEET-325): each poll checks that every fleet machine has a visible Herdr workspace running its
 mate, in one tab: the firstmate instance on this machine, and on every other host in data/secondmates.md a
 secondmate that is not an office (data/offices.md); one such mate per host is enough. Machines and homes come from the registry,
@@ -364,6 +371,7 @@ def settings():
             raise ValueError('invalid fleet-alarm configuration')
         if key in ('seven_day', 'pool_remaining', 'carrying_pool_floor') and value > 1:
             raise ValueError('quota thresholds must be fractions')
+    tmp_quota_limit()
     if values['budget_seconds'] > float(os.environ.get('FM_CHECK_TIMEOUT', 30)) - 5:
         raise ValueError('budget_seconds must fit inside FM_CHECK_TIMEOUT minus 5')
     return values
@@ -1007,6 +1015,30 @@ def orphan_scan(hours):
              if row[3] >= hours * 3600 and is_build_or_test(row[5])
              and (row[1] == 1 or (row[2] is not None and row[2] > 1 and row[2] not in alive))]
     return len(found), sum(row[4] for row in found), max((row[3] for row in found), default=0)
+
+
+def tmp_files_used():
+    """Entries in use on /tmp (inodes, from one statfs); None when df cannot say."""
+    try:
+        result = subprocess.run([os.environ.get('FM_TMP_DF', 'df'), '--output=iused', '/tmp'],
+                                capture_output=True, text=True, check=False, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = result.stdout.split()
+    if result.returncode != 0 or len(rows) != 2 or rows[0].lower() != 'iused' or not rows[1].isdigit():
+        return None
+    return int(rows[1])
+
+
+def tmp_quota_limit():
+    """The per-user /tmp file limit from config/tmp-quota-limit, or None when this machine has no such file."""
+    path = CONFIG / 'tmp-quota-limit'
+    if not path.exists():
+        return None
+    text = path.read_text().strip()
+    if not text.isdigit() or int(text) <= 0:
+        raise ValueError('invalid tmp-quota-limit configuration')
+    return int(text)
 
 
 def duration(seconds):
@@ -1816,6 +1848,12 @@ def check(channel):
                 except (ValueError, OSError, subprocess.SubprocessError):
                     bounds = ()
             start, lift = (f'{bounds[0]} or more', f'{bounds[1]} or fewer') if bounds else ('the start point', 'the lift point')
+            if side == 'on':
+                relay = (f'PR drain ON: {repo} has {count} eligible open PRs. Only exempt work and PR landing run there until it is '
+                         f'{lift}. No reply needed; homes with parked {repo} branches act on it.')
+            else:
+                relay = (f'PR drain OFF: {repo} has {count} eligible open PRs. Ordinary ship work may resume there. '
+                         'No reply needed.')
             changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}: {repo} has {count} eligible open PRs '
                             + (f'(on at {start}{"; " + why[1:-1] if why.startswith("(") else ""}); only exempt work and PR '
                                f'landing may run there until it is {lift}'
@@ -1823,7 +1861,7 @@ def check(channel):
                                else '(no longer in config/pr-drain-projects)' if why.startswith('(not in config/pr-drain-projects')
                                else f'({lift})')
                             + ('' if side == 'on' else '; ordinary ship work may resume there')
-                            + f'; relay drain-{side} to every home'))
+                            + f'; main: relay drain-{side} to every home as a notice with no corr and no reply expected: "{relay}"'))
         # CI slots: announce only a change between over (open PRs P above the slots S) and within.
         slots_announced = dict(stored.get('ci_slots', {}).get(channel, {}))
         for repo, (open_prs, declared) in sorted(slots.items()):
@@ -1865,6 +1903,19 @@ def check(channel):
             for key in [k for k in stray_reported if k not in found and k.split(':')[1] in stray_hosts]:
                 del stray_reported[key]
                 stray_changes.append((key, False, f'Finished Herdr workspace cleared: {key.replace(":", " ")}', None))
+        tmp_side = stored.get('tmp_quota', {}).get(channel, 'under')
+        limit = None if 'config' in raw else tmp_quota_limit()
+        used = tmp_files_used() if limit else None
+        if used is not None:
+            side = 'over' if used * 100 >= limit * 60 else 'under'
+            if side != tmp_side:
+                tmp_side = side
+                node = os.uname().nodename.split('.')[0]
+                share = f'{used} files, {used * 100 // limit}% of the {limit}-file per-user limit (alarm at 60%)'
+                changes.append((f'tmp-quota-{node}', side == 'over',
+                                f'/tmp file quota on {node}: {share}; at 100% every job that writes to /tmp fails with EDQUOT. '
+                                'Trash the stale sources under the clean-up rules and tell main' if side == 'over' else
+                                f'/tmp file quota on {node} back under 60%: {share}'))
         announced_orphans = stored.get('orphans', {}).get(channel, 0)
         if orphans is not None:
             host = os.uname().nodename.split('.')[0]
@@ -1970,6 +2021,7 @@ def check(channel):
                        'queue': {**stored.get('queue', {}), channel: queue_reported},
                        'stray_first': stray_first, 'stray_seen': {**stored.get('stray_seen', {}), channel: stray_seen},
                        'stray': {**stored.get('stray', {}), channel: stray_reported},
+                       'tmp_quota': {**stored.get('tmp_quota', {}), channel: tmp_side},
                        'orphans': {**stored.get('orphans', {}), channel: announced_orphans}}, file)
             temporary = file.name
         os.replace(temporary, record)

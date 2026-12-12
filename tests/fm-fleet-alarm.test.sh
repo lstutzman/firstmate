@@ -2602,7 +2602,7 @@ run_alarm timer >/dev/null
 lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status")
 [ "$(printf '%s\n' "$lines" | wc -l)" -eq 1 ] || fail "the timer must write one drain-on line: $lines"
 case "$lines" in
-  'working [at='*'] [key=pr-drain-o-r]: PR drain on: o/r has 25 eligible open PRs'*'relay drain-on to every home') ;;
+  'working [at='*'] [key=pr-drain-o-r]: PR drain on: o/r has 25 eligible open PRs'*'main: relay drain-on to every home as a notice with no corr and no reply expected: "PR drain ON: o/r has 25 eligible open PRs. Only exempt work and PR landing run there until it is 6 or fewer. No reply needed; homes with parked o/r branches act on it."') ;;
   *) fail "the drain-on line must be keyed and name the repository and count: $lines" ;;
 esac
 drain 'off o/r 0'
@@ -2610,6 +2610,57 @@ run_alarm timer >/dev/null
 tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=pr-drain-o-r\]: PR drain off: o/r has 0 eligible open PRs' \
   || fail 'the timer must resolve the drain key with one drain-off line'
 pass 'timer writes one keyed line per drain transition, independent of the check channel'
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'as a notice with no corr and no reply expected: "PR drain OFF: o/r has 0 eligible open PRs. Ordinary ship work may resume there. No reply needed."' \
+  'the drain-off line must carry the no-reply relay text'
+pass 'drain lines ask main for a relay notice with no corr and no reply expected'
+
+# FLEET-662: per-machine /tmp file quota, read with df -i (stubbed), announced as a change only.
+drain 'off o/r 0'
+cat > "$BIN_FIX/df-fixture" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = '--output=iused /tmp' ] || exit 2
+[ ! -f "$FM_HOME/df-fail" ] || exit 1
+printf 'IUsed\n%s\n' "$(cat "$FM_HOME/df-used")"
+SH
+chmod +x "$BIN_FIX/df-fixture"
+tmpdf() { printf '%s\n' "$1" > "$HOME_FIX/df-used"; }
+tmp_alarm() { FM_TMP_DF="$BIN_FIX/df-fixture" run_alarm "$@"; }
+tmpdf 700000
+[ -z "$(tmp_alarm check)" ] || fail 'without config/tmp-quota-limit the /tmp quota check must be off'
+printf '%s\n' 800000 > "$HOME_FIX/config/tmp-quota-limit"
+tmpdf 479999
+[ -z "$(tmp_alarm check)" ] || fail 'just under 60% of the /tmp limit must be quiet'
+tmpdf 480000
+out=$(tmp_alarm check)
+assert_contains "$out" '/tmp file quota on' 'reaching 60% of the /tmp limit must announce'
+assert_contains "$out" '480000 files, 60% of the 800000-file per-user limit' 'the notice must name the count and limit'
+tmpdf 800000
+[ -z "$(tmp_alarm check)" ] || fail 'a machine at the limit must not be re-announced every poll'
+touch "$HOME_FIX/df-fail"
+[ -z "$(tmp_alarm check)" ] || fail 'an unreadable df must stay quiet'
+tmpdf 100
+[ -z "$(tmp_alarm check)" ] || fail 'an unreadable df must keep the previous state, not report a fall'
+rm "$HOME_FIX/df-fail"
+out=$(tmp_alarm check)
+assert_contains "$out" 'back under 60%' 'falling back below 60% must announce once'
+tmpdf 90
+[ -z "$(tmp_alarm check)" ] || fail 'a second poll under 60% must be quiet'
+pass 'the /tmp quota check announces crossing 60% and falling back once each, and an unreadable df keeps the state'
+before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
+tmpdf 700000
+tmp_alarm timer >/dev/null
+tmp_alarm timer >/dev/null
+lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status")
+[ "$(printf '%s\n' "$lines" | wc -l)" -eq 1 ] || fail "the timer must write one /tmp quota line: $lines"
+case "$lines" in 'working [at='*'] [key=tmp-quota-'*']: /tmp file quota on '*) ;; *) fail "the /tmp quota line must be keyed: $lines" ;; esac
+tmpdf 10
+tmp_alarm timer >/dev/null
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=tmp-quota-.*back under 60%' \
+  || fail 'the timer must resolve the /tmp quota key once use falls back'
+printf '%s\n' abc > "$HOME_FIX/config/tmp-quota-limit"
+assert_contains "$(tmp_alarm check)" 'invalid tmp-quota-limit' 'a malformed limit file must raise the config alarm'
+rm -f "$HOME_FIX/config/tmp-quota-limit"
+pass 'the timer writes one keyed /tmp quota line per transition and a bad limit file is reported'
 
 # FLEET-570: the real bin/fm-pr-drain.py behind the alarm, with a fake gh. A 6, 7, 8, 7, 7, 6, 7 run of eligible counts
 # switches the drain once each way, so the timer writes exactly one working line and one resolved line.
