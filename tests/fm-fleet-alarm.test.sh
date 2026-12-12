@@ -2602,7 +2602,7 @@ run_alarm timer >/dev/null
 lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status")
 [ "$(printf '%s\n' "$lines" | wc -l)" -eq 1 ] || fail "the timer must write one drain-on line: $lines"
 case "$lines" in
-  'working [at='*'] [key=pr-drain-o-r]: PR drain on: o/r has 25 eligible open PRs'*'main: relay drain-on to every home as a notice with no corr and no reply expected: "PR drain ON: o/r has 25 eligible open PRs. Only exempt work and PR landing run there until it is 6 or fewer. No reply needed; homes with parked o/r branches act on it."') ;;
+  'working [at='*'] [key=pr-drain-o-r]: PR drain on: o/r has 25 eligible open PRs'*'main: relay drain-on to every home as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "PR drain ON: o/r has 25 eligible open PRs. Only exempt work and PR landing run there until it is 6 or fewer. No reply needed; homes with parked o/r branches act on it."') ;;
   *) fail "the drain-on line must be keyed and name the repository and count: $lines" ;;
 esac
 drain 'off o/r 0'
@@ -2610,7 +2610,7 @@ run_alarm timer >/dev/null
 tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=pr-drain-o-r\]: PR drain off: o/r has 0 eligible open PRs' \
   || fail 'the timer must resolve the drain key with one drain-off line'
 pass 'timer writes one keyed line per drain transition, independent of the check channel'
-assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'as a notice with no corr and no reply expected: "PR drain OFF: o/r has 0 eligible open PRs. Ordinary ship work may resume there. No reply needed."' \
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "PR drain OFF: o/r has 0 eligible open PRs. Ordinary ship work may resume there. No reply needed."' \
   'the drain-off line must carry the no-reply relay text'
 pass 'drain lines ask main for a relay notice with no corr and no reply expected'
 

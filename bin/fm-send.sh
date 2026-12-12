@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Steer a task by durable record: write the message into the task's steering
 # inbox and ring a doorbell through its backend endpoint, best-effort.
-# Usage: fm-send.sh <target> [--resolve-key <key>]... [--fire-and-forget <delivery-id>] <text...>
+# Usage: fm-send.sh <target> [--resolve-key <key>]... [--fire-and-forget <delivery-id> | --notice] <text...>
 #        fm-send.sh --check-key <task-id> <key>   (prints open, closed, or unknown; sends nothing)
 # A text steer to a remote secondmate that names a path under this host's HOME
 # or FM_HOME warns on stderr that the remote mate cannot read it, and still sends.
@@ -133,6 +133,12 @@
 # sent with --fire-and-forget <16-hex-delivery-id> uses the same inbox transport
 # without creating a reply expectation; its delivery id makes uncertain retries
 # idempotent while allowing a later identical instruction to be distinct.
+# --notice is the same path with a delivery id fm-send mints itself (random, so
+# a later identical notice is distinct): a relay whose text says no reply is
+# needed (the fleet alarm's PR drain on/off relay) sends it so no correlation id
+# or pending-reply record exists to trigger REPOST REQUIRED. It cannot be
+# combined with --fire-and-forget or --resolve-key. An unconfirmed notice exits
+# 3 and names its minted delivery id; retry with --fire-and-forget <that id>.
 #
 # Remote secondmate delivery: the send crosses fm-on.sh to a host-local leg
 # (bin/fm-remote-secondmate-control.sh cmd_send_stdin) that writes the message as a
@@ -671,6 +677,14 @@ while :; do
     }
     FIRE_AND_FORGET_ID=$2
     shift 2
+    ;;
+  --notice)
+    [ -z "$FIRE_AND_FORGET_ID" ] || {
+      echo "error: --notice cannot accompany --fire-and-forget" >&2
+      exit 1
+    }
+    FIRE_AND_FORGET_ID=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    shift
     ;;
   --fire-and-forget=*)
     [ -z "$FIRE_AND_FORGET_ID" ] || {

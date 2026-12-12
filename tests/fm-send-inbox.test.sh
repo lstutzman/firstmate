@@ -548,6 +548,42 @@ test_secondmate_marker_and_enqueue_delivery() {
   pass "fm-send inbox: a secondmate steer records marker+corr in the body and is delivered at enqueue"
 }
 
+test_notice_records_no_corr_and_no_pending_reply() {
+  local dir err body n1 n2 recs
+  dir=$(setup_case notice)
+  err="$dir/send.err"
+  fm_write_secondmate_meta "$dir/home/state/domain.meta" "$dir/home" "sess:fm-domain"
+  run_send "$dir" "$err" -- fm-domain --notice "PR drain OFF: o/r has 0 eligible open PRs. No reply needed." ||
+    fail "a notice send should succeed: $(cat "$err")"
+  body=$(record_body _ "$dir/home/state/domain.inbox/001.msg")
+  case "$body" in
+  "$FM_FROMFIRST_MARK"delivery=*) : ;;
+  *) fail "the notice record lost the marker/delivery framing:"$'\n'"$body" ;;
+  esac
+  case "$body" in
+  *corr=*) fail "a notice record carries a corr mark:"$'\n'"$body" ;;
+  esac
+  assert_contains "$body" "No reply needed." "the notice body must be recorded"
+  [ -z "$(find "$dir/home/state/pending-replies" -type f -not -name '.*' 2>/dev/null)" ] ||
+    fail "a notice created a pending-reply record"
+  # A second identical notice is a distinct record: the minted ids differ.
+  run_send "$dir" "$err" -- fm-domain --notice "PR drain OFF: o/r has 0 eligible open PRs. No reply needed." ||
+    fail "a second notice should succeed"
+  recs=$(find "$dir/home/state/domain.inbox" -name '*.msg' | wc -l | tr -d ' ')
+  [ "$recs" = 2 ] || fail "the second identical notice did not land as its own record ($recs)"
+  n1=$(record_body _ "$dir/home/state/domain.inbox/001.msg" | grep -oE 'delivery=[a-f0-9]{16}')
+  n2=$(record_body _ "$dir/home/state/domain.inbox/002.msg" | grep -oE 'delivery=[a-f0-9]{16}')
+  [ -n "$n1" ] && [ "$n1" != "$n2" ] || fail "notice delivery ids were not distinct: $n1 / $n2"
+  # An ordinary marked send still arms a reply expectation.
+  run_send "$dir" "$err" -- fm-domain "ordinary steer" || fail "ordinary send failed"
+  [ -n "$(find "$dir/home/state/pending-replies" -type f -not -name '.*' 2>/dev/null)" ] ||
+    fail "an ordinary marked send no longer creates a pending-reply record"
+  # --notice cannot accompany --fire-and-forget or --resolve-key.
+  run_send "$dir" "$err" -- fm-domain --notice --fire-and-forget 0123456789abcdef "x" && fail "--notice with --fire-and-forget should refuse"
+  run_send "$dir" "$err" -- fm-domain --notice --resolve-key k "x" && fail "--notice with --resolve-key should refuse"
+  pass "fm-send inbox: --notice records no corr and no pending reply; an ordinary send still does"
+}
+
 test_post_enqueue_bookkeeping_failure_is_not_retryable() {
   local dir err rc rec body
   dir=$(setup_case bookkeeping-failure)
@@ -743,6 +779,7 @@ test_harness_invocations_stay_typed
 test_explicit_target_stays_typed
 test_key_path_never_touches_inbox
 test_secondmate_marker_and_enqueue_delivery
+test_notice_records_no_corr_and_no_pending_reply
 test_post_enqueue_bookkeeping_failure_is_not_retryable
 test_meta_lock_contention_fails_bounded
 test_delivery_lock_serializes_enqueue
