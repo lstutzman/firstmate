@@ -23,6 +23,8 @@ LINT="$ROOT/bin/fm-lint.sh"
 # neither need nor can rely on (and a CI runner may lack), so every test runs
 # without it; the cap tests below switch it on with a stub or a real scope.
 export FM_LINT_ROOT_CGROUP_MIB=off
+# The start and progress lines vary per run; tests that compare output need none.
+export FM_PROGRESS_SECS=off
 INSTALLER="$ROOT/bin/fm-install-shellcheck.sh"
 # The pinned version, read from the single source (the one owner itself).
 REQUIRED=$("$LINT" --required-version)

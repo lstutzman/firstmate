@@ -208,6 +208,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # classification predicates have exactly one definition.
 # shellcheck source=bin/fm-classify-lib.sh
 . "$FM_DAEMON_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-watch-thresholds-lib.sh
+. "$FM_DAEMON_DIR/fm-watch-thresholds-lib.sh"
 # The away-posture record owner: while state/.afk-contract exists an item held
 # for the captain is never rechecked (the watcher applies the same rule).
 # shellcheck source=bin/fm-afk-contract.sh
@@ -247,7 +249,7 @@ for _fm_supervisor_backend in $FM_BACKEND_KNOWN; do
 done
 unset _fm_supervisor_backend
 INJECT_SKIP_DEFAULT="heartbeat"
-STALE_ESCALATE_SECS_DEFAULT=240
+STALE_ESCALATE_SECS_DEFAULT=$FM_STALE_ESCALATE_SECS_DEFAULT
 ESCALATE_BATCH_SECS_DEFAULT=90
 HEARTBEAT_SCAN_SECS_DEFAULT=300
 CAPTAIN_HOLD_PROBE_SECS_DEFAULT=300

@@ -1551,7 +1551,7 @@ test_home_brief_include_project_blocks() {
   # The PropertyCompass2 brief equals the untagged brief with the tag lines removed.
   grep -v '^<!-- ' "$tagged" > "$config/brief-include.md"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ref2 PropertyCompass2 --scout >/dev/null || fail "ref2 scaffold failed"
-  diff <(sed 's/tag-pc/ID/g' "$pc") <(sed 's/tag-ref2/ID/g' "$home/data/tag-ref2/brief.md") >/dev/null \
+  diff <(sed -e 's/tag-pc/ID/g' -e '/^Dispatched: /d' "$pc") <(sed -e 's/tag-ref2/ID/g' -e '/^Dispatched: /d' "$home/data/tag-ref2/brief.md") >/dev/null \
     || fail "a PropertyCompass2 brief is not identical to the untagged brief"
 
   cp "$tagged" "$config/brief-include.md"
@@ -2444,6 +2444,41 @@ test_fast_path_briefs_forbid_self_review() {
   pass "fm-brief.sh: direct-PR (GitHub, gerrit, external) and local-only briefs forbid a self-review pass, no-mistakes briefs do not"
 }
 
+# A worker's Setup states when it was dispatched and the watcher's idle
+# threshold and backstop, read from the watcher's own threshold owner.
+test_setup_states_dispatch_time_and_watcher_thresholds() {
+  local home out before after stamp kind brief
+  home="$TMP_ROOT/clock-home"
+  mkdir -p "$home/data"
+  before=$(date +%s)
+  for kind in scout ship; do
+    if [ "$kind" = scout ]; then
+      out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "clock-$kind" --scout 2>&1) || fail "clock scout scaffold failed: $out"
+    else
+      out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "clock-$kind" some-proj --mode direct-PR 2>&1) || fail "clock ship scaffold failed: $out"
+    fi
+  done
+  after=$(date +%s)
+  for kind in scout ship; do
+    brief="$home/data/clock-$kind/brief.md"
+    stamp=$(sed -n 's/^Dispatched: //p' "$brief")
+    case "$stamp" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+      *) fail "$kind brief has no UTC Dispatched line (got: $stamp)" ;;
+    esac
+    stamp=$(date -u -d "$stamp" +%s 2>/dev/null || date -u -j -f %Y-%m-%dT%H:%M:%SZ "$stamp" +%s)
+    [ "$stamp" -ge "$before" ] && [ "$stamp" -le "$after" ] || fail "$kind brief Dispatched time is not the render time"
+    assert_grep "possible wedge after 240s with no pane change" "$brief" "$kind brief lost the default idle threshold"
+    assert_grep "backstop rings after 900s" "$brief" "$kind brief lost the default backstop"
+  done
+  FM_STALE_ESCALATE_SECS=75 FM_WATCH_BACKSTOP_STALE_SECS=1234 FM_HOME="$home" \
+    "$ROOT/bin/fm-brief.sh" clock-env --scout >/dev/null 2>&1 || fail "clock env scaffold failed"
+  assert_grep "possible wedge after 75s with no pane change" "$home/data/clock-env/brief.md" "a changed FM_STALE_ESCALATE_SECS did not reach the brief"
+  assert_grep "backstop rings after 1234s" "$home/data/clock-env/brief.md" "a changed FM_WATCH_BACKSTOP_STALE_SECS did not reach the brief"
+  pass "fm-brief.sh: Setup carries the dispatch time and the watcher thresholds, following the env overrides"
+}
+
+test_setup_states_dispatch_time_and_watcher_thresholds
 test_fast_path_briefs_forbid_self_review
 test_crewmate_scaffolds_open_with_status_then_work
 test_status_first_opening_is_off_by_default
