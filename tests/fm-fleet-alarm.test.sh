@@ -2668,6 +2668,18 @@ cp "$ROOT/bin/fm-pr-drain.py" "$BIN_FIX/fm-pr-drain.py"
 mkdir -p "$TMP_ROOT/hyst-bin"
 cat > "$TMP_ROOT/hyst-bin/gh" <<'SH'
 #!/usr/bin/env bash
+# The drain record, the label fm-pr-drain that GitHub holds: written by `label create`, read by `api repos/o/h/labels/...`.
+label="$(dirname "$FAKE_HYST_COUNT")/hyst-label.json"
+case "$1 $2" in
+  'label create')
+    shift 3
+    while [ $# -gt 0 ]; do [ "$1" != --description ] || printf '{"description": "%s"}\n' "$2" > "$label"; shift; done
+    exit 0 ;;
+  'api repos/'*)
+    [ -e "$label" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+    cat "$label"
+    exit 0 ;;
+esac
 python3 -I -c 'import json, sys
 print(json.dumps([{"number": n, "isDraft": False, "url": f"https://github.com/o/h/pull/{n}", "headRefName": f"fm/b{n}"}
                   for n in range(1, int(sys.argv[1]) + 1)]))' "$(cat "$FAKE_HYST_COUNT")"

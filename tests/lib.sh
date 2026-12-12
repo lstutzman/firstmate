@@ -501,11 +501,6 @@ export FM_SCRATCH_ROOT
 FM_TASK_INBOX_RING_LOCK_DIR=$(fm_test_tmproot fm-ring-locks) || return 1
 export FM_TASK_INBOX_RING_LOCK_DIR
 
-# Keep every suite's PR-drain record (bin/fm-pr-drain.py, shared by every home on
-# the machine) off the operator's real ~/.local/state/fm-pr-drain.
-FM_PR_DRAIN_STATE_DIR=$(fm_test_tmproot fm-pr-drain-state) || return 1
-export FM_PR_DRAIN_STATE_DIR
-
 TREEHOUSE_ROOT=$(fm_test_tmproot fm-treehouse-pool)
 export TREEHOUSE_ROOT
 
