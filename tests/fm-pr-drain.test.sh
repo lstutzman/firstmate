@@ -15,6 +15,21 @@ mkdir -p "$GHDATA"
 cat > "$FAKEBIN/gh" <<'SH'
 #!/usr/bin/env bash
 [ -z "${FAKE_GH_FAIL:-}" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
+if [ "${1:-}" = api ] && [ "${2#repos/}" != "${2:-}" ]; then
+  # The drain record, the repository label fm-pr-drain, which GitHub (here label.json) holds for every machine.
+  [ -z "${FAKE_GH_LABEL_FAIL:-}" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
+  [ -e "$FAKE_GH_DATA/label.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+  cat "$FAKE_GH_DATA/label.json"
+  exit 0
+fi
+if [ "${1:-} ${2:-}" = "label create" ]; then
+  [ -z "${FAKE_GH_LABEL_WRITE_FAIL:-}" ] || { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
+  name=$3 description=
+  while [ $# -gt 0 ]; do case $1 in --description) description=$2 ;; esac; shift; done
+  python3 -I -c 'import json, sys; json.dump({"name": sys.argv[1], "description": sys.argv[2]}, open(sys.argv[3], "w"))' \
+    "$name" "$description" "$FAKE_GH_DATA/label.json"
+  exit 0
+fi
 if [ "${1:-}" = api ]; then
   # `gh api graphql` for branches-ahead: refs.json is the first page; a page asked for with after=<cursor> is refs-<cursor>.json.
   page=refs
@@ -421,7 +436,7 @@ PY2
   assert_equals "open o/r 8" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "home A's local records changed its count"
   assert_equals "open o/r 8" "$(FM_HOME="$other" "$DRAIN" open "$PROJECT")" "home B, with no records, counted differently"
   for side in off on; do
-    latch_seed "{\"o/r\": \"$side\"}"
+    latch_seed "$side"
     assert_equals "on o/r 8" "$(state_r)" "home A did not read the drain on at 8 from a recorded $side"
     assert_equals "on o/r 8" "$(FM_HOME="$other" "$DRAIN" state "$PROJECT" r)" "home B did not read the same drain as home A"
   done
@@ -530,12 +545,20 @@ test_slots_classes_are_the_urgent_and_landing_ones() {
 mkdir -p "$TMP_ROOT/home/config"
 printf '%s\n' '# PropertyCompass2 stands in as r' 'r' > "$TMP_ROOT/home/config/pr-drain-projects"
 
-# The machine's drain record for o/r, shared by every home (bin/fm-pr-drain.py keeps the previous side there; the count
-# alone decides only outside 7). tests/lib.sh points FM_PR_DRAIN_STATE_DIR at a fixture directory.
-latch_file() { printf '%s\n' "$FM_PR_DRAIN_STATE_DIR/o-r.json"; }
-latch_seed() {  # <json>: the record a poll starts from
-  mkdir -p "$FM_PR_DRAIN_STATE_DIR"
-  printf '%s\n' "$1" > "$(latch_file)"
+# The drain record for o/r: the repository label fm-pr-drain, whose description is the side (bin/fm-pr-drain.py keeps the
+# previous side there; the count alone decides only outside 7). The fake gh keeps it in $GHDATA/label.json, one record that
+# every simulated home and machine reads.
+latch_seed() {  # <description>: the record a poll starts from
+  python3 -I -c 'import json, sys; json.dump({"name": "fm-pr-drain", "description": sys.argv[1]}, open(sys.argv[2], "w"))' \
+    "$1" "$GHDATA/label.json"
+}
+latch_clear() { rm -f "$GHDATA/label.json"; }
+latch_side() {  # prints the recorded side, or "missing"
+  if [ -e "$GHDATA/label.json" ]; then
+    python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["description"])' "$GHDATA/label.json"
+  else
+    echo missing
+  fi
 }
 
 test_drain_starts_at_eight_and_lifts_only_at_six() {
@@ -573,48 +596,70 @@ test_drain_starts_at_eight_and_lifts_only_at_six() {
 
 test_a_missing_or_unreadable_record_never_opens_the_drain_at_seven() {
   local out
-  rm -f "$(latch_file)"
+  latch_clear
   open_prs 7 0
   out=$(state_r)
   assert_equals "on o/r 7 (no drain record for o/r; held until 6 or fewer)" "$out" "a missing record at 7 was read as off"
-  [ ! -e "$(latch_file)" ] || fail "a read at 7 with no record wrote a record from the default"
+  assert_equals missing "$(latch_side)" "a read at 7 with no record wrote a record from the default"
   open_prs 6 0
   assert_equals "off o/r 6" "$(state_r)" "6 eligible PRs after a missing record did not lift the drain"
+  assert_equals off "$(latch_side)" "the crossing at 6 did not record off"
   open_prs 7 0
   assert_equals "off o/r 7" "$(state_r)" "the record written at 6 was not kept"
-  latch_seed 'not json'
+  # An unreadable record (GitHub fails, or the description is not a side) holds 7 on and is left alone.
+  out=$(FAKE_GH_LABEL_FAIL=1 state_r)
+  assert_equals "on o/r 7 (drain record (label fm-pr-drain on o/r) is unreadable: HTTP 502: bad gateway; held until 6 or fewer)" \
+    "$out" "a GitHub failure on the record at 7 was read as off or not named"
+  assert_equals off "$(latch_side)" "a failed record read at 7 changed the record"
+  latch_seed 'maybe'
   out=$(state_r)
-  assert_contains "$out" "on o/r 7 (drain record $(latch_file) is unreadable:" "a corrupt record at 7 was read as off or not named: $out"
+  assert_contains "$out" "on o/r 7 (drain record (label fm-pr-drain on o/r) is unreadable: description is 'maybe'" \
+    "a corrupt record at 7 was read as off or not named: $out"
   open_prs 8 0
   assert_equals "on o/r 8" "$(state_r)" "a crossing did not overwrite a corrupt record"
   open_prs 7 0
   assert_equals "on o/r 7" "$(state_r)" "the record written over the corrupt one was not kept"
+  # A record that cannot be written leaves the answer of that read unchanged, and the next crossing writes it.
+  latch_seed off
+  open_prs 8 0
+  assert_equals "on o/r 8" "$(FAKE_GH_LABEL_WRITE_FAIL=1 state_r)" "a refused record write changed the answer at 8"
+  assert_equals off "$(latch_side)" "a refused record write changed the record"
+  assert_equals "on o/r 8" "$(state_r)" "the next crossing after a refused write did not read on"
+  assert_equals on "$(latch_side)" "the next crossing after a refused write did not record on"
   # A project the drain does not apply to, or a GitHub failure, leaves the record alone.
-  latch_seed '{"o/r": "on"}'
+  latch_seed on
   open_prs 0 0
   printf '%s\n' 'r' > "$GATE_HOME/config/pr-drain-off"
   assert_equals "off o/r 0 (drain off by config/pr-drain-off)" "$(state_r)" "config/pr-drain-off changed"
   rm -f "$GATE_HOME/config/pr-drain-off"
   assert_contains "$(FAKE_GH_FAIL=1 state_r)" "unknown o/r GitHub unreadable" "a GitHub failure did not read unknown"
-  assert_equals '{"o/r": "on"}' "$(cat "$(latch_file)")" "a switched-off or unread poll changed the record"
-  latch_seed '{"o/r": "off"}'
-  pass "a missing or corrupt record holds the drain on at 7 and records nothing; the next crossing records the side"
+  assert_equals on "$(latch_side)" "a switched-off or unread poll changed the record"
+  latch_seed off
+  pass "a missing or unreadable record holds the drain on at 7 and records nothing; a refused write keeps the answer; the next crossing records the side"
 }
 
-test_two_homes_share_one_drain_record() {
-  local other="$TMP_ROOT/home-b"
-  mkdir -p "$other/config" "$other/state"
-  printf '%s\n' r > "$other/config/pr-drain-projects"
-  latch_seed '{"o/r": "off"}'
+test_two_machines_read_one_drain_record() {
+  # FLEET-636: two homes on two machines, each with its own HOME and local state directory, and one GitHub.
+  local a="$TMP_ROOT/machine-a" b="$TMP_ROOT/machine-b" side_a side_b
+  mkdir -p "$a/home/config" "$a/state" "$b/home/config" "$b/state"
+  printf '%s\n' r > "$a/home/config/pr-drain-projects"
+  printf '%s\n' r > "$b/home/config/pr-drain-projects"
+  on_a() { env HOME="$a" XDG_STATE_HOME="$a/state" FM_HOME="$a/home" "$DRAIN" state "$PROJECT" r; }
+  on_b() { env HOME="$b" XDG_STATE_HOME="$b/state" FM_HOME="$b/home" "$DRAIN" state "$PROJECT" r; }
+  latch_seed off
   open_prs 9 0
-  assert_equals "on o/r 9" "$(state_r)" "9 eligible PRs did not read on in home A"
+  assert_equals "on o/r 9" "$(on_a)" "9 eligible PRs did not read on on machine A"
   open_prs 7 0
-  assert_equals "on o/r 7" "$(FM_HOME="$other" "$DRAIN" state "$PROJECT" r)" "home B lifted at 7 a drain home A had seen start"
+  side_a=$(on_a) side_b=$(on_b)
+  assert_equals "on o/r 7" "$side_b" "machine B lifted at 7 a drain machine A had seen start"
+  assert_equals "$side_a" "$side_b" "the two machines read different sides at 7 after a crossing at 9"
   open_prs 6 0
-  assert_equals "off o/r 6" "$(FM_HOME="$other" "$DRAIN" state "$PROJECT" r)" "6 eligible PRs did not lift the drain in home B"
+  assert_equals "off o/r 6" "$(on_b)" "6 eligible PRs did not lift the drain on machine B"
   open_prs 7 0
-  assert_equals "off o/r 7" "$(state_r)" "home A held at 7 a drain home B had seen lift"
-  pass "every home on the machine reads and updates one drain record, so a home that missed a crossing still reads its side at 7"
+  side_a=$(on_a) side_b=$(on_b)
+  assert_equals "off o/r 7" "$side_a" "machine A held at 7 a drain machine B had seen lift"
+  assert_equals "$side_a" "$side_b" "the two machines read different sides at 7 after a lift at 6"
+  pass "every home on every machine reads and updates one drain record on GitHub, so a home that missed a crossing still reads its side at 7"
 }
 
 test_drain_applies_only_to_listed_projects() {
@@ -804,7 +849,7 @@ test_brief_with_no_pr_passes_the_task_id_to_the_gate() {
 fm_test_run \
   test_drain_starts_at_eight_and_lifts_only_at_six \
   test_a_missing_or_unreadable_record_never_opens_the_drain_at_seven \
-  test_two_homes_share_one_drain_record \
+  test_two_machines_read_one_drain_record \
   test_drain_applies_only_to_listed_projects \
   test_non_github_origin_is_not_applicable \
   test_classes_are_validated \

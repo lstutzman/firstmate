@@ -35,15 +35,16 @@ state prints one line and exits 0:
   unknown <owner/repo> <why>   GitHub or config/pr-drain-projects could not be read
   none                         the clone's origin is not on github.com, so the rule does not apply
 The eligible count comes from GitHub itself (one `gh pr list` of open PRs, no walk-back through closed PRs). The previous
-state comes from the drain record that every home of this user on this machine shares, one file per repository:
-<dir>/<owner>-<repo>.json (an `owner/repo: on|off` entry), where <dir> is FM_PR_DRAIN_STATE_DIR, else
-$XDG_STATE_HOME/fm-pr-drain, else ~/.local/state/fm-pr-drain. It is written under a lock and replaced atomically, only when a
-read crosses a bound: a count of THRESHOLD or more records `on`, LIFT or fewer records `off`, and a count between them
-reads the recorded side. Every home's read, and so the fleet alarm's, updates the same record, so every home on the
-machine reads the same side; the record is never shared across machines. With no readable record for the repository a
-count between the bounds reads `on`, with a note, and records nothing: a missing record is never taken as `off`. A
-record that cannot be written leaves the answer of that read unchanged. Only a listed, not
-switched-off project with a readable count touches the record. FM_PR_DRAIN_TIMEOUT (default 20) bounds each read in seconds.
+state comes from the drain record, which GitHub holds, one per repository: the repository label `fm-pr-drain` (DRAIN_LABEL),
+whose description is `on` or `off`. It is written (`gh label create --force`) only when a read crosses a bound and the
+record does not already hold that side: a count of THRESHOLD or more records `on`, LIFT or fewer records `off`, and a count
+between them reads the recorded side. Every home on every machine, the fleet alarm's reads included, reads and updates that
+one record, so every home reads the same side (FLEET-636). Two homes writing at once each write the side their own count
+decides, so the record always holds the side of a recent crossing. With no record (no such label) or an unreadable one (a
+GitHub error, or a description other than `on` or `off`) a count between the bounds reads `on`, with a note, and records
+nothing: a missing record is never taken as `off`. A record that cannot be written leaves the answer of that read
+unchanged. Only a listed, not switched-off project with a readable count touches the record. FM_PR_DRAIN_TIMEOUT (default
+20) bounds each read in seconds.
 When the home's config/pr-drain-off also lists a listed project (same format and inheritance), state prints
 `off <owner/repo> <n> (drain off by config/pr-drain-off)`: Lee, main chat, 2026-11-26T14:29:24Z: "pr drain: go with (a) -
 switch the drain off for PropertyCompass2 now and amend the rule by PR so only the CI-slot gate holds PRs". A malformed
@@ -114,13 +115,11 @@ FM_PR_DRAIN_LINEAR_READER names an executable that replaces it (tests): it gets 
 prints JSON such as {"priority": 1, "labels": ["Bug", "security"]}. FM_PR_DRAIN_LINEAR_URL replaces the GraphQL
 endpoint (tests).
 """
-import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
 import urllib.request
 
 BIN = os.path.dirname(os.path.abspath(__file__))
@@ -130,6 +129,10 @@ THRESHOLD = 8
 # accepting its recommendation (a): keep the start at 8 and lift the drain only at 6.
 LIFT = 6
 PROMOTION_HEAD = 'staging'
+# The drain record (FLEET-636): one repository label whose description is the side, `on` or `off`. GitHub holds it, so every
+# home on every machine reads and writes the same record.
+DRAIN_LABEL = 'fm-pr-drain'
+DRAIN_LABEL_COLOR = 'BFD4F2'
 # The one hold signal: the label a holding home sets on a PR it holds (Wednesday pile, waiting for the captain's word) and
 # removes when the hold ends. The PR uses no CI slot, so it leaves the slot counts; every home reads it from GitHub.
 HELD_LABEL = 'held'
@@ -411,41 +414,47 @@ def state(project, name=None):
     return f"{side} {found[0]} {count}{held}{note}"
 
 
-def latch(repo, count):
-    """(side, note) for repo at count: the hysteretic drain side, from and into the shared drain record (module notes)."""
-    side = 'on' if count >= THRESHOLD else 'off' if count <= LIFT else None
-    folder = os.environ.get('FM_PR_DRAIN_STATE_DIR') or os.path.join(
-        os.environ.get('XDG_STATE_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'state'), 'fm-pr-drain')
-    name = repo.replace('/', '-') + '.json'
-    path = os.path.join(folder, name)
-    broken = None
+def drain_gh(*argv):
+    """One `gh` call for the drain record, as (returncode, stdout, stderr)."""
+    result = subprocess.run(['gh', *argv], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            timeout=float(os.environ.get('FM_PR_DRAIN_TIMEOUT', 20)), check=False)
+    return result.returncode, result.stdout, result.stderr
+
+
+def read_record(repo):
+    """The side the drain record on GitHub holds for repo: ('on' | 'off' | None, why-unreadable | None).
+    None with no reason is a missing record (the label does not exist); a reason names a record that could not be read."""
+    where = f'drain record (label {DRAIN_LABEL} on {repo})'
     try:
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, '.' + name + '.lock'), 'a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            try:
-                with open(path, encoding='utf-8') as handle:
-                    record = json.load(handle)
-                if not isinstance(record, dict):
-                    raise ValueError('not a JSON object')
-            except FileNotFoundError:
-                record = {}
-            except (OSError, ValueError, UnicodeDecodeError) as error:
-                record, broken = {}, f'drain record {path} is unreadable: {error}'.replace('\n', ' ')[:160]
-            if side is None:
-                if record.get(repo) in ('on', 'off'):
-                    return record[repo], ''
-            elif record.get(repo) != side:
-                record[repo] = side
-                with tempfile.NamedTemporaryFile('w', dir=folder, prefix='.' + name + '-', delete=False,
-                                                 encoding='utf-8') as out:
-                    json.dump(record, out, sort_keys=True)
-                os.replace(out.name, path)
-    except OSError as error:
-        broken = broken or f'drain record {path} is unreadable: {error}'.replace('\n', ' ')[:160]
-    if side is not None:
-        return side, ''
-    return 'on', f' ({broken or "no drain record for " + repo}; held until {LIFT} or fewer)'
+        code, out, err = drain_gh('api', f'repos/{repo}/labels/{DRAIN_LABEL}')
+        if code:
+            if 'HTTP 404' in err:
+                return None, None
+            raise ValueError((err.strip().splitlines() or ['gh failed'])[0][:120])
+        side = json.loads(out).get('description')
+        if side not in ('on', 'off'):
+            raise ValueError(f'description is {side!r}, not on or off')
+        return side, None
+    except (ValueError, AttributeError, OSError, subprocess.TimeoutExpired) as error:
+        return None, f'{where} is unreadable: {error}'.replace('\n', ' ')[:160]
+
+
+def latch(repo, count):
+    """(side, note) for repo at count: the hysteretic drain side, from and into the drain record on GitHub (module notes)."""
+    side = 'on' if count >= THRESHOLD else 'off' if count <= LIFT else None
+    recorded, broken = read_record(repo)
+    if side is None:
+        if recorded:
+            return recorded, ''
+        return 'on', f' ({broken or "no drain record for " + repo}; held until {LIFT} or fewer)'
+    if recorded != side:
+        # A write that fails leaves this read's answer unchanged; the next crossing read writes again.
+        try:
+            drain_gh('label', 'create', DRAIN_LABEL, '-R', repo, '--description', side, '--color', DRAIN_LABEL_COLOR,
+                     '--force')
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return side, ''
 
 
 def evidence(text):
