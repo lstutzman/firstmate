@@ -4713,7 +4713,7 @@ external_wait_tick() {
   local interval found reason
   if [ -f "$STATE/.external-wait-recheck.out" ]; then
     found=$(awk '
-      / verdict=(cleared|overdue) / && / new=1( |$)/ {
+      / verdict=(cleared|overdue|returned|stalled) / && / new=1( |$)/ {
         v = $0; sub(/.* verdict=/, "", v); sub(/ .*/, "", v)
         for (i = 1; i <= NF; i++) if ($i ~ /^(file|dep)=/) w = w (w ? " " : "") $i
         printf "%s%s: %s", (n++ ? "; " : ""), v, w; w = ""

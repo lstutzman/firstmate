@@ -48,7 +48,14 @@ SH
 cat > "$FAKEBIN/gh" <<'SH'
 #!/usr/bin/env bash
 printf 'gh %s\n' "$*" >> "$FAKE_UP/.calls"
-f="$FAKE_UP/$(printf '%s' "$3" | tr '/:' '__')"
+# pr view <url> answers from view_<url> (state, head and comments), or else
+# from a bare state in <url>; api repos/<slug>/commits/<sha> from api_<sha>.
+case "$*" in
+  'api '*) f="$FAKE_UP/api_${2##*/}" ;;
+  *) f="$FAKE_UP/view_$(printf '%s' "$3" | tr '/:' '__')"
+     s="$FAKE_UP/$(printf '%s' "$3" | tr '/:' '__')"
+     if [ ! -f "$f" ] && [ -f "$s" ]; then jq -cn --arg s "$(cat "$s")" '{state:$s,headRefOid:"",comments:[]}'; exit 0; fi ;;
+esac
 [ -f "$f" ] || exit 1
 cat "$f"
 SH
@@ -551,6 +558,172 @@ EOF
   pass "the watcher wakes once on an overdue wait and once on a repeat dependency"
 }
 
+# An open dependency PR also reports a merger return and a stalled head, each once per
+# head, on any verb of wait, and never closes the wait.
+OLD_DATE=2001-09-09T01:46:40Z
+NEW_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+LATER=2099-01-01T00:00:00Z
+RET_BODY='Merger: landing pile cx789 (gate d-1) failed exactly one suite; returned to its owner.'
+set_pr() {  # <n> <head> <head-date> <comment-body|-> <comment-createdAt> [state]
+  local n=$1 body=$4 comments='[]'
+  [ "$body" = - ] || comments=$(jq -cn --arg b "$body" --arg t "$5" '[{body:$b,createdAt:$t}]')
+  jq -cn --arg h "$2" --argjson c "$comments" --arg s "${6:-OPEN}" '{state:$s,headRefOid:$h,comments:$c}' > "$UP/view_https___github.com_o_r_pull_$n"
+  jq -cn --arg d "$3" '{commit:{committer:{date:$d}}}' > "$UP/api_$2"
+}
+
+test_open_pr_return_signal_once_per_head() {
+  local h out
+  h=$(mkhome pr-sig-return)
+  addlog "$h" w <<EOF
+paused [at=1790000001] [cause=external] [dep=pr/o/r/21]: waiting for the merger
+EOF
+  addlog "$h" b <<EOF
+blocked [at=1790000001] [cause=external] [key=wait-21] [dep=pr/o/r/21]: waiting for the merger
+EOF
+  set_pr 21 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$NEW_DATE" "$RET_BODY" "$LATER"
+  out=$(FM_HOME=$h bash "$RECHECK" --apply)
+  assert_contains "$out" "file=w.status dep=pr/o/r/21 verdict=returned new=1 head=aaaaaaaaaaaa detail=merger comment" "a paused wait reports the merger return"
+  assert_contains "$out" "file=b.status dep=pr/o/r/21 verdict=returned new=1 head=aaaaaaaaaaaa" "a blocked wait reports it too"
+  assert_contains "$out" "file=w.status dep=pr/o/r/21 verdict=waiting" "the wait itself stays open"
+  assert_not_contains "$out" "verdict=stalled" "a fresh head is not stalled"
+  out=$(FM_HOME=$h bash "$RECHECK" --apply)
+  assert_contains "$out" "file=w.status dep=pr/o/r/21 verdict=returned new=0" "the same head is not reported again"
+  # A new head re-arms the signal; the old return no longer counts because the owner answered it.
+  set_pr 21 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb "$LATER" "$RET_BODY" 2099-01-01T00:00:00Z
+  out=$(FM_HOME=$h bash "$RECHECK" --apply)
+  assert_not_contains "$out" "verdict=returned" "a return older than the head commit is ignored"
+  set_pr 21 cccccccccccccccccccccccccccccccccccccccc "$NEW_DATE" "$RET_BODY" "$LATER"
+  out=$(FM_HOME=$h bash "$RECHECK" --apply)
+  assert_contains "$out" "file=w.status dep=pr/o/r/21 verdict=returned new=1 head=cccccccccccc" "a new head reports a new return again"
+  assert_equals 1 "$(wc -l < "$h/state/w.status" | tr -d ' ')" "the sweep never writes to the status log"
+  pass "a merger return on an open dependency PR is reported once per head and never closes the wait"
+}
+
+test_open_pr_return_marker_is_narrow() {
+  local h out body
+  h=$(mkhome pr-sig-narrow)
+  addlog "$h" w <<EOF
+paused [at=1790000001] [cause=external] [dep=pr/o/r/22]: waiting
+EOF
+  for body in 'Merger: landing pile cx1 landed fine' 'Thanks, landing pile cx1 failed for me too' 'Merger: all green'; do
+    set_pr 22 dddddddddddddddddddddddddddddddddddddddd "$NEW_DATE" "$body" "$LATER"
+    out=$(FM_HOME=$h bash "$RECHECK")
+    assert_not_contains "$out" "verdict=returned" "no return for: $body"
+  done
+  for body in 'Merger: Pulled out of cx790 (gate x)' 'Merger: re-cut as cx790 without this PR'; do
+    set_pr 22 dddddddddddddddddddddddddddddddddddddddd "$NEW_DATE" "$body" "$LATER"
+    out=$(FM_HOME=$h bash "$RECHECK")
+    assert_contains "$out" "verdict=returned" "a return for: $body"
+  done
+  pass "only a Merger: comment with return wording counts as a return"
+}
+
+test_open_pr_stalled_signal_once_per_head() {
+  local h out
+  h=$(mkhome pr-sig-stalled)
+  addlog "$h" w <<EOF
+paused [at=1790000001] [cause=external] [dep=pr/o/r/23]: waiting
+EOF
+  set_pr 23 eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee "$NEW_DATE" - ""
+  out=$(FM_HOME=$h FM_DEP_PR_STALL_SECS=86400 bash "$RECHECK" --apply)
+  assert_not_contains "$out" "verdict=stalled" "a head under 24 hours old is not stalled"
+  set_pr 23 eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee "$OLD_DATE" - ""
+  out=$(FM_HOME=$h bash "$RECHECK" --apply)
+  assert_contains "$out" "file=w.status dep=pr/o/r/23 verdict=stalled new=1 head=eeeeeeeeeeee detail=no new head for" "a head over 24 hours old is stalled"
+  assert_not_contains "$out" "verdict=returned" "no comment, no return"
+  out=$(FM_HOME=$h bash "$RECHECK" --apply)
+  assert_contains "$out" "verdict=stalled new=0" "the same head is reported once"
+  assert_contains "$out" "file=w.status dep=pr/o/r/23 verdict=waiting" "the wait stays open"
+  pass "a head 24 hours old is reported stalled once per head"
+}
+
+test_open_pr_signals_stay_quiet_when_unreadable() {
+  local h out
+  h=$(mkhome pr-sig-unreadable)
+  addlog "$h" w <<EOF
+paused [at=1790000001] [cause=external] [dep=pr/o/r/24]: waiting
+EOF
+  printf 'OPEN' > "$UP/https___github.com_o_r_pull_24"
+  out=$(FM_HOME=$h bash "$RECHECK" --apply)
+  assert_not_contains "$out" "verdict=returned" "no forge detail, no return"
+  assert_not_contains "$out" "verdict=stalled" "no forge detail, no stall"
+  set_pr 24 ffffffffffffffffffffffffffffffffffffffff "$OLD_DATE" - ""
+  out=$(FM_HOME=$h bash "$RECHECK" --apply)
+  assert_contains "$out" "verdict=stalled new=1" "valid input after unreadable input reports the stall"
+  pass "unreadable forge data reports nothing and later valid data is reported"
+}
+
+test_merged_pr_still_clears_and_reports_no_signal() {
+  local h out
+  h=$(mkhome pr-sig-merged)
+  addlog "$h" w <<EOF
+paused [at=1790000001] [cause=external] [dep=pr/o/r/25]: waiting
+EOF
+  set_pr 25 1111111111111111111111111111111111111111 "$OLD_DATE" "$RET_BODY" "$LATER" MERGED
+  out=$(FM_HOME=$h bash "$RECHECK" --apply)
+  assert_contains "$out" "file=w.status dep=pr/o/r/25 verdict=cleared new=1" "a merged PR still clears the wait"
+  assert_not_contains "$out" "verdict=returned" "a merged PR reports no return"
+  assert_not_contains "$out" "verdict=stalled" "a merged PR reports no stall"
+  pass "a merged dependency PR clears the wait as before and reports no signal"
+}
+
+# The report-only PR signals never take a check a wait's own re-check needs, and a
+# paused PR wait reads the PR once for both its re-check and its signals.
+test_open_pr_signals_leave_the_pass_cap_to_waits() {
+  local h out i
+  h=$(mkhome pr-sig-cap)
+  for i in 31 32 33 34 35 36; do
+    addlog "$h" "a$i" <<EOF
+blocked [at=1790000001] [cause=external] [key=wait-$i] [dep=pr/o/r/$i]: waiting for the merger
+EOF
+    set_pr "$i" "${i}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "$OLD_DATE" - ""
+  done
+  for i in 01 02 03 04 05 06 07 08 09 10 11; do
+    addlog "$h" "x$i" <<EOF
+paused [at=1790000001] [cause=external] [dep=ssh/sigcap$i]: sigcap$i unreachable
+EOF
+  done
+  addlog "$h" p <<EOF
+paused [at=1790000001] [cause=external] [dep=pr/o/r/37]: waiting for the merger
+EOF
+  set_pr 37 37aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$OLD_DATE" - ""
+  : > "$UP/.calls"
+  out=$(recheck "$h")
+  assert_contains "$out" "file=x11.status dep=ssh/sigcap11 verdict=waiting" "a wait past the PR signals is still re-checked"
+  assert_not_contains "$out" "verdict=unchecked" "no wait is starved by the PR signals"
+  assert_equals 11 "$(grep -c '^ssh ' "$UP/.calls")" "every ssh wait is probed"
+  assert_equals 1 "$(grep -c '^gh pr view https://github.com/o/r/pull/37 ' "$UP/.calls")" "a paused PR wait reads the PR once"
+  assert_contains "$out" "file=p.status dep=pr/o/r/37 verdict=waiting" "the paused PR wait is re-checked"
+  assert_contains "$out" "checks-run=12" "the pass stays inside the cap"
+  pass "the PR signals use only the checks the waits leave"
+}
+
+test_watcher_wakes_once_on_pr_return() {
+  local h i
+  h=$(mkhome watch-pr-return)
+  addlog "$h" w <<EOF
+paused [at=1790000001] [cause=external] [dep=pr/o/r/26]: waiting for the merger
+EOF
+  mkdir -p "$h/config"
+  set_pr 26 2222222222222222222222222222222222222222 "$NEW_DATE" "$RET_BODY" "$LATER"
+  start_watcher "$h" FM_EXTERNAL_WAIT_RECHECK_INTERVAL_SECS=1
+  i=0
+  while [ "$i" -lt 200 ] && ! grep -qs 'check: external-wait' "$h/wake.out"; do
+    rearm_watcher "$h" FM_EXTERNAL_WAIT_RECHECK_INTERVAL_SECS=1
+    sleep 0.1
+    i=$((i + 1))
+  done
+  i=0
+  while [ "$i" -lt 40 ]; do
+    rearm_watcher "$h" FM_EXTERNAL_WAIT_RECHECK_INTERVAL_SECS=1
+    sleep 0.1
+    i=$((i + 1))
+  done
+  stop_watcher "$h"
+  assert_equals 1 "$(grep -o 'returned: file=w.status dep=pr/o/r/26' "$h/wake.out" | wc -l | tr -d ' ')" "the watcher woke once on the merger return"
+  pass "the watcher wakes once per head on a merger return"
+}
+
 test_declaration_parse
 test_cleared_once
 test_flapping_dependency_wakes_once
@@ -571,3 +744,10 @@ test_custom_paused_verb_counts_repeats
 test_status_logs_are_never_written
 test_watcher_wakes_once_on_clear
 test_watcher_wakes_once_on_overdue_and_repeat
+test_open_pr_return_signal_once_per_head
+test_open_pr_return_marker_is_narrow
+test_open_pr_stalled_signal_once_per_head
+test_open_pr_signals_stay_quiet_when_unreadable
+test_merged_pr_still_clears_and_reports_no_signal
+test_open_pr_signals_leave_the_pass_cap_to_waits
+test_watcher_wakes_once_on_pr_return
