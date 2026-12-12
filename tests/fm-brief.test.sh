@@ -259,8 +259,9 @@ test_ship_modes_generate_clean_briefs() {
   for id_mode in "brief-nomistakes-a1:no-mistakes" "brief-directpr-a2:direct-PR" "brief-localonly-a3:local-only"; do
     id=${id_mode%%:*}
     mode=${id_mode##*:}
-    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" >/dev/null 2>&1; status=$?
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" >/dev/null 2>"$TMP_ROOT/$id.err"; status=$?
     expect_code 0 "$status" "fm-brief.sh $id --mode $mode should exit 0"
+    [ ! -s "$TMP_ROOT/$id.err" ] || fail "$id: fm-brief.sh wrote to stderr: $(cat "$TMP_ROOT/$id.err")"
     brief="$home/data/$id/brief.md"
     assert_present "$brief" "$id: brief was not scaffolded"
     assert_grep "# Definition of done" "$brief" "$id: brief missing Definition of done section"
@@ -274,6 +275,8 @@ test_ship_modes_generate_clean_briefs() {
     assert_grep "mid-task \`working:\` line (including setup complete) is nonterminal" "$brief" \
       "$id: brief missing nonterminal working:/setup-complete gate protection"
     ! grep -qx "EOF" "$brief" || fail "$id: brief leaked a heredoc EOF marker (unterminated heredoc)"
+    assert_grep "posted after the head commit, starting \`Merger: \` and saying it failed" "$brief" \
+      "$id: brief does not name the merger return comment marker"
   done
   pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
 }

@@ -48,10 +48,13 @@ SH
 cat > "$FAKEBIN/gh" <<'SH'
 #!/usr/bin/env bash
 printf 'gh %s\n' "$*" >> "$FAKE_UP/.calls"
+# pr view <url> answers from view_<url> (state, head and comments), or else
+# from a bare state in <url>; api repos/<slug>/commits/<sha> from api_<sha>.
 case "$*" in
-  *headRefOid*) f="$FAKE_UP/view_$(printf '%s' "$3" | tr '/:' '__')" ;;
   'api '*) f="$FAKE_UP/api_${2##*/}" ;;
-  *) f="$FAKE_UP/$(printf '%s' "$3" | tr '/:' '__')" ;;
+  *) f="$FAKE_UP/view_$(printf '%s' "$3" | tr '/:' '__')"
+     s="$FAKE_UP/$(printf '%s' "$3" | tr '/:' '__')"
+     if [ ! -f "$f" ] && [ -f "$s" ]; then jq -cn --arg s "$(cat "$s")" '{state:$s,headRefOid:"",comments:[]}'; exit 0; fi ;;
 esac
 [ -f "$f" ] || exit 1
 cat "$f"
@@ -561,12 +564,11 @@ OLD_DATE=2001-09-09T01:46:40Z
 NEW_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 LATER=2099-01-01T00:00:00Z
 RET_BODY='Merger: landing pile cx789 (gate d-1) failed exactly one suite; returned to its owner.'
-set_pr() {  # <n> <head> <head-date> <comment-body|-> <comment-createdAt>
+set_pr() {  # <n> <head> <head-date> <comment-body|-> <comment-createdAt> [state]
   local n=$1 body=$4 comments='[]'
   [ "$body" = - ] || comments=$(jq -cn --arg b "$body" --arg t "$5" '[{body:$b,createdAt:$t}]')
-  jq -cn --arg h "$2" --argjson c "$comments" '{state:"OPEN",headRefOid:$h,comments:$c}' > "$UP/view_https___github.com_o_r_pull_$n"
+  jq -cn --arg h "$2" --argjson c "$comments" --arg s "${6:-OPEN}" '{state:$s,headRefOid:$h,comments:$c}' > "$UP/view_https___github.com_o_r_pull_$n"
   jq -cn --arg d "$3" '{commit:{committer:{date:$d}}}' > "$UP/api_$2"
-  printf 'OPEN' > "$UP/https___github.com_o_r_pull_$n"
 }
 
 test_open_pr_return_signal_once_per_head() {
@@ -657,13 +659,43 @@ test_merged_pr_still_clears_and_reports_no_signal() {
   addlog "$h" w <<EOF
 paused [at=1790000001] [cause=external] [dep=pr/o/r/25]: waiting
 EOF
-  set_pr 25 1111111111111111111111111111111111111111 "$OLD_DATE" "$RET_BODY" "$LATER"
-  printf 'MERGED' > "$UP/https___github.com_o_r_pull_25"
+  set_pr 25 1111111111111111111111111111111111111111 "$OLD_DATE" "$RET_BODY" "$LATER" MERGED
   out=$(FM_HOME=$h bash "$RECHECK" --apply)
   assert_contains "$out" "file=w.status dep=pr/o/r/25 verdict=cleared new=1" "a merged PR still clears the wait"
   assert_not_contains "$out" "verdict=returned" "a merged PR reports no return"
   assert_not_contains "$out" "verdict=stalled" "a merged PR reports no stall"
   pass "a merged dependency PR clears the wait as before and reports no signal"
+}
+
+# The report-only PR signals never take a check a wait's own re-check needs, and a
+# paused PR wait reads the PR once for both its re-check and its signals.
+test_open_pr_signals_leave_the_pass_cap_to_waits() {
+  local h out i
+  h=$(mkhome pr-sig-cap)
+  for i in 31 32 33 34 35 36; do
+    addlog "$h" "a$i" <<EOF
+blocked [at=1790000001] [cause=external] [key=wait-$i] [dep=pr/o/r/$i]: waiting for the merger
+EOF
+    set_pr "$i" "${i}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "$OLD_DATE" - ""
+  done
+  for i in 01 02 03 04 05 06 07 08 09 10 11; do
+    addlog "$h" "x$i" <<EOF
+paused [at=1790000001] [cause=external] [dep=ssh/sigcap$i]: sigcap$i unreachable
+EOF
+  done
+  addlog "$h" p <<EOF
+paused [at=1790000001] [cause=external] [dep=pr/o/r/37]: waiting for the merger
+EOF
+  set_pr 37 37aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$OLD_DATE" - ""
+  : > "$UP/.calls"
+  out=$(recheck "$h")
+  assert_contains "$out" "file=x11.status dep=ssh/sigcap11 verdict=waiting" "a wait past the PR signals is still re-checked"
+  assert_not_contains "$out" "verdict=unchecked" "no wait is starved by the PR signals"
+  assert_equals 11 "$(grep -c '^ssh ' "$UP/.calls")" "every ssh wait is probed"
+  assert_equals 1 "$(grep -c '^gh pr view https://github.com/o/r/pull/37 ' "$UP/.calls")" "a paused PR wait reads the PR once"
+  assert_contains "$out" "file=p.status dep=pr/o/r/37 verdict=waiting" "the paused PR wait is re-checked"
+  assert_contains "$out" "checks-run=12" "the pass stays inside the cap"
+  pass "the PR signals use only the checks the waits leave"
 }
 
 test_watcher_wakes_once_on_pr_return() {
@@ -717,4 +749,5 @@ test_open_pr_return_marker_is_narrow
 test_open_pr_stalled_signal_once_per_head
 test_open_pr_signals_stay_quiet_when_unreadable
 test_merged_pr_still_clears_and_reports_no_signal
+test_open_pr_signals_leave_the_pass_cap_to_waits
 test_watcher_wakes_once_on_pr_return
