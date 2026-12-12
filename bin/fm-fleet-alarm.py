@@ -1861,7 +1861,7 @@ def check(channel):
                                else '(no longer in config/pr-drain-projects)' if why.startswith('(not in config/pr-drain-projects')
                                else f'({lift})')
                             + ('' if side == 'on' else '; ordinary ship work may resume there')
-                            + f'; main: relay drain-{side} to every home as a notice with no corr and no reply expected: "{relay}"'))
+                            + f'; main: relay drain-{side} to every home as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "{relay}"'))
         # CI slots: announce only a change between over (open PRs P above the slots S) and within.
         slots_announced = dict(stored.get('ci_slots', {}).get(channel, {}))
         for repo, (open_prs, declared) in sorted(slots.items()):
