@@ -2659,7 +2659,7 @@ tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\
   || fail 'the timer must resolve the /tmp quota key once use falls back'
 printf '%s\n' abc > "$HOME_FIX/config/tmp-quota-limit"
 assert_contains "$(tmp_alarm check)" 'invalid tmp-quota-limit' 'a malformed limit file must raise the config alarm'
-trash "$HOME_FIX/config/tmp-quota-limit" 2>/dev/null || /usr/bin/trash "$HOME_FIX/config/tmp-quota-limit"
+rm -f "$HOME_FIX/config/tmp-quota-limit"
 pass 'the timer writes one keyed /tmp quota line per transition and a bad limit file is reported'
 
 # FLEET-570: the real bin/fm-pr-drain.py behind the alarm, with a fake gh. A 6, 7, 8, 7, 7, 6, 7 run of eligible counts
