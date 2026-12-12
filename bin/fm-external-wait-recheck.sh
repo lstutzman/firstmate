@@ -42,6 +42,22 @@
 #                               a blocked or needs-decision wait on a PR is closed by bin/fm-decision-sweep.sh)
 #   task/<id>                   state/<id>.status ends in a `done` line
 # Any other dependency name is kept for the repeat count but never re-checked.
+#
+# Two more report-only signals for a pr/<owner>/<repo>/<number> dependency that is
+# still OPEN, on a paused, blocked or needs-decision wait alike (the wait stays
+# open; the sweep never edits the PR, closes the wait or steers anyone):
+#   returned    a PR comment, posted after the head commit, whose first line starts
+#               `Merger: ` and whose first 300 characters say `failed`, `pulled out
+#               of cx<N>`, `returned to its owner` or `re-cut as cx<N> without`
+#               (case-insensitive): the wording a merger uses to return a PR out of
+#               a landing pile (PropertyCompass2 PR 8295, 2026-12-10). A comment
+#               older than the head commit is ignored, because the owner has
+#               answered it with a new head.
+#   stalled     the head commit's committer date is at least
+#               FM_DEP_PR_STALL_SECS (default 86400, 24 hours) old.
+# Each is reported once per wait line and PR head (a new head re-arms both) as
+#   home=<home> file=<status> dep=<dep> verdict=<returned|stalled> new=<0|1> head=<sha12> detail=<text>
+# in addition to the wait's own line. A read the forge refuses reports nothing.
 # Each cleared and each overdue verdict is reported once per wait line, kept in
 # state/.external-wait-recheck.seen (only with --apply) for as long as that line
 # stays the task's current wait, whatever later passes find; the sweep never writes
@@ -106,6 +122,7 @@ CHECK_TIMEOUT=15
 RESOLVE_TIMEOUT=5
 REQUEST_TIMEOUT=$((CHECK_TIMEOUT - RESOLVE_TIMEOUT))
 REPEAT_MIN=3
+STALL_SECS=$(num_or "${FM_DEP_PR_STALL_SECS:-}" 86400)
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 SEEN="$STATE/.external-wait-recheck.seen"
 REPEATED="$STATE/.external-wait-recheck.repeat"
@@ -252,6 +269,46 @@ result_for() {  # <dep>
   RESULT=$hit
 }
 
+# Report-only signals for an open dependency PR (see the header). Sets SIGNAL to
+# "<head12>\t<returned detail>\t<stalled detail>" (either detail may be empty), or
+# to nothing when the PR is not open, the pass cap is reached or a forge read
+# fails. Cached per dependency per run; costs two checks when it reads the forge.
+SIGNAL_CACHE=''
+SIGNAL=''
+signal_for() {  # <dep>
+  local dep=$1 url view head slug hdate hepoch ret='' stall='' hit age
+  hit=$(printf '%s' "$SIGNAL_CACHE" | awk -F'\t' -v d="$dep" '$1 == d { sub(/^[^\t]*\t/, ""); print; exit }')
+  if [ -z "$hit" ]; then
+    hit=none
+    if [ "$checks" -le $((MAX_CHECKS - 2)) ] && url=$(status_dep_pr_url "$dep"); then
+      checks=$((checks + 2))
+      slug=${dep#pr/}
+      slug=${slug%/*}
+      if view=$(fm_run_timed "$CHECK_TIMEOUT" gh pr view "$url" --json state,headRefOid,comments </dev/null 2>/dev/null) \
+        && [ "$(printf '%s' "$view" | jq -r '.state' 2>/dev/null)" = OPEN ] \
+        && head=$(printf '%s' "$view" | jq -r '.headRefOid // empty' 2>/dev/null) && [ -n "$head" ] \
+        && hdate=$(fm_run_timed "$CHECK_TIMEOUT" gh api "repos/$slug/commits/$head" </dev/null 2>/dev/null \
+          | jq -r '.commit.committer.date | fromdateiso8601' 2>/dev/null) \
+        && case "$hdate" in '' | *[!0-9]*) false ;; *) true ;; esac; then
+        hepoch=$hdate
+        # The latest merger return posted after the head commit.
+        ret=$(printf '%s' "$view" | jq -r --argjson h "$hepoch" '
+          [.comments[]?
+           | select((.createdAt | fromdateiso8601) > $h)
+           | select((.body // "") | test("^Merger: "))
+           | select(((.body // "")[0:300]) | test("failed|pulled out of cx[0-9]+|returned to its owner|re-cut as cx[0-9]+ without"; "i"))]
+          | last | if . == null then "" else "merger comment " + (.createdAt) end' 2>/dev/null) || ret=''
+        age=$((NOW - hepoch))
+        if [ "$age" -ge "$STALL_SECS" ]; then stall="no new head for $((age / 3600))h"; fi
+        hit="${head:0:12}	$ret	$stall"
+      fi
+    fi
+    SIGNAL_CACHE="$SIGNAL_CACHE$dep	$hit"$'\n'
+  fi
+  SIGNAL=''
+  [ "$hit" = none ] || SIGNAL=$hit
+}
+
 line_id() {  # <status-line> -> short stable id
   printf '%s' "$1" | cksum | awk '{ print $1 "-" $2 }'
 }
@@ -274,7 +331,7 @@ current_external_wait() {  # <status-file>
   printf '%s\n' "$wait"
 }
 
-waits=0 cleared=0 overdue=0 waiting=0 unchecked=0 repeats=0
+waits=0 cleared=0 overdue=0 waiting=0 unchecked=0 repeats=0 returned=0 stalled=0
 LIVE_WAITS=''
 NEW_SEEN=''
 
@@ -328,6 +385,28 @@ for f in "$STATE"/*.status; do
   [ -z "$until_epoch" ] || out="$out until=$until_epoch"
   [ -z "$detail" ] || out="$out detail=$detail"
   echo "$out"
+  # Report-only return and stall signals for a dependency PR that is still open,
+  # whatever verb declared the wait; they never change the wait's own verdict.
+  if [ "${dep%%/*}" = pr ] && [ "$verdict" != cleared ]; then
+    signal_for "$dep"
+    if [ -n "$SIGNAL" ]; then
+      sig_head=${SIGNAL%%$'\t'*}
+      sig_rest=${SIGNAL#*$'\t'}
+      sig_ret=${sig_rest%%$'\t'*}
+      sig_stall=${sig_rest#*$'\t'}
+      for sig in returned stalled; do
+        if [ "$sig" = returned ]; then sig_detail=$sig_ret; else sig_detail=$sig_stall; fi
+        [ -n "$sig_detail" ] || continue
+        new=0
+        if ! seen_has "$task" "$id" "$sig:$sig_head"; then
+          new=1
+          NEW_SEEN="$NEW_SEEN$task	$id	$sig:$sig_head"$'\n'
+        fi
+        if [ "$sig" = returned ]; then returned=$((returned + 1)); else stalled=$((stalled + 1)); fi
+        echo "home=$FM_HOME file=$base dep=$dep verdict=$sig new=$new head=$sig_head detail=$sig_detail"
+      done
+    fi
+  fi
 done
 
 # Repeat count over every log: one declaration per distinct line per log.
@@ -373,4 +452,4 @@ if [ "$APPLY" -eq 1 ]; then
   } > "$SEEN.tmp" && mv -f "$SEEN.tmp" "$SEEN"
   printf '%s' "$NEW_REPEAT" > "$REPEATED.tmp" && mv -f "$REPEATED.tmp" "$REPEATED"
 fi
-echo "totals mode=$mode waits=$waits cleared=$cleared overdue=$overdue waiting=$waiting unchecked=$unchecked repeats=$repeats checks-run=$checks"
+echo "totals mode=$mode waits=$waits cleared=$cleared overdue=$overdue waiting=$waiting unchecked=$unchecked repeats=$repeats checks-run=$checks returned=$returned stalled=$stalled"
