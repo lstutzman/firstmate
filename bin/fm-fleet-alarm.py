@@ -1836,6 +1836,12 @@ def check(channel):
         announced = dict(stored.get('drain', {}).get(channel, {}))
         changes = []
         bounds = None
+        # The highest count seen while the drain is on, shared by every channel, so an ON notice that a later poll sends
+        # names the count that turned the drain on, not only the lower count it is sent at.
+        peaks = {repo: peak for repo, peak in stored.get('drain_peak', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
+        for repo, (side, count, why) in drain.items():
+            if side == 'on' and count.isdigit():
+                peaks[repo] = max(peaks.get(repo, 0), int(count))
         for repo, (side, count, why) in sorted(drain.items()):
             if side == announced.get(repo, 'off'):
                 continue
@@ -1848,13 +1854,21 @@ def check(channel):
                 except (ValueError, OSError, subprocess.SubprocessError):
                     bounds = ()
             start, lift = (f'{bounds[0]} or more', f'{bounds[1]} or fewer') if bounds else ('the start point', 'the lift point')
+            if side != 'on' or not count.isdigit():
+                tripped = f'has {count} eligible open PRs'
+            elif bounds and not why and peaks.get(repo, 0) < int(bounds[0]):
+                tripped = f'reached {bounds[0]} or more eligible open PRs ({count} now)'
+            elif peaks.get(repo, 0) > int(count):
+                tripped = f'reached {peaks[repo]} eligible open PRs ({count} now)'
+            else:
+                tripped = f'has {count} eligible open PRs'
             if side == 'on':
-                relay = (f'PR drain ON: {repo} has {count} eligible open PRs. Only exempt work and PR landing run there until it is '
+                relay = (f'PR drain ON: {repo} {tripped}. Only exempt work and PR landing run there until it is '
                          f'{lift}. No reply needed; homes with parked {repo} branches act on it.')
             else:
                 relay = (f'PR drain OFF: {repo} has {count} eligible open PRs. Ordinary ship work may resume there. '
                          'No reply needed.')
-            changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}: {repo} has {count} eligible open PRs '
+            changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}: {repo} {tripped if side == "on" else f"has {count} eligible open PRs"} '
                             + (f'(on at {start}{"; " + why[1:-1] if why.startswith("(") else ""}); only exempt work and PR '
                                f'landing may run there until it is {lift}'
                                if side == 'on' else '(switched off by config/pr-drain-off)' if why == '(drain off by config/pr-drain-off)'
@@ -2013,6 +2027,7 @@ def check(channel):
                        'wait': wait_record, 'not_collected': not_collected, 'eased': sorted(eased | {key for key in stored.get('eased', []) if key not in current and key in preserved}),
                        'suspect': {**stored.get('suspect', {}), channel: suspect},
                        'drain': {**stored.get('drain', {}), channel: announced},
+                       'drain_peak': peaks,
                        'ci_slots': {**stored.get('ci_slots', {}), channel: slots_announced},
                        'branch_cap': {**stored.get('branch_cap', {}), channel: branches_announced},
                        'stuck': {**stored.get('stuck', {}), channel: stuck_state}, 'stuck_ahead': ahead_cache,
