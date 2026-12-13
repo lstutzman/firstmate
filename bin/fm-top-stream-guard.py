@@ -10,9 +10,9 @@ matcher, so the stream is defined once. The rows are this home's `stream` rows f
 `bin/fm-fleet-snapshot.sh --secondmate-home-summary`.
 
 Exit 0: launch. This covers no top_stream config, a home that is not the stream's owning home (read from the
-.fm-secondmate-home marker), a task that belongs to the stream, a declared exempt PR-drain class (EXEMPT_CLASSES:
-security, cve, the landing classes, lee-explicit and production-outage; sdlc-fix, brittle-test and gate-speed are
-not exempt), no startable stream row (queued, no hold, no unresolved blocker, no hold-until after today), and an
+.fm-secondmate-home marker), a task that belongs to the stream, a declared exempt PR-drain class (fm-fleet-alarm.py's
+TOP_STREAM_EXEMPT_CLASSES, which the alarm's jumped finding shares: security, cve, the landing classes, lee-explicit and
+production-outage; sdlc-fix, brittle-test and gate-speed are not exempt), no startable stream row (queued, no hold, no unresolved blocker, no hold-until after today), and an
 override. A config or summary that cannot be read prints one `warning:` line and launches, as the branch cap does.
 Exit 3: refused. The message names the waiting rows and the override flag.
 --override <reason> launches anyway and prints the override log line on stdout:
@@ -32,8 +32,6 @@ BIN = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('FM_HOME', BIN.parent)).resolve()
 REFUSED = 3
 SUMMARY_TIMEOUT = 60
-EXEMPT_CLASSES = ('security', 'cve', 'restack', 'red-gate-fix', 'returned-pr-fix', 'review', 'lee-explicit',
-                  'production-outage')
 
 
 def load(name, filename):
@@ -85,7 +83,7 @@ def main(argv):
         return 0
     if top is None or own_home_id() != top['home']:
         return 0
-    if drain_class in EXEMPT_CLASSES:
+    if alarm.top_stream_exempt('ship', drain_class):
         return 0
     try:
         done = subprocess.run([str(BIN / 'fm-fleet-snapshot.sh'), '--secondmate-home-summary'], capture_output=True,
