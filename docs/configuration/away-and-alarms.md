@@ -111,6 +111,15 @@ The timer appends one `working [key=queue-depth-<home>]` or `[key=queue-age-<hom
 A finding that improves sends nothing and keeps its peak, and one that clears appends a `resolved` line with its key, so crossing the threshold again reports afresh.
 `bin/fm-backlog-reconcile.py` is the sweep those alarms point at.
 
+Each poll also checks Lee's top-priority stream when `config/fleet-alarm.json` names one in a `top_stream` object (FLEET-697); without it the check is off.
+The keys are `name` (the stream's name in the findings), `home` (the owning home's id in `data/secondmates.md`) and the matcher: `id_prefixes` (a list; a backlog row whose id starts with one is in the stream) and/or `band_pattern` (a Python regular expression searched in the row's `band:` line).
+At least one matcher is required.
+For Wolverine in the Navigator's home: `"top_stream": {"name": "Wolverine", "home": "navigator", "id_prefixes": ["wolv-"], "band_pattern": "(?i)wolverine"}`.
+The alarm reads the stream rows of the home's published summary and raises two findings to main, each after `persist_polls` polls: `top-stream-empty:<home>` when no stream row has a live worker (in flight with a child endpoint that exists and is not done) and none is queued, and `top-stream-jumped:<home>` when a row outside the stream starts while a startable stream row waits (queued, no hold, no unresolved blocker, no hold-until after today).
+The first poll after a restart only records a baseline, and a jump resolves once its row leaves flight or no startable stream row waits.
+A summary without stream rows, with truncated rows, or a home that is not registered raises the `top-stream-read:<home>` tool finding and keeps any open stream finding.
+`bin/fm-fleet-alarm.py`'s header owns the rules.
+
 Each poll also scans this host's own process table for orphaned build and test processes, and never stops anything.
 A process counts when it is a dotnet build or test process (MSBuild, VBCSCompiler or testhost, with or without the dotnet host in front), node running vitest, jest or playwright, or a browser Playwright launched from its own cache or profile directory, its parent is PID 1 or its session leader is gone, and it is older than `orphan_proc_hours` (default 3, next to the other thresholds in `config/fleet-alarm.json`).
 A process whose age exceeds the host's uptime has an unreadable start time, so the scan skips it rather than counting it as ancient.

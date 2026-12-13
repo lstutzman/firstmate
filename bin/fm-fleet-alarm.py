@@ -9,7 +9,7 @@ weekly capacity across non-stale Claude readings), silent_minutes
 (60), stale_minutes (120), persist_polls (2), budget_seconds (24), carrying_reset_hours (6),
 carrying_pool_floor (.4), working_ceiling_multiple (6), external_wait_ceiling_hours (24),
 queue_depth (30), queue_age_days (14), done_grace_hours (2), exited_minutes (30), stuck_parked_minutes (30),
-stuck_released_hours (3), and stuck_orphan_hours (24).
+stuck_released_hours (3), and stuck_orphan_hours (24), plus the object top_stream (below).
 cpa-usage-host selects local
 or SSH quota reads, as in dispatch resolution. A missing host uses local CLI.
 Each Claude account's carrying threshold comes from the proxy config's routing.quota-threshold
@@ -191,6 +191,21 @@ The timer appends one keyed working line when a finding opens and one resolved l
 through fm-send.sh to each owning home, or to the Navigator for free places and orphans. The status line records each finding,
 including branches held by the home running the timer. The first timer poll also resolves any open legacy stuck-parked keys.
 Check prints new findings. This alarm opens no PRs.
+Top stream (FLEET-697; Lee, main chat, 2026-12-13 about 16:00Z: "the whole idea behind everything we've been doing is to try to
+make sure we have a functional priority system, and it seems that the fleet has been ignoring those efforts."): config/fleet-alarm.json
+may carry one object, top_stream, naming Lee's number-one stream: name (text in the findings), home (its owning home's id in
+data/secondmates.md) and the matcher, id_prefixes (list; a row whose id starts with one belongs) and/or band_pattern (a Python regex
+searched in the row's `band:` body line); at least one matcher is required, unknown keys or a bad regex raise the config alarm.
+Absent, the check is off. It reads the home's summary `stream` rows (bin/fm-fleet-snapshot.sh owns them: every in-flight or queued
+row with its band, startable and live flags), inside the same summary read, so no second watcher runs. Two findings reach main as
+decisions, persist_polls polls each like inventory findings:
+top-stream-empty:<home> - no stream row is live (in flight with an existing, not-done child endpoint) and no stream row is queued
+(a held queued row still counts as queued); top-stream-jumped:<home> - a row outside the stream moved to in flight since the
+previous poll of this channel while a startable stream row (queued, no hold, no unresolved blocker, no hold-until after today)
+was queued in both polls. The first poll has no baseline and raises no jump; the jump stays open while that row is in flight and a
+startable stream row waits, then resolves. A free-text `gate:` line is not a hold. A summary without stream rows (older producer),
+with truncated or malformed rows, or a home missing from the registry raises top-stream-read:<home> (tool) and keeps any open
+top-stream finding rather than resolving it.
 Every timer poll also puts each clone's count in the RUN-RESULT summary (`; branch cap <owner/repo> <n>/<cap> (open=.. parked=.. in_flight=..)`, `+` after n when a source was unread), so the cap is visible below it too.
 """
 import csv
@@ -221,7 +236,8 @@ CONFIG = Path(os.environ.get('FM_CONFIG_OVERRIDE', HOME / 'config'))
 ID = 'fleet-alarm'
 # First matching prefix of a current alarm names the cause on the timer's needs-decision line.
 CAUSES = (('quota:', 'decision'), ('pool', 'decision'), ('relogin:', 'credential'), ('silent:', 'external'), ('stale:', 'tool'),
-          ('quota-read', 'tool'), ('mate-read', 'tool'), ('stuck-read', 'tool'), ('herdr-mate-unreachable', 'external'), ('config', 'tool'))
+          ('quota-read', 'tool'), ('mate-read', 'tool'), ('stuck-read', 'tool'), ('herdr-mate-unreachable', 'external'), ('config', 'tool'),
+          ('top-stream-read', 'tool'), ('top-stream-', 'decision'))
 
 
 # A queue finding is worse when its band is higher: each 10 unheld items, or each 7 days of oldest age.
@@ -235,7 +251,7 @@ def cause_of(alarms):
 def is_inventory(key):
     # quota: carrying findings persist too, so the moment an account crosses its threshold
     # (before the proxy has moved traffic) raises nothing.
-    return key == 'mate-read' or key.startswith(('mate-read:', 'quota:', 'herdr-mate', 'stuck-read:'))
+    return key == 'mate-read' or key.startswith(('mate-read:', 'quota:', 'herdr-mate', 'stuck-read:', 'top-stream-'))
 # The branches-ahead list is re-read after this many seconds and trusted for this many when a refresh fails (see collect).
 STUCK_AHEAD_REFRESH, STUCK_AHEAD_MAX_AGE = 600, 3 * 3600
 SERVING_MINUTES = 15
@@ -353,6 +369,88 @@ def proxy_thresholds(text):
     return default / 100, accounts
 
 
+TOP_STREAM_KEYS = {'name', 'home', 'id_prefixes', 'band_pattern'}
+
+
+def top_stream_config(supplied):
+    # None (absent) switches the top-stream alarm off. Otherwise name, home and at least one matcher are required.
+    if supplied is None:
+        return None
+    if not isinstance(supplied, dict) or set(supplied) - TOP_STREAM_KEYS:
+        raise ValueError('invalid top_stream configuration')
+    name, home = supplied.get('name'), supplied.get('home')
+    prefixes = supplied.get('id_prefixes', [])
+    pattern = supplied.get('band_pattern')
+    if (not isinstance(name, str) or not 0 < len(name) <= 60 or not isinstance(home, str)
+            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', home)
+            or not isinstance(prefixes, list) or len(prefixes) > 20
+            or any(not isinstance(p, str) or not 0 < len(p) <= 80 for p in prefixes)
+            or (pattern is not None and (not isinstance(pattern, str) or not 0 < len(pattern) <= 200))
+            or not (prefixes or pattern)):
+        raise ValueError('invalid top_stream configuration')
+    try:
+        compiled = re.compile(pattern) if pattern else None
+    except re.error as error:
+        raise ValueError(f'invalid top_stream band_pattern: {error}') from error
+    return {'name': name, 'home': home, 'id_prefixes': tuple(prefixes), 'band': compiled}
+
+
+def top_stream_rows(summary):
+    # The home summary's `stream` surface (bin/fm-fleet-snapshot.sh): every in-flight or queued row, or an error when
+    # the producer predates it or cut it short, so a missing surface is never read as an empty stream.
+    stream = summary.get('stream')
+    if not isinstance(stream, dict) or not isinstance(stream.get('rows'), list) or type(stream.get('truncated')) is not bool:
+        raise ValueError('home summary has no stream rows (its producer predates the top-stream alarm)')
+    if stream['truncated']:
+        raise ValueError('home summary stream rows are truncated')
+    rows = stream['rows']
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get('id'), str) or row.get('state') not in ('in_flight', 'queued')
+                or any(type(row.get(k)) is not bool for k in ('startable', 'live'))
+                or not (row.get('band') is None or isinstance(row['band'], str))):
+            raise ValueError('home summary stream rows are malformed')
+    return rows
+
+
+def top_stream_findings(name, summary, top, seen, now):
+    # Two findings for the configured top stream in its owning home, from the summary's stream rows:
+    # top-stream-empty (no live worker and no queued row) and top-stream-jumped (a row outside the stream moved to in
+    # flight while a startable top row stayed queued). `seen` is this channel's memory for the home: the previous poll's
+    # in-flight ids and startable top ids, and the jumps still open. The first poll has no baseline and raises no jump.
+    findings = {}
+    rows = top_stream_rows(summary)
+
+    def in_stream(row):
+        return (row['id'].startswith(top['id_prefixes'])
+                or (top['band'] is not None and top['band'].search(row.get('band') or '') is not None))
+    mine = [row for row in rows if in_stream(row)]
+    if not any(row['live'] for row in mine) and not any(row['state'] == 'queued' for row in mine):
+        findings['top-stream-empty:' + name] = (
+            f"Top stream {top['name']} has no live worker and no queued row in {name} "
+            f"({sum(row['state'] == 'in_flight' for row in mine)} in-flight rows without a live worker): "
+            'the number-one stream is idle; queue its next rows or start one')
+    others_in = {row['id'] for row in rows if row['state'] == 'in_flight' and not in_stream(row)}
+    waiting_now = {row['id'] for row in mine if row['startable']}
+    previous = seen.get(name)
+    jumped = {}
+    if isinstance(previous, dict):
+        jumped = {k: v for k, v in previous.get('jumped', {}).items() if k in others_in}
+        if set(previous.get('top_queued', [])) & waiting_now:
+            for row_id in sorted(others_in - set(previous.get('inflight', []))):
+                jumped.setdefault(row_id, now)
+    if not waiting_now:
+        jumped = {}
+    seen[name] = {'inflight': sorted(row['id'] for row in rows if row['state'] == 'in_flight'),
+                  'top_queued': sorted(waiting_now), 'jumped': jumped}
+    if jumped:
+        started = ', '.join(sorted(jumped)[:5]) + (f' and {len(jumped) - 5} more' if len(jumped) > 5 else '')
+        waiting = ', '.join(sorted(waiting_now)[:5]) + (f' and {len(waiting_now) - 5} more' if len(waiting_now) > 5 else '')
+        findings['top-stream-jumped:' + name] = (
+            f"Queue jumped in {name}: {started} started while top stream {top['name']} row(s) {waiting} "
+            'wait queued and startable')
+    return findings
+
+
 def settings():
     values = dict(seven_day=.9, pool_remaining=.1, silent_minutes=60,
                   stale_minutes=120, persist_polls=2, budget_seconds=24,
@@ -362,10 +460,12 @@ def settings():
                   done_grace_hours=2, exited_minutes=30, stuck_parked_minutes=30,
                   stuck_released_hours=3, stuck_orphan_hours=24)
     path = CONFIG / 'fleet-alarm.json'
+    top = None
     if path.exists():
         supplied = json.loads(path.read_text())
-        if not isinstance(supplied, dict) or set(supplied) - set(values):
+        if not isinstance(supplied, dict) or set(supplied) - set(values) - {'top_stream'}:
             raise ValueError('unknown fleet-alarm configuration')
+        top = top_stream_config(supplied.pop('top_stream', None))
         values.update(supplied)
     for key, value in values.items():
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
@@ -373,6 +473,7 @@ def settings():
         if key in ('seven_day', 'pool_remaining', 'carrying_pool_floor') and value > 1:
             raise ValueError('quota thresholds must be fractions')
     tmp_quota_limit()
+    values['top_stream'] = top
     if values['budget_seconds'] > float(os.environ.get('FM_CHECK_TIMEOUT', 30)) - 5:
         raise ValueError('budget_seconds must fit inside FM_CHECK_TIMEOUT minus 5')
     return values
@@ -657,11 +758,18 @@ def queue_findings(name, counts, cfg):
     return findings
 
 
-def mate_findings(read, cfg, not_collected, malformed_seen):
+def mate_findings(read, cfg, not_collected, malformed_seen, top_seen=None):
     findings = {}
     first_seen = {}
+    top = cfg.get('top_stream')
+    top_seen = {} if top_seen is None else top_seen
+    for stale in [home for home in top_seen if not top or home != top['home']]:
+        del top_seen[stale]
     registry = Path(os.environ.get('FM_DATA_OVERRIDE', HOME / 'data')) / 'secondmates.md'
     if not registry.exists():
+        if top:
+            findings['top-stream-read:' + top['home']] = (
+                f"Top stream {top['name']} cannot be checked: no secondmate registry lists its home {top['home']}")
         return findings
     if registry.is_symlink() or not registry.is_file() or registry.stat().st_size > 65536:
         raise ValueError('unsafe or oversized secondmate registry')
@@ -894,6 +1002,11 @@ done < "$2"
             # The fallback is usable; later local metadata errors must still alert.
             remote_unavailable = False
             findings.update(queue_findings(name, counts, cfg))
+            if top and name == top['home']:
+                try:
+                    findings.update(top_stream_findings(name, summary, top, top_seen, now))
+                except ValueError as error:
+                    findings['top-stream-read:' + name] = f"Top stream {top['name']} cannot be checked in {name}: {error}"
             # A blocked line covered by the mate's own dated pause is not an open decision while that
             # pause holds (same window as working_on_task), so a mate with no work can still skip.
             pause_holds = (last_verb == 'paused' and bool(paused_until)
@@ -951,6 +1064,9 @@ done < "$2"
                 findings['mate-read:' + name] = f'Secondmate work inventory unavailable: {name}: {error}'
     malformed_seen.clear()
     malformed_seen.update(first_seen)
+    if top and top['home'] not in seen:
+        findings['top-stream-read:' + top['home']] = (
+            f"Top stream {top['name']} cannot be checked: no secondmate registry lists its home {top['home']}")
     return findings
 
 
@@ -1485,7 +1601,7 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
     return changes
 
 
-def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
+def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None, top_seen=None):
     findings = {}
     not_collected = {}
     eased = set()
@@ -1606,7 +1722,7 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
     except (ValueError, KeyError, OSError) as error:
         findings['quota-read'] = f'Claude quota unavailable; reading may be stale: {type(error).__name__}: {error}'
     try:
-        findings.update(mate_findings(read, cfg, not_collected, {} if malformed_seen is None else malformed_seen))
+        findings.update(mate_findings(read, cfg, not_collected, {} if malformed_seen is None else malformed_seen, top_seen))
     except (ValueError, KeyError, TypeError, OSError) as error:
         findings['mate-read'] = f'Secondmate work inventory unavailable: {type(error).__name__}: {error}'
     findings.update(herdr_findings(herdr))
@@ -1742,12 +1858,13 @@ def check(channel):
         record = STATE / '.fleet-alarm.json'
         stored = json.loads(record.read_text()) if record.exists() else {}
         malformed_seen = dict(stored.get('malformed_seen', {}))
+        top_seen = dict(stored.get('top_seen', {}).get(channel, {}))
         old = stored.get('conditions', {})
         timer_open = stored.get('timer_open', False)
         try:
             cfg = settings()
             ahead_cache = dict(stored.get('stuck_ahead', {}))
-            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches, stuck, stuck_unread, home_ids, default_release_repo), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')}, ahead_cache, malformed_seen)
+            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches, stuck, stuck_unread, home_ids, default_release_repo), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')}, ahead_cache, malformed_seen, top_seen)
         except (ValueError, OSError) as error:
             drain, drain_unread, slots, branches, stuck, stuck_unread, home_ids, default_release_repo, orphans, strays = {}, [], {}, {}, {}, [], {}, None, None, ([], None)
             ahead_cache = dict(stored.get('stuck_ahead', {}))
@@ -1780,6 +1897,10 @@ def check(channel):
                          or ('quota-read' in raw and key.startswith(('quota:', 'stale:', 'relogin:', 'pool', 'ignored:')))
                          or ('mate-read' in raw and key.startswith(('silent:', 'mate-read:', 'malformed-status:')))
                          or (key.startswith('silent:') and 'mate-read:' + key[7:] in raw)
+                         or (key.startswith('top-stream-') and not key.startswith('top-stream-read:')
+                             and ('mate-read' in raw or 'mate-read:' + key.split(':', 1)[1] in raw
+                                  or 'top-stream-read:' + key.split(':', 1)[1] in raw
+                                  or key.split(':', 1)[1] in not_collected))
                          or (key.startswith(('silent:', 'mate-read:'))
                              and key.split(':', 1)[1] in not_collected))}
         alarms = [key for key in current if not key.startswith('ignored:') and key not in quiet]
@@ -2055,6 +2176,7 @@ def check(channel):
                        'stuck': {**stored.get('stuck', {}), channel: stuck_state}, 'stuck_ahead': ahead_cache,
                        'stuck_parked_retired': parked_keys_retired,
                        'malformed_seen': malformed_seen,
+                       'top_seen': {**stored.get('top_seen', {}), channel: top_seen},
                        'queue': {**stored.get('queue', {}), channel: queue_reported},
                        'stray_first': stray_first, 'stray_seen': {**stored.get('stray_seen', {}), channel: stray_seen},
                        'stray': {**stored.get('stray', {}), channel: stray_reported},

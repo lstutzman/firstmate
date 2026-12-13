@@ -1693,6 +1693,34 @@ test_home_summary_queue_counts_survive_truncation() {
   pass "home-summary counts unheld queued rows and their oldest filing date past the cap"
 }
 
+# The stream surface lists every in-flight and queued row (not the capped queued array) with its `band:` line, and
+# marks which queued rows could start now: no hold, no unresolved blocker, no hold-until after today.
+test_home_summary_stream_rows() {
+  local home fakebin out
+  home=$(make_home summary-stream-rows)
+  fakebin=$(make_fakebin "$home")
+  {
+    printf '## In flight\n'
+    printf -- '- [ ] top-live - Top live (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine, number one\n'
+    printf '\n## Queued\n'
+    printf -- '- [ ] top-ready - Top ready (repo: alpha) (kind: ship) (since 2026-12-02)\n  source: lee\n  band: 0: Wolverine, number one\n'
+    printf -- '- [ ] top-held - Top held (repo: alpha) (kind: ship) (since 2026-12-02) (hold: waits on PC-1) (hold-kind: external)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] top-dated - Top dated (repo: alpha) (kind: ship) (since 2026-12-02) (hold-until: 2999-01-01)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] top-blocked - Top blocked (repo: alpha) (kind: ship) (since 2026-12-02) blocked-by: top-live - waits\n  band: 0: Wolverine\n'
+    printf -- '- [ ] other-1 - Other (repo: alpha) (kind: ship) (since 2026-12-03)\n'
+    printf '\n## Done\n'
+  } > "$home/data/backlog.md"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_SECONDMATE_QUEUED=1 "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '(.stream.rows | map({(.id): .}) | add) as $r
+    | .stream.total == 6 and .stream.truncated == false and (.queued | length) == 1
+    and $r["top-live"].state == "in_flight" and $r["top-live"].band == "0: Wolverine, number one" and $r["top-live"].live == false
+    and $r["top-ready"].startable == true and $r["top-ready"].band == "0: Wolverine, number one"
+    and $r["top-held"].startable == false and $r["top-dated"].startable == false and $r["top-blocked"].startable == false
+    and $r["other-1"].startable == true and $r["other-1"].band == null' >/dev/null \
+    || fail "stream rows must list every row with band and startable, past the queued cap: $out"
+  pass "home-summary stream rows carry band, startable and live for every in-flight or queued row"
+}
+
 # A no-mistakes done: written while the daemon still reports the branch's run
 # unfinished is a pipeline handoff, not finished work; without that live run,
 # or with only a worker note that mentions a handoff, it still flags.
@@ -1953,6 +1981,7 @@ fm_test_run \
   test_home_summary_dated_wait_in_flight_is_counted \
   test_home_summary_child_holds_count_survives_truncation \
   test_home_summary_queue_counts_survive_truncation \
+  test_home_summary_stream_rows \
   test_home_summary_pipeline_handoff_done_is_live_work \
   test_home_summary_active_run_makes_done_or_failed_not_terminal \
   test_home_summary_ready_for_no_mistakes_done_is_not_terminal \
