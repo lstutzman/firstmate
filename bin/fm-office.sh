@@ -1124,15 +1124,19 @@ idle_interval_hours() {
   printf '%s\n' "${out:-0}"
 }
 
-# idle_interval_hold <kind> <epoch>: 0 (and logs "skipped <kind>: last start <UTC time>, minimum interval <h> h") when
-# the last start request of <kind> in data/office/idle-maintenance.last ("<kind> <epoch>" lines) is newer than its
-# minimum interval. A missing or unreadable record, or one from the future, holds nothing back.
+# idle_interval_hold <kind> <epoch> <episode>: 0 when the last start request of <kind> in data/office/idle-maintenance.last
+# ("<kind> <epoch>" lines) is newer than its minimum interval. It logs "skipped <kind>: last start <UTC time>, minimum
+# interval <h> h" once per held span (episode and last start, recorded per kind in data/office/idle-maintenance.held).
+# A missing or unreadable record, or one from the future, holds nothing back.
 idle_interval_hold() {
-  local hours last
+  local hours last f="$DATA/office/idle-maintenance.held" keep
   hours=$(idle_interval_hours "$1")
   [ "$hours" -gt 0 ] || return 1
   last=$(awk -v k="$1" '$1 == k { v = $2 } END { print v }' "$DATA/office/idle-maintenance.last" 2>/dev/null || true)
   [[ "$last" =~ ^[0-9]+$ ]] && [ "$2" -ge "$last" ] && [ $(($2 - last)) -lt $((hours * 3600)) ] || return 1
+  grep -qx "$1 $3 $last" "$f" 2>/dev/null && return 0
+  keep=$(grep -v "^$1 " "$f" 2>/dev/null || true)
+  { [ -z "$keep" ] || printf '%s\n' "$keep"; printf '%s %s %s\n' "$1" "$3" "$last"; } > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f" 2>/dev/null || true
   idle_log "$2" "skipped $1: last start $(date -u -d "@$last" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$last" +%Y-%m-%dT%H:%M:%SZ), minimum interval $hours h"
 }
 
@@ -1152,7 +1156,8 @@ idle_record_start() {
 # optional config/idle-maintenance-evidence line "<kind> <command>" exits 1 (no new evidence; logged as "skipped"), or
 # when its minimum interval since the kind's last start request has not passed (default 12 h for bosun, none for the
 # others; config/idle-maintenance-interval "<kind> <hours>"; record: data/office/idle-maintenance.last; logged as
-# "skipped"), or when it was already sent in this episode (an episode
+# "skipped" once per held span; a held kind is not recorded in .sent and sends at the first read after its interval
+# passes, within the same episode too), or when it was already sent in this episode (an episode
 # runs from the first "on" to the next "off"; records: data/office/idle-maintenance.episode and .sent). The drain is read
 # at most every FM_OFFICE_IDLE_MAINT_SECS (default 900); "unknown" and "none" change nothing, and a project that reads
 # "none" (no GitHub remote) is left out of the episode-end count. The PR drain is the only trigger wired: a demo
@@ -1200,10 +1205,7 @@ $sent
 " in *"
 $ep $kind
 "*) continue ;; esac
-    if idle_interval_hold "$kind" "$now"; then
-      printf '%s %s\n' "$ep" "$kind" >> "$DATA/office/idle-maintenance.sent" 2>/dev/null || true
-      continue
-    fi
+    idle_interval_hold "$kind" "$now" "$ep" && continue
     if idle_lane_dispatched_between "$prefixes" $((ep - interval)) "$ep"; then
       printf '%s %s\n' "$ep" "$kind" >> "$DATA/office/idle-maintenance.sent" 2>/dev/null || true
       idle_log "$now" "skipped $kind: lane $IM_LANE dispatched in the read interval before episode $ep (brief at $IM_LANE_AT)"

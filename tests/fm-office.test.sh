@@ -1087,7 +1087,9 @@ test_idle_maintenance_bosun_minimum_interval_holds_back_a_second_episode() {
   assert_contains "$log" "skipped bosun: last start 2026-11-03T" "the skip names the last start"
   assert_contains "$log" ", minimum interval 12 h" "the skip names the interval"
   idle_check "$w" $((SRC_NOW + 8100)) >/dev/null
-  assert_equals 1 "$(grep -c 'skipped bosun: last start' "$w/navigator/data/office/idle-maintenance.log")" "the skip counts as sent for the episode and logs once"
+  assert_equals 1 "$(grep -c 'skipped bosun: last start' "$w/navigator/data/office/idle-maintenance.log")" "the skip logs once per held span"
+  idle_check "$w" $((SRC_NOW + 12 * 3600)) >/dev/null
+  assert_equals 2 "$(idle_requests "$w" | grep -c bosun)" "bosun sends within the same episode once its interval has passed"
   pass 'a second episode within the bosun minimum interval sends no bosun request but still sends linear and sdlc'
 }
 
