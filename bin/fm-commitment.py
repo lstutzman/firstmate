@@ -922,7 +922,9 @@ def cmd_list(args, root):
 # ---- Lee rules: the seed file and the check command ---------------------------------------------------------------
 
 SEED_FIELDS = ("rule", "commitment", "lee_words", "source", "owner", "owner_note", "enforcement", "refusal", "refusal_test",
-               "checks", "correction", "scope_gap")
+               "checks", "correction", "scope_gap", "lee_review", "lee_review_note")
+# The register's own statement that only Lee may settle a red rule (the weekly report asks him for these and starts the rest).
+LEE_REVIEW_KINDS = ("may-retire", "conflicts-with-written-rule")
 
 
 def rule_row(item):
@@ -948,6 +950,13 @@ def rule_row(item):
             fields[name], why = text_arg(name, item[name])
             if why:
                 return fail(why)
+    if item.get("lee_review") is not None or item.get("lee_review_note") is not None:
+        if item.get("lee_review") not in LEE_REVIEW_KINDS:
+            return fail("lee_review must be one of %s" % ", ".join(LEE_REVIEW_KINDS))
+        fields["lee_review"] = item["lee_review"]
+        fields["lee_review_note"], why = text_arg("lee_review_note", item.get("lee_review_note"))
+        if why:
+            return fail("a lee_review needs a lee_review_note naming the retirement or the written rule: " + why)
     if not isinstance(item.get("owner"), str) or not HOME_RE.fullmatch(item["owner"]):
         return fail("owner must be a home id")
     fields["owner"] = item["owner"]

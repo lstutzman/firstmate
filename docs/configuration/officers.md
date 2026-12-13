@@ -206,7 +206,14 @@ It is a role of its own rather than part of the friction officer because it read
 `bin/fm-officer-page-check.py`'s header owns the checks and the table of pages with their normal gaps.
 It only reads: one `GET` per page through `curl`, the status logs of every home it reads (see below), and `gh-axi api GET` for the state of a PR a card names.
 Its only writes are the Linear filing and the closing of its own settled or unrecurred items, described under [Page-check officer and Linear](#page-check-officer-and-linear), and only with `writes: linear`.
-On the first run of each ISO week it also writes one weekly page of Lee's rules (colour and evidence per rule, plus each home's top-stream override count) into its lane directory and raises one keyed Captain's Log ask per rule newly red or home over two overrides; the script header's "Weekly report" owns the rules.
+On the first run of each ISO week it also writes one weekly page of Lee's rules (colour and evidence per rule, plus each home's top-stream override count) into its lane directory.
+A rule newly red that week is work for its owner home, not a question for Lee: the officer adds one start request for it to the digest's `start_requests`, addressed to the `start-home` office whose role or home name is the rule's owner, else to this home with an `unrouted` reason (this home passes it on), and the page lists it under "Work started".
+The request id depends on the ISO week, the target home and the rule, so a rerun or a restart repeats the same request and the inbox never makes a second note; later runs of the week send it again so an office that reads only the newest digest finds it.
+It needs `--fm-home` but no `writes: linear` and no Linear item.
+Only a register row that says so is put to Lee: a Lee rule's seed entry in `docs/officers/lee-rules.json` may carry `lee_review`, either `may-retire` or `conflicts-with-written-rule`, with a one-line `lee_review_note` naming the retirement case or the written rule (`bin/fm-commitment.sh seed` refuses any other value and a flag with no note; the page never infers a flag from a row's words).
+A flagged rule that turns red starts nothing; all of a week's flagged rules are one keyed Captain's Log ask, `rule-report-<ISO week>`, with a numbered question for each (the note, the options and a recommendation), worded so that yes accepts every recommendation.
+A home with more than two top-stream overrides in the week is one keyed ask, `override-report-<home>-<ISO week>`.
+The script header's "Weekly report" owns the rules.
 
 Its findings are one of six kinds, each naming the page and the object so firstmate can route the fix:
 
@@ -244,7 +251,7 @@ A `standing-rule`, `stale-card`, `commitment-unproven` or `commitment-unrecorded
 The reserved-class check judges what the started fix would change, so it reads the finding's own kind, page, evidence and route, and the object id only when the object is the fix target (a page or a Runs job), never a card's id or question; a finding whose fix is in a reserved class is held as one keyed `needs-decision` line in the digest.
 A `page-old` or `shown-after-done` finding is a bug, so its bad pattern (the kind and the page or Runs job, with the route as the safe form, and no timestamps or card id) is remembered once and handed on in the digest's `patterns` and one batched pattern-memory start request (not for a failing job, route "page owner: fix the job": a stale run, not a code pattern).
 The officer also closes a single item it filed itself once its card settles or its finding has not recurred for two checks; [the rubric](../officers/page-check-rubric.md#closing-its-own-items) owns the conditions.
-Without `writes: linear` nothing is filed, closed or started.
+Without `writes: linear` nothing is filed, closed or started, except the weekly report's start requests for newly red rules (see [Page-check officer](#page-check-officer)).
 Whatever `writes` says, a daily read-only sample reports FLEET and PC items created in the last 24 hours that lack a priority, an estimate or a code location (`linear-new-item-incomplete`, [rubric](../officers/page-check-rubric.md)).
 `bin/fm-officer-page-check.py`'s header owns the filing and the start requests.
 

@@ -50,7 +50,9 @@
 # and when), source (the file or card that holds them), owner (a home id) and owner_note, enforcement (a spec above; none when
 # nothing refuses the old behaviour), refusal (the refusal quoted from the code with its file:line), refusal_test
 # (tests/<file>.test.sh::<function>, a test that drives the refusal and asserts it refuses), checks, correction (where it
-# differs from an earlier claim) and scope_gap (what the refusal does not cover).
+# differs from an earlier claim) and scope_gap (what the refusal does not cover). Optional lee_review (may-retire or
+# conflicts-with-written-rule, with a one-line lee_review_note) says that only Lee may settle the rule when it turns red; the
+# page-check officer's weekly report asks him for exactly those rules and starts work for the others.
 # A guard that builds a rule's refusal or check fills its row by editing that file and running `seed`.
 #
 # Outcome checks (a rule's `checks`, each {id, kind, max and/or min, label}): a typed, read-only count of something Lee can see,
