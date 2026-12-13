@@ -145,7 +145,6 @@ test_relaunch_keeps_a_live_grant_and_drops_a_revoked_one() {
     echo "endpoint_task_id=$id"
     echo "worktree=$dir/wt"
     echo "project=$dir/proj"
-    echo "harness=codex"
     echo "kind=ship"
     echo "mode=no-mistakes"
     echo "yolo=off"
@@ -156,6 +155,7 @@ test_relaunch_keeps_a_live_grant_and_drops_a_revoked_one() {
   write_decision "$dir" 'Lee, main chat, 2026-11-13: "yes, loosen gate.sh for this PR"'
   grant_cmd "$home" grant "$id" --files gate.sh --pr none --kind signoff --decision-file "$dir/decision" >/dev/null \
     || fail "grant refused"
+  echo "harness=codex" >> "$home/state/$id.meta"
   install_probe "$dir/fakebin" codex
   relaunch() {
     : > "$dir/fake/literal"; : > "$dir/fake/keys"
@@ -375,7 +375,33 @@ test_a_damaged_second_record_carries_nothing() {
   pass "one damaged record among several gives the unset prefix and exit 1"
 }
 
+test_a_codex_task_is_refused_and_a_claude_task_is_granted() {
+  local home dir out status line
+  home=$(make_home harnessrefuse gg-harness)
+  dir="$TMP_ROOT/harnessrefuse"
+  write_decision "$dir" 'firstmate grants the edits'
+  echo "harness=codex" >> "$home/state/gg-harness.meta"
+  out=$(grant_cmd "$home" grant gg-harness --files a.sh --pr none --kind tighten --decision-file "$dir/decision" 2>&1)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a grant for a codex task was recorded"
+  line='gate grants do not reach Codex commands (inherit=core); relaunch this task on claude'
+  assert_equals "$line" "$out" "the refusal must be exactly one named line"
+  [ ! -e "$home/state/gg-harness.gate-grant" ] || fail "a refused codex grant left a record"
+  [ ! -e "$home/state/gg-harness.gate-grant.decision" ] || fail "a refused codex grant left a decision"
+  out=$(grant_cmd "$home" show gg-harness 2>&1)
+  assert_equals 'no gate grant for gg-harness' "$out" "nothing may be recorded for a codex task"
+  home=$(make_home harnessclaude gg-claude)
+  dir="$TMP_ROOT/harnessclaude"
+  write_decision "$dir" 'firstmate grants the edits'
+  echo "harness=claude" >> "$home/state/gg-claude.meta"
+  grant_cmd "$home" grant gg-claude --files a.sh --pr none --kind tighten --decision-file "$dir/decision" >/dev/null 2>&1 \
+    || fail "a claude task's grant was refused"
+  [ -f "$home/state/gg-claude.gate-grant" ] || fail "a claude task's grant was not recorded"
+  pass "a codex task's grant is refused with one named line and records nothing; a claude task still gets its grant"
+}
+
 test_task_without_a_grant_gets_no_variable
+test_a_codex_task_is_refused_and_a_claude_task_is_granted
 test_a_worker_cannot_grant_itself
 test_env_prefix_follows_the_grant_lifecycle
 test_spawn_carries_a_live_grant

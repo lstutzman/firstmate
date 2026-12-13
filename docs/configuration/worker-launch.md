@@ -381,6 +381,7 @@ A grant ends when its PR is registered (`fm-pr-check.sh` removes the grant namin
 A grant's record is removed when its PR is registered, so a relaunch after registration no longer carries that grant's files; a worker that is already running keeps the environment it started with (the same PR, the same named files) until its next relaunch or cleanup, and a revoke says so.
 Each carry also records its file list and the worktree's merge base with the task's base branch in `state/<task>.gate-grant.carried`, so the cleanup revoke lists the commits that touched those files again from that base, covering edits made after the PR registered even once the work has merged; teardown removes the marker only after every refusal point, so a retried teardown lists them again.
 The t3code backend starts the agent with its provider instance's environment and never runs the launch command, so it carries no grant.
+`grant` refuses a task whose recorded harness is `codex`, and logs the refusal: Codex runs commands with `shell_environment_policy` `inherit = "core"`, so the exported variables never reach them; relaunch the task on `claude` instead.
 The script header owns the exact contract, with regression coverage in [`tests/fm-gate-grant.test.sh`](../../tests/fm-gate-grant.test.sh).
 
 ### Commit attribution
