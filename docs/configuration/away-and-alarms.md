@@ -117,6 +117,7 @@ At least one matcher is required.
 For Wolverine in the Navigator's home: `"top_stream": {"name": "Wolverine", "home": "navigator", "id_prefixes": ["wolv-"], "band_pattern": "(?i)(?<!behind )(?<!after )(?<!above )(?<!ahead of )(?<!before )wolverine"}`.
 The lookbehinds exist because a band such as "behind Wolverine" or "above Wolverine" mentions Wolverine but is not Wolverine work.
 The alarm reads the stream rows of the home's published summary and raises two findings to main, each after `persist_polls` polls: `top-stream-empty:<home>` when no stream row has a live worker (in flight with a child that is not done and whose endpoint exists or could not be read) and none is queued, and `top-stream-jumped:<home>` when a row outside the stream starts while a startable stream row waits (queued, no hold, no unresolved blocker, no hold-until after today).
+A scout, a secondmate, or a row declaring an exempt PR-drain class is not a jump; the alarm and the start guard below share one exemption list.
 The first poll after a restart only records a baseline, and a jump resolves once its row leaves flight or no startable stream row waits.
 A summary without stream rows, with truncated rows, or a home that is not registered raises the `top-stream-read:<home>` tool finding and keeps any open stream finding.
 `bin/fm-fleet-alarm.py`'s header owns the rules.
