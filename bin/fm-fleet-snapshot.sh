@@ -101,6 +101,12 @@
 #     counts.queued_unheld is the untruncated number of queued rows with no hold, and
 #     counts.queued_oldest_since the earliest `since` date among them (null when none is
 #     dated); the queued array is capped and newest-first, so neither can be read from it.
+#     stream: {total,truncated,rows[]} lists every in-flight or queued backlog row (up to 400,
+#     truncated says more existed) as {id,state,band,startable,live} so a parent can follow one
+#     priority stream (fm-fleet-alarm.py top_stream): band is the row's `band:` body line (null
+#     when it has none), startable is a queued row with no hold, no unresolved blocker and no
+#     hold-until after today, and live is an in-flight row whose child is not done and whose endpoint
+#     exists or could not be read (remote, timed out, generation changed).
 #     provenance.summary_source
 #     distinguishes "local-ledger", "remote-ledger", and "remote-ledger-cache";
 #     freshness is "cached" only for the cache source, and observed_at/age_seconds
@@ -1164,6 +1170,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
                and (.id as $id
                     | any($tasks[]; .id == $id and .current_state.state == "working") | not)))) ]) as $queued_all
     | ([ $queued_all[] | select(.state == "queued" and .hold_reason == null and .hold_kind == null) ]) as $queued_unheld
+    | ([ $backlog.records[]? | select(.structured and (.state == "in_flight" or .state == "queued")) ]) as $stream_all
     | ([ $queued_all[]
          | select(.captain_actionable == true)
          | {id,key:.id,verb:"captain-hold",summary:(.title | trunc(160)),
@@ -1359,6 +1366,19 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
         endpoints:([$tasks[] | {id,kind,state:.current_state.state,source:.current_state.source,
           age_seconds:(if .current_state.state == "done" and .current_state.source == "status-log" and .paths.status_log.last_event.state == "done" then (.paths.status_log.last_event.age_seconds // null) else null end),
           endpoint:(.endpoint + {target:((.endpoint.target // null) | if . == null then null else trunc(240) end)})}][:$child_n]),
+        stream:{
+          total:($stream_all | length),
+          truncated:(($stream_all | length) > 400),
+          rows:[ $stream_all[:400][] | . as $row
+            | {id:(.id | trunc(100)),
+               state,
+               band:(([ .body_lines[]? | capture("^band:[[:space:]]*(?<v>.*)$")? | .v ][0]) | if . == null then null else trunc(160) end),
+               startable:(.state == "queued" and .hold_reason == null and .hold_kind == null
+                          and ((.unresolved_blocker_ids // []) | length) == 0
+                          and (.hold_until == null or .hold_until <= $today)),
+               live:(.state == "in_flight"
+                     and any($tasks[]; .id == $row.id and .endpoint.exists != false and .current_state.state != "done"))} ]
+        },
         counts:{
           in_flight:($owned_in_flight | length),
           held_in_flight:([ $owned_in_flight[] | select(.current_role == "held" and .captain_actionable == true) ] | length),

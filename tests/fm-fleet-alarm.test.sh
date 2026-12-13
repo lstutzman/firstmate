@@ -3750,3 +3750,136 @@ run_alarm check >/dev/null; age_exit 600
 assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'a host with no children list is not judged'
 pass 'a remote reader without child ownership raises no unowned report'
 herdr_reset; rm -f "$HOME_FIX/send-calls" "$BIN_FIX/fm-send.sh"
+
+# Top stream (FLEET-697): the configured number-one stream must have a live worker or a queued row in its owning
+# home, and a row outside it must not start while a startable top row waits. Rows come from the home summary's
+# stream surface; config absent means off.
+TOP_CFG='{"persist_polls":1,"top_stream":{"name":"Wolverine","home":"mate","id_prefixes":["wolv-"],"band_pattern":"(?i)wolverine"}}'
+rm -f "$HOME_FIX/state/.fleet-alarm.json" "$HOME_FIX/state/fleet-alarm.status" "$HOME_FIX/send-calls"
+mate 0 0 9000
+set_stream() { # rows as "id:state:band:startable:live" words, band "-" for none
+  python3 - "$TMP_ROOT/mate/state/home-summary.json" "$@" <<'PY_STREAM'
+from pathlib import Path
+import json,sys
+path=Path(sys.argv[1])
+value=json.loads(path.read_text())
+rows=[]
+for word in sys.argv[2:]:
+    ident,state,band,startable,live=word.split(':')
+    rows.append(dict(id=ident,state=state,band=None if band=='-' else band.replace('_',' '),startable=startable=='1',live=live=='1'))
+value['stream']=dict(total=len(rows),truncated=False,rows=rows)
+path.write_text(json.dumps(value))
+PY_STREAM
+}
+reset_top() { rm -f "$HOME_FIX/state/.fleet-alarm.json"; }
+# Config absent: even an idle top stream raises nothing.
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+set_stream other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'without top_stream configured the alarm is off'
+printf '%s\n' "$TOP_CFG" > "$HOME_FIX/config/fleet-alarm.json"
+# Healthy: a live top worker, then a queued startable top row with other work already running.
+set_stream wolv-1:in_flight:-:0:1 other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a live top worker is healthy'
+set_stream wolv-2:queued:-:1:0 other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a queued top row with no non-top start is healthy'
+[ -z "$(run_alarm check)" ] || fail 'a queued top row stays healthy on a later poll'
+pass 'top stream: config absent, a live top worker and a waiting top row raise nothing'
+# Empty: only non-top rows, then a top row that is in flight with no live endpoint.
+reset_top
+set_stream other-1:in_flight:-:0:1 other-2:queued:-:1:0
+out=$(run_alarm check)
+assert_contains "$out" 'Top stream Wolverine has no live worker and no queued row in mate' 'an empty top stream alarms'
+set_stream wolv-1:in_flight:-:0:0 other-1:in_flight:-:0:1
+reset_top
+assert_contains "$(run_alarm check)" 'no live worker and no queued row' 'a top row in flight with no live endpoint is not a live worker'
+# The band matcher recognises a row whose id has no prefix; a held top row still counts as queued.
+reset_top
+set_stream plain-1:queued:0_Wolverine,_number_one:0:0
+[ -z "$(run_alarm check)" ] || fail 'a held top row matched by band still counts as a queued row'
+set_stream plain-1:in_flight:0_Wolverine:0:1
+reset_top
+[ -z "$(run_alarm check)" ] || fail 'a live top worker matched by band is healthy'
+pass 'top stream: empty fires, matching is by id prefix or band, held rows count as queued'
+# Persistence and resolve: with persist_polls 2 one missing poll raises nothing; a cleared condition rearms.
+printf '%s\n' '{"persist_polls":2,"top_stream":{"name":"Wolverine","home":"mate","id_prefixes":["wolv-"]}}' > "$HOME_FIX/config/fleet-alarm.json"
+reset_top
+set_stream other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'one poll of an empty top stream raises nothing'
+set_stream wolv-1:queued:-:1:0
+[ -z "$(run_alarm check)" ] || fail 'a stream that recovers between polls raises nothing'
+set_stream other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'the persistence count restarts after a recovery'
+assert_contains "$(run_alarm check)" 'no live worker and no queued row' 'an empty stream seen on two polls alarms'
+printf '%s\n' "$TOP_CFG" > "$HOME_FIX/config/fleet-alarm.json"
+: > "$HOME_FIX/state/fleet-alarm.status"
+run_alarm timer >/dev/null
+assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" 'needs-decision' 'the empty stream reaches main on the status channel'
+assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" '[cause=decision]' 'the empty-stream finding is a decision for main'
+set_stream wolv-1:in_flight:-:0:1
+run_alarm timer >/dev/null
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'resolved' 'a cleared empty stream resolves'
+pass 'top stream: persists across polls, reaches main and resolves when cleared'
+# Jumped: the first poll is a baseline only; a non-top row that enters in flight while a startable top row stays queued alarms.
+reset_top
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'the first poll has no baseline and raises no jump'
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 other-2:in_flight:-:0:1
+out=$(run_alarm check)
+assert_contains "$out" 'Queue jumped in mate: other-2 started while top stream Wolverine row(s) wolv-1 wait queued and startable' 'a non-top start past a waiting top row alarms'
+assert_not_contains "$out" 'other-1' 'a row already in flight before is not a jump'
+# Held, blocked or dated top rows are not startable, so a non-top start passes them quietly.
+reset_top
+set_stream wolv-1:queued:-:0:0 other-1:in_flight:-:0:1
+run_alarm check >/dev/null
+set_stream wolv-1:queued:-:0:0 other-1:in_flight:-:0:1 other-2:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a top row that is not startable does not make a non-top start a jump'
+# A top row that starts in the same poll as the non-top row was not left waiting.
+reset_top
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+run_alarm check >/dev/null
+set_stream wolv-1:in_flight:-:0:1 other-1:in_flight:-:0:1 other-2:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a top row that started with the other row is not left waiting'
+# The jump stays open while its row runs and the top row waits, then resolves; a fresh jump alarms again.
+reset_top
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+run_alarm check >/dev/null
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 other-2:in_flight:-:0:1
+run_alarm check >/dev/null
+[ -z "$(run_alarm check)" ] || fail 'an open jump alarms once on the check channel'
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'the jump clears when its row leaves flight'
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 other-3:in_flight:-:0:1
+assert_contains "$(run_alarm check)" 'other-3 started while top stream Wolverine' 'a new jump after a clear alarms again'
+pass 'top stream: a jump needs a startable top row left waiting, alarms once and rearms'
+# Unreadable input never reads as empty: a summary without stream rows, or cut short, is a read finding that
+# keeps an open empty finding rather than resolving it.
+reset_top
+set_stream other-1:in_flight:-:0:1
+assert_contains "$(run_alarm check)" 'no live worker and no queued row' 'empty fixture alarms before the producer regresses'
+python3 - "$TMP_ROOT/mate/state/home-summary.json" <<'PY_OLD'
+from pathlib import Path
+import json,sys
+path=Path(sys.argv[1]); value=json.loads(path.read_text()); value.pop('stream'); path.write_text(json.dumps(value))
+PY_OLD
+out=$(run_alarm check)
+assert_contains "$out" 'Top stream Wolverine cannot be checked in mate' 'a summary without stream rows is a read finding'
+assert_not_contains "$out" 'no live worker' 'an unreadable stream is never called empty'
+set_stream wolv-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a readable healthy summary clears the read finding'
+python3 - "$TMP_ROOT/mate/state/home-summary.json" <<'PY_CUT'
+from pathlib import Path
+import json,sys
+path=Path(sys.argv[1]); value=json.loads(path.read_text()); value['stream']['truncated']=True; path.write_text(json.dumps(value))
+PY_CUT
+assert_contains "$(run_alarm check)" 'stream rows are truncated' 'truncated stream rows are a read finding'
+set_stream wolv-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a readable healthy summary clears the read finding'
+printf '%s\n' '{"persist_polls":1,"top_stream":{"name":"Wolverine","home":"nowhere","id_prefixes":["wolv-"]}}' > "$HOME_FIX/config/fleet-alarm.json"
+assert_contains "$(run_alarm check)" 'Top stream Wolverine cannot be checked: no secondmate registry lists its home nowhere' 'a top home that is not registered is a read finding'
+for bad in '{"name":"W","home":"mate"}' '{"name":"W","home":"mate","id_prefixes":["a"],"extra":1}' '{"name":"W","home":"mate","band_pattern":"("}'; do
+  reset_top
+  printf '{"persist_polls":1,"top_stream":%s}\n' "$bad" > "$HOME_FIX/config/fleet-alarm.json"
+  assert_contains "$(run_alarm check)" 'Fleet alarm configuration invalid' "an invalid top_stream is a configuration alarm: $bad"
+done
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+pass 'top stream: unreadable or truncated rows and bad configuration are findings, never an empty stream'
