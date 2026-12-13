@@ -535,15 +535,13 @@ def rate(row, now, homes):
         elif not tested:
             reasons.append("refusal test %s names no live enforcement point" % refusal)
     red = []
-    if declared and not e_ok:
+    if (declared or not rule) and not e_ok:
         red.append("enforcement: " + e_why)
     if not rule:
         verify, vwhy = parse_verify(str(row.get("verify")))
         v_ok, v_why = (False, "verify spec is malformed: %s" % vwhy) if verify is None else check_verify(verify, now, homes)
         if not v_ok:
             red.append("verification: " + v_why)
-        if not declared and not red:
-            red.append("enforcement: " + e_why)
     checks = []
     for spec in row.get("checks") or []:
         parsed, cwhy = parse_check(spec)
