@@ -41,14 +41,18 @@ if [ "${1:-}" = api ]; then
   cat "$FAKE_GH_DATA/$page.json"
   exit 0
 fi
-state= limit=30 search=
+state= limit=30 search= fields=
 while [ $# -gt 0 ]; do
-  case $1 in --state) state=$2 ;; --limit) limit=$2 ;; --search) search=1 ;; esac
+  case $1 in --state) state=$2 ;; --limit) limit=$2 ;; --search) search=1 ;; --json) fields=$2 ;; esac
   shift
 done
 # GitHub's search API returns at most 1000 results, whatever --limit asks for.
 [ -z "$search" ] || [ "$limit" -le 1000 ] || limit=1000
-python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))[:int(sys.argv[2])]))' "$FAKE_GH_DATA/$state.json" "$limit"
+# Like real gh, return only the fields named in --json.
+python3 -I -c 'import json, sys
+keep = sys.argv[3].split(",")
+print(json.dumps([{k: v for k, v in pr.items() if k in keep} for pr in json.load(open(sys.argv[1]))[:int(sys.argv[2])]]))' \
+  "$FAKE_GH_DATA/$state.json" "$limit" "$fields"
 SH
 chmod +x "$FAKEBIN/gh"
 export FAKE_GH_DATA="$GHDATA" PATH="$FAKEBIN:$PATH"
