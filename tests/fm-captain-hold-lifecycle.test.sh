@@ -650,6 +650,19 @@ test_answered_reports_only_a_recorded_captain_answer() {
   rc=0
   run_captain "$home" answered sample-admit --title >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 2 ] || fail "answered accepted --title with no title (status $rc)"
+  # --decision-text binds the answer to its exact words, and only with --title.
+  rc=0
+  run_captain "$home" answered sample-admit --title "Admit the sample PR" --decision-text "Yes, merge it." >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "answered rejected the exact recorded words (status $rc)"
+  rc=0
+  run_captain "$home" answered sample-admit --title "Admit the sample PR" --decision-text "Yes, merge it" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "answered accepted words that differ from the record (status $rc)"
+  rc=0
+  run_captain "$home" answered sample-admit --title "Admit another PR" --decision-text "Yes, merge it." >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "answered accepted the right words under another title (status $rc)"
+  rc=0
+  run_captain "$home" answered sample-admit --decision-text "Yes, merge it." >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 2 ] || fail "answered accepted --decision-text with no --title (status $rc)"
 
   run_captain "$home" hold sample-plain --reason "captain go needed" >/dev/null
   run_captain "$home" answer sample-plain --decision-file "$home/yes.txt" --release --no-phases >/dev/null \

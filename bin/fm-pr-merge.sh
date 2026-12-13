@@ -244,6 +244,18 @@
 # route is read from the same config its authority record's admission-sha256
 # pins, so an edited route refuses like any other edit.
 # In an office home the same refusal then prints the two commands the main home runs for the PR: bin/fm-pr-adopt.sh adopt-<pr-number> <pr-url> --mode no-mistakes --yolo on, then bin/fm-pr-merge.sh adopt-<pr-number> <pr-url>.
+# One exception, for the authority class alone and only in a home that is not
+# an office: main's no-authority ruling (FLEET-208) replaces the captain's word
+# when authority is the one class flagged. It is the call <task-id>-ruling-<pr-number>
+# (or a -2 to -9 re-raise), held with the title "No-authority ruling <pr-url> at
+# <head-sha>" and answered with a decision file holding exactly "main's ruling:
+# <pr-url> at <head-sha> grants no authority and touches no credential,
+# production or destructive action"; bin/fm-captain-hold.sh answered
+# --decision-text compares the recorded digest with that line, so other words,
+# another PR or another head do not count, and a push needs a new ruling. Beside
+# any other flagged class, for any other class alone, in an office, or when the
+# call cannot be read, the ruling does not admit and the captain's word is
+# needed as before. The refusal prints the ruling hold, answer and line too.
 # A project with no admission token merges exactly as before.
 #
 # In an office home (bin/fm-office-authority-lib.sh owns detection and the
@@ -980,13 +992,15 @@ if [ -n "$MERGE_PROJECT" ]; then
   fi
 fi
 
-captain_merge_call_answered() {  # <call-id> <title> <call-kind>
+captain_merge_call_answered() {  # <call-id> <title> <call-kind> [<exact-decision-text>]
   local call=$1 title=$2 kind=$3 suffix rc
+  local -a words=()
+  [ "$#" -lt 4 ] || words=(--decision-text "$4")
   # A closed call cannot be held again. Re-raises keep the same title.
   for suffix in '' -2 -3 -4 -5 -6 -7 -8 -9; do
     rc=0
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-      "$SCRIPT_DIR/fm-captain-hold.sh" answered "$call$suffix" --title "$title" || rc=$?
+      "$SCRIPT_DIR/fm-captain-hold.sh" answered "$call$suffix" --title "$title" "${words[@]}" || rc=$?
     case "$rc" in
       0) return 0 ;;
       1) ;;
@@ -2074,13 +2088,12 @@ record_routed_handoff() {  # <verified-head>
     || echo "warning: the routed handoff of $URL could not be recorded, so an office keeps counting task $ID" >&2
 }
 
-# An office's yolo-off merge word, bound to this PR and <verified-head>.
-require_office_merge_answer() {  # <verified-head>
-  local head=$1 call="$ID-merge-$PR_NUMBER" title="Merge $URL at $1" suffix rc=0 row shown_title
-  [ "$OFFICE_MERGE_NEEDS_WORD" = true ] || return 0
-  captain_merge_call_answered "$call" "$title" merge || rc=$?
-  [ "$rc" -eq 1 ] || return "$rc"
-  echo "error: PR merge refused: office $FM_OFFICE_ID needs the captain's recorded word to merge $URL at $head. Hold the merge for the captain, then record the captain's exact words:" >&2
+# Prints the hold and answer commands for the first re-raise id of <call> that
+# is absent, or open with this exact <title> (a closed call cannot be held
+# again, and an open one with another title occupies its id). Returns 1 with an
+# error on stderr when the backlog cannot be read or no id is free.
+print_first_free_call() {  # <call-id> <title> <reason> <noun>
+  local call=$1 title=$2 reason=$3 noun=$4 suffix rc row shown_title
   for suffix in '' -2 -3 -4 -5 -6 -7 -8 -9; do
     rc=0
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
@@ -2091,14 +2104,14 @@ require_office_merge_answer() {  # <verified-head>
         # shellcheck source=bin/fm-tasks-axi-lib.sh
         . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
         if ! row=$(fm_backlog_row_show "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$call$suffix" --full); then
-          echo "error: PR merge refused: could not read the title of merge call $call$suffix" >&2
+          echo "error: PR merge refused: could not read the title of $noun $call$suffix" >&2
           return 1
         fi
         shown_title=$(printf '%s\n' "$row" | sed -n 's/^  title: //p' | head -n 1)
         case "$shown_title" in
           "$title" | \""$title"\") ;;
           '')
-            echo "error: PR merge refused: merge call $call$suffix has no readable title" >&2
+            echo "error: PR merge refused: $noun $call$suffix has no readable title" >&2
             return 1
             ;;
           *) continue ;;
@@ -2107,14 +2120,25 @@ require_office_merge_answer() {  # <verified-head>
       3) ;;
       1) continue ;;
       *)
-        echo "error: PR merge refused: whether merge call $call$suffix is closed could not be read" >&2
+        echo "error: PR merge refused: whether $noun $call$suffix is closed could not be read" >&2
         return 1
         ;;
     esac
-    print_captain_merge_call "$call$suffix" "$title" "$URL at $head needs the captain's word before it merges"
-    return 1
+    print_captain_merge_call "$call$suffix" "$title" "$reason"
+    return 0
   done
-  echo "error: PR merge refused: merge calls $call to $call-9 have no available ID to hold for $URL at $head" >&2
+  echo "error: PR merge refused: ${noun}s $call to $call-9 have no available ID to hold ($reason)" >&2
+  return 1
+}
+
+# An office's yolo-off merge word, bound to this PR and <verified-head>.
+require_office_merge_answer() {  # <verified-head>
+  local head=$1 call="$ID-merge-$PR_NUMBER" title="Merge $URL at $1" rc=0
+  [ "$OFFICE_MERGE_NEEDS_WORD" = true ] || return 0
+  captain_merge_call_answered "$call" "$title" merge || rc=$?
+  [ "$rc" -eq 1 ] || return "$rc"
+  echo "error: PR merge refused: office $FM_OFFICE_ID needs the captain's recorded word to merge $URL at $head. Hold the merge for the captain, then record the captain's exact words:" >&2
+  print_first_free_call "$call" "$title" "$URL at $head needs the captain's word before it merges" "merge call" || return 1
   return 1
 }
 
@@ -2122,7 +2146,7 @@ require_office_merge_answer() {  # <verified-head>
 # the header owns the contract. Reads the changed files, then the head again,
 # so the list is the verified head's.
 require_admission_answers() {  # <verified-head>
-  local head=$1 paths files listed pull live_head changed class flagged missing='' routed='' rc call home
+  local head=$1 paths files listed pull live_head changed class flagged missing='' routed='' rc call home ruling=''
   [ -n "$MERGE_ADMISSION" ] || return 0
   paths=$(mktemp "${TMPDIR:-/tmp}/fm-pr-merge-admission.XXXXXX") || return 1
   # --paginate prints one JSON array per page; jq reads them as one stream.
@@ -2157,6 +2181,19 @@ require_admission_answers() {  # <verified-head>
   fi
   rm -f "$paths"
   flagged=$FM_ADMISSION_FLAGGED
+  # Main's no-authority ruling stands in for the captain's word on the authority
+  # class alone: only in a home that is not an office, and only when authority
+  # is the one class flagged. Beside any other class it counts for nothing.
+  if [ -z "$FM_OFFICE_ID" ] && [ "$flagged" = authority ]; then
+    ruling="main's ruling: $URL at $head grants no authority and touches no credential, production or destructive action"
+    rc=0
+    captain_merge_call_answered "$ID-ruling-$PR_NUMBER" "No-authority ruling $URL at $head" ruling "$ruling" || rc=$?
+    case "$rc" in
+      0) return 0 ;;
+      1) ;;
+      *) return 1 ;;
+    esac
+  fi
   while IFS= read -r class; do
     [ -n "$class" ] || continue
     home=$(fm_admission_route "$class")
@@ -2199,6 +2236,12 @@ require_admission_answers() {  # <verified-head>
     print_captain_merge_call "$ID-admit-$PR_NUMBER-$class" "Admit $URL: $class" \
       "$URL changes $class, which needs the captain's word before it merges"
   done
+  if [ -n "$ruling" ]; then
+    echo "or, if main rules that this change grants no authority, record main's ruling for $head instead (a push after it needs a new ruling), with a decision file holding exactly this one line:" >&2
+    print_first_free_call "$ID-ruling-$PR_NUMBER" "No-authority ruling $URL at $head" \
+      "$URL at $head needs main's no-authority ruling before it merges" "ruling call" || return 1
+    printf '%s\n' "$ruling" >&2
+  fi
   if [ -n "$FM_OFFICE_ID" ]; then
     # An office never admits these classes itself; the main home merges the PR
     # through the same guards once it adopts the PR (bin/fm-pr-adopt.sh).

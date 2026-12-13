@@ -1537,6 +1537,216 @@ test_admission_refuses_a_flagged_class_until_the_captain_answers() {
   pass "fm-pr-merge refuses a flagged class until the captain's answer for that PR is recorded, and keeps it across pushes that flag no new class"
 }
 
+# FLEET-208: in a home that is not an office, main's recorded no-authority
+# ruling replaces the captain's word for the authority class and for that class
+# alone. The ruling is its own call (<task>-ruling-<pr>), titled with the PR and
+# the full head, and its decision text must be exactly the ruling line.
+RULING_HEAD=deadbeefcafefeed0000000000000000deadbeef
+RULING_NEW_HEAD=1234567890abcdef1234567890abcdef12345678
+ruling_line() {  # <head>
+  printf "main's ruling: https://github.com/example/repo/pull/9 at %s grants no authority and touches no credential, production or destructive action" "$1"
+}
+
+# Records a ruling call: hold, then answer with <text> (default: the exact line).
+record_ruling() {  # <case_dir> <call-id> <head> [text]
+  local case_dir=$1 call=$2 head=$3 text=${4-}
+  [ -n "$text" ] || text=$(ruling_line "$head")
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold "$call" \
+    --title "No-authority ruling https://github.com/example/repo/pull/9 at $head" \
+    --reason "main rules on whether the change grants authority" --repo project >/dev/null \
+    || fail "ruling: could not hold $call"
+  printf '%s\n' "$text" > "$case_dir/ruling-words"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" answer "$call" \
+    --decision-file "$case_dir/ruling-words" >/dev/null \
+    || fail "ruling: could not answer $call"
+}
+
+test_admission_ruling_replaces_the_captain_word_for_authority_alone() {
+  local case_dir hold_cmd
+  case_dir=$(make_case admission-ruling)
+  add_gh_mocks "$case_dir" "$RULING_HEAD"
+  : > "$case_dir/gh-axi.log"
+  ADMISSION_CLASSES='authority payments legal-text' register_admission "$case_dir" 'code authority'
+
+  # No ruling and no captain word: refused, and the refusal offers both routes.
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-ruling: authority merged with no ruling and no captain word"
+  assert_not_merged "$case_dir" admission-ruling
+  assert_grep 'hold task-x1-admit-9-authority' "$case_dir/stderr" \
+    "admission-ruling: the captain's hold is no longer offered"
+  assert_grep 'hold task-x1-ruling-9' "$case_dir/stderr" \
+    "admission-ruling: the refusal did not name the ruling hold"
+  assert_grep "main's ruling: https://github.com/example/repo/pull/9 at $RULING_HEAD grants no authority" "$case_dir/stderr" \
+    "admission-ruling: the refusal did not print the exact ruling line for the verified head"
+
+  # The printed ruling hold runs as printed; a hold alone still refuses.
+  hold_cmd=$(grep ' hold task-x1-ruling-9 ' "$case_dir/stderr")
+  bash -c "$hold_cmd" >/dev/null || fail "admission-ruling: the printed ruling hold did not run"
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-ruling: an unanswered ruling hold admitted authority"
+  assert_not_merged "$case_dir" admission-ruling
+
+  # A ruling whose words are not exactly the ruling line does not count.
+  printf '%s\n' "yes, fine" > "$case_dir/ruling-words"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" answer task-x1-ruling-9 \
+    --decision-file "$case_dir/ruling-words" >/dev/null || fail "admission-ruling: could not answer"
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-ruling: a ruling with other words admitted authority"
+  assert_not_merged "$case_dir" admission-ruling
+
+  # The exact ruling for the verified head admits authority.
+  case_dir=$(make_case admission-ruling-ok)
+  add_gh_mocks "$case_dir" "$RULING_HEAD"
+  : > "$case_dir/gh-axi.log"
+  ADMISSION_CLASSES='authority payments legal-text' register_admission "$case_dir" 'code authority'
+  record_ruling "$case_dir" task-x1-ruling-9 "$RULING_HEAD"
+  run_admission_merge "$case_dir"
+  expect_code 0 "$RC" "admission-ruling: the ruled authority class should merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 9 example/repo --squash
+
+  # A push after the ruling needs a new ruling, as a captain word does today:
+  # the new head's title is free only at the next re-raise id.
+  write_github_live_json "$case_dir" "$RULING_NEW_HEAD"
+  printf '{"head":{"sha":"%s"},"changed_files":2}\n' "$RULING_NEW_HEAD" > "$case_dir/github-pull.json"
+  : > "$case_dir/gh.log"
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-ruling: a ruling for the old head admitted a pushed head"
+  assert_not_merged "$case_dir" admission-ruling
+  assert_grep 'hold task-x1-ruling-9-2' "$case_dir/stderr" \
+    "admission-ruling: the re-raise for the new head did not take the next id"
+  assert_grep "at $RULING_NEW_HEAD grants no authority" "$case_dir/stderr" \
+    "admission-ruling: the refusal did not print the ruling line for the new head"
+  # The old head's title with the new head's words does not count either.
+  record_ruling "$case_dir" task-x1-ruling-9-2 "$RULING_NEW_HEAD" "$(ruling_line "$RULING_HEAD")"
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-ruling: words naming another head admitted the pushed head"
+  assert_not_merged "$case_dir" admission-ruling
+  pass "fm-pr-merge admits authority on main's exact ruling for the verified head, and on nothing less"
+}
+
+# The ruling covers the authority class alone. When the classifier flags any
+# other class with it, the ruling does not count: the other class is judged as
+# before, and authority then needs the captain's own word.
+test_admission_ruling_does_not_count_beside_another_class() {
+  local case_dir
+  case_dir=$(make_case admission-ruling-other)
+  add_gh_mocks "$case_dir" "$RULING_HEAD"
+  : > "$case_dir/gh-axi.log"
+  ADMISSION_CLASSES='authority payments legal-text' register_admission "$case_dir" 'code authority payments'
+  record_ruling "$case_dir" task-x1-ruling-9 "$RULING_HEAD"
+
+  # The captain answered payments; only authority lacks the captain's own word.
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-admit-9-payments \
+    --title 'Admit https://github.com/example/repo/pull/9: payments' --reason 'payments' --repo project >/dev/null \
+    || fail "admission-ruling-other: could not hold payments"
+  printf 'Yes, merge the billing change.\n' > "$case_dir/captain-words"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" answer task-x1-admit-9-payments \
+    --decision-file "$case_dir/captain-words" >/dev/null || fail "admission-ruling-other: could not answer payments"
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-ruling-other: a ruling admitted authority beside a captain-answered class"
+  assert_not_merged "$case_dir" admission-ruling-other
+  assert_grep 'hold task-x1-admit-9-authority' "$case_dir/stderr" \
+    "admission-ruling-other: authority did not fall back to the captain's word"
+  assert_no_grep 'hold task-x1-ruling-9' "$case_dir/stderr" \
+    "admission-ruling-other: a ruling was offered for a change that flags another class"
+
+  # The converse: the captain answered authority, payments is unanswered, and
+  # a ruling for the head does not stand in for the captain on payments.
+  case_dir=$(make_case admission-ruling-other-2)
+  add_gh_mocks "$case_dir" "$RULING_HEAD"
+  : > "$case_dir/gh-axi.log"
+  ADMISSION_CLASSES='authority payments legal-text' register_admission "$case_dir" 'code authority payments'
+  record_ruling "$case_dir" task-x1-ruling-9 "$RULING_HEAD"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-admit-9-authority \
+    --title 'Admit https://github.com/example/repo/pull/9: authority' --reason 'authority' --repo project >/dev/null \
+    || fail "admission-ruling-other: could not hold authority"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" answer task-x1-admit-9-authority \
+    --decision-file "$case_dir/ruling-words" >/dev/null || fail "admission-ruling-other: could not answer authority"
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-ruling-other: a ruling admitted payments"
+  assert_not_merged "$case_dir" admission-ruling-other
+  assert_grep 'hold task-x1-admit-9-payments' "$case_dir/stderr" \
+    "admission-ruling-other: payments did not keep the captain's hold"
+  pass "fm-pr-merge never lets main's ruling stand beside another flagged class"
+}
+
+# Any other class alone is unchanged: a ruling for the PR and head does nothing
+# for it, and the captain's word still admits it.
+test_admission_ruling_leaves_every_other_class_unchanged() {
+  local case_dir class
+  for class in payments legal-text data-rewriting-migration; do
+    case_dir=$(make_case "admission-ruling-$class")
+    add_gh_mocks "$case_dir" "$RULING_HEAD"
+    : > "$case_dir/gh-axi.log"
+    ADMISSION_CLASSES='authority payments legal-text data-rewriting-migration' \
+      register_admission "$case_dir" "code $class"
+    record_ruling "$case_dir" task-x1-ruling-9 "$RULING_HEAD"
+    run_admission_merge "$case_dir"
+    [ "$RC" -ne 0 ] || fail "admission-ruling-$class: a ruling admitted $class"
+    assert_not_merged "$case_dir" "admission-ruling-$class"
+    assert_grep "hold task-x1-admit-9-$class" "$case_dir/stderr" \
+      "admission-ruling-$class: the captain's hold is no longer offered"
+    assert_no_grep 'hold task-x1-ruling-9' "$case_dir/stderr" \
+      "admission-ruling-$class: a ruling was offered for $class"
+  done
+  # Authority still admits on the captain's own word, with no ruling at all.
+  case_dir=$(make_case admission-ruling-captain)
+  add_gh_mocks "$case_dir" "$RULING_HEAD"
+  : > "$case_dir/gh-axi.log"
+  ADMISSION_CLASSES='authority payments legal-text' register_admission "$case_dir" 'code authority'
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" hold task-x1-admit-9-authority \
+    --title 'Admit https://github.com/example/repo/pull/9: authority' --reason 'authority' --repo project >/dev/null \
+    || fail "admission-ruling-captain: could not hold authority"
+  printf 'Yes, merge the rules change.\n' > "$case_dir/captain-words"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" answer task-x1-admit-9-authority \
+    --decision-file "$case_dir/captain-words" >/dev/null || fail "admission-ruling-captain: could not answer"
+  run_admission_merge "$case_dir"
+  expect_code 0 "$RC" "admission-ruling-captain: the captain's word should still admit authority"
+  pass "fm-pr-merge leaves every other class, and the captain's own word for authority, unchanged"
+}
+
+# The ruling is read from the backlog: an unreadable backlog is a refusal, never
+# an empty one that falls through to some other admission.
+test_admission_ruling_unreadable_backlog_refuses() {
+  local case_dir
+  case_dir=$(make_case admission-ruling-unreadable)
+  add_gh_mocks "$case_dir" "$RULING_HEAD"
+  : > "$case_dir/gh-axi.log"
+  ADMISSION_CLASSES='authority payments legal-text' register_admission "$case_dir" 'code authority'
+  record_ruling "$case_dir" task-x1-ruling-9 "$RULING_HEAD"
+  run_admission_merge "$case_dir"
+  expect_code 0 "$RC" "admission-ruling-unreadable: the valid ruling should merge before the backlog breaks"
+  : > "$case_dir/gh.log"
+  # tasks-axi cannot read a backlog directory in place of its file.
+  mv "$case_dir/home/data/backlog.md" "$case_dir/backlog.md.saved" \
+    || fail "admission-ruling-unreadable: no backlog.md to break"
+  mkdir "$case_dir/home/data/backlog.md"
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-ruling-unreadable: an unreadable backlog admitted authority"
+  assert_not_merged "$case_dir" admission-ruling-unreadable
+  rmdir "$case_dir/home/data/backlog.md"
+  mv "$case_dir/backlog.md.saved" "$case_dir/home/data/backlog.md"
+  run_admission_merge "$case_dir"
+  expect_code 0 "$RC" "admission-ruling-unreadable: the restored backlog should merge again"
+  pass "fm-pr-merge refuses authority when the ruling cannot be read, and recovers when it can"
+}
+
+# An office never admits a reserved class itself, so a ruling recorded in an
+# office's backlog does not count; the main home merges it.
+test_admission_ruling_is_not_honoured_in_an_office() {
+  local case_dir
+  case_dir=$(ADMISSION_CLASSES='authority payments legal-text' make_office_case office-ruling 'code authority')
+  record_ruling "$case_dir" task-x1-ruling-9 "$RULING_HEAD"
+  run_office_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "office-ruling: an office admitted authority on a ruling"
+  assert_not_merged "$case_dir" office-ruling
+  assert_grep 'hold task-x1-admit-9-authority' "$case_dir/stderr" \
+    "office-ruling: the office was not offered the captain's hold"
+  assert_no_grep 'hold task-x1-ruling-9' "$case_dir/stderr" \
+    "office-ruling: the office was offered a ruling"
+  pass "an office never admits authority on a ruling"
+}
+
 # An answer belongs to the PR it was given for: the same task's other PR needs
 # its own word, even for the same class.
 # A routed class (route.<class>=handoff:<home>) is never admitted here, not
@@ -7046,6 +7256,11 @@ test_admission_refuses_a_flagged_class_until_the_captain_answers
 test_admission_answer_does_not_carry_to_another_pr
 test_admission_accepts_a_reraised_call_for_the_same_pr_and_class
 test_admission_reraise_answer_does_not_carry_to_another_pr_or_class
+test_admission_ruling_replaces_the_captain_word_for_authority_alone
+test_admission_ruling_does_not_count_beside_another_class
+test_admission_ruling_leaves_every_other_class_unchanged
+test_admission_ruling_unreadable_backlog_refuses
+test_admission_ruling_is_not_honoured_in_an_office
 test_admission_routed_class_hands_off_instead_of_merging
 test_admission_refuses_a_route_it_cannot_honour
 test_non_office_homes_merge_as_before_with_a_stray_record

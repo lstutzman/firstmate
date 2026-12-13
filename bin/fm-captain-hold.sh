@@ -39,7 +39,7 @@
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
 #   fm-captain-hold.sh open-prefix <id-prefix>
-#   fm-captain-hold.sh answered <task-id> [--title <title>]
+#   fm-captain-hold.sh answered <task-id> [--title <title>] [--decision-text <text>]
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
 #   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path>
@@ -291,7 +291,11 @@
 # closed on reconciliation evidence, or its title is not the --title given);
 # 2 or any other status means it could not be established. --title binds the
 # answer to what the call was about: the title is fixed when the task is held
-# and `hold` refuses a different one. It prints nothing and mutates nothing.
+# and `hold` refuses a different one. --decision-text (only with --title) binds
+# it to its words: the newest resolution record's decision digest must equal
+# the digest of exactly <text>, so a call whose recorded words differ in any
+# way is not an answer. bin/fm-pr-merge.sh reads main's no-authority ruling
+# this way. It prints nothing and mutates nothing.
 #
 # `diverged` is the read-only guard over the seam between the two records of
 # one captain call. See "record divergence" beside command_diverged below.
@@ -3172,13 +3176,14 @@ command_open_prefix() {  # <id-prefix>
   printf '%s\n' "$ids" | awk -v p="$prefix" 'index($0, p) == 1 { found = 1 } END { exit found ? 0 : 1 }'
 }
 
-command_answered() {  # <task-id> [--title <title>]
-  local id=${1:-} rc=0 body want_title='' check_title=0
+command_answered() {  # <task-id> [--title <title> [--decision-text <text>]]
+  local id=${1:-} rc=0 body want_title='' check_title=0 want_text='' check_text=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
-  case "$#:${1:-}" in
-    0:) ;;
-    2:--title) want_title=$2; check_title=1 ;;
+  case "$#:${1:-}:${3:-}" in
+    0::) ;;
+    2:--title:) want_title=$2; check_title=1 ;;
+    4:--title:--decision-text) want_title=$2; check_title=1; want_text=$4; check_text=1 ;;
     *) usage >&2; exit 2 ;;
   esac
   (command_open "$id" --distinguish-absent) || rc=$?
@@ -3195,9 +3200,13 @@ command_answered() {  # <task-id> [--title <title>]
   body=$(show_field "$TASK_SHOW_OUTPUT" body)
   body_has_resolution_record "$body" || return 1
   case "$(recorded_resolution_mode "$body" || true)" in
-    answered|released|repaired) return 0 ;;
+    answered|released|repaired) ;;
+    *) return 1 ;;
   esac
-  return 1
+  [ "$check_text" -eq 0 ] \
+    || [ "$(recorded_decision_digest "$body" || true)" = "$(sha256_text "$want_text")" ] \
+    || return 1
+  return 0
 }
 
 case "${1:-}" in
