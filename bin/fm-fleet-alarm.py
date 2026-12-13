@@ -1854,8 +1854,14 @@ def check(channel):
                 except (ValueError, OSError, subprocess.SubprocessError):
                     bounds = ()
             start, lift = (f'{bounds[0]} or more', f'{bounds[1]} or fewer') if bounds else ('the start point', 'the lift point')
-            tripped = (f'reached {peaks[repo]} eligible open PRs ({count} now)'
-                       if side == 'on' and count.isdigit() and peaks.get(repo, 0) > int(count) else f'has {count} eligible open PRs')
+            if side != 'on' or not count.isdigit():
+                tripped = f'has {count} eligible open PRs'
+            elif bounds and not why and peaks.get(repo, 0) < int(bounds[0]):
+                tripped = f'reached {bounds[0]} or more eligible open PRs ({count} now)'
+            elif peaks.get(repo, 0) > int(count):
+                tripped = f'reached {peaks[repo]} eligible open PRs ({count} now)'
+            else:
+                tripped = f'has {count} eligible open PRs'
             if side == 'on':
                 relay = (f'PR drain ON: {repo} {tripped}. Only exempt work and PR landing run there until it is '
                          f'{lift}. No reply needed; homes with parked {repo} branches act on it.')

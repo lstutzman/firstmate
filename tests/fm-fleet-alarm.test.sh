@@ -2632,6 +2632,18 @@ out=$(run_alarm check)
 assert_contains "$out" 'PR drain off: o/r has 6 eligible open PRs (6 or fewer)' 'the drain-off text is unchanged'
 pass 'the drain-on notice names the tripping count when it differs from the count now'
 
+# Another reader latched the drain on at 8 between polls; the alarm's first on read is 7, so it names the start point.
+drain 'on o/r 7'
+out=$(run_alarm check)
+assert_contains "$out" 'PR drain on: o/r reached 8 or more eligible open PRs (7 now) (on at 8 or more)' \
+  'a drain-on notice the alarm never saw the peak for must name the start point it crossed'
+assert_contains "$out" 'PR drain ON: o/r reached 8 or more eligible open PRs (7 now). Only exempt work' \
+  'the drain-on relay text must name the start point it crossed'
+drain 'off o/r 6'
+run_alarm timer >/dev/null
+run_alarm check >/dev/null
+pass 'the drain-on notice names the start point when the alarm never saw the tripping count'
+
 # FLEET-662: per-machine /tmp file quota, read with df -i (stubbed), announced as a change only.
 drain 'off o/r 0'
 cat > "$BIN_FIX/df-fixture" <<'SH'
