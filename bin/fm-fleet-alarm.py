@@ -179,7 +179,8 @@ ages from the later of its own start and the first complete poll that saw such a
 repository finding clears when no place is overdue.
 (b) a branch ahead of staging with no open PR has a latest Navigator action of released older than stuck_released_hours (3).
 (c) a branch ahead of staging has no owning home and no open PR for more than stuck_orphan_hours (24), measured from the first
-complete poll that saw it in that state. Screenshot and scratch branches and tasks in the Navigator's exclude.tsv raise no branch finding.
+complete poll that saw it in that state. Screenshot and scratch branches and tasks in the Navigator's exclude.tsv raise no branch finding,
+and a branch whose latest Navigator action is skipped (triaged and kept) raises no orphan finding.
 The home registered as navigator in data/secondmates.md supplies data/parked-release/releases.tsv (override FM_PARKED_RELEASE_RECORD).
 Its fields are epoch, UTC time, task, branch, action (released, returned, opened, expired, or skipped), and detail.
 The sibling exclude.tsv has task and reason. Absent or unreadable files supply no records.
@@ -1454,7 +1455,9 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
                 f"for {duration(now - at)} since release (over {cfg['stuck_released_hours']:g} hours)")
         changes.append((key, True, text, target))
 
-    orphans = {branch: n for branch, n in candidates.items() if branch not in owned}
+    # A branch whose latest Navigator action is skipped was triaged and kept: handled, not an orphan.
+    orphans = {branch: n for branch, n in candidates.items()
+               if branch not in owned and (branch not in latest or latest[branch][2] != 'skipped')}
     orphan_first = state.setdefault('orphan_first', {})
     for branch in orphans:
         orphan_first.setdefault(branch, now)
