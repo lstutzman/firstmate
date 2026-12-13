@@ -436,6 +436,16 @@ def display_ids(paths):
     return out
 
 
+# Known credential prefixes, also after a URL-encoded separator. The weekly page keeps the register-built query and link
+# otherwise whole: the generic long-token rule would redact a repository path such as owner/Project2 and break every link.
+PAGE_SECRET_RE = re.compile(r"(?:(?<![A-Za-z0-9_+/=.-])|(?<=%[0-9A-Fa-f]{2}))(?:ghp_|gho_|ghs_|ghu_|github_pat_|sk-|xox[abprs]-|AKIA)[A-Za-z0-9_+/=.-]*")
+
+
+def page_text(text):
+    """A check's query or link for the weekly page: known credentials redacted, whitespace collapsed, never cut."""
+    return re.sub(r"\s+", " ", PAGE_SECRET_RE.sub("<token>", str(text or ""))).strip()
+
+
 def commitment_findings(homes, now):
     """(findings, rows, coverage, retired, complete, unread_rows, roots): the unproven and unrecorded commitments of every local --home.
     rows: one dict per unretired register row, green, amber or red with its reasons and check evidence, for the digest; retired counts the skipped
@@ -482,7 +492,9 @@ def commitment_findings(homes, now):
                 unread_rows.append(finding("commitment-unproven", COMMITMENT_PAGE, "%s:%s" % (hid, rid), "", "", ""))
             rows.append({"home": hid, "id": r["id"], "kind": r.get("kind"), "rule": r.get("rule"), "owner": r.get("owner"), "commitment": friction.scrub(str(r.get("commitment") or ""), 100),
                          "status": rated["colour"], "reasons": reasons,
-                         "checks": [{k: friction.scrub(str(c.get(k) or ""), 300) for k in ("id", "state", "query", "result", "link")} for c in rated["checks"]]})
+                         "checks": [{k: friction.scrub(str(c.get(k) or ""), 300) for k in ("id", "state", "query", "result", "link")} for c in rated["checks"]],
+                         "page_checks": [dict({k: friction.scrub(str(c.get(k) or ""), 300) for k in ("id", "state", "result")},
+                                              **{k: page_text(c.get(k)) for k in ("query", "link")}) for c in rated["checks"]]})
             if rated["colour"] == "red":
                 # The finding goes to Linear (third-party storage): a hand-edited row's id and owner are checked against
                 # the recorder's own patterns, and the evidence is token-scrubbed and cut.
@@ -1025,9 +1037,9 @@ def lee_rule_rows(rows, rules_path):
 
 
 def evidence_line(row):
-    if row["checks"]:
+    if row["page_checks"]:
         return " | ".join("check %s %s: %s (query: %s; link: %s)" % (c["id"], c["state"], c["result"], c["query"], c["link"] or "none")
-                          for c in row["checks"])
+                          for c in row["page_checks"])
     return "; ".join(row["reasons"]) or "no check recorded"
 
 
@@ -1167,7 +1179,7 @@ def run(args):
     weekly = {"week": week, "posted": page is not None, "page": "weekly-%s.md" % week if page is not None else None, "cards": [a["key"] for a in wasks]}
     triage.write_if_changed(os.path.join(args.out, args.key + ".json"),
                             json.dumps(dict(linear, key=args.key, findings=findings, new=sorted(new_ids), coverage=coverage,
-                                            commitments=crows, commitments_retired=cretired,
+                                            commitments=[{k: v for k, v in r.items() if k != "page_checks"} for r in crows], commitments_retired=cretired,
                                             weekly=weekly),
                                        sort_keys=True, indent=1, ensure_ascii=False) + "\n")
     triage.write_if_changed(os.path.join(args.out, args.key + ".md"), render_md(args.key, findings, new_ids, coverage, linear, crows, cretired, weekly))

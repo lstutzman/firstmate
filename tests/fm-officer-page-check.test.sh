@@ -1056,8 +1056,9 @@ SH
   pass "fm-officer page-check: an unread outcome check is a coverage gap and holds only its own row's item from closing"
 }
 
-# weekly_world <name> <check query of rule-2: pass|fail>: a home whose register holds three Lee rules (rule-1 and rule-3 pass),
+# weekly_world <name> <check query of rule-2: pass|fail> [repo]: a home whose register holds three Lee rules (rule-1 and rule-3 pass),
 # a fake gh-axi that answers by query, and a fixture rules file the weekly page reads in place of docs/officers/lee-rules.json.
+# Every check searches [repo], o/r by default.
 weekly_world() {
   local name=$1 home fakebin
   home=$(make_world "$name")
@@ -1071,12 +1072,12 @@ case "\$*" in
 esac
 SH
   chmod +x "$fakebin/gh-axi"
-  python3 -I - "$TMP_ROOT/$name/rules.json" "$2" <<'PY'
+  python3 -I - "$TMP_ROOT/$name/rules.json" "$2" "${3:-o/r}" <<'PY'
 import json, sys
 def rule(n, q):
     return {"id": "rule-%d" % n, "rule": n, "owner": "quartermaster", "commitment": "Rule %d" % n, "lee_words": "Lee, 2026-12-13: \"w\"",
             "source": "src", "enforcement": "none", "refusal": "none quoted",
-            "checks": [{"id": "c-%d" % n, "kind": "gh", "repo": "o/r", "q": "is:pr " + q, "max": 0}]}
+            "checks": [{"id": "c-%d" % n, "kind": "gh", "repo": sys.argv[3], "q": "is:pr " + q, "max": 0}]}
 json.dump({"version": 1, "rules": [rule(1, "pass"), rule(2, sys.argv[2]), rule(3, "pass")]}, open(sys.argv[1], "w"))
 PY
   FM_HOME="$home" bash "$ROOT/bin/fm-commitment.sh" seed --file "$TMP_ROOT/$name/rules.json" >/dev/null || fail "could not seed the rules"
@@ -1135,6 +1136,21 @@ test_the_weekly_page_posts_once_per_iso_week_across_restarts() {
   assert_equals "[]" "$(jq -c '[.asks_for_lee[] | select(.key | startswith("rule-report-"))]' "$(weekly_json weeklyonce "$NEXT_MONDAY")")" \
     "a rule that was already red last week is not carded again"
   pass "fm-officer page-check: the weekly page renders one line per rule and posts once per ISO week across restarts"
+}
+
+test_the_weekly_page_keeps_a_long_repository_link_whole_and_redacts_a_credential() {
+  local md
+  # Real register repositories, such as lstutzman/PropertyCompass2, are long and carry a digit. The link is the search URL that
+  # fm-commitment builds: https://github.com/<repo>/pulls?q=<encoded query>.
+  weekly_world weeklylink "fail ghp_abcdefghijklmnop0123" acme/Platform2Repository >/dev/null
+  weekly_run weeklylink "$MONDAY" >/dev/null || fail "the Monday run must succeed"
+  md=$(<"$TMP_ROOT/weeklylink/home/data/officers/page-check/weekly-2026-W51.md")
+  assert_contains "$md" "GREEN rule 1 (rule-1, owner quartermaster): Rule 1. Evidence: check c-1 pass: 0 (limit max 0) (query: gh-axi api GET /search/issues?q=repo:acme/Platform2Repository is:pr pass; link: https://github.com/acme/Platform2Repository/pulls?q=is%3Apr%20pass)" \
+    "a long, digit-bearing repository keeps its query and link whole"
+  assert_contains "$md" "(query: gh-axi api GET /search/issues?q=repo:acme/Platform2Repository is:pr fail <token>; link: https://github.com/acme/Platform2Repository/pulls?q=is%3Apr%20fail%20<token>)" \
+    "a credential in the query is still redacted from the query and the link"
+  [[ "$md" != *ghp_* ]] || fail "no credential reaches the weekly page"
+  pass "fm-officer page-check: the weekly page keeps a long repository link whole and still redacts a credential"
 }
 
 test_a_run_that_stops_before_the_marker_posts_the_week_again_under_the_same_keys() {
@@ -1443,6 +1459,7 @@ test_an_unreadable_register_is_a_coverage_note_not_a_close
 test_commitment_findings_are_filed_and_never_started
 test_a_commitment_item_closes_once_its_row_is_retired_but_not_while_unread
 test_the_weekly_page_posts_once_per_iso_week_across_restarts
+test_the_weekly_page_keeps_a_long_repository_link_whole_and_redacts_a_credential
 test_a_run_that_stops_before_the_marker_posts_the_week_again_under_the_same_keys
 test_a_newly_red_rule_and_three_overrides_each_raise_one_keyed_card
 test_a_green_week_raises_no_card
