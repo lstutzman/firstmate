@@ -257,12 +257,12 @@
 # PropertyCompass2 is always Linear-required, with no config file needed, and
 # config/linear-required-projects (optional, one project name per line, blank
 # lines and # comments ignored) lists more such projects. For a required
-# <repo-name>, a ship or scout brief stops unless --linear <PC-n> or
-# --no-linear "<reason>" is passed. --no-linear is the documented way through
-# for work that has no item (Dependabot, release metadata): it records the
-# reason in the brief under Captain's intent as "Linear item: none (<reason>)",
-# it conflicts with --linear, and a ship brief accepts it only for a required
-# project. Other projects behave exactly as before without either flag.
+# <repo-name> a ship brief stops unless --linear <PC-n> is passed, with no
+# opt-out, and a scout brief stops unless --linear <PC-n> or --no-linear
+# "<reason>" is passed. --no-linear is a scout-only flag that records the reason
+# in the brief under Captain's intent as "Linear item: none (<reason>)", and it
+# conflicts with --linear. Other projects behave exactly as before without
+# either flag.
 # Refuses to overwrite an existing brief.
 set -eu
 
@@ -767,13 +767,8 @@ if [ "$KIND" = secondmate ] && [ -n "$LINEAR_ITEM" ]; then
   echo "error: --linear applies only to ship and scout briefs" >&2
   exit 1
 fi
-LINEAR_REQUIRED_FILE="$CONFIG/linear-required-projects"
-if [ "$KIND" = secondmate ] && [ "$NO_LINEAR_SET" -eq 1 ]; then
-  echo "error: --no-linear applies only to ship and scout briefs" >&2
-  exit 1
-fi
-if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$NO_LINEAR_SET" -eq 1 ] && ! fm_linear_required "${POS[1]:-}"; then
-  echo "error: --no-linear on a ship brief applies only to a Linear-required project (${POS[1]:-} is not one); name the item with --linear <PC-n>" >&2
+if [ "$KIND" != scout ] && [ "$NO_LINEAR_SET" -eq 1 ]; then
+  echo "error: --no-linear applies only to scout briefs; a ship brief names its Linear item with --linear <PC-n>" >&2
   exit 1
 fi
 if [ "$NO_LINEAR_SET" -eq 1 ] && [ -z "$(printf '%s' "$NO_LINEAR" | tr -d '[:space:]')" ]; then
@@ -817,10 +812,15 @@ if [ "$OFFICE_SET" -eq 1 ]; then
   fm_office_role_check "$OFFICE_ROLE" || { echo "error: office $ID: $FM_OFFICE_ERROR" >&2; exit 1; }
 fi
 
-# A Linear-required project needs its Linear item named, or an explicit
-# --no-linear reason, before anything is written.
+# A Linear-required project needs its Linear item named before anything is
+# written; only a scout may give an explicit reason for none.
+LINEAR_REQUIRED_FILE="$CONFIG/linear-required-projects"
 if [ "$KIND" != secondmate ] && [ -z "$LINEAR_ITEM" ] && [ "$NO_LINEAR_SET" -eq 0 ] && fm_linear_required "${POS[1]:-}"; then
-  echo "error: ${POS[1]:-} is a Linear-required project, so its $KIND briefs must name their Linear item: pass --linear <PC-n>, or --no-linear \"<reason>\" when there is none (Dependabot, release metadata)" >&2
+  if [ "$KIND" = scout ]; then
+    echo "error: ${POS[1]:-} is a Linear-required project, so its scout briefs must name their Linear item: pass --linear <PC-n>, or --no-linear \"<reason>\" when there is none" >&2
+  else
+    echo "error: ${POS[1]:-} is a Linear-required project, so its ship briefs must name their Linear item: pass --linear <PC-n>" >&2
+  fi
   exit 1
 fi
 

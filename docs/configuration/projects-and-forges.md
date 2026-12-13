@@ -6,8 +6,8 @@ Part of the [configuration reference](../configuration.md).
 
 `PropertyCompass2` is always Linear-required, with no file needed.
 The optional local, gitignored `config/linear-required-projects` lists, one project name per line, more projects whose ship and scout briefs must name their Linear item; blank lines and `#` comments are ignored.
-For a required project, `bin/fm-brief.sh` stops a ship or scout brief before writing anything unless the call passes `--linear <PC-n>` or `--no-linear "<reason>"`.
-`--no-linear` is the documented way through for work that has no item, such as Dependabot or release metadata; it records `Linear item: none (<reason>)` under the brief's `## Captain's intent`, conflicts with `--linear`, and a ship brief accepts it only for a required project.
+For a required project, `bin/fm-brief.sh` stops a ship brief before writing anything unless the call passes `--linear <PC-n>`; a ship brief has no opt-out.
+A scout brief for a required project also accepts `--no-linear "<reason>"` instead, which records `Linear item: none (<reason>)` under the brief's `## Captain's intent`; `--no-linear` is scout-only and conflicts with `--linear`.
 When `bin/fm-spawn.sh` refuses a brief whose forge or PR-text binding disagrees with the registry, its re-scaffold command carries the brief's quoted `--linear <PC-n>`.
 An unlisted project changes nothing.
 `bin/fm-brief.sh`'s header owns the matching rule.
