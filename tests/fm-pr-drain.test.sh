@@ -41,14 +41,18 @@ if [ "${1:-}" = api ]; then
   cat "$FAKE_GH_DATA/$page.json"
   exit 0
 fi
-state= limit=30 search=
+state= limit=30 search= fields=
 while [ $# -gt 0 ]; do
-  case $1 in --state) state=$2 ;; --limit) limit=$2 ;; --search) search=1 ;; esac
+  case $1 in --state) state=$2 ;; --limit) limit=$2 ;; --search) search=1 ;; --json) fields=$2 ;; esac
   shift
 done
 # GitHub's search API returns at most 1000 results, whatever --limit asks for.
 [ -z "$search" ] || [ "$limit" -le 1000 ] || limit=1000
-python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))[:int(sys.argv[2])]))' "$FAKE_GH_DATA/$state.json" "$limit"
+# Like real gh, return only the fields named in --json.
+python3 -I -c 'import json, sys
+keep = sys.argv[3].split(",")
+print(json.dumps([{k: v for k, v in pr.items() if k in keep} for pr in json.load(open(sys.argv[1]))[:int(sys.argv[2])]]))' \
+  "$FAKE_GH_DATA/$state.json" "$limit" "$fields"
 SH
 chmod +x "$FAKEBIN/gh"
 export FAKE_GH_DATA="$GHDATA" PATH="$FAKEBIN:$PATH"
@@ -489,6 +493,34 @@ test_a_pile_is_left_out_whatever_its_body_title_or_draft_state() {
   pass "a pile is left out by head branch alone, ready or draft, and its members always count"
 }
 
+# A stack counts once (a PR whose base is another open PR's head folds into the chain's bottom PR); the cases below
+# drive `open` from one PR list each.
+stack_count() {  # <python list of (number, head, base, extras) tuples>
+  python3 -I - "$GHDATA" "$1" <<'PY2'
+import json, sys
+rows = eval(sys.argv[2])
+def pr(n, head, base, isDraft=False, labels=()):
+    return {'number': n, 'createdAt': '2026-11-01T00:00:00Z', 'isDraft': isDraft, 'url': f'https://github.com/o/r/pull/{n}',
+            'headRefName': head, 'baseRefName': base, 'labels': [{'name': x} for x in labels], 'body': ''}
+json.dump([pr(*row[:3], **(row[3] if len(row) > 3 else {})) for row in rows], open(sys.argv[1] + '/open.json', 'w'))
+PY2
+  "$DRAIN" open "$PROJECT"
+}
+
+test_a_stack_counts_once() {
+  assert_equals "open o/r 1" "$(stack_count "[(1,'a','main'),(2,'b','a'),(3,'c','b')]")" "a 3-member stack did not count once"
+  assert_equals "open o/r 1" "$(stack_count "[(3,'c','b'),(2,'b','a'),(1,'a','main')]")" "list order changed the stack count"
+  assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),(2,'b','staging')]")" "a PR based on staging did not count on its own"
+  assert_equals "open o/r 1" "$(stack_count "[(2,'b','gone-merged-branch')]")" "a PR based on a merged or closed PR's branch did not count"
+  assert_equals "open o/r 3" "$(stack_count "[(1,'a','main'),(2,'x','main'),(3,'y','main')]")" "unrelated PRs changed count"
+  assert_equals "open o/r 0" "$(stack_count "[(1,'a','main',{'isDraft':True}),(2,'b','a')]")" "the bottom draft did not decide the stack"
+  assert_equals "open o/r 0" "$(stack_count "[(1,'a','main',{'labels':['held']}),(2,'b','a')]")" "the bottom held label did not decide the stack"
+  assert_equals "open o/r 1" "$(stack_count "[(1,'a','main'),(2,'b','a',{'labels':['held']})]")" "a held member changed the bottom's count"
+  assert_equals "open o/r 2" "$(stack_count "[(1,'a','b'),(2,'b','a')]")" "a base cycle was folded away"
+  assert_equals "open o/r 1" "$(stack_count "[(1,'staging','main'),(2,'a','staging')]")" "a PR on the promotion PR's branch was folded into it"
+  pass "a stack counts once at its bottom PR; staging, closed-base and unrelated PRs count as before"
+}
+
 test_config_pr_drain_off_switches_only_the_drain_off() {
   local i args=()
   for ((i = 0; i < 96; i++)); do args+=(3); done
@@ -889,6 +921,7 @@ fm_test_run \
   test_branches_ahead_lists_unowned_code_ahead_of_staging \
   test_a_pile_is_left_out_and_its_members_count_in_every_subcommand \
   test_a_pile_is_left_out_whatever_its_body_title_or_draft_state \
+  test_a_stack_counts_once \
   test_config_pr_drain_off_switches_only_the_drain_off \
   test_brief_carries_the_ci_slots_gate_only_when_slots_are_declared \
   test_slots_classes_are_the_urgent_and_landing_ones \

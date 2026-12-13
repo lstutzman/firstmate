@@ -29,6 +29,8 @@ home on every machine counts the same PRs from the same GitHub list.
 One function, tally, counts for state and open, so the two read the same PRs. A landing pile (a PR whose head branch
 starts `landing/pile-`) is a landing vehicle, not work, so it is never counted, whatever its body says and whether or not
 it is a draft; the member PRs it carries stay open and count on their own as ordinary PRs.
+A stack counts once: an open PR whose base branch is the head branch of another open PR folds into the bottom PR of its
+chain (fold_stacks), whose draft and held state decide the stack; the branch cap still counts each member.
 state prints one line and exits 0:
   on <owner/repo> <open>       in drain
   off <owner/repo> <open>      not in drain
@@ -180,6 +182,7 @@ def normal(pr):
     """One PR from `gh pr list --json` as the fields every count reads."""
     return {'number': pr.get('number'), 'createdAt': pr.get('createdAt'), 'closedAt': pr.get('closedAt'),
             'isDraft': bool(pr.get('isDraft')), 'url': pr.get('url') or '', 'head': pr.get('headRefName') or '',
+            'base': pr.get('baseRefName') or '',
             'body': pr.get('body') or '', 'promotion': pr.get('headRefName') == PROMOTION_HEAD,
             'labelHeld': any(label.get('name') == HELD_LABEL for label in pr.get('labels') or [])}
 
@@ -191,10 +194,34 @@ def open_prs(project):
     if not repo:
         return 'none'
     try:
-        prs = gh(repo, '--state', 'open', '--limit', '1000', '--json', 'number,createdAt,isDraft,url,headRefName,labels,body')
+        prs = gh(repo, '--state', 'open', '--limit', '1000', '--json', 'number,createdAt,isDraft,url,headRefName,baseRefName,labels,body')
         return repo, [normal(pr) for pr in prs]
     except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired, AttributeError) as error:
         return f'unknown {repo} GitHub unreadable: {error}'.replace('\n', ' ')
+
+
+def fold_stacks(prs):
+    """A stack counts once (Lee, main chat, 2026-12-13T15:24:29Z: "a"): an open PR whose base branch is the head branch of
+    another open PR joins that PR's chain, and only the bottom PR of the chain stays in the list, so the bottom's draft and
+    held state decide the whole stack. A promotion PR (head `staging`) is never a chain's bottom, so a PR based on staging
+    stays its own. A base whose PR is closed or merged is not in the list, so that PR counts normally. The branch cap reads
+    the unfolded list."""
+    owner = {}
+    for pr in prs:
+        if pr['head'] and not pr['promotion']:
+            owner.setdefault(pr['head'], pr)
+    folded = set()
+    for pr in prs:
+        parent = owner.get(pr['base'])
+        # A PR is never its own parent, and a cycle (a based on b, b based on a) is left unfolded rather than emptied.
+        seen = {pr['head']}
+        while parent and parent['head'] not in seen:
+            seen.add(parent['head'])
+            if not owner.get(parent['base']):
+                folded.add(id(pr))
+                break
+            parent = owner.get(parent['base'])
+    return [pr for pr in prs if id(pr) not in folded]
 
 
 def tally(prs):
@@ -204,6 +231,7 @@ def tally(prs):
     is the CI-slot count (state and open)."""
     piles = [pr for pr in prs if pr['head'].startswith(PILE_HEAD)]
     prs = [pr for pr in prs if not pr['head'].startswith(PILE_HEAD)]
+    prs = fold_stacks(prs)
     ready = [pr for pr in prs if not pr['isDraft'] and not pr['promotion']]
     return {'units': [pr for pr in ready if not pr['labelHeld']], 'drafts': sum(1 for pr in prs if pr['isDraft']),
             'promotion': sum(1 for pr in prs if pr['promotion'] and not pr['isDraft']),
