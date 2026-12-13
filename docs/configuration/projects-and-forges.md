@@ -281,7 +281,8 @@ The landing lag and the branch cap hold it, because stacking does not reduce its
 The project's merger lands each PR, and `bin/fm-pr-merge.sh --stack` merges a GitHub stacked pull request set in attended posture.
 GitHub retargets the child to the parent's base only when the parent's head branch is deleted on merge, so the Definition of done tells the worker to retarget a PR still based on a merged or deleted parent branch with `gh pr edit <n> --base <parent's base>` and recheck it before it reports the PR ready.
 The single-PR path of `bin/fm-pr-merge.sh` also refuses a GitHub PR whose base is a merged, closed or deleted parent branch, and prints that retarget command.
-It exempts only the repository's default branch: the registry names no development branch, so a PR into a non-default trunk such as `staging` is refused once a merged or closed PR has had that trunk as its head.
+A base counts as a dead parent only while its current tip is still the head of a merged or closed PR, so a trunk that has taken commits since a release PR from it merged is live.
+The repository's default branch and the promotion head (`PROMOTION_HEAD` in `bin/fm-pr-drain.py`, read with `bin/fm-pr-drain.py promotion-head`) are never refused, so PRs into `staging` keep merging right after a promotion PR merges.
 
 ## PR text selection (data/projects.md pr= token)
 

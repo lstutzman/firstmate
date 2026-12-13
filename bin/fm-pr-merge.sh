@@ -1759,22 +1759,26 @@ EOF
 # parent merges unless GitHub retargets it, and GitHub retargets only when that
 # branch is deleted, which this merger refuses by default. Merging the child
 # then reports success while its commits land on the dead parent branch. Refuse
-# a base that is the head of a merged or closed pull request (with no open
-# one), or a branch that no longer exists. One GraphQL read answers both; an
-# unreadable answer refuses, because the base cannot be ruled out. An open
-# parent stays allowed and --stack never reaches this check. The repository's
-# default branch is never dead, even when a back-merge PR once had it as head.
-# No other long-lived trunk is exempt: the registry names no development branch,
-# and a task's base_branch= is the parent branch for a stacked task, so a PR
-# into a non-default trunk (such as staging) after a merged release PR whose
-# head is that trunk is still refused.
+# a base that no longer exists, or whose current tip is still the head of a
+# merged or closed pull request (with no open one): a kept parent branch takes
+# no further commits, while a trunk moves on after a release PR from it merges.
+# One GraphQL read answers all of it; an unreadable answer refuses, because the
+# base cannot be ruled out. An open parent stays allowed and --stack never
+# reaches this check. The repository's default branch and the promotion head
+# (PROMOTION_HEAD in bin/fm-pr-drain.py) are never dead, so neither a back-merge
+# PR nor a just-merged promotion PR whose head is that branch refuses its PRs.
 github_refuse_dead_base() {
-  local fields line base_exists='' more='' default='' dead='' open='' number state parent_base='' refusals=''
+  local fields line promotion base_exists='' tip='' more='' default='' dead='' open='' number state oid parent_base='' refusals=''
+  promotion=$(python3 "$SCRIPT_DIR/fm-pr-drain.py" promotion-head 2>/dev/null) && [ -n "$promotion" ] || {
+    echo "error: refusing to merge $URL: could not read the promotion head branch from bin/fm-pr-drain.py" >&2
+    return 1
+  }
+  [ "$FM_PR_GITHUB_BASE" != "$promotion" ] || return 0
   # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
   if ! fields=$(gh api graphql \
-    -f query='query($owner:String!,$repo:String!,$ref:String!,$head:String!){repository(owner:$owner,name:$repo){defaultBranchRef{name} ref(qualifiedName:$ref){name} pullRequests(headRefName:$head,states:[OPEN,MERGED,CLOSED],first:20){pageInfo{hasNextPage} nodes{number state baseRefName headRepository{nameWithOwner}}}}}' \
+    -f query='query($owner:String!,$repo:String!,$ref:String!,$head:String!){repository(owner:$owner,name:$repo){defaultBranchRef{name} ref(qualifiedName:$ref){target{oid}} pullRequests(headRefName:$head,states:[OPEN,MERGED,CLOSED],first:20){pageInfo{hasNextPage} nodes{number state baseRefName headRefOid headRepository{nameWithOwner}}}}}' \
     -f "owner=$PR_OWNER" -f "repo=$PR_REPO" -f "ref=refs/heads/$FM_PR_GITHUB_BASE" -f "head=$FM_PR_GITHUB_BASE" \
-    --jq '.data.repository | "default=" + (.defaultBranchRef.name // ""), "ref=" + (if .ref == null then "no" else "yes" end), "more=" + (.pullRequests.pageInfo.hasNextPage | tostring), (.pullRequests.nodes[] | "pr=" + (.number | tostring) + ":" + .state + ":" + .baseRefName + ":" + (.headRepository.nameWithOwner // ""))' \
+    --jq '.data.repository | "default=" + (.defaultBranchRef.name // ""), "ref=" + (if .ref == null then "no" else "yes" end), "tip=" + (.ref.target.oid // ""), "more=" + (.pullRequests.pageInfo.hasNextPage | tostring), (.pullRequests.nodes[] | "pr=" + (.number | tostring) + ":" + .state + ":" + .baseRefName + ":" + (.headRefOid // "") + ":" + (.headRepository.nameWithOwner // ""))' \
     2>/dev/null) || [ -z "$fields" ]; then
     echo "error: refusing to merge $URL: could not read whether its base branch $FM_PR_GITHUB_BASE is still live" >&2
     return 1
@@ -1783,6 +1787,7 @@ github_refuse_dead_base() {
     case "$line" in
       default=*) default=${line#default=} ;;
       ref=*) base_exists=${line#ref=} ;;
+      tip=*) tip=${line#tip=} ;;
       more=*) more=${line#more=} ;;
       pr=*)
         number=${line#pr=}
@@ -1791,9 +1796,12 @@ github_refuse_dead_base() {
         # A fork can reuse the branch name; only this repository's PRs count.
         [ "${state##*:}" = "$PR_OWNER/$PR_REPO" ] || continue
         state=${state%:*}
+        oid=${state##*:}
+        state=${state%:*}
         case "$state" in
           OPEN:*) open=$number ;;
           MERGED:* | CLOSED:*)
+            [ -n "$oid" ] && [ "$oid" = "$tip" ] || continue
             dead=${dead:-$number}
             [ -n "$parent_base" ] || parent_base=${state#*:}
             ;;
@@ -1804,7 +1812,7 @@ github_refuse_dead_base() {
 $fields
 FIELDS
   [ -z "$default" ] || [ "$default" != "$FM_PR_GITHUB_BASE" ] || return 0
-  [ -n "$default" ] && [ -n "$base_exists" ] && [ "$more" = false ] || {
+  [ -n "$default" ] && [ -n "$base_exists" ] && [ "$more" = false ] && { [ "$base_exists" = no ] || [ -n "$tip" ]; } || {
     echo "error: refusing to merge $URL: could not read whether its base branch $FM_PR_GITHUB_BASE is still live" >&2
     return 1
   }
@@ -1812,7 +1820,7 @@ FIELDS
   if [ "$base_exists" = no ]; then
     refusals="base branch $FM_PR_GITHUB_BASE no longer exists on origin"
   elif [ -n "$dead" ]; then
-    refusals="base branch $FM_PR_GITHUB_BASE is the head of pull request #$dead, which is not open"
+    refusals="base branch $FM_PR_GITHUB_BASE is still at the head of pull request #$dead, which is not open"
   else
     return 0
   fi

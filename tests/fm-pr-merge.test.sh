@@ -7351,20 +7351,27 @@ test_squash_summary_ignores_headings_inside_code_fences() {
 
 # A child based on its parent's head branch merges onto a dead branch once the
 # parent has merged and the branch is kept, so the single-PR path refuses it.
+# A node's headRefOid defaults to the base tip, so a merged parent the branch
+# has not moved past.
 write_base_guard() {  # <case_dir> <ref-json|null> <nodes-json> [more] [head-repo] [default-json]
-  local default='{"name":"staging"}'
+  local default='{"name":"trunk"}'
   [ -z "${6:-}" ] || default=$6
   jq -nc --argjson ref "$2" --argjson nodes "$3" --argjson more "${4:-false}" --arg repo "${5:-example/repo}" \
     --argjson default "$default" \
     '{data:{repository:{defaultBranchRef:$default,ref:$ref,pullRequests:{pageInfo:{hasNextPage:$more},
-      nodes:($nodes | map(.headRepository //= {nameWithOwner: $repo}))}}}}' \
+      nodes:($nodes | map(.headRepository //= {nameWithOwner: $repo} | .headRefOid //= ($ref.target.oid // "")))}}}}' \
     > "$1/github-base-guard.json"
+}
+
+set_pr_base() {  # <case_dir> <branch>
+  jq -c --arg base "$2" '.baseRefName = $base' "$1/github-view.json" > "$1/github-view.json.new"
+  mv "$1/github-view.json.new" "$1/github-view.json"
 }
 
 test_dead_base_is_refused_on_the_single_path() {
   local variant case_dir ref nodes expected
-  for variant in merged-parent closed-parent deleted-branch open-parent development-base unreadable fork-open-masks-merged fork-only more-pages default-base-merged-head default-base-more-pages default-unreadable; do
-    ref='{"name":"fm/parent"}'
+  for variant in merged-parent closed-parent deleted-branch open-parent development-base unreadable fork-open-masks-merged fork-only more-pages default-base-merged-head default-base-more-pages default-unreadable promotion-merged-head promotion-moved trunk-moved-past-merged-head no-tip; do
+    ref='{"target":{"oid":"1111111111111111111111111111111111111111"}}'
     nodes='[{"number":41,"state":"MERGED","baseRefName":"staging"}]'
     expected=1
     case "$variant" in
@@ -7385,6 +7392,14 @@ test_dead_base_is_refused_on_the_single_path() {
       default-base-more-pages)
         write_base_guard "$case_dir" "$ref" '[{"number":43,"state":"MERGED","baseRefName":"staging"}]' true example/repo '{"name":"main"}'; expected=0 ;;
       default-unreadable) write_base_guard "$case_dir" "$ref" '[]' false example/repo null ;;
+      promotion-merged-head | promotion-moved)
+        set_pr_base "$case_dir" staging
+        [ "$variant" = promotion-merged-head ] || nodes='[{"number":44,"state":"MERGED","baseRefName":"main","headRefOid":"2222222222222222222222222222222222222222"}]'
+        [ "$variant" = promotion-moved ] || nodes='[{"number":44,"state":"MERGED","baseRefName":"main"}]'
+        write_base_guard "$case_dir" "$ref" "$nodes" false example/repo '{"name":"main"}'; expected=0 ;;
+      trunk-moved-past-merged-head)
+        write_base_guard "$case_dir" "$ref" '[{"number":45,"state":"MERGED","baseRefName":"trunk","headRefOid":"2222222222222222222222222222222222222222"}]'; expected=0 ;;
+      no-tip) write_base_guard "$case_dir" '{"target":null}' "$nodes" ;;
       *) write_base_guard "$case_dir" "$ref" "$nodes" ;;
     esac
     [ "$variant" != unreadable ] || printf '{}\n' > "$case_dir/github-base-guard.json"
@@ -7397,17 +7412,17 @@ test_dead_base_is_refused_on_the_single_path() {
     fi
     case "$variant" in
       merged-parent | closed-parent)
-        assert_grep 'is the head of pull request #41, which is not open' "$case_dir/stderr" "dead-base-$variant: reason"
+        assert_grep 'is still at the head of pull request #41, which is not open' "$case_dir/stderr" "dead-base-$variant: reason"
         assert_grep 'gh pr edit 120 --repo example/repo --base staging' "$case_dir/stderr" "dead-base-$variant: fix" ;;
       deleted-branch)
         assert_grep 'no longer exists on origin' "$case_dir/stderr" "dead-base-$variant: reason" ;;
-      unreadable | more-pages | default-unreadable)
+      unreadable | more-pages | default-unreadable | no-tip)
         assert_grep 'could not read whether its base branch' "$case_dir/stderr" "dead-base-$variant: reason" ;;
       fork-open-masks-merged)
-        assert_grep 'is the head of pull request #41' "$case_dir/stderr" "dead-base-$variant: reason" ;;
+        assert_grep 'is still at the head of pull request #41' "$case_dir/stderr" "dead-base-$variant: reason" ;;
     esac
   done
-  pass "fm-pr-merge refuses a base that is a merged or closed parent's branch or is gone, and allows an open parent, a normal base, or the default branch even after a back-merge PR had it as head"
+  pass "fm-pr-merge refuses a base that is a merged or closed parent's branch or is gone, and allows an open parent, a normal base, a base that moved past a merged head, the default branch, or the promotion head"
 }
 
 
