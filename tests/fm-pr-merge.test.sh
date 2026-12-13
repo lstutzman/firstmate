@@ -1537,6 +1537,51 @@ test_admission_refuses_a_flagged_class_until_the_captain_answers() {
   pass "fm-pr-merge refuses a flagged class until the captain's answer for that PR is recorded, and keeps it across pushes that flag no new class"
 }
 
+# Lee's reserved merge classes (payments, legal text, data-rewriting migrations,
+# gate files, production actions): a merge that flags any of them is refused
+# until his recorded word for that class and PR exists, and a word for one class
+# admits no other. The refusal itself is unchanged; this pins it per class.
+test_reserved_classes_each_refuse_without_the_recorded_word() {
+  local case_dir class words
+  case_dir=$(make_case admission-reserved-classes)
+  add_gh_mocks "$case_dir" deadbeefcafefeed0000000000000000deadbeef
+  : > "$case_dir/gh-axi.log"
+  ADMISSION_CLASSES='payments legal-text data-rewriting-migration gate-file production'     register_admission "$case_dir" 'payments legal-text data-rewriting-migration gate-file production'
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-reserved-classes: a PR flagging every reserved class merged with no word"
+  assert_not_merged "$case_dir" admission-reserved-classes
+  for class in payments legal-text data-rewriting-migration gate-file production; do
+    assert_grep "hold task-x1-admit-9-$class" "$case_dir/stderr" \
+      "admission-reserved-classes: the refusal did not ask for the captain's word on $class"
+  done
+  assert_grep "need the captain's recorded word" "$case_dir/stderr" \
+    "admission-reserved-classes: the refusal did not say it needs the captain's recorded word"
+
+  # The printed hold is a well-formed captain call (options and a recommendation).
+  grep ' hold task-x1-admit-9-production ' "$case_dir/stderr" | env -u FM_TEST_HOLD_SHAPE bash >/dev/null \
+    || fail "admission-reserved-classes: the printed hold for production was refused"
+
+  # A held call is not his word, and a word for one class admits no other.
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-reserved-classes: an unanswered hold admitted a class"
+  words="$case_dir/captain-words"
+  printf 'Yes, merge the payments change.\n' > "$words"
+  grep ' hold task-x1-admit-9-payments ' "$case_dir/stderr" | env -u FM_TEST_HOLD_SHAPE bash >/dev/null \
+    || fail "admission-reserved-classes: the printed hold for payments was refused"
+  FM_HOME="$case_dir/home" "$ROOT/bin/fm-captain-hold.sh" answer task-x1-admit-9-payments \
+    --decision-file "$words" >/dev/null \
+    || fail "admission-reserved-classes: could not record the payments answer"
+  : > "$case_dir/gh.log"
+  run_admission_merge "$case_dir"
+  [ "$RC" -ne 0 ] || fail "admission-reserved-classes: a word for payments admitted the other classes"
+  assert_not_merged "$case_dir" admission-reserved-classes
+  assert_no_grep 'hold task-x1-admit-9-payments' "$case_dir/stderr" \
+    "admission-reserved-classes: the answered class was asked for again"
+  assert_grep 'hold task-x1-admit-9-gate-file' "$case_dir/stderr" \
+    "admission-reserved-classes: the unanswered gate-file class was dropped from the refusal"
+  pass "fm-pr-merge refuses each reserved class (payments, legal text, data-rewriting migration, gate file, production) without the captain's recorded word for that class"
+}
+
 # An answer belongs to the PR it was given for: the same task's other PR needs
 # its own word, even for the same class.
 # A routed class (route.<class>=handoff:<home>) is never admitted here, not
@@ -7043,6 +7088,7 @@ test_merger_home_merges
 test_no_merger_field_keeps_every_home_merging
 test_malformed_merger_field_refuses
 test_admission_refuses_a_flagged_class_until_the_captain_answers
+test_reserved_classes_each_refuse_without_the_recorded_word
 test_admission_answer_does_not_carry_to_another_pr
 test_admission_accepts_a_reraised_call_for_the_same_pr_and_class
 test_admission_reraise_answer_does_not_carry_to_another_pr_or_class

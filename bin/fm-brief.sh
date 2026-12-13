@@ -254,14 +254,15 @@
 # is not a list item or indented. Either kind also ends at a "+++" line, and text
 # inside a "+++ ... +++" block (agent notes) is never quoted. Fields are quoted
 # whole, without a length cap. Ship and scout only.
+# PropertyCompass2 is always Linear-required, with no config file needed, and
 # config/linear-required-projects (optional, one project name per line, blank
-# lines and # comments ignored) lists the projects whose ship and scout briefs
-# must name their Linear item: for a listed <repo-name> a ship brief stops
-# unless --linear <PC-n> is passed, with no opt-out, and a scout brief stops
-# unless --linear <PC-n> or --no-linear "<reason>" is passed. --no-linear is a
-# scout-only flag that records the reason in the brief under Captain's intent as
-# "Linear item: none (<reason>)", and it conflicts with --linear. Unlisted
-# projects behave exactly as before without either flag.
+# lines and # comments ignored) lists more such projects. For a required
+# <repo-name>, a ship or scout brief stops unless --linear <PC-n> or
+# --no-linear "<reason>" is passed. --no-linear is the documented way through
+# for work that has no item (Dependabot, release metadata): it records the
+# reason in the brief under Captain's intent as "Linear item: none (<reason>)",
+# it conflicts with --linear, and a ship brief accepts it only for a required
+# project. Other projects behave exactly as before without either flag.
 # Refuses to overwrite an existing brief.
 set -eu
 
@@ -303,6 +304,19 @@ IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
    Follow the resolution rule below when the wait clears, then resume the task.
    Use \`blocked:\` when you are stuck and need help.
 EOF
+
+# fm_linear_required <repo>: succeed when <repo> is Linear-required: the built-in
+# PropertyCompass2 default or a line of $LINEAR_REQUIRED_FILE. A present file
+# that is not a readable regular file stops the scaffold.
+fm_linear_required() {
+  [ "$1" = PropertyCompass2 ] && return 0
+  [ -e "$LINEAR_REQUIRED_FILE" ] || return 1
+  [ -f "$LINEAR_REQUIRED_FILE" ] && [ -r "$LINEAR_REQUIRED_FILE" ] || {
+    echo "error: $LINEAR_REQUIRED_FILE must be a readable regular file" >&2
+    exit 1
+  }
+  grep -v '^[[:space:]]*#' "$LINEAR_REQUIRED_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -Fxq -- "$1"
+}
 
 # fm_linear_quote <PC-n>: print the blockquoted Audience, Entry point and
 # Acceptance text of a Linear item, read-only. Stops with the reason on a bad id
@@ -753,8 +767,13 @@ if [ "$KIND" = secondmate ] && [ -n "$LINEAR_ITEM" ]; then
   echo "error: --linear applies only to ship and scout briefs" >&2
   exit 1
 fi
-if [ "$KIND" != scout ] && [ "$NO_LINEAR_SET" -eq 1 ]; then
-  echo "error: --no-linear applies only to scout briefs; a ship brief names its Linear item with --linear <PC-n>" >&2
+LINEAR_REQUIRED_FILE="$CONFIG/linear-required-projects"
+if [ "$KIND" = secondmate ] && [ "$NO_LINEAR_SET" -eq 1 ]; then
+  echo "error: --no-linear applies only to ship and scout briefs" >&2
+  exit 1
+fi
+if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$NO_LINEAR_SET" -eq 1 ] && ! fm_linear_required "${POS[1]:-}"; then
+  echo "error: --no-linear on a ship brief applies only to a Linear-required project (${POS[1]:-} is not one); name the item with --linear <PC-n>" >&2
   exit 1
 fi
 if [ "$NO_LINEAR_SET" -eq 1 ] && [ -z "$(printf '%s' "$NO_LINEAR" | tr -d '[:space:]')" ]; then
@@ -798,22 +817,11 @@ if [ "$OFFICE_SET" -eq 1 ]; then
   fm_office_role_check "$OFFICE_ROLE" || { echo "error: office $ID: $FM_OFFICE_ERROR" >&2; exit 1; }
 fi
 
-# A project listed in config/linear-required-projects needs its Linear item named
-# before anything is written; only a scout may give an explicit reason for none.
-LINEAR_REQUIRED_FILE="$CONFIG/linear-required-projects"
-if [ "$KIND" != secondmate ] && [ -z "$LINEAR_ITEM" ] && [ "$NO_LINEAR_SET" -eq 0 ] && [ -e "$LINEAR_REQUIRED_FILE" ]; then
-  [ -f "$LINEAR_REQUIRED_FILE" ] && [ -r "$LINEAR_REQUIRED_FILE" ] || {
-    echo "error: $LINEAR_REQUIRED_FILE must be a readable regular file" >&2
-    exit 1
-  }
-  if grep -v '^[[:space:]]*#' "$LINEAR_REQUIRED_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -Fxq -- "${POS[1]:-}"; then
-    if [ "$KIND" = scout ]; then
-      echo "error: ${POS[1]:-} is listed in $LINEAR_REQUIRED_FILE, so its scout briefs must name their Linear item: pass --linear <PC-n>, or --no-linear \"<reason>\" when there is none" >&2
-    else
-      echo "error: ${POS[1]:-} is listed in $LINEAR_REQUIRED_FILE, so its ship briefs must name their Linear item: pass --linear <PC-n>" >&2
-    fi
-    exit 1
-  fi
+# A Linear-required project needs its Linear item named, or an explicit
+# --no-linear reason, before anything is written.
+if [ "$KIND" != secondmate ] && [ -z "$LINEAR_ITEM" ] && [ "$NO_LINEAR_SET" -eq 0 ] && fm_linear_required "${POS[1]:-}"; then
+  echo "error: ${POS[1]:-} is a Linear-required project, so its $KIND briefs must name their Linear item: pass --linear <PC-n>, or --no-linear \"<reason>\" when there is none (Dependabot, release metadata)" >&2
+  exit 1
 fi
 
 # The optional home-local include is read before anything is written, so an

@@ -21,6 +21,7 @@ Prefer holding the work item the question gates over minting a new row; create a
 The originating investigation or review is never its own inventory entry, so hold a separate task for the call and pass `--origin <origin-id>` so `complete` can check it.
 Put the question and its options in the hold reason, and keep one held task per genuine gate: a multi-question review is one held task pointing at its report, not a row per question. Represent that task with exactly one board card that consolidates its questions and options; never fan one task id into duplicate same-key cards.
 Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id.
+A decision or policy hold must list its options and a recommendation in `--reason`; the script header owns the exact rule.
 When holding a call that was raised as a `needs-decision [key=<key>]` line, pass `--origin-key <key>` to `bin/fm-captain-hold.sh hold`; the script header owns what that key does.
 Pass `--cause <cause>` to `hold` when the ask is not a product or design choice (for example `policy` for an approval); it defaults to `decision`, and the script header owns the vocabulary.
 A wait on another home's work or on an external report is not a captain call: hold it with `bin/fm-tasks-axi.sh hold <id> --kind external --reason "<reason>"`, never `bin/fm-captain-hold.sh hold`, which raises a needs-decision for the captain.

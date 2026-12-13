@@ -3660,6 +3660,57 @@ test_bound_channel_answers_close_at_answer_time
 test_lavish_release_choice_needs_its_phases
 test_reconcile_never_closes_through_the_keyed_answer_intake
 test_normal_answers_retire_pending_reconcile_requests
+# A hold that raises a choice (cause decision or policy) must name its options
+# and a recommendation before it becomes a card; waits that are not choices and
+# a deferral re-hold are exempt. The suite's seam skips the check, so each call
+# here runs with it unset and asserts what was published and what was refused.
+test_decision_hold_refuses_a_reason_without_options_and_recommendation() {
+  local home err id rc
+  home=$(make_home hold-shape)
+  err="$home/shape.err"
+  hold_shaped() {  # <id> <args...>: the check on, stderr in $err, rc in $rc
+    local hid=$1
+    shift
+    rc=0
+    FM_TEST_HOLD_SHAPE=on run_captain "$home" hold "$hid" --title "Shape $hid" "$@" \
+      >/dev/null 2>"$err" || rc=$?
+  }
+
+  hold_shaped shape-none --reason "Pick the rollout window"
+  [ "$rc" -ne 0 ] || fail "a decision hold with no options and no recommendation was accepted"
+  assert_grep 'names no options and no recommendation' "$err" "the refusal did not name both gaps"
+  assert_grep 'external or tool' "$err" "the refusal did not point a non-choice wait at its cause"
+
+  hold_shaped shape-no-rec --reason "Options: 1) Monday, 2) Tuesday"
+  [ "$rc" -ne 0 ] || fail "a decision hold with no recommendation was accepted"
+  assert_grep 'names no recommendation' "$err" "the refusal did not name the missing recommendation"
+  assert_no_grep 'no options' "$err" "the refusal named options that were present"
+
+  hold_shaped shape-no-opt --reason "I recommend Monday for the rollout"
+  [ "$rc" -ne 0 ] || fail "a decision hold with no options was accepted"
+  assert_grep 'names no options' "$err" "the refusal did not name the missing options"
+  assert_no_grep 'no recommendation' "$err" "the refusal named a recommendation that was present"
+
+  hold_shaped shape-policy --cause policy --reason "Approve the cleanup"
+  [ "$rc" -ne 0 ] || fail "a policy hold with no options and no recommendation was accepted"
+
+  hold_shaped shape-ok --reason "Pick the rollout window: 1) Monday, 2) Tuesday. Recommend 1."
+  [ "$rc" -eq 0 ] || fail "a decision hold with enumerated options and a recommendation was refused: $(cat "$err")"
+  hold_shaped shape-words --reason "Two options: ship now or wait; my recommendation is wait"
+  [ "$rc" -eq 0 ] || fail "a decision hold with an options word and a recommendation was refused: $(cat "$err")"
+  hold_shaped shape-yesno --reason "Merge it, yes or no? Recommend yes"
+  [ "$rc" -eq 0 ] || fail "a yes-or-no decision hold with a recommendation was refused: $(cat "$err")"
+
+  # Waits that are not choices, steps he runs and a deferral re-hold are exempt.
+  for id in external tool credential sudo physical; do
+    hold_shaped "shape-$id" --cause "$id" --reason "waiting on the $id"
+    [ "$rc" -eq 0 ] || fail "a $id hold was refused for lacking options: $(cat "$err")"
+  done
+  hold_shaped shape-later --reason "Pick the rollout window later" --until 2099-01-01
+  [ "$rc" -eq 0 ] || fail "a deferral re-hold was refused for lacking options: $(cat "$err")"
+  pass "a decision or policy hold names its options and a recommendation; waits that are not choices stay exempt"
+}
+
 test_reconcile_closes_with_evidence_or_keeps_the_call_open
 test_reconcile_outcomes_retry_partial_failures_once
 test_unbound_source_closes_no_hold
@@ -3690,3 +3741,4 @@ test_deadline_default_rehold_after_an_answer_never_inherits_it
 test_keyed_answer_supersedes_a_deadline_default
 test_deadline_default_is_listed_by_the_wake_drain_and_applies_nothing
 test_deadline_default_parent_channel_lines_say_it_is_not_the_captain
+test_decision_hold_refuses_a_reason_without_options_and_recommendation

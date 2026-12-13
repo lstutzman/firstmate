@@ -53,6 +53,12 @@ export FM_GATE_REFUSE_BYPASS=1
 # leaked harness pin alone stays inert outside a suite.
 export FM_TEST_SEAM=1
 
+# Most suites hold a task with a short fixture reason; bin/fm-captain-hold.sh
+# skips its options-and-recommendation check for them under the seam above.
+# tests/fm-captain-hold-lifecycle.test.sh and tests/fm-pr-merge.test.sh unset it
+# for the cases that pin the check.
+export FM_TEST_HOLD_SHAPE=off
+
 # Launch-wiring suites spawn ship tasks on every adapter; the production table
 # (bin/fm-harness-safety-lib.sh) refuses a ship on a harness with no wired safety
 # hooks, so the suite applies a permissive table. tests/fm-spawn-harness-safety.test.sh

@@ -67,6 +67,13 @@
 # --until`, so a "revisit later" answer is stored as a date instead of a live
 # card.
 #
+# `hold` refuses a choice (--cause decision or policy) whose reason names no
+# options or no recommendation, with one error naming what is missing: list the
+# choices ("1) A, 2) B", an "options" word, or yes or no) and say "Recommend ...",
+# or pass --recommend. A wait that is not a choice (--cause external or tool), a
+# step the captain runs (credential, sudo, physical) and a deferral re-hold
+# (--until) are exempt.
+#
 # `answer` records the captain's exact words and resolves the call in the same
 # act. It requires a non-empty captain decision file of at most 8192 bytes.
 # With config/hold-answer-words present, it also refuses a file holding only
@@ -1494,6 +1501,39 @@ default_logged() {  # <task-id> <hold-set> <by>
   [ -f "$DEFAULT_LOG" ] && grep -qF -- "$(default_log_key "$1" "$2" "$3")" "$DEFAULT_LOG"
 }
 
+# A hold that raises a choice for the captain (cause decision or policy) must say
+# what the choices are and which one to take, so the card he reads is answerable
+# in one word. Waits that are not choices (external, tool) and steps he runs
+# (credential, sudo, physical) are exempt, and so is a deferral re-hold (--until),
+# which records his "later". Options are an "option(s)/choice(s)/alternative(s)"
+# word, at least two enumerators such as "1)" or "(b)", or a yes/no pair; a
+# recommendation is the word "recommend" in any form, or --recommend.
+require_decision_shape() {  # <cause> <reason> <until> <recommend-flag>
+  local cause=$1 reason=${2,,} until=$3 recommend=$4 enumerators='' missing='' rest
+  case "$cause" in decision | policy) ;; *) return 0 ;; esac
+  [ -z "$until" ] || return 0
+  # Test seam: tests/lib.sh arms FM_TEST_SEAM, and the many suites that hold a
+  # task with a short fixture reason set FM_TEST_HOLD_SHAPE=off. Outside a suite
+  # neither is set, so the check always runs.
+  [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_TEST_HOLD_SHAPE:-}" = off ] && return 0
+  rest=$reason
+  local re='(^|[[:space:](:;])\(?([0-9]|[a-d])[.)]([[:space:]]|$)' count=0
+  while [[ $rest =~ $re ]]; do
+    count=$((count + 1))
+    rest=${rest#*"${BASH_REMATCH[0]}"}
+  done
+  enumerators=$count
+  if ! [[ $reason =~ (^|[^[:alnum:]])(options?|choices?|alternatives?)([^[:alnum:]]|$) ]] \
+    && [ "$enumerators" -lt 2 ] \
+    && ! [[ $reason =~ (^|[^[:alnum:]])yes([^[:alnum:]]|[[:space:]]+or[[:space:]]+|/)no([^[:alnum:]]|$) ]]; then
+    missing='no options'
+  fi
+  if [[ $reason != *recommend* ]] && [ -z "$recommend" ]; then
+    missing="${missing:+$missing and }no recommendation"
+  fi
+  [ -z "$missing" ] || fail "a $cause hold names ${missing}: its reason must list the choices (for example \"1) A, 2) B\") and say which one you recommend (for example \"Recommend 1\"); a wait that is not a choice uses --cause external or tool"
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local cause=decision parent_verb origin_key='' existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
@@ -1522,6 +1562,7 @@ command_hold() {
   [ "$(status_line_cause "needs-decision [cause=$cause]:")" = "$cause" ] \
     || fail "--cause must be one of policy, credential, sudo, tool, decision, physical, external: $cause"
   [ -n "$reason" ] || fail "reason must not be empty"
+  require_decision_shape "$cause" "$reason" "$until" "$DEFAULT_RECOMMEND"
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$origin" ]; then

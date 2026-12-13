@@ -1000,8 +1000,12 @@ captain_merge_call_answered() {  # <call-id> <title> <call-kind>
 }
 
 print_captain_merge_call() {  # <call-id> <title> <reason>
+  # bin/fm-captain-hold.sh refuses a decision hold that names no options and no
+  # recommendation, so the printed hold carries both.
   printf 'FM_HOME=%q %q hold %q --title %q --reason %q --repo %q\n' \
-    "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$1" "$2" "$3" "$(basename "$MERGE_PROJECT")" >&2
+    "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$1" "$2" \
+    "$3. Options: 1) merge it, 2) do not merge it. Recommend 1 once review and checks are green; this call only records your word" \
+    "$(basename "$MERGE_PROJECT")" >&2
   printf 'FM_HOME=%q %q answer %q --decision-file <file-with-the-captains-words>\n' \
     "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$1" >&2
 }
