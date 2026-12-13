@@ -1376,7 +1376,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
                           and ((.unresolved_blocker_ids // []) | length) == 0
                           and (.hold_until == null or .hold_until <= $today)),
                live:(.state == "in_flight"
-                     and any($tasks[]; .id == $row.id and .endpoint.exists == true and .current_state.state != "done"))} ]
+                     and any($tasks[]; .id == $row.id and .endpoint.exists != false and .current_state.state != "done"))} ]
         },
         counts:{
           in_flight:($owned_in_flight | length),

@@ -1702,6 +1702,10 @@ test_home_summary_stream_rows() {
   {
     printf '## In flight\n'
     printf -- '- [ ] top-live - Top live (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine, number one\n'
+    printf -- '- [ ] top-finished - Top finished (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] top-gone - Top gone (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] top-remote - Top remote (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] top-orphan - Top orphan (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
     printf '\n## Queued\n'
     printf -- '- [ ] top-ready - Top ready (repo: alpha) (kind: ship) (since 2026-12-02)\n  source: lee\n  band: 0: Wolverine, number one\n'
     printf -- '- [ ] top-held - Top held (repo: alpha) (kind: ship) (since 2026-12-02) (hold: waits on PC-1) (hold-kind: external)\n  band: 0: Wolverine\n'
@@ -1710,15 +1714,47 @@ test_home_summary_stream_rows() {
     printf -- '- [ ] other-1 - Other (repo: alpha) (kind: ship) (since 2026-12-03)\n'
     printf '\n## Done\n'
   } > "$home/data/backlog.md"
+  fm_write_meta "$home/state/top-live.meta" "window=firstmate:fm-top-live" "project=alpha" "harness=claude" "kind=ship"
+  record_claude_idle "$home/state" top-live
+  mkdir -p "$home/projects/top-finished"
+  fm_write_meta "$home/state/top-finished.meta" "window=firstmate:fm-top-finished" "worktree=$home/projects/top-finished" \
+    "project=alpha" "harness=claude" "kind=ship"
+  record_claude_idle "$home/state" top-finished
+  printf 'done [at=%s]: finished\n' "$(( $(date +%s) - 5000 ))" > "$home/state/top-finished.status"
+  fm_write_meta "$home/state/top-gone.meta" "window=firstmate:fm-top-gone" "project=alpha" "harness=claude" "kind=ship"
+  fm_write_meta "$home/state/top-remote.meta" "remote_host=fixture.invalid" "remote_backend=tmux" "project=alpha" "harness=claude" "kind=ship"
+  cat > "$fakebin/tmux-real" < "$fakebin/tmux"
+  # shellcheck disable=SC2016 # The wrapper's own arguments expand when it runs.
+  printf '#!/usr/bin/env bash\n[ "${1:-}" = list-windows ] && { "%s/tmux-real" "$@" | grep -v fm-top-gone; exit 0; }\nexec "%s/tmux-real" "$@"\n' \
+    "$fakebin" "$fakebin" > "$fakebin/tmux"
+  chmod +x "$fakebin/tmux-real"
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_SECONDMATE_QUEUED=1 "$SNAPSHOT" --secondmate-home-summary)
   printf '%s' "$out" | jq -e '(.stream.rows | map({(.id): .}) | add) as $r
-    | .stream.total == 6 and .stream.truncated == false and (.queued | length) == 1
-    and $r["top-live"].state == "in_flight" and $r["top-live"].band == "0: Wolverine, number one" and $r["top-live"].live == false
+    | .stream.total == 10 and .stream.truncated == false and (.queued | length) == 1
+    and $r["top-live"].state == "in_flight" and $r["top-live"].band == "0: Wolverine, number one" and $r["top-live"].live == true
+    and $r["top-finished"].live == false and $r["top-gone"].live == false and $r["top-orphan"].live == false
+    and $r["top-remote"].live == true
     and $r["top-ready"].startable == true and $r["top-ready"].band == "0: Wolverine, number one"
     and $r["top-held"].startable == false and $r["top-dated"].startable == false and $r["top-blocked"].startable == false
     and $r["other-1"].startable == true and $r["other-1"].band == null' >/dev/null \
     || fail "stream rows must list every row with band and startable, past the queued cap: $out"
   pass "home-summary stream rows carry band, startable and live for every in-flight or queued row"
+}
+
+# Past 400 stream rows the surface keeps the first 400 and says it is truncated, so the alarm never reads a cut list as whole.
+test_home_summary_stream_rows_truncate() {
+  local home fakebin out i
+  home=$(make_home summary-stream-truncate)
+  fakebin=$(make_fakebin "$home")
+  {
+    printf '## In flight\n\n## Queued\n'
+    for i in $(seq 1 401); do printf -- '- [ ] row-%s - Row (repo: alpha) (kind: ship) (since 2026-12-02)\n' "$i"; done
+    printf '\n## Done\n'
+  } > "$home/data/backlog.md"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '.stream.total == 401 and .stream.truncated == true and (.stream.rows | length) == 400' >/dev/null \
+    || fail "a stream past 400 rows must be cut at 400 and marked truncated: $(printf '%s' "$out" | jq -c .stream.total)"
+  pass "home-summary stream rows truncate at 400 and say so"
 }
 
 # A no-mistakes done: written while the daemon still reports the branch's run
@@ -1982,6 +2018,7 @@ fm_test_run \
   test_home_summary_child_holds_count_survives_truncation \
   test_home_summary_queue_counts_survive_truncation \
   test_home_summary_stream_rows \
+  test_home_summary_stream_rows_truncate \
   test_home_summary_pipeline_handoff_done_is_live_work \
   test_home_summary_active_run_makes_done_or_failed_not_terminal \
   test_home_summary_ready_for_no_mistakes_done_is_not_terminal \

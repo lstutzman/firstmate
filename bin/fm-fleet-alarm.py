@@ -199,7 +199,7 @@ searched in the row's `band:` body line); at least one matcher is required, unkn
 Absent, the check is off. It reads the home's summary `stream` rows (bin/fm-fleet-snapshot.sh owns them: every in-flight or queued
 row with its band, startable and live flags), inside the same summary read, so no second watcher runs. Two findings reach main as
 decisions, persist_polls polls each like inventory findings:
-top-stream-empty:<home> - no stream row is live (in flight with an existing, not-done child endpoint) and no stream row is queued
+top-stream-empty:<home> - no stream row is live (in flight with a not-done child whose endpoint exists or could not be read) and no stream row is queued
 (a held queued row still counts as queued); top-stream-jumped:<home> - a row outside the stream moved to in flight since the
 previous poll of this channel while a startable stream row (queued, no hold, no unresolved blocker, no hold-until after today)
 was queued in both polls. The first poll has no baseline and raises no jump; the jump stays open while that row is in flight and a
