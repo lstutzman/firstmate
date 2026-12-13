@@ -449,7 +449,7 @@ def commitment_findings(homes, now):
             continue
         registers[hid] = reg
     known = {r["id"] for reg in registers.values() for r in reg}
-    retired = 0
+    retired, checks_unread = 0, False
     for hid, reg in registers.items():
         for r in sorted(reg, key=lambda r: r["id"]):
             if commit.is_retired(r):
@@ -457,6 +457,11 @@ def commitment_findings(homes, now):
                 continue
             rated = commit.rate(r, now, roots)
             reasons = rated["reasons"]
+            for c in rated["checks"]:
+                if c.get("state") == "unread":
+                    checks_unread = True
+                    coverage.append("home %s commitment %s: check %s was unread, so no commitment item closes on this check" % (
+                        hid, r["id"] if commit.ID_RE.fullmatch(r["id"]) else "invalid-id", friction.scrub(str(c.get("id") or "?"), 60)))
             rows.append({"home": hid, "id": r["id"], "owner": r.get("owner"), "commitment": friction.scrub(str(r.get("commitment") or ""), 100),
                          "status": rated["colour"], "reasons": reasons,
                          "checks": [{k: friction.scrub(str(c.get(k) or ""), 300) for k in ("id", "state", "query", "result", "link")} for c in rated["checks"]]})
@@ -503,7 +508,7 @@ def commitment_findings(homes, now):
                                COMMITMENT_ROUTE))
     if not homes:
         unread = True
-    return out, rows, coverage, retired, (not unread and bool(registers))
+    return out, rows, coverage, retired, (not unread and not checks_unread and bool(registers))
 
 
 def page_findings(app, now):

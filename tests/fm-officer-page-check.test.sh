@@ -1015,6 +1015,44 @@ PY
   pass "fm-officer page-check: a row is green only from a passing outcome check or a tested refusal; amber files nothing; checks quote their query, result and link"
 }
 
+test_an_unread_outcome_check_never_closes_its_filed_rule() {
+  local home json fakebin
+  linear_world rulesunread
+  home=$LW_HOME
+  fakebin="$TMP_ROOT/rulesunread/fakebin"
+  cat > "$fakebin/gh-axi" <<SH
+#!/usr/bin/env bash
+case "\$(cat "$fakebin/gh.mode")" in
+  unread) echo "HTTP 502: bad gateway" >&2; exit 1 ;;
+  fail) echo 3 ;;
+  pass) echo 0 ;;
+esac
+SH
+  chmod +x "$fakebin/gh-axi"
+  printf '%s\n' '{"version": 1, "rules": [{"id": "rule-3", "rule": 3, "owner": "quartermaster", "commitment": "Rule 3", "lee_words": "Lee, 2026-12-13: \"w\"", "source": "src", "enforcement": "none", "refusal": "none quoted", "checks": [{"id": "c-gh", "kind": "gh", "repo": "o/r", "q": "is:pr x", "max": 0}]}]}' \
+    > "$TMP_ROOT/rulesunread/rules.json"
+  FM_HOME="$home" bash "$ROOT/bin/fm-commitment.sh" seed --file "$TMP_ROOT/rulesunread/rules.json" >/dev/null || fail "could not seed the rule"
+  seed_own_item PC-63 commitment-unproven "Standing commitments" "home:rule-3" "Filed by the page-check officer from the 2026-11-07T10 page check." '{}' "owner quartermaster; check c-gh fail"
+  echo fail > "$fakebin/gh.mode"
+  officer rulesunread run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$home/data/officers/page-check/$KEY.json"
+  assert_equals "home:rule-3" "$(commit_ids "$json" commitment-unproven)" "a failing check makes the rule red, so its item stays open"
+  echo unread > "$fakebin/gh.mode"
+  later_day rulesunread 2026-11-01T14 >/dev/null || fail "a check with GitHub down must succeed"
+  later_day rulesunread 2026-11-01T16 >/dev/null || fail "a second check with GitHub down must succeed"
+  assert_equals "0" "$(closes_of PC-63)" "two checks that could not read the outcome check do not close the rule's item"
+  json="$home/data/officers/page-check/2026-11-01T16.json"
+  assert_contains "$(jq -r '.coverage | join("\n")' "$json")" "commitment rule-3: check c-gh was unread" "the digest names the unread check as a gap"
+  echo fail > "$fakebin/gh.mode"
+  later_day rulesunread 2026-11-01T18 >/dev/null || fail "a check with GitHub back must succeed"
+  assert_equals "0" "$(closes_of PC-63)" "the rule still failing keeps its item open"
+  echo pass > "$fakebin/gh.mode"
+  later_day rulesunread 2026-11-01T20 >/dev/null || fail "a passing check must succeed"
+  later_day rulesunread 2026-11-01T22 >/dev/null || fail "a second passing check must succeed"
+  assert_equals "1" "$(closes_of PC-63)" "two read checks that pass close the item"
+  pass "fm-officer page-check: an unread outcome check is a coverage gap and never counts toward closing the rule's item"
+}
+
 # status_line <home> <task> <at> <text>
 status_line() {
   printf 'working [at=%d]: %s\n' "$3" "$4" >> "$1/state/$2.status"
@@ -1243,6 +1281,7 @@ test_a_recurrence_in_a_blocked_check_resets_the_count
 test_a_log_without_cards_does_not_count
 test_every_spec_type_is_green_or_red_in_the_digest
 test_green_needs_a_passing_outcome_check_or_a_tested_refusal
+test_an_unread_outcome_check_never_closes_its_filed_rule
 test_unrecorded_commitments_match_tightly
 test_a_parent_channel_line_is_counted_once_and_listed_terms_are_not_commitments
 test_homes_with_one_basename_are_each_read
