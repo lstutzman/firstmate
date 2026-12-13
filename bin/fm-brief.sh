@@ -14,7 +14,7 @@
 # charters still use a single `{TASK}` charter fill. Firstmate may adjust other
 # sections when the task genuinely deviates (e.g. working an existing external
 # PR instead of shipping a new one).
-# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--work-class <refactor|clean-up|tech-debt|improve>] [--pr-drain <class>] [--no-pr <reason>] [--gate-files <f1,f2,...>] [--linear <PC-n>] [--closes <issue>] [--herdr-lab]
+# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch> | --stacked-on <parent-branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--work-class <refactor|clean-up|tech-debt|improve>] [--pr-drain <class>] [--no-pr <reason>] [--gate-files <f1,f2,...>] [--linear <PC-n>] [--closes <issue>] [--herdr-lab]
 #        fm-brief.sh <task-id> [<repo-name>] --scout [--base-branch <branch>] [--linear <PC-n> | --no-linear "<reason>"] [--herdr-lab]
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
 #        fm-brief.sh <task-id> --secondmate --office <task-id> {<project>...|--no-projects}
@@ -85,6 +85,15 @@
 # names the branch once at intake and never re-points that record by hand.
 # bin/fm-dod-lib.sh's fm_base_branch_valid owns which deliveries accept one
 # (every mode; refused only on a forge). Refused on --secondmate.
+# --stacked-on <parent-branch> makes a ship task a stacked PR on an unmerged PR:
+# it is --base-branch <parent-branch> (do not pass both unless they agree) plus a
+# "Stacked on: <parent-branch>" line under `# Setup` and a paragraph in the
+# Definition of done that tells the worker to open its PR against the parent,
+# restack after the parent changes, and republish with a pinned lease
+# (bin/fm-dod-lib.sh's fm_stack_note owns the text, fm_stack_valid the rules:
+# no-mistakes or direct-PR on no forge, never local-only). The spawn is the
+# ordinary `bin/fm-spawn.sh --base-branch <parent-branch>`, so the copy starts at
+# origin/<parent-branch>, which must already be pushed. Ship-only.
 # --work-class <refactor|clean-up|tech-debt|improve> marks a ship task as one of
 # the work classes that may carry the code-ownership line. It writes a
 # "Work class: <class>" line under `# Setup`, and any other value is refused.
@@ -448,6 +457,8 @@ BRANCH_PREFIX=fm/
 BRANCH_PREFIX_SET=0
 BASE_BRANCH=
 BASE_BRANCH_SET=0
+STACKED_ON=
+STACKED_ON_SET=0
 FORGE=none
 FORGE_SET=0
 SHAPE=
@@ -484,6 +495,7 @@ for a in "$@"; do
       mode) MODE=$a; MODE_SET=1 ;;
       branch-prefix) BRANCH_PREFIX=$a; BRANCH_PREFIX_SET=1 ;;
       base-branch) BASE_BRANCH=$a; BASE_BRANCH_SET=1 ;;
+      stacked-on) STACKED_ON=$a; STACKED_ON_SET=1 ;;
       forge) FORGE=$a; FORGE_SET=1 ;;
       shape) SHAPE=$a; SHAPE_SET=1 ;;
       pr) PR_TEXT=$a; PR_TEXT_SET=1 ;;
@@ -513,6 +525,8 @@ for a in "$@"; do
     --branch-prefix=*) BRANCH_PREFIX=${a#--branch-prefix=}; BRANCH_PREFIX_SET=1 ;;
     --base-branch) want_value="base-branch" ;;
     --base-branch=*) BASE_BRANCH=${a#--base-branch=}; BASE_BRANCH_SET=1 ;;
+    --stacked-on) want_value="stacked-on" ;;
+    --stacked-on=*) STACKED_ON=${a#--stacked-on=}; STACKED_ON_SET=1 ;;
     --forge) want_value=forge ;;
     --forge=*) FORGE=${a#--forge=}; FORGE_SET=1 ;;
     --pr) want_value="pr" ;;
@@ -652,6 +666,18 @@ if [ "$GATE_FILES_SET" -eq 1 ]; then
     exit 1
   }
 fi
+if [ "$STACKED_ON_SET" -eq 1 ]; then
+  if [ "$KIND" != ship ] || [ -z "$STACKED_ON" ]; then
+    echo "error: --stacked-on takes the parent PR's branch name and applies only to ship briefs" >&2
+    exit 1
+  fi
+  if [ "$BASE_BRANCH_SET" -eq 1 ] && [ "$BASE_BRANCH" != "$STACKED_ON" ]; then
+    echo "error: --stacked-on $STACKED_ON is the task's base branch; --base-branch $BASE_BRANCH disagrees (drop --base-branch)" >&2
+    exit 1
+  fi
+  BASE_BRANCH=$STACKED_ON
+  BASE_BRANCH_SET=1
+fi
 if [ "$BASE_BRANCH_SET" -eq 1 ]; then
   if [ "$KIND" = secondmate ] || [ -z "$BASE_BRANCH" ]; then
     echo "error: --base-branch takes a branch name and applies only to ship and scout briefs" >&2
@@ -659,6 +685,7 @@ if [ "$BASE_BRANCH_SET" -eq 1 ]; then
   fi
   fm_base_branch_valid "$BASE_BRANCH" "$MODE" "$FORGE" "fm-brief.sh --base-branch" || exit 1
 fi
+fm_stack_valid "$STACKED_ON" "$BASE_BRANCH" "$MODE" "$FORGE" "fm-brief.sh --stacked-on" || exit 1
 if [ "$KIND" != ship ]; then
   [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || {
     echo "error: --upstream-consent applies only to ship briefs; a scout publishes nothing and a charter is not a delivery contract" >&2
@@ -1164,6 +1191,8 @@ SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 if [ -n "$BASE_BRANCH" ]; then
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.
 Base branch: $BASE_BRANCH"
+  [ -z "$STACKED_ON" ] || SETUP_BASE+="
+Stacked on: $STACKED_ON"
 else
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean default branch."
 fi
@@ -1270,7 +1299,7 @@ GATE_SCOPE_SECTION="# Gate-file scope
 $GATE_SCOPE_LINE
 If a gate-integrity guard or protected-file check refuses an edit, do not retry it and do not work around it.
 Append one \`blocked [at=<epoch>] [cause=policy]: {file} - {the edit wanted}\` line to the status file so firstmate can grant it through \`fm-gate-grant.sh\` or route it, and carry on with the rest of the task."
-DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES") || exit 1
+DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES" "$STACKED_ON") || exit 1
 # A repository in PR drain takes branches, not new PRs; the worker reads the live state just before it opens one.
 PR_DRAIN_RULE=$(fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "$REPO")
 PR_DRAIN_DOD=

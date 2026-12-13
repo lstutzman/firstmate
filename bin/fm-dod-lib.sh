@@ -22,6 +22,9 @@
 # with the pull request, and local-only lands by fast-forwarding that branch in
 # the project's local copy (bin/fm-merge-local.sh), never the branch the clone's
 # origin/HEAD record names. fm_base_branch_valid refuses it only on a forge.
+# The optional ninth argument is the parent branch of a stacked task
+# (bin/fm-brief.sh --stacked-on): it must equal the base branch, refuses
+# local-only and any forge, and adds fm_stack_note's paragraph to a PR-based block.
 # The optional seventh argument is the task's PR-text posture, auto|manual,
 # defaulting to auto: `manual` is bin/fm-brief.sh --pr manual, the registry's
 # `pr=manual` token (bin/fm-project-mode.sh owns what the binding means). It
@@ -340,6 +343,39 @@ fm_brief_base_branches() {  # <brief>
 
 fm_ui_hill_climb_rule() {  # <rule-number>
   printf '%s\n' "$1. When your task changes how a page, screen or component looks, use the \`ui-hill-climb\` skill and put its score table and before/after images in the PR."
+}
+
+# A stacked task builds on an unmerged PR: its base branch is that PR's head
+# branch, so its worktree starts there and its own PR opens against it.
+# bin/fm-brief.sh --stacked-on records it as a "Stacked on: <branch>" line right
+# after the "Base branch:" line and passes it here; the base branch machinery
+# above (bin/fm-spawn.sh --base-branch, base_branch= in task meta) is the only
+# mechanism, so a stacked task needs no flag of its own at spawn. It needs a PR
+# to stack, so local-only refuses it, and it must name the base branch itself.
+fm_stack_valid() {  # <stacked-on> <base> <mode> <forge> <caller>
+  local stack=$1 base=$2 mode=$3 forge=$4 caller=$5
+  [ -n "$stack" ] || return 0
+  if [ "$stack" != "$base" ]; then
+    echo "error: $caller: a stacked task's base branch must be its parent branch '$stack' (got '${base:-none}')" >&2
+    return 1
+  fi
+  if [ "$mode" = local-only ] || [ "$forge" != none ]; then
+    echo "error: $caller: a stacked task needs a pull request on a plain GitHub-style remote (mode=$mode forge=$forge)" >&2
+    return 1
+  fi
+}
+
+# The worker-facing text of a stacked task, one paragraph that ends in a newline.
+fm_stack_note() {  # <mode> <stacked-on> <branch>
+  local mode=$1 stack=$2 branch=$3 stack_q branch_q republish
+  printf -v stack_q '%q' "$stack"
+  printf -v branch_q '%q' "$branch"
+  if [ "$mode" = no-mistakes ]; then
+    republish="start a new \`no-mistakes axi run\` with the same \`--base-branch $stack_q\`, which republishes the rebased branch"
+  else
+    republish="republish with a lease pinned to your last pushed head: \`git push --force-with-lease=$branch_q:<last pushed sha> origin $branch_q\`"
+  fi
+  printf '%s\n' "This task is a stacked PR: it builds on the unmerged PR whose head branch is \`$stack\`, so your PR's base is \`$stack\`, never the repository default. Put \`Stacked on: <parent PR URL>\` in the PR body. Whenever firstmate tells you the parent changed, and before you report done, run \`git fetch origin $stack_q\`; if it moved, restack with \`git rebase --onto origin/$stack_q <old parent head> $branch_q\`, then $republish. Never force-push \`$stack\`, the default branch or another session's branch. When the parent merges, the forge retargets your PR to the default branch; rebase onto it and republish the same way."
 }
 
 fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>] [<base>]
@@ -728,9 +764,9 @@ If your branch already has an open pull request, skip this check and finish thro
 EOF
 }
 
-fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>]
-  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-}
-  local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
+fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>] [<stacked-on>]
+  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-} stack=${9:-}
+  local branch=${3:-fm/$id} stack_note='' pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   local lo_track='Keep your branch a clean fast-forward onto the current default branch - if `main` has advanced, rebase onto it so the eventual merge stays a fast-forward.'
   # shellcheck disable=SC2016
@@ -739,6 +775,7 @@ fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<p
   fm_base_branch_valid "$base" "$mode" "$forge" fm_dod_block || return 1
   fm_pr_text_valid "$pr" "$mode" "$forge" fm_dod_block || return 1
   fm_closes_valid "$closes" "$mode" "$forge" fm_dod_block || return 1
+  fm_stack_valid "$stack" "$base" "$mode" "$forge" fm_dod_block || return 1
   if [ -n "$closes" ]; then
     contract_closes=" closes=$closes"
     nm_closes="This task closes issue #$closes: pass \`--closes $closes\` on every \`no-mistakes axi run\` that starts a run, including a new run after a failed or cancelled one, because a run started without it drops the closing reference from the PR body.
@@ -767,6 +804,7 @@ fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<p
     nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto, opens its PR against, and watches CI for that branch.
 "
   fi
+  [ -z "$stack" ] || stack_note=$(fm_stack_note "$mode" "$stack" "$branch")
   case "$mode:$forge" in
     direct-PR:gerrit)
       fm_dod_ship_header "direct-PR forge=gerrit shape=squash$contract_consent" "$branch"
@@ -847,7 +885,7 @@ EOF
 This task ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 The task is complete only when committed on your branch.
 When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
-Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
+${stack_note}Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
@@ -872,7 +910,7 @@ EOF
       if [ "$pr" = manual ]; then
         [ -z "$nm_base" ] || nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto that branch, and open the PR against it with \`--base $base_q\`.
 "
-        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$nm_closes_manual" "$pr_base"
+        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$stack_note$nm_closes_manual" "$pr_base"
         return
       fi
       fm_dod_ship_header "no-mistakes$contract_forge$contract_consent$contract_closes" "$branch"
@@ -881,7 +919,7 @@ The task is complete only when committed on your branch.
 When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
-${nm_base}${nm_closes}
+${nm_base}${stack_note}${nm_closes}
 EOF
       fm_nm_driving_block "$forge"
       cat <<EOF

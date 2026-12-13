@@ -1799,6 +1799,70 @@ test_base_branch_is_rendered_and_bounded() {
   pass "fm-brief.sh: --base-branch records the base, targets the PR or local landing at it, and is refused only on a forge"
 }
 
+# --stacked-on makes a ship a stacked PR on an unmerged parent: the parent's
+# branch is the task's base branch (the same Base branch line fm-spawn reads
+# back), the Setup block says so, and the worker is told to open its PR against
+# the parent, restack when the parent moves, and republish with a pinned lease.
+test_stacked_on_renders_the_stack_and_is_bounded() {
+  local home out rc brief base mode id
+  home="$TMP_ROOT/stacked-home"
+  mkdir -p "$home/data"
+  # shellcheck source=bin/fm-dod-lib.sh
+  . "$ROOT/bin/fm-dod-lib.sh"
+
+  for mode in no-mistakes direct-PR; do
+    id="brief-stacked-$(printf '%s' "$mode" | tr '[:upper:]' '[:lower:]')"
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" --stacked-on feature/pc-1-parent >/dev/null 2>&1 \
+      || fail "$mode --stacked-on should scaffold"
+    brief="$home/data/$id/brief.md"
+    base=$(fm_brief_base_branches "$brief")
+    [ "$base" = feature/pc-1-parent ] || fail "the stacked $mode brief recorded base '$base', not its parent branch"
+    assert_grep 'Stacked on: feature/pc-1-parent' "$brief" "the stacked $mode brief has no Stacked on line"
+    # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+    assert_grep 'This task is a stacked PR: it builds on the unmerged PR whose head branch is `feature/pc-1-parent`, so your PR'"'"'s base is `feature/pc-1-parent`, never the repository default.' "$brief" \
+      "the stacked $mode brief does not say the PR is stacked on the parent"
+    # shellcheck disable=SC2016
+    assert_grep 'restack with `git rebase --onto origin/feature/pc-1-parent <old parent head> fm/'"$id"'`' "$brief" \
+      "the stacked $mode brief does not say how to restack"
+    # shellcheck disable=SC2016
+    assert_grep 'Never force-push `feature/pc-1-parent`, the default branch or another session'"'"'s branch.' "$brief" \
+      "the stacked $mode brief does not fence the force-push"
+  done
+  # shellcheck disable=SC2016
+  assert_grep '--force-with-lease=fm/brief-stacked-direct-pr:<last pushed sha> origin fm/brief-stacked-direct-pr' "$home/data/brief-stacked-direct-pr/brief.md" \
+    "the stacked direct-PR brief does not name the pinned-lease republish"
+  # shellcheck disable=SC2016
+  assert_grep 'start a new `no-mistakes axi run` with the same `--base-branch feature/pc-1-parent`' "$home/data/brief-stacked-no-mistakes/brief.md" \
+    "the stacked no-mistakes brief does not republish through a new run on the parent base"
+
+  # An unstacked brief carries no trace of the stack text.
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-none some-proj --mode no-mistakes --base-branch feature/hub >/dev/null 2>&1 \
+    || fail "an unstacked --base-branch brief should scaffold"
+  ! grep -q -e 'stacked PR' -e 'Stacked on:' "$home/data/brief-stacked-none/brief.md" \
+    || fail "an unstacked brief mentions a stack"
+
+  # --base-branch naming the same branch is accepted; a different one, local-only,
+  # a forge, a scout and a charter are refused, and a refusal writes no brief.
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-same some-proj --mode direct-PR --stacked-on feature/pc-1-parent --base-branch feature/pc-1-parent >/dev/null 2>&1 \
+    || fail "--stacked-on with the same --base-branch should scaffold"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-b1 some-proj --mode direct-PR --stacked-on feature/a --base-branch feature/b 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "--stacked-on and a different --base-branch should be refused"
+  assert_contains "$out" "disagrees" "the base disagreement refusal did not explain itself"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-b2 some-proj --mode local-only --stacked-on feature/a 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "a stacked local-only ship has no PR to stack and should be refused"
+  assert_contains "$out" "needs a pull request" "the local-only refusal did not explain itself"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-b3 some-proj --mode direct-PR --forge gerrit --stacked-on feature/a 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "a stacked ship on a gerrit forge should be refused"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-b4 some-proj --scout --stacked-on feature/a 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "a scout should refuse --stacked-on"
+  out=$(FM_HOME="$home" FM_SECONDMATE_CHARTER=charter "$ROOT/bin/fm-brief.sh" brief-stacked-b5 --secondmate --no-projects --stacked-on feature/a 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "a secondmate charter should refuse --stacked-on"
+  for id in brief-stacked-b1 brief-stacked-b2 brief-stacked-b3 brief-stacked-b4 brief-stacked-b5; do
+    [ ! -e "$home/data/$id/brief.md" ] || fail "a refused --stacked-on scaffold wrote $id"
+  done
+  pass "fm-brief.sh: --stacked-on bases the task on its parent PR's branch, tells the worker to restack, and is refused where no PR exists"
+}
+
 # --closes carries the issue a no-mistakes ship fixes. Set, the brief tells the
 # worker to pass --closes on every run it starts and, when the worker owns the PR
 # body, to write a plain Closes line; unset, the brief carries no trace of it.
@@ -2156,6 +2220,7 @@ test_wait_no_turns_absent_keeps_the_previous_brief
 test_home_brief_include_is_appended_last
 test_home_brief_include_project_blocks
 test_base_branch_is_rendered_and_bounded
+test_stacked_on_renders_the_stack_and_is_bounded
 test_work_class_is_rendered_and_bounded
 test_gate_file_scope_is_rendered_and_bounded
 test_closes_is_rendered_only_when_set
