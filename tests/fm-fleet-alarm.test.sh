@@ -4,6 +4,8 @@
 set -eu
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+assert_match() { printf '%s' "$1" | grep -Eq -- "$2" || fail "${3:-no match}: wanted /$2/ in: $1"; }
 TMP_ROOT=$(fm_test_tmproot fm-fleet-alarm)
 HOME_FIX="$TMP_ROOT/home"
 # HOME points at a fixture so the alarm reads a synthetic proxy config, never the real one.
@@ -2562,7 +2564,7 @@ drain() { printf '%s\n' "$1" > "$HOME_FIX/drain-state"; }
 drain 'off o/r 3'
 [ -z "$(run_alarm check)" ] || fail 'a repository out of drain must be silent'
 drain 'on o/r 8'
-assert_contains "$(run_alarm check)" 'PR drain on: o/r has 8 eligible open PRs (on at 8 or more); only exempt work and PR landing may run there until it is 6 or fewer' \
+assert_match "$(run_alarm check)" 'PR drain on, since [0-9][0-9]:[0-9][0-9]Z: o/r has 8 eligible open PRs \(on at 8 or more\); only exempt work and PR landing may run there until it is 6 or fewer' \
   'reaching 8 eligible open PRs must announce drain-on with both bounds'
 for state in 'on o/r 19' 'on o/r 1' 'unknown o/r GitHub unreadable: HTTP 502'; do
   drain "$state"
@@ -2602,7 +2604,7 @@ run_alarm timer >/dev/null
 lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status")
 [ "$(printf '%s\n' "$lines" | wc -l)" -eq 1 ] || fail "the timer must write one drain-on line: $lines"
 case "$lines" in
-  'working [at='*'] [key=pr-drain-o-r]: PR drain on: o/r has 25 eligible open PRs'*'main: relay drain-on to every home as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "PR drain ON: o/r has 25 eligible open PRs. Only exempt work and PR landing run there until it is 6 or fewer. No reply needed; homes with parked o/r branches act on it."') ;;
+  'working [at='*'] [key=pr-drain-o-r]: PR drain on, '*': o/r has 25 eligible open PRs'*'main: relay drain-on to every home as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "PR drain ON, '*': o/r has 25 eligible open PRs; the latch holds it on until the count is 6 or fewer. Only exempt work and PR landing run there until then. No reply needed; homes with parked o/r branches act on it."') ;;
   *) fail "the drain-on line must be keyed and name the repository and count: $lines" ;;
 esac
 drain 'off o/r 0'
@@ -2622,9 +2624,9 @@ drain 'on o/r 8'
 run_alarm timer >/dev/null
 drain 'on o/r 7'
 out=$(run_alarm check)
-assert_contains "$out" 'PR drain on: o/r reached 8 eligible open PRs (7 now) (on at 8 or more)' \
+assert_match "$out" 'PR drain on, since [0-9][0-9]:[0-9][0-9]Z: o/r reached 8 eligible open PRs \(7 now\) \(on at 8 or more\)' \
   'a drain-on notice sent after the count fell must name the count that tripped it'
-assert_contains "$out" 'PR drain ON: o/r reached 8 eligible open PRs (7 now). Only exempt work' \
+assert_match "$out" 'PR drain ON, since [0-9][0-9]:[0-9][0-9]Z: o/r reached 8 eligible open PRs \(7 now\); the latch holds it on until the count is 6 or fewer\. Only exempt work' \
   'the drain-on relay text must name the tripping count'
 drain 'off o/r 6'
 run_alarm timer >/dev/null
@@ -2635,9 +2637,9 @@ pass 'the drain-on notice names the tripping count when it differs from the coun
 # Another reader latched the drain on at 8 between polls; the alarm's first on read is 7, so it names the start point.
 drain 'on o/r 7'
 out=$(run_alarm check)
-assert_contains "$out" 'PR drain on: o/r reached 8 or more eligible open PRs (7 now) (on at 8 or more)' \
+assert_match "$out" 'PR drain on, seen ON at [0-9][0-9]:[0-9][0-9]Z: o/r reached 8 or more eligible open PRs \(7 now\) \(on at 8 or more\)' \
   'a drain-on notice the alarm never saw the peak for must name the start point it crossed'
-assert_contains "$out" 'PR drain ON: o/r reached 8 or more eligible open PRs (7 now). Only exempt work' \
+assert_match "$out" 'PR drain ON, seen ON at [0-9][0-9]:[0-9][0-9]Z: o/r reached 8 or more eligible open PRs \(7 now\); the latch holds it on until the count is 6 or fewer\. Only exempt work' \
   'the drain-on relay text must name the start point it crossed'
 drain 'off o/r 6'
 run_alarm timer >/dev/null
@@ -2732,7 +2734,7 @@ lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status" | grep '
 [ "$(printf '%s\n' "$lines" | grep -c '^working ')" -eq 1 ] || fail "6, 7, 8, 7, 7, 6, 7 must write one drain-on line: $lines"
 [ "$(printf '%s\n' "$lines" | grep -c '^resolved ')" -eq 1 ] || fail "6, 7, 8, 7, 7, 6, 7 must write one drain-off line: $lines"
 case "$lines" in
-  *'working '*'PR drain on: o/h has 8 eligible open PRs (on at 8 or more)'*'until it is 6 or fewer'*'resolved '*'PR drain off: o/h has 6 eligible open PRs (6 or fewer)'*) ;;
+  *'working '*'PR drain on, since '*'Z: o/h has 8 eligible open PRs (on at 8 or more)'*'until it is 6 or fewer'*'resolved '*'PR drain off: o/h has 6 eligible open PRs (6 or fewer)'*) ;;
   *) fail "the drain lines must switch on at 8 and off at 6: $lines" ;;
 esac
 mv "$HOME_FIX/projects/h" "$TMP_ROOT/projects-h-done"
@@ -2752,7 +2754,7 @@ print('on o/b 22' if name == 'b' else 'unknown o/c open count stayed between 1 a
 PY
 printf '%s\n' '{"budget_seconds":4,"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
 out=$(run_alarm timer)
-tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^working \[at=[0-9]*\] \[key=pr-drain-o-b\]: PR drain on: o/b has 22 eligible open PRs' \
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^working \[at=[0-9]*\] \[key=pr-drain-o-b\]: PR drain on, seen ON at [0-9:]*Z: o/b has 22 eligible open PRs' \
   || fail "a hung drain read on one clone starved the next clone: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
 printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | (length <= 200) and test("; Serving Claude accounts ") and endswith("; PR drain unread: a")' >/dev/null \
   || fail "the run result must keep the quota and end by naming only the clone whose drain read timed out: $out"
