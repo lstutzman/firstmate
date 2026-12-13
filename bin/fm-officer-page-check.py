@@ -422,9 +422,10 @@ def display_ids(paths):
 
 
 def commitment_findings(homes, now):
-    """(findings, rows, coverage, retired, complete): the unproven and unrecorded commitments of every local --home.
+    """(findings, rows, coverage, retired, complete, unread_rows): the unproven and unrecorded commitments of every local --home.
     rows: one dict per unretired register row, green, amber or red with its reasons and check evidence, for the digest; retired counts the skipped
-    rows. complete is False when a home or register could not be read, so no commitment finding counts toward an auto-close."""
+    rows. complete is False when a home or register could not be read, so no commitment finding counts toward an auto-close.
+    unread_rows holds one commitment-unproven finding per row with an unread outcome check, so only that row's item is held."""
     out, rows, coverage = [], [], []
     paths = {}
     for h in homes:
