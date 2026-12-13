@@ -1813,10 +1813,10 @@ github_refuse_dead_base() {
 $fields
 FIELDS
   [ -z "$default" ] || [ "$default" != "$FM_PR_GITHUB_BASE" ] || return 0
-  [ -n "$default" ] && [ -n "$base_exists" ] && [ "$more" = false ] && { [ "$base_exists" = no ] || [ -n "$tip" ]; } || {
+  if [ -z "$default" ] || [ -z "$base_exists" ] || [ "$more" != false ] || { [ "$base_exists" != no ] && [ -z "$tip" ]; }; then
     echo "error: refusing to merge $URL: could not read whether its base branch $FM_PR_GITHUB_BASE is still live" >&2
     return 1
-  }
+  fi
   [ -z "$open" ] || [ "$base_exists" = no ] || return 0
   if [ "$base_exists" = no ]; then
     refusals="base branch $FM_PR_GITHUB_BASE no longer exists on origin"
