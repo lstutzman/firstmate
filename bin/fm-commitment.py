@@ -12,10 +12,16 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import urllib.parse
+import urllib.request
 
 REGISTER = os.path.join("data", "standing-commitments.json")
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RULES_SEED = os.path.join("docs", "officers", "lee-rules.json")
+RULE_KIND = "lee-rule"
 ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 HOME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 MARK_RE = re.compile(r"\[commitment=([A-Za-z0-9][A-Za-z0-9-]*)\]")
@@ -44,8 +50,15 @@ def parse_enforcement(spec):
     """(parsed, None) or (None, why). memory and none parse, and are always red when evaluated."""
     if spec in ("memory", "none"):
         return {"kind": spec}, None
+    if spec.startswith("repo:"):
+        path, sep, literal = spec[5:].partition("#contains=")
+        if not path or os.path.isabs(path) or "\0" in path or ".." in path.split("/"):
+            return None, "enforcement repo path must be relative to the firstmate checkout, with no .. part"
+        if sep and not literal:
+            return None, "enforcement #contains= needs a literal"
+        return {"kind": "file", "path": os.path.join(REPO_ROOT, path), "contains": literal if sep else None}, None
     if not spec.startswith("file:"):
-        return None, "enforcement must be file:<absolute path>[#contains=<literal>], memory or none"
+        return None, "enforcement must be file:<absolute path>[#contains=<literal>], repo:<relative path>[#contains=<literal>], memory or none"
     path, sep, literal = spec[5:].partition("#contains=")
     if not os.path.isabs(path) or "\0" in path:
         return None, "enforcement file path must be absolute"
@@ -255,6 +268,309 @@ def evaluate(row, now, homes):
     return (not bad), bad or ["enforcement: %s; verification: %s" % (e_why, v_why)]
 
 
+# ---- Lee rules: typed outcome checks, tested refusals and the rating ---------------------------------------------
+
+TEST_REF_RE = re.compile(r"(tests/[A-Za-z0-9_./-]+\.test\.(?:sh|py))::([A-Za-z_][A-Za-z0-9_]*)\Z")
+REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+\Z")
+TEAM_RE = re.compile(r"[A-Z][A-Z0-9]{1,9}\Z")
+DATE_TOKEN_RE = re.compile(r"\{-(\d{1,3})d\}")
+GIT_READS = ("rev-list", "log", "ls-files", "for-each-ref")
+CHECK_KEYS = {"gh": {"repo", "q"}, "linear": {"team", "filter"}, "git": {"args"}, "backlog": {"home", "regex"}}
+LINEAR_URL = "https://api.linear.app/graphql"
+LINEAR_QUERY = ("query($filter: IssueFilter){ organization { urlKey } "
+                "issues(filter: $filter, first: 250){ nodes { identifier } pageInfo { hasNextPage } } }")
+COLOURS = ("green", "amber", "red")
+
+
+def check_timeout():
+    try:
+        return max(1.0, float(os.environ.get("FM_COMMITMENT_TIMEOUT", 20)))
+    except ValueError:
+        return 20.0
+
+
+def parse_check(spec):
+    """(parsed, None) or (None, why): one outcome check, a typed read-only read of GitHub, Linear, git or a home's backlog
+    with a bound on the count it returns."""
+    if not isinstance(spec, dict):
+        return None, "a check must be an object"
+    cid, kind = spec.get("id"), spec.get("kind")
+    if not isinstance(cid, str) or not ID_RE.fullmatch(cid):
+        return None, "a check needs an id slug"
+    if kind not in CHECK_KEYS:
+        return None, "check %s: kind must be gh, linear, git or backlog" % cid
+    extra = set(spec) - CHECK_KEYS[kind] - {"id", "kind", "max", "min", "label"}
+    if extra:
+        return None, "check %s: unknown field(s) %s" % (cid, ", ".join(sorted(extra)))
+    bounds = {}
+    for name in ("max", "min"):
+        if name in spec:
+            if isinstance(spec[name], bool) or not isinstance(spec[name], int) or spec[name] < 0:
+                return None, "check %s: %s must be a whole number of at least 0" % (cid, name)
+            bounds[name] = spec[name]
+    if not bounds:
+        return None, "check %s needs a max or a min bound, so a count has a verdict" % cid
+    if "max" in bounds and "min" in bounds and bounds["min"] > bounds["max"]:
+        return None, "check %s: min is above max" % cid
+    label = spec.get("label")
+    if label is not None and (not isinstance(label, str) or not label.strip() or "\n" in label or len(label) > MAX_TEXT):
+        return None, "check %s: label must be one line" % cid
+    parsed = {"id": cid, "kind": kind, "label": label, **bounds}
+    if kind == "gh":
+        q = spec.get("q")
+        if not isinstance(spec.get("repo"), str) or not REPO_RE.fullmatch(spec["repo"]):
+            return None, "check %s: repo must be owner/name" % cid
+        if not isinstance(q, str) or not q.strip() or "\n" in q or len(q) > 500:
+            return None, "check %s: q must be one search query of at most 500 characters" % cid
+        parsed.update(repo=spec["repo"], q=q)
+    elif kind == "linear":
+        flt = spec.get("filter", {})
+        if not isinstance(spec.get("team"), str) or not TEAM_RE.fullmatch(spec["team"]):
+            return None, "check %s: team must be a Linear team key such as FLEET" % cid
+        if not isinstance(flt, dict) or "team" in flt:
+            return None, "check %s: filter must be an object without a team (the team field names it)" % cid
+        parsed.update(team=spec["team"], filter=flt)
+    elif kind == "git":
+        args = spec.get("args")
+        if not isinstance(args, list) or not args or not all(isinstance(a, str) and a and "\0" not in a for a in args):
+            return None, "check %s: args must be a list of git arguments" % cid
+        if args[0] not in GIT_READS or any(a.startswith("--output") for a in args):
+            return None, "check %s: git args must start with one of %s and write nothing" % (cid, ", ".join(GIT_READS))
+        parsed["args"] = args
+    else:
+        if not isinstance(spec.get("home"), str) or not HOME_RE.fullmatch(spec["home"]):
+            return None, "check %s: home must be a home id" % cid
+        try:
+            pattern = re.compile(spec.get("regex") or "")
+        except (re.error, TypeError):
+            return None, "check %s: regex does not compile" % cid
+        parsed.update(home=spec["home"], regex=pattern, regex_text=spec["regex"])
+    return parsed, None
+
+
+def _hint(raw):
+    """The first stderr line, token-like strings removed, so a result can say why a read failed without a credential."""
+    line = ((raw or b"").decode("utf-8", "replace").strip().splitlines() or [""])[0]
+    line = re.sub(r"(?i)(authorization|token|bearer|password|secret|key)\S*[:= ]+\S+", r"\1 [redacted]", line)
+    return re.sub(r"\b[A-Za-z0-9_\-]{32,}\b|\b(?:gh[pousr]_|github_pat_)\w+", "[redacted]", line)[:120]
+
+
+def _expand_dates(text, now):
+    return DATE_TOKEN_RE.sub(lambda m: time_ymd(now - int(m.group(1)) * 86400), text)
+
+
+def time_ymd(epoch):
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
+def _read_gh(parsed, now):
+    """(count, query, link); raises ReadFailed."""
+    full = "repo:%s %s" % (parsed["repo"], _expand_dates(parsed["q"], now))
+    path = "/search/issues?q=%s&per_page=1" % urllib.parse.quote(full, safe="")
+    side = "pulls" if "is:pr" in full else "issues"
+    link = "https://github.com/%s/%s?q=%s" % (parsed["repo"], side, urllib.parse.quote(_expand_dates(parsed["q"], now), safe=""))
+    query = "gh-axi api GET /search/issues?q=%s" % full
+    try:
+        proc = subprocess.run(["gh-axi", "api", "GET", path, "--jq", ".total_count"], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=check_timeout(), check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ReadFailed("gh-axi could not be run (%s)" % type(exc).__name__, query, link) from None
+    out = proc.stdout.decode("utf-8", "replace").strip()
+    if proc.returncode or not re.fullmatch(r"\d+", out):
+        raise ReadFailed("GitHub read failed (exit %d)%s" % (proc.returncode, ": " + _hint(proc.stderr) if proc.stderr.strip() else
+                                                           ": unexpected output" if not proc.returncode else ""), query, link)
+    return int(out), query, link
+
+
+def _read_linear(parsed, now):
+    """(count, query, link, more); raises ReadFailed. The credential comes from linear-token and is never printed."""
+    flt = dict(parsed["filter"], team={"key": {"eq": parsed["team"]}})
+    query = "Linear issues(filter=%s, first=250)" % json.dumps(flt, sort_keys=True)
+    link = "https://linear.app/team/%s/all" % parsed["team"]
+    timeout = check_timeout()
+    try:
+        token = subprocess.run(["linear-token", "header", "--print-to-pipe"], stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise ReadFailed("linear-token could not be run", query, link) from None
+    header = token.stdout.decode("utf-8", "replace").strip()
+    if token.returncode or not header:
+        raise ReadFailed("linear-token gave no credential (exit %d)" % token.returncode, query, link)
+    url = os.environ.get("FM_COMMITMENT_LINEAR_URL") if os.environ.get("FM_TEST_SEAM") == "1" else None
+    request = urllib.request.Request(url or LINEAR_URL, data=json.dumps({"query": LINEAR_QUERY, "variables": {"filter": flt}}).encode(),
+                                     headers={"Authorization": header, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            doc = json.load(response)
+    except Exception:  # never echo the exception: a header error can quote the Authorization value
+        raise ReadFailed("Linear GraphQL read failed", query, link) from None
+    data = doc.get("data") if isinstance(doc, dict) else None
+    issues = data.get("issues") if isinstance(data, dict) else None
+    if (isinstance(doc, dict) and doc.get("errors")) or not isinstance(issues, dict) or not isinstance(issues.get("nodes"), list):
+        raise ReadFailed("Linear GraphQL answered an error or an unexpected shape", query, link)
+    key = ((data.get("organization") or {}).get("urlKey"))
+    if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9._-]+", key):
+        link = "https://linear.app/%s/team/%s/all" % (key, parsed["team"])
+    return len(issues["nodes"]), query, link, bool((issues.get("pageInfo") or {}).get("hasNextPage"))
+
+
+def _read_git(parsed):
+    query = "git -C <firstmate checkout> %s" % " ".join(parsed["args"])
+    try:
+        proc = subprocess.run(["git", "-C", REPO_ROOT] + parsed["args"], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=check_timeout(), check=False)
+        sha = subprocess.run(["git", "-C", REPO_ROOT, "rev-parse", "--short", "HEAD"], stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=check_timeout(), check=False).stdout.decode().strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ReadFailed("git could not be run (%s)" % type(exc).__name__, query, "") from None
+    link = "git:%s" % sha if sha else ""
+    out = proc.stdout.decode("utf-8", "replace").strip()
+    if proc.returncode:
+        raise ReadFailed("git read failed (exit %d): %s" % (proc.returncode, _hint(proc.stderr)), query, link)
+    if "--count" in parsed["args"]:
+        if not re.fullmatch(r"\d+", out):
+            raise ReadFailed("git --count printed no number", query, link)
+        return int(out), query, link
+    return len([l for l in out.splitlines() if l.strip()]), query, link
+
+
+def _read_backlog(parsed, homes):
+    root = homes.get(parsed["home"])
+    query = "lines of home %s data/backlog.md matching /%s/" % (parsed["home"], parsed["regex_text"])
+    if root is None:
+        raise ReadFailed("home %s is not read by this run" % parsed["home"], query, "")
+    path = os.path.join(root, "data", "backlog.md")
+    lines = read_lines(path)
+    if lines is None:
+        raise ReadFailed("backlog %s is unreadable" % path, query, "file:" + path)
+    return len([l for l in lines if parsed["regex"].search(l)]), query, "file:" + path
+
+
+class ReadFailed(Exception):
+    """A check's read failed: the check is unread, which is never a pass and never a fail."""
+
+    def __init__(self, why, query, link):
+        super().__init__(why)
+        self.why, self.query, self.link = why, query, link
+
+
+def run_check(parsed, now, homes):
+    """The result of one outcome check: {id, kind, label, state pass|fail|unread, query, result, link}. A failed read is
+    unread and never a count of 0."""
+    result = {"id": parsed["id"], "kind": parsed["kind"], "label": parsed.get("label"), "state": "unread", "query": "", "result": "", "link": ""}
+    more = False
+    try:
+        if parsed["kind"] == "gh":
+            count, result["query"], result["link"] = _read_gh(parsed, now)
+        elif parsed["kind"] == "linear":
+            count, result["query"], result["link"], more = _read_linear(parsed, now)
+        elif parsed["kind"] == "git":
+            count, result["query"], result["link"] = _read_git(parsed)
+        else:
+            count, result["query"], result["link"] = _read_backlog(parsed, homes)
+    except ReadFailed as exc:
+        result.update(query=exc.query, link=exc.link, result="unread: " + exc.why)
+        return result
+    limit = " and ".join("%s %d" % (n, parsed[n]) for n in ("min", "max") if n in parsed)
+    if more:
+        # The page is full and more lie behind it, so the true count is above what was read: it fails a max the page already
+        # reaches, passes a bare min it already meets, and is otherwise unknown.
+        result["result"] = "more than %d (limit %s)" % (count, limit)
+        if "max" in parsed and count >= parsed["max"]:
+            result["state"] = "fail"
+        elif "max" not in parsed and count + 1 >= parsed["min"]:
+            result["state"] = "pass"
+        else:
+            result["result"] = "unread: more than %d matches, so the count is not known (limit %s)" % (count, limit)
+        return result
+    ok = ("min" not in parsed or count >= parsed["min"]) and ("max" not in parsed or count <= parsed["max"])
+    result["state"] = "pass" if ok else "fail"
+    result["result"] = "%d (limit %s)" % (count, limit)
+    return result
+
+
+def parse_test_ref(text):
+    m = TEST_REF_RE.fullmatch(text or "")
+    return ((m.group(1), m.group(2)), None) if m and ".." not in text else (None, "refusal_test must be tests/<file>.test.sh::<test function> (or .py)")
+
+
+def check_refusal_test(text):
+    """(ok, why): the named test file exists in this checkout and defines the named function."""
+    ref, why = parse_test_ref(text)
+    if ref is None:
+        return False, why
+    path = os.path.join(REPO_ROOT, ref[0])
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            body = fh.read(MAX_READ)
+    except OSError:
+        return False, "refusal test file %s does not exist" % ref[0]
+    pattern = r"^\s*def %s\(" if ref[0].endswith(".py") else r"^\s*(?:function\s+)?%s\s*\(\)"
+    if not re.search(pattern % re.escape(ref[1]), body, re.M):
+        return False, "refusal test %s is not defined in %s" % (ref[1], ref[0])
+    return True, "refusal test %s::%s exists" % ref
+
+
+def rate(row, now, homes):
+    """The colour of one register row and the evidence behind it: {colour, reasons, checks}.
+    Green only from a passing outcome check or a tested refusal, never because a file exists. Amber: watched but unproven
+    (an unread check, an enforcement point with no proof). Red: unwatched, a failing check, or a lost enforcement point.
+    A legacy commitment row (verify reads agents' own logs) is red when its parts fail and at most amber otherwise,
+    unless it names a tested refusal."""
+    rule = row.get("kind") == RULE_KIND
+    reasons, results = [], []
+    enforcement, why = parse_enforcement(str(row.get("enforcement")))
+    if enforcement is None:
+        e_ok, e_why = False, "enforcement spec is malformed: %s" % why
+    else:
+        e_ok, e_why = check_enforcement(enforcement)
+    declared = enforcement is not None and enforcement["kind"] == "file"
+    refusal = row.get("refusal_test")
+    tested = False
+    if refusal:
+        t_ok, t_why = check_refusal_test(str(refusal))
+        tested = t_ok and e_ok and declared
+        if not t_ok:
+            reasons.append("refusal test: " + t_why)
+        elif not tested:
+            reasons.append("refusal test %s names no live enforcement point" % refusal)
+    red = []
+    if declared and not e_ok:
+        red.append("enforcement: " + e_why)
+    if not rule:
+        verify, vwhy = parse_verify(str(row.get("verify")))
+        v_ok, v_why = (False, "verify spec is malformed: %s" % vwhy) if verify is None else check_verify(verify, now, homes)
+        if not v_ok:
+            red.append("verification: " + v_why)
+        if not declared and not red:
+            red.append("enforcement: " + e_why)
+    checks = []
+    for spec in row.get("checks") or []:
+        parsed, cwhy = parse_check(spec)
+        results.append(run_check(parsed, now, homes) if parsed else
+                       {"id": str(spec.get("id")) if isinstance(spec, dict) else "?", "kind": "?", "label": None, "state": "unread",
+                        "query": "", "result": "unread: malformed check: %s" % cwhy, "link": ""})
+        checks.append(parsed)
+    failed = [r for r in results if r["state"] == "fail"]
+    unread = [r for r in results if r["state"] == "unread"]
+    reasons += ["check %s failing: %s" % (r["id"], r["result"]) for r in failed] + \
+               ["check %s unread: %s" % (r["id"], r["result"]) for r in unread]
+    if failed or red:
+        return {"colour": "red", "reasons": red + reasons, "checks": results}
+    passing = bool(results) and not unread
+    if not declared and not results:
+        reasons.append("unwatched: no enforcement point and no outcome check" if rule else "enforcement: " + e_why)
+        return {"colour": "red", "reasons": reasons, "checks": results}
+    if unread:
+        return {"colour": "amber", "reasons": reasons, "checks": results}
+    if tested and not passing and row.get("scope_gap"):
+        return {"colour": "amber", "reasons": ["the tested refusal does not cover the whole rule: " + str(row["scope_gap"])] + reasons, "checks": results}
+    if passing or tested:
+        return {"colour": "green", "reasons": ["outcome check passing" if passing else "refusal test %s exists and the enforcement point is present" % refusal] + reasons, "checks": results}
+    reasons.append("enforcement point present but no refusal test and no outcome check proves it")
+    return {"colour": "amber", "reasons": reasons, "checks": results}
+
+
 # ---- unrecorded commitments --------------------------------------------------------------------------------------
 
 # Single quotes only count at a word edge, so an apostrophe (I'll, home's) never opens a span.
@@ -377,6 +693,13 @@ def cmd_add(args, root):
         return refuse(why)
     row = {"id": args.id, "commitment": fields["--commitment"], "lee_words": fields["--lee-words"], "owner": owner,
            "enforcement": args.enforcement, "verify": args.verify, "recorded_at": now_iso(), "retired": None}
+    if args.refusal_test:
+        ref, why = parse_test_ref(args.refusal_test)
+        if ref is None:
+            return refuse(why)
+        if enforcement["kind"] != "file":
+            return refuse("--refusal-test needs a file or repo enforcement point")
+        row["refusal_test"] = args.refusal_test
 
     def change(rows):
         if any(r.get("id") == args.id for r in rows):
@@ -422,11 +745,154 @@ def cmd_list(args, root):
     return 0
 
 
+# ---- Lee rules: the seed file and the check command ---------------------------------------------------------------
+
+SEED_FIELDS = ("rule", "commitment", "lee_words", "source", "owner", "owner_note", "enforcement", "refusal", "refusal_test",
+               "checks", "correction", "scope_gap")
+
+
+def rule_row(item):
+    """(fields, None) or (None, why): one entry of the rules seed file, validated like an add."""
+    if not isinstance(item, dict):
+        return None, "a rule must be an object"
+    rid = item.get("id")
+    if not isinstance(rid, str) or not ID_RE.fullmatch(rid):
+        return None, "a rule needs an id slug"
+    fail = lambda why: (None, "rule %s: %s" % (rid, why))  # noqa: E731
+    extra = set(item) - set(SEED_FIELDS) - {"id"}
+    if extra:
+        return fail("unknown field(s) %s" % ", ".join(sorted(extra)))
+    if isinstance(item.get("rule"), bool) or not isinstance(item.get("rule"), int) or not 1 <= item["rule"] <= 99:
+        return fail("rule must be a number from 1 to 99")
+    fields = {"id": rid, "kind": RULE_KIND, "rule": item["rule"]}
+    for name in ("commitment", "lee_words", "source", "refusal"):
+        fields[name], why = text_arg(name, item.get(name))
+        if why:
+            return fail(why)
+    for name in ("owner_note", "correction", "scope_gap"):
+        if item.get(name) is not None:
+            fields[name], why = text_arg(name, item[name])
+            if why:
+                return fail(why)
+    if not isinstance(item.get("owner"), str) or not HOME_RE.fullmatch(item["owner"]):
+        return fail("owner must be a home id")
+    fields["owner"] = item["owner"]
+    spec = item.get("enforcement")
+    if not isinstance(spec, str) or parse_enforcement(spec)[0] is None:
+        return fail("enforcement must be repo:<relative path>#contains=<literal>, file:<absolute path>, memory or none")
+    fields["enforcement"] = spec
+    if item.get("refusal_test") is not None:
+        if not isinstance(item["refusal_test"], str) or parse_test_ref(item["refusal_test"])[0] is None:
+            return fail("refusal_test must be tests/<file>.test.sh::<test function>")
+        if spec in ("none", "memory"):
+            return fail("a refusal_test needs an enforcement point")
+        fields["refusal_test"] = item["refusal_test"]
+    checks, seen = item.get("checks") or [], set()
+    if not isinstance(checks, list):
+        return fail("checks must be a list")
+    for spec in checks:
+        parsed, why = parse_check(spec)
+        if parsed is None:
+            return fail(why)
+        if parsed["id"] in seen:
+            return fail("check id %s is used twice" % parsed["id"])
+        seen.add(parsed["id"])
+    fields["checks"] = checks
+    fields["verify"] = "none"
+    return fields, None
+
+
+def read_rules(path):
+    """(rules, None) or (None, why): the validated rule rows of a seed file, rule numbers and ids unique."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return None, "rules file %s is unreadable: %s" % (path, exc)
+    items = doc.get("rules") if isinstance(doc, dict) else None
+    if not isinstance(items, list) or not items:
+        return None, "rules file %s has no rules list" % path
+    rules, ids, numbers = [], set(), set()
+    for item in items:
+        fields, why = rule_row(item)
+        if fields is None:
+            return None, why
+        if fields["id"] in ids or fields["rule"] in numbers:
+            return None, "rule %s: id or rule number %d is used twice" % (fields["id"], fields["rule"])
+        ids.add(fields["id"])
+        numbers.add(fields["rule"])
+        rules.append(fields)
+    return rules, None
+
+
+def cmd_seed(args, root):
+    path = args.file or os.path.join(REPO_ROOT, RULES_SEED)
+    rules, why = read_rules(path)
+    if rules is None:
+        return refuse(why)
+    notes = []
+
+    def change(rows):
+        by_id = {r.get("id"): r for r in rows}
+        for fields in rules:
+            row = by_id.get(fields["id"])
+            if row is None:
+                rows.append(dict(fields, recorded_at=now_iso(), retired=None))
+                notes.append("added %s" % fields["id"])
+                continue
+            if row.get("kind") != RULE_KIND:
+                raise Refused("%s exists as a commitment row, not a Lee rule; give the rule another id" % fields["id"])
+            if is_retired(row):
+                raise Refused("%s is retired; its id stays taken, so give the rule another id" % fields["id"])
+            changed = sorted(k for k in set(fields) | set(SEED_FIELDS) if k != "id" and row.get(k) != fields.get(k))
+            if changed:
+                row.update({k: fields[k] for k in changed if k in fields})
+                for k in changed:
+                    if k not in fields:
+                        row.pop(k, None)
+                row.setdefault("history", []).append({"at": now_iso(), "changed": changed})
+                notes.append("updated %s (%s)" % (fields["id"], ", ".join(changed)))
+            else:
+                notes.append("unchanged %s" % fields["id"])
+
+    _mutate(root, change)
+    print("\n".join(notes))
+    return 0
+
+
+def _homes(root):
+    return {os.path.basename(os.path.realpath(root)): root}
+
+
+def cmd_check(args, root):
+    rows, notes = load_register(root)
+    if rows is None:
+        raise Unreadable(notes[0])
+    now = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+    homes = _homes(root)
+    shown = []
+    for r in rows:
+        if is_retired(r) or (args.id and r["id"] != args.id):
+            continue
+        shown.append(dict(id=r["id"], rule=r.get("rule"), owner=r.get("owner"), commitment=r.get("commitment"), **rate(r, now, homes)))
+    if args.id and not shown:
+        return refuse("no active row with id %s" % args.id)
+    shown.sort(key=lambda r: (COLOURS.index(r["colour"]) * -1, r["rule"] or 999, r["id"]))
+    if args.json:
+        print(json.dumps(shown, indent=1, sort_keys=True, ensure_ascii=False))
+        return 0
+    for r in shown:
+        print("%s\t%s\t%s\t%s" % (r["colour"].upper(), r["id"], r["owner"], "; ".join(r["reasons"])))
+        for c in r["checks"]:
+            print("  check %s\t%s\tquery=%s\tresult=%s\tlink=%s" % (c["id"], c["state"], c["query"], c["result"], c["link"]))
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="fm-commitment.sh")
     sub = parser.add_subparsers(dest="action", required=True)
     add = sub.add_parser("add")
-    for flag in ("--id", "--commitment", "--lee-words", "--owner", "--enforcement", "--verify"):
+    for flag in ("--id", "--commitment", "--lee-words", "--owner", "--enforcement", "--verify", "--refusal-test"):
         add.add_argument(flag)
     retire = sub.add_parser("retire")
     retire.add_argument("--id", required=True)
@@ -434,6 +900,11 @@ def main(argv):
     lst = sub.add_parser("list")
     lst.add_argument("--all", action="store_true")
     lst.add_argument("--json", action="store_true")
+    seed = sub.add_parser("seed")
+    seed.add_argument("--file")
+    chk = sub.add_parser("check")
+    chk.add_argument("--id")
+    chk.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.action == "add":
         missing = [f for f in ("id", "commitment", "lee_words", "enforcement", "verify") if getattr(args, f) is None]
@@ -441,7 +912,7 @@ def main(argv):
             return refuse("add needs " + ", ".join("--" + m.replace("_", "-") for m in missing))
     root = os.environ.get("FM_HOME") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
     try:
-        return {"add": cmd_add, "retire": cmd_retire, "list": cmd_list}[args.action](args, os.path.abspath(root))
+        return {"add": cmd_add, "retire": cmd_retire, "list": cmd_list, "seed": cmd_seed, "check": cmd_check}[args.action](args, os.path.abspath(root))
     except Refused as exc:
         return refuse(str(exc))
     except Unreadable as exc:

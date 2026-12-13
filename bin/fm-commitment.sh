@@ -3,9 +3,11 @@
 #
 # Usage:
 #   fm-commitment.sh add --id <slug> --commitment <text> --lee-words <quoted words, where and when>
-#                        [--owner <home id>] --enforcement <spec> --verify <spec>
+#                        [--owner <home id>] --enforcement <spec> --verify <spec> [--refusal-test <tests/file.test.sh::function>]
 #   fm-commitment.sh retire --id <slug> --reason <text>
 #   fm-commitment.sh list [--all] [--json]
+#   fm-commitment.sh seed [--file <rules json>]
+#   fm-commitment.sh check [--id <id>] [--json]
 #
 # Why: a promise to behave differently "from now on" that nothing enforces is how a fix gets announced and never turned on.
 # Every home keeps its own register at <FM_HOME>/data/standing-commitments.json ({"version":1,"rows":[...]}), and the
@@ -20,6 +22,7 @@
 #   --enforcement  the check, hook or guard that makes the old behaviour fail:
 #     file:<absolute path>                        the file must exist (refused at add when it does not)
 #     file:<absolute path>#contains=<literal>     and contain that literal, proving the check is wired in
+#     repo:<relative path>[#contains=<literal>]   the same, in this firstmate checkout (no .. part)
 #     memory | none                               accepted, always red: a memory note is not enforcement
 #   --verify  the proof that the commitment ran, which must exist after each occurrence:
 #     file:<absolute path or glob>[;max-age=<N>h]                  a matching file exists, newer than N hours when given
@@ -39,6 +42,35 @@
 #   Every path and glob is resolved on the machine that runs the officer, so a row's files and logs must be readable there.
 #   The regex is everything between `regex=` and the trailing options, so it may contain `;`. A path holds no `;`.
 #   Logs are read from their last 8 MiB, each line cut to 4000 characters.
+#
+# Lee rules (row kind "lee-rule"). A standing rule of Lee's is a row of the same register, so one register and one officer
+# serve both. docs/officers/lee-rules.json is the tracked owner of the rules; `seed` adds each rule as a row and, when a rule
+# changed there, updates the row and appends {at, changed} to its history (it never deletes or retires a row, and it refuses
+# the whole file when any rule is malformed). A rule carries: id, rule (its number), commitment, lee_words (his words, where
+# and when), source (the file or card that holds them), owner (a home id) and owner_note, enforcement (a spec above; none when
+# nothing refuses the old behaviour), refusal (the refusal quoted from the code with its file:line), refusal_test
+# (tests/<file>.test.sh::<function>, a test that drives the refusal and asserts it refuses), checks, correction (where it
+# differs from an earlier claim) and scope_gap (what the refusal does not cover).
+# A guard that builds a rule's refusal or check fills its row by editing that file and running `seed`.
+#
+# Outcome checks (a rule's `checks`, each {id, kind, max and/or min, label}): a typed, read-only count of something Lee can see,
+# never an agent's own status or log line, and each result carries the query, the count and a link so a report can quote it.
+#   gh       {repo, q}       GitHub search of issues and PRs through gh-axi (GET /search/issues); `{-7d}` in q is the date 7 days ago
+#   linear   {team, filter}  Linear GraphQL IssueFilter on one team (at most 250 items read), with the header from linear-token,
+#                            which is never printed; the endpoint is fixed (a test may redirect it under FM_TEST_SEAM=1)
+#   git      {args}          a read-only git list of this checkout: rev-list, log, ls-files or for-each-ref (no --output); with
+#                            --count the number it prints, otherwise the number of lines
+#   backlog  {home, regex}   lines of that home's data/backlog.md matching the regex
+# A read that fails, times out or answers something unexpected is unread: amber, never a count of 0.
+#
+# Colour (`check` prints it; the page-check officer shows it): derived on every run, never stored.
+#   green  a passing outcome check, or a tested refusal: refusal_test names an existing function in an existing test file of
+#          this checkout and the enforcement point is present. An existing file alone is never green.
+#   amber  watched but unproven: an unread check, an enforcement point with no refusal test and no check, an unresolved
+#          refusal test, or a tested refusal whose scope_gap says it does not cover the rule.
+#   red    unwatched (no enforcement point and no check), a failing outcome check, or an enforcement point that is gone.
+# A legacy commitment row (verify reads an agent's own logs) is red when a part fails, amber when both pass, and green only
+# with a tested refusal. `check` prints one line per row and one per check; --json prints the same as JSON for a report.
 #
 # Exit: 0 done, 2 refused (usage, malformed spec, missing enforcement file, duplicate or unknown id), 1 unreadable register.
 # The register is rewritten atomically under a lock (data/.standing-commitments.lock); docs/configuration/home-and-state.md

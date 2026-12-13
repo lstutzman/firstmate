@@ -123,7 +123,285 @@ test_an_unreadable_register_is_not_overwritten() {
   pass "an unreadable register stops add and is left untouched"
 }
 
+# ---- Lee rules: the rules seed file, typed outcome checks and the rating -------------------------------------------
+
+RULES_FILE="$ROOT/docs/officers/lee-rules.json"
+THIS_TEST="tests/fm-commitment.test.sh"
+
+new_home() {  # <name>: an empty fixture home; echoes its path
+  local dir="$TMP_ROOT/$1"
+  mkdir -p "$dir/data"
+  printf '%s' "$dir"
+}
+
+rules_json() {  # <file> <python expression building the rules list from `rule(n, **overrides)`>: writes a rules seed file
+  python3 -I - "$1" "$2" <<'PY'
+import json, sys
+def rule(n, **kw):
+    r = {"id": "r%d-test" % n, "rule": n, "owner": "quartermaster", "commitment": "Rule %d" % n, "lee_words": "Lee, 2026-12-13: \"words %d\"" % n,
+         "source": "a source", "enforcement": "none", "refusal": "none quoted", "checks": []}
+    r.update(kw)
+    return r
+json.dump({"version": 1, "rules": eval(sys.argv[2])}, open(sys.argv[1], "w"))
+PY
+}
+
+fake_gh() {  # <dir>: a gh-axi that answers GET /search/issues from <dir>/gh-mode (a number, fail or junk) and logs its arguments
+  local fakebin
+  fakebin=$(fm_fakebin "$1")
+  cat > "$fakebin/gh-axi" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$1/gh.calls"
+mode=\$(cat "$1/gh-mode")
+case "\$mode" in
+  fail) echo "HTTP 502: bad gateway" >&2; exit 1 ;;
+  junk) echo "not a number" ;;
+  *) echo "\$mode" ;;
+esac
+SH
+  chmod +x "$fakebin/gh-axi"
+  printf '%s' "$fakebin"
+}
+
+colours_of() {  # <home> [PATH prefix]: "<id>=<colour> ..." from check --json
+  FM_HOME="$1" PATH="${2:-$PATH}" bash "$COMMIT" check --json | jq -r 'sort_by(.id) | map("\(.id)=\(.colour)") | join(" ")'
+}
+
+test_seed_records_the_thirteen_rules_and_is_idempotent() {
+  local home out
+  home=$(new_home seed-all)
+  out=$(FM_HOME="$home" bash "$COMMIT" seed 2>&1) || fail "seeding the tracked rules was refused: $out"
+  assert_equals "13" "$(jq '[.rows[] | select(.kind == "lee-rule")] | length' "$home/data/standing-commitments.json")" "every rule becomes a row"
+  assert_equals "1 2 3 4 5 6 7 8 9 10 11 12 13" "$(jq -r '[.rows[].rule] | sort | map(tostring) | join(" ")' "$home/data/standing-commitments.json")" "the rows number the rules 1 to 13"
+  assert_equals "true" "$(jq '[.rows[] | (.lee_words | length > 0) and (.source | length > 0) and (.refusal | length > 0) and (.owner | length > 0)] | all' "$home/data/standing-commitments.json")" "each row carries his words, source, refusal and owner"
+  out=$(FM_HOME="$home" bash "$COMMIT" seed) || fail "a second seed failed"
+  assert_equals "13" "$(grep -c '^unchanged ' <<<"$out")" "seeding again changes nothing"
+  assert_equals "0" "$(jq '[.rows[] | select(.history)] | length' "$home/data/standing-commitments.json")" "a repeat seed records no history"
+  pass "seed records the 13 tracked rules once, each with Lee's words, source, refusal and owner, and a repeat seed changes nothing"
+}
+
+test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file() {
+  local home file out before
+  home=$(new_home seed-update)
+  file="$TMP_ROOT/seed-update.json"
+  rules_json "$file" '[rule(1), rule(2)]'
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the first seed failed"
+  rules_json "$file" '[rule(1, enforcement="repo:bin/fm-commitment.sh#contains=exec python3", refusal_test="'"$THIS_TEST"'::test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file"), rule(2)]'
+  out=$(FM_HOME="$home" bash "$COMMIT" seed --file "$file") || fail "the changed seed failed"
+  assert_contains "$out" "updated r1-test (enforcement, refusal_test)" "the update names the changed fields"
+  assert_contains "$out" "unchanged r2-test" "an untouched rule is left alone"
+  assert_equals "enforcement refusal_test" "$(jq -r '.rows[] | select(.id == "r1-test") | .history[0].changed | join(" ")' "$home/data/standing-commitments.json")" "the row's history records the change"
+  assert_equals "repo:bin/fm-commitment.sh#contains=exec python3" "$(jq -r '.rows[] | select(.id == "r1-test") | .enforcement' "$home/data/standing-commitments.json")" "the field holds the new value"
+  rules_json "$file" '[rule(1), rule(2)]'
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "dropping the optional fields failed"
+  assert_equals "null" "$(jq -c '.rows[] | select(.id == "r1-test") | .refusal_test' "$home/data/standing-commitments.json")" "a field dropped from the seed is dropped from the row"
+  before=$(cat "$home/data/standing-commitments.json")
+  for bad in 'rule(1, checks=[{"id": "c", "kind": "gh", "repo": "o/r", "q": "is:pr"}])' \
+             'rule(1, checks=[{"id": "c", "kind": "git", "args": ["push"], "max": 1}])' \
+             'rule(1, checks=[{"id": "c", "kind": "git", "args": ["log", "--output=x"], "max": 1}])' \
+             'rule(1, checks=[{"id": "c", "kind": "gh", "repo": "o/r", "q": "x", "max": 1}, {"id": "c", "kind": "gh", "repo": "o/r", "q": "y", "max": 1}])' \
+             'rule(1, checks=[{"id": "c", "kind": "ftp", "max": 1}])' \
+             'rule(1, refusal_test="tests/x.test.sh::test_x")' \
+             'rule(1, enforcement="repo:/etc/passwd")' \
+             'rule(1, enforcement="repo:../x")' \
+             'rule(1, owner="Bad Owner")' \
+             'rule(1), rule(1)' \
+             'rule(1), rule(2, rule=1)' \
+             'rule(1, surprise="x")'; do
+    rules_json "$file" "[$bad]"
+    out=$(FM_HOME="$home" bash "$COMMIT" seed --file "$file" 2>&1) && fail "a bad seed was accepted: $bad"
+    assert_contains "$out" "fm-commitment.sh:" "the refusal is the recorder's own: $bad"
+  done
+  assert_equals "$before" "$(cat "$home/data/standing-commitments.json")" "a refused seed records nothing"
+  pass "seed updates a changed rule with a history entry, drops removed fields, and refuses malformed rules and checks without touching the register"
+}
+
+test_check_colours_follow_tested_refusals_and_checks() {
+  local home file out fakebin
+  home=$(new_home colours)
+  file="$TMP_ROOT/colours.json"
+  fakebin=$(fake_gh "$TMP_ROOT/colours-gh")
+  printf '0' > "$TMP_ROOT/colours-gh/gh-mode"
+  local enf='repo:bin/fm-commitment.sh#contains=exec python3'
+  local ref="$THIS_TEST::test_check_colours_follow_tested_refusals_and_checks"
+  local gh='{"id": "c", "kind": "gh", "repo": "o/r", "q": "is:pr", "max": 0}'
+  rules_json "$file" "[rule(1, enforcement='$enf', refusal_test='$ref'),
+    rule(2, enforcement='$enf', refusal_test='$THIS_TEST::test_no_such_function'),
+    rule(3, enforcement='$enf'),
+    rule(4),
+    rule(5, enforcement='repo:bin/fm-commitment.sh#contains=text that is not in the file', refusal_test='$ref'),
+    rule(6, enforcement='$enf', refusal_test='$ref', scope_gap='covers one path only'),
+    rule(7, enforcement='$enf', refusal_test='$ref', scope_gap='covers one path only', checks=[$gh]),
+    rule(8, checks=[$gh]),
+    rule(9, enforcement='$enf', refusal_test='$ref', checks=[$gh])]"
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the fixture rules were refused"
+  assert_equals "r1-test=green r2-test=amber r3-test=amber r4-test=red r5-test=red r6-test=amber r7-test=green r8-test=green r9-test=green" \
+    "$(colours_of "$home" "$fakebin:$PATH")" \
+    "colours: a tested refusal is green, an untested or unresolved one amber, a lost enforcement point or no watch red, a gap caps a tested refusal and not a passing check"
+  out=$(FM_HOME="$home" bash "$COMMIT" check --id r2-test)
+  assert_contains "$out" "refusal test: refusal test test_no_such_function is not defined" "an unresolved test names what is missing"
+  out=$(FM_HOME="$home" bash "$COMMIT" check --id r5-test)
+  assert_contains "$out" "enforcement: enforcement file" "a lost enforcement point is named"
+  pass "check rates a row green only from a tested refusal or a passing outcome check, never because a file exists"
+}
+
+test_a_failed_read_is_amber_and_never_a_zero_count() {
+  local home file fakebin out
+  home=$(new_home gh-read)
+  file="$TMP_ROOT/gh-read.json"
+  fakebin=$(fake_gh "$TMP_ROOT/gh-read-bin")
+  rules_json "$file" '[rule(1, checks=[{"id": "none-allowed", "kind": "gh", "repo": "o/r", "q": "is:pr is:merged merged:>={-7d} NOT PC", "max": 0, "label": "L"}]),
+                        rule(2, checks=[{"id": "at-least-two", "kind": "gh", "repo": "o/r", "q": "is:pr", "min": 2}])]'
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the fixture rules were refused"
+  printf 'fail' > "$TMP_ROOT/gh-read-bin/gh-mode"
+  assert_equals "r1-test=amber r2-test=amber" "$(colours_of "$home" "$fakebin:$PATH")" "an unreadable GitHub is amber, even where a count of 0 would pass max=0"
+  out=$(FM_HOME="$home" PATH="$fakebin:$PATH" bash "$COMMIT" check --id r1-test)
+  assert_contains "$out" "unread: GitHub read failed (exit 1): HTTP 502" "the result says the read failed and why"
+  printf 'junk' > "$TMP_ROOT/gh-read-bin/gh-mode"
+  assert_equals "r1-test=amber r2-test=amber" "$(colours_of "$home" "$fakebin:$PATH")" "an answer that is not a number is amber"
+  printf '0' > "$TMP_ROOT/gh-read-bin/gh-mode"
+  assert_equals "r1-test=green r2-test=red" "$(colours_of "$home" "$fakebin:$PATH")" "valid input after the failure: 0 passes max=0 and fails min=2"
+  printf '3' > "$TMP_ROOT/gh-read-bin/gh-mode"
+  assert_equals "r1-test=red r2-test=green" "$(colours_of "$home" "$fakebin:$PATH")" "3 fails max=0 and passes min=2"
+  out=$(FM_HOME="$home" PATH="$fakebin:$PATH" bash "$COMMIT" check --id r1-test --json)
+  assert_equals "gh-axi api GET /search/issues?q=repo:o/r is:pr is:merged merged:>=$(date -u -d '7 days ago' +%F) NOT PC" "$(jq -r '.[0].checks[0].query' <<<"$out")" "the evidence carries the query with the date filled in"
+  assert_contains "$(jq -r '.[0].checks[0].link' <<<"$out")" "https://github.com/o/r/pulls?q=" "the evidence carries a GitHub link"
+  assert_equals "3 (limit max 0)" "$(jq -r '.[0].checks[0].result' <<<"$out")" "the evidence carries the result"
+  assert_no_grep 'POST\|PUT\|PATCH\|DELETE' "$TMP_ROOT/gh-read-bin/gh.calls" "a check makes only GET reads"
+  pass "a failed or unreadable GitHub read is amber, never a zero count; valid input afterwards is rated on its count; the evidence is the query, result and link"
+}
+
+test_linear_checks_read_the_team_without_echoing_the_credential() {
+  local home file out port token='Bearer lin_api_test_SECRET_9f3c' server="$TMP_ROOT/linear-server.py" fakebin
+  home=$(new_home linear-read)
+  file="$TMP_ROOT/linear-read.json"
+  fakebin=$(fm_fakebin "$TMP_ROOT/linear-bin")
+  cat > "$fakebin/linear-token" <<SH
+#!/usr/bin/env bash
+[ "\$*" = "header --print-to-pipe" ] || exit 2
+[ ! -e "$TMP_ROOT/linear-no-token" ] || exit 1
+printf '%s\n' '$token'
+SH
+  chmod +x "$fakebin/linear-token"
+  cat > "$server" <<'SERVER'
+import http.server, json, os, sys
+root = sys.argv[1]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        with open(f'{root}/linear-request.json', 'w') as f:
+            json.dump({'authorization': self.headers.get('Authorization'), 'body': body}, f)
+        with open(f'{root}/linear-answer') as f:
+            status, answer = f.read().split('\n', 1)
+        self.send_response(int(status))
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(answer.encode())
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+with open(f'{root}/linear-port.tmp', 'w') as f:
+    f.write(str(server.server_port))
+os.rename(f'{root}/linear-port.tmp', f'{root}/linear-port')
+server.serve_forever()
+SERVER
+  python3 -I "$server" "$TMP_ROOT" >/dev/null 2>&1 &
+  LINEAR_SERVER_PID=$!
+  trap 'kill "$LINEAR_SERVER_PID" 2>/dev/null; fm_test_cleanup' EXIT
+  for _ in $(seq 50); do [ -s "$TMP_ROOT/linear-port" ] && break; sleep 0.1; done
+  port=$(cat "$TMP_ROOT/linear-port") || fail "the stub Linear server did not start"
+  rules_json "$file" '[rule(1, checks=[{"id": "open-bugs", "kind": "linear", "team": "FLEET", "filter": {"state": {"type": {"eq": "started"}}}, "max": 2}])]'
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the fixture rules were refused"
+  live() {  # <status> <answer>: the rule's colour and the combined output for one stubbed Linear answer
+    printf '%s\n%s' "$1" "$2" > "$TMP_ROOT/linear-answer"
+    FM_HOME="$home" PATH="$fakebin:$PATH" FM_COMMITMENT_LINEAR_URL="http://127.0.0.1:$port/graphql" bash "$COMMIT" check --json 2>&1
+  }
+  out=$(live 200 '{"data":{"organization":{"urlKey":"acme"},"issues":{"nodes":[{"identifier":"FLEET-1"},{"identifier":"FLEET-2"}],"pageInfo":{"hasNextPage":false}}}}')
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$out")" "2 items pass max=2"
+  assert_equals "https://linear.app/acme/team/FLEET/all" "$(jq -r '.[0].checks[0].link' <<<"$out")" "the evidence links the team"
+  python3 -I -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["authorization"] == sys.argv[2], "the linear-token header was not sent"
+assert r["body"]["variables"]["filter"] == {"state": {"type": {"eq": "started"}}, "team": {"key": {"eq": "FLEET"}}}, r["body"]' "$TMP_ROOT/linear-request.json" "$token" \
+    || fail "the GraphQL request did not carry the credential and the team filter"
+  assert_not_contains "$out" "SECRET" "the credential is never printed"
+  out=$(live 200 '{"data":{"organization":{"urlKey":"acme"},"issues":{"nodes":[{"identifier":"A"},{"identifier":"B"},{"identifier":"C"}],"pageInfo":{"hasNextPage":false}}}}')
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$out")" "3 items fail max=2"
+  out=$(live 200 '{"data":{"organization":{"urlKey":"acme"},"issues":{"nodes":[{"identifier":"A"},{"identifier":"B"}],"pageInfo":{"hasNextPage":true}}}}')
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$out")" "a page that reaches max with more behind it fails"
+  out=$(live 200 '{"data":{"organization":{"urlKey":"acme"},"issues":{"nodes":[{"identifier":"A"}],"pageInfo":{"hasNextPage":true}}}}')
+  assert_equals "amber" "$(jq -r '.[0].colour' <<<"$out")" "a page under max with more behind it has an unknown count"
+  for answer in '500|{"data":null}' '200|{"data":null,"errors":[{"message":"Entity not found"}]}' '200|not json' '200|{"data":{"issues":{"nodes":null}}}'; do
+    out=$(live "${answer%%|*}" "${answer#*|}")
+    assert_equals "amber" "$(jq -r '.[0].colour' <<<"$out")" "an unreadable Linear answer is amber: $answer"
+    assert_not_contains "$out" "SECRET" "the credential is never printed on a failure"
+  done
+  : > "$TMP_ROOT/linear-no-token"
+  out=$(live 200 '{"data":{"organization":{"urlKey":"acme"},"issues":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}')
+  assert_equals "amber" "$(jq -r '.[0].colour' <<<"$out")" "no credential is amber, never a zero count"
+  rm -f "$TMP_ROOT/linear-no-token"
+  out=$(live 200 '{"data":{"organization":{"urlKey":"acme"},"issues":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}')
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$out")" "valid input after the failures: 0 items pass max=2"
+  kill "$LINEAR_SERVER_PID" 2>/dev/null || true
+  pass "a Linear check reads one team through linear-token and GraphQL, rates its count, never echoes the credential, and is amber when unread"
+}
+
+test_git_and_backlog_checks_read_this_checkout_and_a_home_backlog() {
+  local home file out
+  home=$(new_home qm-backlog)
+  file="$TMP_ROOT/git-backlog.json"
+  printf '# Backlog\n- [ ] a - one (repo: firstmate)\n- [ ] b - two (repo: other)\n' > "$home/data/backlog.md"
+  rules_json "$file" '[rule(1, checks=[{"id": "has-history", "kind": "git", "args": ["rev-list", "--count", "HEAD"], "min": 1}]),
+                        rule(2, checks=[{"id": "one-firstmate", "kind": "backlog", "home": "qm-backlog", "regex": "repo: firstmate", "min": 1, "max": 1}]),
+                        rule(3, checks=[{"id": "two-firstmate", "kind": "backlog", "home": "qm-backlog", "regex": "repo: firstmate", "min": 2}]),
+                        rule(4, checks=[{"id": "elsewhere", "kind": "backlog", "home": "no-such-home", "regex": "x", "max": 0}])]'
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the fixture rules were refused"
+  assert_equals "r1-test=green r2-test=green r3-test=red r4-test=amber" "$(colours_of "$home")" \
+    "git and backlog counts are rated, and a home that is not read is amber"
+  out=$(FM_HOME="$home" bash "$COMMIT" check --id r2-test --json)
+  assert_equals "file:$home/data/backlog.md" "$(jq -r '.[0].checks[0].link' <<<"$out")" "a backlog check links its file"
+  rm "$home/data/backlog.md"
+  assert_equals "r1-test=green r2-test=amber r3-test=amber r4-test=amber" "$(colours_of "$home")" "a missing backlog is amber, never an empty count"
+  pass "a git check counts a read-only git answer from this checkout and a backlog check counts matching lines of a home's backlog; an unreadable one is amber"
+}
+
+test_a_legacy_row_is_never_green_because_a_file_exists() {
+  local home out log
+  home=$(new_home legacy)
+  log="$TMP_ROOT/legacy.log"
+  printf '2026-12-13T10:00:00Z the commitment ran\n' > "$log"
+  FM_HOME="$home" bash "$COMMIT" add --id legacy-ok --commitment c --lee-words w --enforcement "file:$HOOK" --verify "log:$log;regex=ran" >/dev/null 2>&1 || fail "the legacy row was refused"
+  FM_HOME="$home" bash "$COMMIT" add --id legacy-bad --commitment c --lee-words w --enforcement "file:$HOOK" --verify "log:$log;regex=never" >/dev/null 2>&1 || fail "the failing legacy row was refused"
+  FM_HOME="$home" bash "$COMMIT" add --id legacy-tested --commitment c --lee-words w --enforcement "repo:bin/fm-commitment.sh#contains=exec python3" \
+    --refusal-test "$THIS_TEST::test_a_legacy_row_is_never_green_because_a_file_exists" --verify "log:$log;regex=ran" >/dev/null 2>&1 || fail "the tested legacy row was refused"
+  FM_HOME="$home" bash "$COMMIT" add --id legacy-none --commitment c --lee-words w --enforcement none --verify "log:$log;regex=ran" >/dev/null 2>&1 || fail "the none row was refused"
+  assert_equals "legacy-bad=red legacy-none=red legacy-ok=amber legacy-tested=green" "$(colours_of "$home")" \
+    "an enforcement file that exists plus a passing agent log is amber; a failing part is red; a tested refusal is green"
+  out=$(FM_HOME="$home" bash "$COMMIT" add --id no-point --commitment c --lee-words w --enforcement none --verify none --refusal-test "$THIS_TEST::test_x" 2>&1) && fail "a refusal test with no enforcement point was accepted"
+  assert_contains "$out" "--refusal-test needs a file or repo enforcement point" "the refusal says why"
+  pass "a standing commitment with an existing enforcement file and a passing log is amber; only a tested refusal makes it green"
+}
+
+test_tracked_rules_resolve_against_this_checkout() {
+  local home out
+  home=$(new_home tracked)
+  FM_HOME="$home" bash "$COMMIT" seed >/dev/null || fail "the tracked rules were refused"
+  out=$(FM_HOME="$home" PATH="$(fake_gh "$TMP_ROOT/tracked-gh"):$PATH" bash "$COMMIT" check --json)
+  # A rule's tested refusal and repo: enforcement point must exist in this checkout; the three hook rows point at installed hooks.
+  for n in 03 04 06 09; do
+    assert_equals "true" "$(jq --arg n "$n" '[.[] | select(.id | startswith("rule-" + $n))] | .[0].reasons | map(select(startswith("refusal test:") or startswith("enforcement:"))) | length == 0' <<<"$out")" \
+      "rule $n: its repo: enforcement point and its refusal test resolve in this checkout"
+  done
+  assert_equals "none" "$(jq -r '[.[] | select(.id | test("^rule-(01|02|05|07|13)")) | select(.colour != "red")] | map(.id) | if length == 0 then "none" else join(" ") end' <<<"$out")" "the rules with no enforcement point and no check are red"
+  assert_equals "0" "$(jq '[.[] | select(.id | test("^rule-1[012]")) | select(.colour == "green")] | length' <<<"$out")" "an installed hook with no test in this repository is never green"
+  pass "the tracked rules resolve: refusal tests and repo: enforcement points exist here, unwatched rules are red, installed hooks are never green"
+}
+
 fm_test_run test_add_records_one_row_with_every_field test_a_row_may_be_recorded_for_another_home \
   test_memory_and_none_are_accepted test_malformed_specs_are_refused \
   test_a_regex_may_hold_a_semicolon_and_options_follow_it test_a_duplicate_id_is_refused_and_retire_keeps_the_row \
-  test_list_shows_active_rows_and_all_on_request test_an_unreadable_register_is_not_overwritten
+  test_list_shows_active_rows_and_all_on_request test_an_unreadable_register_is_not_overwritten \
+  test_seed_records_the_thirteen_rules_and_is_idempotent test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file \
+  test_check_colours_follow_tested_refusals_and_checks test_a_failed_read_is_amber_and_never_a_zero_count \
+  test_linear_checks_read_the_team_without_echoing_the_credential test_git_and_backlog_checks_read_this_checkout_and_a_home_backlog \
+  test_a_legacy_row_is_never_green_because_a_file_exists test_tracked_rules_resolve_against_this_checkout
