@@ -111,6 +111,7 @@
    "source": "captain-shared.md; bin/fm-pr-drain.py:83",
    "enforcement": "none",
    "refusal": "None, by design: bin/fm-pr-drain.py:83 \"No cap on open PRs exists\" (Lee, 2026-11-24T07:55:24Z). Only the alarm remains: bin/fm-fleet-alarm.py:1907 appends working [key=ci-slots-over-<repo>] when P > S. The written rule and the code disagree (conflict B in the draft); Lee decides which wins.",
+   "correction": "The draft register cited the alarm at fm-fleet-alarm.py:158-160,1638; at origin/main 92b3bd40 the P > S announcement is at :1907 (the :158-160 lines are its docstring).",
    "checks": [
     {
      "id": "eligible-open-prs-within-slots",
