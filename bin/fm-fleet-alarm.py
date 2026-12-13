@@ -1839,7 +1839,12 @@ def check(channel):
         # The highest count seen while the drain is on, shared by every channel, so an ON notice that a later poll sends
         # names the count that turned the drain on, not only the lower count it is sent at.
         peaks = {repo: peak for repo, peak in stored.get('drain_peak', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
+        # The alarm's own first on observation of each repo and the count it read then, kept while the drain stays on
+        # (the latch may have set it earlier).
+        first_on = {repo: seen for repo, seen in stored.get('drain_first_on', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
         for repo, (side, count, why) in drain.items():
+            if side == 'on':
+                first_on.setdefault(repo, [int(now), int(count) if count.isdigit() and not why else 0])
             if side == 'on' and count.isdigit():
                 peaks[repo] = max(peaks.get(repo, 0), int(count))
         for repo, (side, count, why) in sorted(drain.items()):
@@ -1862,13 +1867,19 @@ def check(channel):
                 tripped = f'reached {peaks[repo]} eligible open PRs ({count} now)'
             else:
                 tripped = f'has {count} eligible open PRs'
+            # 'since' only when this alarm's first on read was already at the start point; otherwise the latch may have set it earlier.
+            first_at, first_count = first_on.get(repo, [int(now), 0])
+            at = time.strftime('%H:%MZ', time.gmtime(first_at))
+            crossed = bool(bounds) and first_count >= int(bounds[0])
+            when = f'since {at}' if crossed else f'seen ON at {at}'
             if side == 'on':
-                relay = (f'PR drain ON: {repo} {tripped}. Only exempt work and PR landing run there until it is '
-                         f'{lift}. No reply needed; homes with parked {repo} branches act on it.')
+                relay = (f'PR drain ON, {when}: {repo} {tripped}; the latch holds it on until the count is {lift}. '
+                         f'Only exempt work and PR landing run there until then. '
+                         f'No reply needed; homes with parked {repo} branches act on it.')
             else:
                 relay = (f'PR drain OFF: {repo} has {count} eligible open PRs. Ordinary ship work may resume there. '
                          'No reply needed.')
-            changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}: {repo} {tripped if side == "on" else f"has {count} eligible open PRs"} '
+            changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}{f", {when}" if side == "on" else ""}: {repo} {tripped if side == "on" else f"has {count} eligible open PRs"} '
                             + (f'(on at {start}{"; " + why[1:-1] if why.startswith("(") else ""}); only exempt work and PR '
                                f'landing may run there until it is {lift}'
                                if side == 'on' else '(switched off by config/pr-drain-off)' if why == '(drain off by config/pr-drain-off)'
@@ -2028,6 +2039,7 @@ def check(channel):
                        'suspect': {**stored.get('suspect', {}), channel: suspect},
                        'drain': {**stored.get('drain', {}), channel: announced},
                        'drain_peak': peaks,
+                       'drain_first_on': first_on,
                        'ci_slots': {**stored.get('ci_slots', {}), channel: slots_announced},
                        'branch_cap': {**stored.get('branch_cap', {}), channel: branches_announced},
                        'stuck': {**stored.get('stuck', {}), channel: stuck_state}, 'stuck_ahead': ahead_cache,
