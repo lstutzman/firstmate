@@ -169,8 +169,8 @@ and never make it into staging."): the alarm lives here because this timer alrea
 no second watcher runs. For a clone the PR drain lists, bin/fm-branch-cap.sh --rows names each parked or in-flight branch and the
 home task that holds it, bin/fm-pr-drain.py branches-ahead lists the remote branches ahead of staging with no open PR (landing/
 vehicles, staging and the default branch left out), and the eligible count comes from the same drain read. Three conditions:
-(a) a repository has a free PR place unused for more than stuck_parked_minutes (30). Free places are the drain threshold
-(half the branch cap) minus the eligible PR count, and none while the drain is on (it lifts only at its lift point). Each place starts aging when a complete poll first sees it free. A Navigator
+(a) a repository has a free PR place unused for more than stuck_parked_minutes (30). Free places are the opener's ceiling
+(the drain threshold, half the branch cap, minus 1) minus the eligible PR count and minus the inflight rows, never below 0, and none while the drain is on (it lifts only at its lift point). Each place starts aging when a complete poll first sees it free. A Navigator
 release between complete polls can account for a newly observed place. A place a release used is free again from the time of
 a later returned or expired record for that branch. It is retired once a branches-ahead read newer than the release no longer
 lists the branch and no home holds it; a place the count still shows free then starts a new clock. Overdue places count only up
@@ -1386,6 +1386,11 @@ def retired_parked_keys(path):
     return sorted(open_keys)
 
 
+# The Navigator's opener (pc-parked-release.py OPEN_CEILING = LIMIT - 1) stops non-exempt opens one below the drain threshold,
+# so no place is free at threshold - 1 eligible PRs. Kept here as a copy; do not import the Navigator's private tooling.
+OPEN_CEILING_BELOW_DRAIN = 1
+
+
 def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
     """Advance branch findings from a complete poll and return (key, opens, text, target) changes."""
     repo, threshold, count, rows, partial, ahead = (obs[k] for k in ('repo', 'threshold', 'count', 'rows', 'partial', 'ahead'))
@@ -1407,7 +1412,9 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
     for key in [key for key in fired if key.startswith('stuck-parked:')]:
         del fired[key]
     # While the drain is on (it lifts only at its lift point) no PR place is free, whatever the count.
-    waits = unused_places(state, 0 if obs.get('drain') == 'on' else max(0, threshold - count), entries, now, latest,
+    inflight = sum(1 for part, _, _ in rows if part == 'inflight')
+    waits = unused_places(state, 0 if obs.get('drain') == 'on' else max(0, threshold - OPEN_CEILING_BELOW_DRAIN - count - inflight),
+                          entries, now, latest,
                           lambda at, branch: branch not in ahead and branch not in owned and obs['ahead_at'] > at)
     if releasable:
         state.setdefault('releasable_since', now)

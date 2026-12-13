@@ -3063,6 +3063,27 @@ stuck_count 8
 stuck_tick 1
 pass 'no PR place is free while the drain is on, whatever the count'
 
+# FLEET-681: the opener holds at threshold - 1 (pc-parked-release.py OPEN_CEILING), so 7 eligible at threshold 8 leaves no free
+# place, and an inflight row fills one: 6 eligible plus one inflight row is also full. A releasable parked branch waits throughout.
+stuck_rows 'row parked fm/waiting task-waiting on slarti'
+before=$(stuck_events working "$free_key")
+stuck_count 7
+stuck_tick 1
+stuck_tick 3600
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail '7 eligible at threshold 8 must raise no free-place finding'
+stuck_count 6
+stuck_rows 'row parked fm/waiting task-waiting on slarti' 'row inflight fm/busy task-busy on slarti'
+stuck_tick 1
+stuck_tick 3600
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail 'an inflight row must fill a free place'
+stuck_rows 'row parked fm/waiting task-waiting on slarti'
+stuck_tick 1
+stuck_tick 1860
+[ "$(stuck_events working "$free_key")" -eq "$((before + 1))" ] || fail '6 eligible with no inflight row must still leave one overdue place'
+stuck_count 8
+stuck_tick 1
+pass 'free places use the opener ceiling (threshold - 1) and inflight rows fill places'
+
 # Free places with no parked branch left to release stay quiet: only excluded or in-flight work, then an empty queue.
 stuck_rows 'row parked fm/excluded-parked pc-6360-osm-credit on slarti' 'row inflight fm/busy task-busy on slarti'
 printf 'pc-6360-osm-credit\tsuperseded by the spec-locator fix\n' > "$TMP_ROOT/exclude.tsv"
@@ -3088,12 +3109,12 @@ stuck_count 8
 stuck_tick 1
 pass 'free places count as overdue only up to the parked branches that can still be released'
 
-# A release that returns frees its place again from the return, with the eligible count unchanged.
+# A release that returns frees its place again from the return, with the eligible count unchanged (6 against the opener ceiling of 7).
 # fm/next is parked locally, so no branch list names it.
 stuck_rows 'row parked fm/back task-back on slarti' 'row parked fm/next task-next on slarti'
 stuck_ahead 'ahead o/r 1' 'branch fm/back 1'
 before=$(stuck_events working "$free_key")
-stuck_count 7
+stuck_count 6
 stuck_tick 1
 stuck_record "$((at + 60))" task-back fm/back released
 stuck_tick 120
@@ -3108,7 +3129,7 @@ stuck_record "$at" task-next fm/next released
 stuck_tick 1
 [ "$(stuck_events resolved "$free_key")" -eq "$((before + 1))" ] || fail 'a new release must use the returned place'
 
-# fm/next opens its PR while another PR merges, so the count stays 7. The cached branch list was read
+# fm/next opens its PR while another PR merges, so the count stays 6. The cached branch list was read
 # before the release, so its absence proves nothing until the next read retires the used place.
 stuck_rows 'row parked fm/back task-back on slarti'
 stuck_tick 2

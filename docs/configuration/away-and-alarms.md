@@ -128,7 +128,7 @@ Nothing is closed; `bin/fm-herdr-session-cleanup.sh --finished-only` stays the c
 
 Each poll also looks for stuck branches (FLEET-547) in every project the PR drain lists, read-only.
 Three conditions are reported:
-(a) a repository has a free PR place (the drain threshold minus the eligible PR count, and none while the drain is on) that no Navigator release has used for more than `stuck_parked_minutes` (default 30), counted only while a parked branch could still be released;
+(a) a repository has a free PR place (the opener's ceiling, one below the drain threshold, minus the eligible PR count and the `inflight` rows, never below 0, and none while the drain is on) that no Navigator release has used for more than `stuck_parked_minutes` (default 30), counted only while a parked branch could still be released;
 (b) a branch the Navigator released has no open PR more than `stuck_released_hours` (default 3) after the release;
 (c) a branch with commits ahead of `staging` that no home's task record names and no open PR carries has been in that state more than `stuck_orphan_hours` (default 24).
 The thresholds sit in `config/fleet-alarm.json` next to the others.
