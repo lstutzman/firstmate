@@ -105,7 +105,8 @@
 #     truncated says more existed) as {id,state,band,startable,live} so a parent can follow one
 #     priority stream (fm-fleet-alarm.py top_stream): band is the row's `band:` body line (null
 #     when it has none), startable is a queued row with no hold, no unresolved blocker and no
-#     hold-until after today, and live is an in-flight row whose child endpoint exists and is not done.
+#     hold-until after today, and live is an in-flight row whose child is not done and whose endpoint
+#     exists or could not be read (remote, timed out, generation changed).
 #     provenance.summary_source
 #     distinguishes "local-ledger", "remote-ledger", and "remote-ledger-cache";
 #     freshness is "cached" only for the cache source, and observed_at/age_seconds
