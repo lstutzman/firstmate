@@ -140,7 +140,6 @@ test_an_unreadable_register_is_not_overwritten() {
 
 # ---- Lee rules: the rules seed file, typed outcome checks and the rating -------------------------------------------
 
-RULES_FILE="$ROOT/docs/officers/lee-rules.json"
 THIS_TEST="tests/fm-commitment.test.sh"
 
 new_home() {  # <name>: an empty fixture home; echoes its path
