@@ -38,7 +38,11 @@ fm_git_identity fmtest fmtest@example.com
 TMP_ROOT=$(fm_test_tmproot fm-secondmate-restart)
 mkdir -p "$TMP_ROOT"
 TMP_ROOT=$(cd "$TMP_ROOT" && pwd -P)
-trap 't3_fake_stop; rm -rf -- "$TMP_ROOT"' EXIT
+# A relaunch leaves the read-only state/<id>.git-hooks strip directory behind, which
+# plain rm -rf cannot empty (it printed "Permission denied" for every case and left
+# the tree in /tmp). fm_test_remove_tree restores write access first; fm_test_cleanup
+# then removes the registered roots and the registry this EXIT trap replaced.
+trap 't3_fake_stop; fm_test_remove_tree "$TMP_ROOT"; fm_test_cleanup' EXIT
 
 # A session-provider stub that models the two things this pass depends on: the
 # harness exit command stops the agent, a launch brief starts the replacement,
@@ -77,7 +81,7 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
-          if [ -e "$D/remote-relaunch-start" ] && [ ! -e "$D/remote-relaunch-end" ]; then
+          if [ ! -e "$D/remote-relaunch-end" ]; then
             : > "$D/local-relaunch-during-remote"
           fi
           printf 'zsh' > "$D/command.$target"
@@ -499,6 +503,20 @@ case "${rargs[1]:-}" in
         /bin/sleep 2
         : > "$FM_FAKE_DIR/remote-relaunch-end"
         ;;
+      overlap-relaunch)
+        # Ends the moment a local mate's lifecycle progresses before this relaunch has
+        # ended (the fake tmux records that), never after a fixed time, so a
+        # slow machine cannot close the window the test asserts on. The 60 s bound
+        # only turns a parent that serialized the relaunches into a failed assertion
+        # instead of a hang; a parent that overlaps them never reaches it.
+        : > "$FM_FAKE_DIR/remote-relaunch-start"
+        i=0
+        until [ -e "$FM_FAKE_DIR/local-relaunch-during-remote" ] || [ ! -d "$FM_FAKE_DIR" ] || [ "$i" -ge 6000 ]; do
+          /bin/sleep 0.01
+          i=$((i + 1))
+        done
+        [ ! -d "$FM_FAKE_DIR" ] || : > "$FM_FAKE_DIR/remote-relaunch-end"
+        ;;
       held-relaunch)
         # Ends when the test says so, never on a clock; a vanished fake dir ends it too.
         : > "$FM_FAKE_DIR/remote-relaunch-start"
@@ -772,7 +790,7 @@ test_post_stop_failure_is_reported_unreached() {
 test_relaunches_do_not_block_persist_polling() {
   local dir out rc
   dir=$(new_case relaunch-polling)
-  setup_remote_case "$dir" sm1 slow-relaunch
+  setup_remote_case "$dir" sm1 overlap-relaunch
   add_local_mate "$dir" sm2
   printf -- '- sm2 - local domain (home: %s; scope: things; projects: p; added 2026-09-03)\n' \
     "$dir/sm2-home" >> "$dir/home/data/secondmates.md"
