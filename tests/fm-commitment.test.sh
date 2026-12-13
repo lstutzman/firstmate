@@ -381,6 +381,126 @@ test_git_and_backlog_checks_read_this_checkout_and_a_home_backlog() {
   pass "a git check counts a read-only git answer from this checkout and a backlog check counts matching lines of a home's backlog; an unreadable one is amber"
 }
 
+test_a_stack_check_is_red_for_related_open_prs_with_none_stacked() {
+  local home file out port fakebin dir="$TMP_ROOT/stack" server="$TMP_ROOT/stack-server.py" now old
+  home=$(new_home stack)
+  file="$TMP_ROOT/stack.json"
+  mkdir -p "$dir"
+  fakebin=$(fm_fakebin "$dir")
+  now=$(date -u +%FT%TZ)
+  old=$(date -u -d '5 days ago' +%FT%TZ)
+  cat > "$fakebin/gh-axi" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$dir/gh.calls"
+[ ! -e "$dir/gh-fail" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
+cat "$dir/pulls.jsonl"
+SH
+  cat > "$fakebin/linear-token" <<SH
+#!/usr/bin/env bash
+printf 'Bearer lin_api_stack_SECRET\n'
+SH
+  chmod +x "$fakebin/gh-axi" "$fakebin/linear-token"
+  cat > "$server" <<'SERVER'
+import http.server, json, os, re, sys
+root = sys.argv[1]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if os.path.exists(f'{root}/linear-fail'):
+            self.send_response(500)
+            self.end_headers()
+            return
+        db = json.load(open(f'{root}/linear.json'))
+        data, errors = {}, []
+        for alias, ident in re.findall(r'(i\d+): issue\(id: "([^"]+)"\)', body['query']):
+            item = db.get(ident)
+            if item is None:
+                data[alias] = None
+                errors.append({'message': 'Entity not found', 'path': [alias]})
+                continue
+            data[alias] = {'identifier': ident,
+                           'parent': {'identifier': item['parent']} if item.get('parent') else None,
+                           'relations': {'nodes': [{'type': 'blocks', 'relatedIssue': {'identifier': o}} for o in item.get('blocks', [])]},
+                           'inverseRelations': {'nodes': [{'type': 'blocks', 'issue': {'identifier': o}} for o in item.get('blocked_by', [])]}}
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps({'data': data, **({'errors': errors} if errors else {})}).encode())
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+with open(f'{root}/port.tmp', 'w') as f:
+    f.write(str(server.server_port))
+os.rename(f'{root}/port.tmp', f'{root}/port')
+server.serve_forever()
+SERVER
+  python3 -I "$server" "$dir" >/dev/null 2>&1 &
+  STACK_SERVER_PID=$!
+  trap 'kill "$STACK_SERVER_PID" 2>/dev/null; fm_test_cleanup' EXIT
+  for _ in $(seq 50); do [ -s "$dir/port" ] && break; sleep 0.1; done
+  port=$(cat "$dir/port") || fail "the stub Linear server did not start"
+  rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0}])]'
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the fixture rules were refused"
+  pr() {  # <number> <title> <head> <base> <created>: one pull request line as the GitHub read returns it
+    jq -nc --argjson n "$1" --arg t "$2" --arg h "$3" --arg b "$4" --arg c "$5" '{n: $n, h: $h, b: $b, t: $t, c: $c, body: ""}'
+  }
+  verdict() {  # the rule's colour and result for the current stubs
+    FM_HOME="$home" PATH="$fakebin:$PATH" FM_TEST_SEAM=1 FM_COMMITMENT_LINEAR_URL="http://127.0.0.1:$port/graphql" bash "$COMMIT" check --json 2>&1
+  }
+  printf '{"PC-1":{"parent":"PC-100"},"PC-2":{"parent":"PC-100"},"PC-3":{"parent":"PC-200"},"PC-4":{"blocks":["PC-5"]},"PC-5":{}}' > "$dir/linear.json"
+
+  # red: two open PRs under one Linear parent, both on staging, none stacked
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now"; pr 12 'feat: two (PC-2)' fm/two staging "$now"; } > "$dir/pulls.jsonl"
+  out=$(verdict)
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$out")" "related open PRs with none stacked are red"
+  assert_equals "1 (limit max 0): o/r#11, o/r#12 unstacked" "$(jq -r '.[0].checks[0].result' <<<"$out")" "the result names the unstacked pair"
+  assert_contains "$(jq -r '.[0].checks[0].link' <<<"$out")" "https://github.com/o/r/pulls?q=" "the evidence carries a link"
+  assert_contains "$(jq -r '.[0].checks[0].query' <<<"$out")" "gh-axi api GET /repos/o/r/pulls?state=open" "the evidence carries the query"
+  assert_not_contains "$out" "SECRET" "the credential is never printed"
+
+  # red: a blocked-by link relates PRs that share no parent
+  { pr 21 'fix (PC-4)' fm/four staging "$now"; pr 22 'fix (PC-5)' fm/five staging "$now"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocks relation makes two PRs related"
+
+  # green: the related pair is stacked, the second PR's base is the first one's head branch
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now"; pr 12 'feat: two (PC-2)' fm/two fm/one "$now"; } > "$dir/pulls.jsonl"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a stacked related pair is green"
+
+  # green: no related PRs (different parents, and a PR that cites no item)
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now"; pr 13 'feat: three (PC-3)' fm/three staging "$now"; pr 14 'chore: nothing cited' fm/x staging "$now"; } > "$dir/pulls.jsonl"
+  out=$(verdict)
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$out")" "open PRs under different parents are green"
+  assert_equals "0 (limit max 0)" "$(jq -r '.[0].checks[0].result' <<<"$out")" "no related PRs counts 0"
+
+  # green: related and unstacked, but every PR is older than the window; an item Linear does not know is no relation
+  { pr 11 'feat: one (PC-1)' fm/one staging "$old"; pr 12 'feat: two (PC-2)' fm/two staging "$old"; } > "$dir/pulls.jsonl"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a related pair with no PR in the window is green"
+  { pr 31 'feat (PC-999)' fm/a staging "$now"; pr 32 'feat (PC-998)' fm/b staging "$now"; } > "$dir/pulls.jsonl"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "items Linear does not know are unrelated, not a failed read"
+
+  # amber: a failed GitHub or Linear read is never a count of 0; valid input afterwards is rated
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now"; pr 12 'feat: two (PC-2)' fm/two staging "$now"; } > "$dir/pulls.jsonl"
+  : > "$dir/gh-fail"
+  out=$(verdict)
+  assert_equals "amber" "$(jq -r '.[0].colour' <<<"$out")" "an unreadable GitHub is amber"
+  assert_contains "$(jq -r '.[0].checks[0].result' <<<"$out")" "unread: GitHub read failed (exit 1): HTTP 502" "the result says why"
+  rm -f "$dir/gh-fail"
+  : > "$dir/linear-fail"
+  assert_equals "amber" "$(jq -r '.[0].colour' <<<"$(verdict)")" "unreadable Linear relations are amber"
+  rm -f "$dir/linear-fail"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "valid input after the failures is rated again"
+  printf 'not json\n' > "$dir/pulls.jsonl"
+  assert_equals "amber" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a pull request line that is not JSON is amber"
+  assert_no_grep 'POST\|PUT\|PATCH\|DELETE' "$dir/gh.calls" "the check makes only GET reads"
+  for bad in '"kind": "stack", "repo": "o/r", "max": 0' '"kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 0, "max": 0' \
+             '"kind": "stack", "repo": "o/r", "team": "pc", "max": 0' '"kind": "stack", "team": "PC", "max": 0'; do
+    rules_json "$file" "[rule(1, checks=[{\"id\": \"c\", $bad}])]"
+    FM_HOME="$(new_home stack-bad)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "a malformed stack check was accepted: $bad"
+  done
+  kill "$STACK_SERVER_PID" 2>/dev/null || true
+  pass "a stack check is red for a related group of open PRs with none stacked, green for a stacked pair, no related PRs or none in the window, and amber when GitHub or Linear cannot be read"
+}
+
 test_a_legacy_row_is_never_green_because_a_file_exists() {
   local home out log
   home=$(new_home legacy)
@@ -408,7 +528,7 @@ test_tracked_rules_resolve_against_this_checkout() {
     assert_equals "true" "$(jq --arg n "$n" '[.[] | select(.id | startswith("rule-" + $n))] | .[0].reasons | map(select(startswith("refusal test:") or startswith("enforcement:"))) | length == 0' <<<"$out")" \
       "rule $n: its repo: enforcement point and its refusal test resolve in this checkout"
   done
-  assert_equals "none" "$(jq -r '[.[] | select(.id | test("^rule-(01|02|05|07|13)")) | select(.colour != "red")] | map(.id) | if length == 0 then "none" else join(" ") end' <<<"$out")" "the rules with no enforcement point and no check are red"
+  assert_equals "none" "$(jq -r '[.[] | select(.id | test("^rule-(01|05|07|13)")) | select(.colour != "red")] | map(.id) | if length == 0 then "none" else join(" ") end' <<<"$out")" "the rules with no enforcement point and no check are red"
   assert_equals "0" "$(jq '[.[] | select(.id | test("^rule-1[012]")) | select(.colour == "green")] | length' <<<"$out")" "an installed hook with no test in this repository is never green"
   pass "the tracked rules resolve: refusal tests and repo: enforcement points exist here, unwatched rules are red, installed hooks are never green"
 }
@@ -419,5 +539,5 @@ fm_test_run test_add_records_one_row_with_every_field test_a_row_may_be_recorded
   test_list_shows_active_rows_and_all_on_request test_an_unreadable_register_is_not_overwritten \
   test_seed_records_the_thirteen_rules_and_is_idempotent test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file \
   test_check_colours_follow_tested_refusals_and_checks test_a_failed_read_is_amber_and_never_a_zero_count \
-  test_linear_checks_read_the_team_without_echoing_the_credential test_git_and_backlog_checks_read_this_checkout_and_a_home_backlog \
+  test_linear_checks_read_the_team_without_echoing_the_credential test_a_stack_check_is_red_for_related_open_prs_with_none_stacked test_git_and_backlog_checks_read_this_checkout_and_a_home_backlog \
   test_a_legacy_row_is_never_green_because_a_file_exists test_tracked_rules_resolve_against_this_checkout

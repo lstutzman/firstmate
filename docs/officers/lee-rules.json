@@ -23,7 +23,17 @@
    "source": "captain-shared.md 'Codex and PR landing'; PropertyCompass2 sdlc.md:88",
    "enforcement": "none",
    "refusal": "None. At origin/main 92b3bd40 fm-brief.sh and fm-spawn.sh accept an optional --base-branch but nothing picks the parent branch; fm-brief.sh refuses --shape stack, which is a Gerrit-only shape. Backlog items pc-stack-brief-path and pr-drain-stack-once, and the stack outcome check, fill this row.",
-   "checks": []
+   "checks": [
+    {
+     "id": "related-open-prs-unstacked",
+     "kind": "stack",
+     "repo": "lstutzman/PropertyCompass2",
+     "team": "PC",
+     "window_hours": 48,
+     "max": 0,
+     "label": "Groups of open PropertyCompass2 PRs that share a Linear parent or a blocked-by link, with one opened in the last 48 hours, and no PR in the group based on another's branch"
+    }
+   ]
   },
   {
    "id": "rule-03-linear-item",
