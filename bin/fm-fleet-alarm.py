@@ -1839,11 +1839,12 @@ def check(channel):
         # The highest count seen while the drain is on, shared by every channel, so an ON notice that a later poll sends
         # names the count that turned the drain on, not only the lower count it is sent at.
         peaks = {repo: peak for repo, peak in stored.get('drain_peak', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
-        # The alarm's own first on observation of each repo, kept while the drain stays on (the latch may have set it earlier).
-        first_on = {repo: at for repo, at in stored.get('drain_first_on', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
+        # The alarm's own first on observation of each repo and the count it read then, kept while the drain stays on
+        # (the latch may have set it earlier).
+        first_on = {repo: seen for repo, seen in stored.get('drain_first_on', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
         for repo, (side, count, why) in drain.items():
             if side == 'on':
-                first_on.setdefault(repo, int(now))
+                first_on.setdefault(repo, [int(now), int(count) if count.isdigit() and not why else 0])
             if side == 'on' and count.isdigit():
                 peaks[repo] = max(peaks.get(repo, 0), int(count))
         for repo, (side, count, why) in sorted(drain.items()):
@@ -1866,9 +1867,10 @@ def check(channel):
                 tripped = f'reached {peaks[repo]} eligible open PRs ({count} now)'
             else:
                 tripped = f'has {count} eligible open PRs'
-            # 'since' only when this alarm watched the count cross the start point; otherwise the latch may have set it earlier.
-            at = time.strftime('%H:%MZ', time.gmtime(first_on.get(repo, now)))
-            crossed = bool(bounds) and not why and peaks.get(repo, 0) >= int(bounds[0])
+            # 'since' only when this alarm's first on read was already at the start point; otherwise the latch may have set it earlier.
+            first_at, first_count = first_on.get(repo, [int(now), 0])
+            at = time.strftime('%H:%MZ', time.gmtime(first_at))
+            crossed = bool(bounds) and first_count >= int(bounds[0])
             when = f'since {at}' if crossed else f'seen ON at {at}'
             if side == 'on':
                 relay = (f'PR drain ON, {when}: {repo} {tripped}; the latch holds it on until the count is {lift}. '

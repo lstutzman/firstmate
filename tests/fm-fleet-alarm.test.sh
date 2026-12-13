@@ -2646,6 +2646,39 @@ run_alarm timer >/dev/null
 run_alarm check >/dev/null
 pass 'the drain-on notice names the start point when the alarm never saw the tripping count'
 
+# The ON time is the alarm's persisted first on read, not the time a later poll sends the notice: seed it at 01:00Z.
+seed_first_on() {
+  jq --argjson seen "$1" '.drain_first_on["o/r"] = $seen' "$HOME_FIX/state/.fleet-alarm.json" > "$TMP_ROOT/alarm-seed.json"
+  mv "$TMP_ROOT/alarm-seed.json" "$HOME_FIX/state/.fleet-alarm.json"
+}
+drain 'on o/r 8'
+run_alarm timer >/dev/null
+seed_first_on '[3600, 8]'
+drain 'on o/r 7'
+out=$(run_alarm check)
+assert_contains "$out" 'PR drain on, since 01:00Z: o/r reached 8 eligible open PRs (7 now)' \
+  'a later channel must print the first on time the alarm persisted'
+drain 'off o/r 6'
+run_alarm timer >/dev/null
+run_alarm check >/dev/null
+pass 'the drain-on notice prints the persisted first on time'
+
+# The timer first sees the drain on at 7 (latched by another reader); the count then rises to 9 before the check channel
+# announces. The alarm never saw the crossing, so the notice must say 'seen ON at', not 'since'.
+drain 'on o/r 7'
+run_alarm timer >/dev/null
+seed_first_on '[3600, 7]'
+drain 'on o/r 9'
+run_alarm timer >/dev/null
+out=$(run_alarm check)
+assert_contains "$out" 'PR drain on, seen ON at 01:00Z: o/r has 9 eligible open PRs' \
+  'a peak seen after the first on read must not turn seen ON into since'
+case "$out" in *'since 01:00Z'*) fail "a later peak must not claim the alarm saw the crossing: $out" ;; esac
+drain 'off o/r 6'
+run_alarm timer >/dev/null
+run_alarm check >/dev/null
+pass 'since is chosen from the first on read, not a later peak'
+
 # FLEET-662: per-machine /tmp file quota, read with df -i (stubbed), announced as a change only.
 drain 'off o/r 0'
 cat > "$BIN_FIX/df-fixture" <<'SH'
