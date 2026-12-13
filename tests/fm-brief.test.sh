@@ -1819,14 +1819,23 @@ test_stacked_on_renders_the_stack_and_is_bounded() {
     [ "$base" = feature/pc-1-parent ] || fail "the stacked $mode brief recorded base '$base', not its parent branch"
     assert_grep 'Stacked on: feature/pc-1-parent' "$brief" "the stacked $mode brief has no Stacked on line"
     # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
-    assert_grep 'This task is a stacked PR: it builds on the unmerged PR whose head branch is `feature/pc-1-parent`, so your PR'"'"'s base is `feature/pc-1-parent`, never the repository default.' "$brief" \
+    assert_grep 'This task is a stacked PR: it builds on the unmerged PR whose head branch is `feature/pc-1-parent`, so your PR'"'"'s base is `feature/pc-1-parent`.' "$brief" \
       "the stacked $mode brief does not say the PR is stacked on the parent"
     # shellcheck disable=SC2016
     assert_grep 'restack with `git rebase --onto origin/feature/pc-1-parent <old parent head> fm/'"$id"'`' "$brief" \
       "the stacked $mode brief does not say how to restack"
     # shellcheck disable=SC2016
-    assert_grep 'Never force-push `feature/pc-1-parent`, the default branch or another session'"'"'s branch.' "$brief" \
+    assert_grep 'Never force-push `feature/pc-1-parent`, the parent'"'"'s base or another session'"'"'s branch.' "$brief" \
       "the stacked $mode brief does not fence the force-push"
+    assert_grep 'When the parent merges and its head branch is deleted, GitHub retargets your PR to the parent'"'"'s base;' "$brief" \
+      "the stacked $mode brief does not make the forge retarget conditional on the parent branch's deletion"
+    # shellcheck disable=SC2016
+    assert_grep 'If your PR is still based on a merged or deleted parent branch, retarget it with `gh pr edit <your PR number> --base <parent'"'"'s base>` and recheck it before you report it ready.' "$brief" \
+      "the stacked $mode brief does not tell the worker to retarget a PR left on a merged parent"
+    assert_grep 'Never ask for a merge while your PR'"'"'s base is a merged parent'"'"'s branch.' "$brief" \
+      "the stacked $mode brief does not forbid a merge ask on a merged parent's branch"
+    ! grep -q -e 'retargets your PR to the default branch' -e 'never the repository default' "$brief" \
+      || fail "the stacked $mode brief still claims an unconditional retarget to the default branch"
   done
   # shellcheck disable=SC2016
   assert_grep '--force-with-lease=fm/brief-stacked-direct-pr:<last pushed sha> origin fm/brief-stacked-direct-pr' "$home/data/brief-stacked-direct-pr/brief.md" \

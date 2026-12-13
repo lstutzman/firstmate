@@ -277,7 +277,8 @@ Dispatch is three steps.
 The capacity guards treat a stacked ship like any other fresh ship.
 It holds one project place and one working branch, counted once under its branch name and then as an open PR.
 The landing lag and the branch cap hold it, because stacking does not reduce its branch count; only the `--base-branch main` hotfix lane is exempt.
-The merge path is unchanged: the project's merger lands each PR, and `bin/fm-pr-merge.sh --stack` merges a GitHub stacked pull request set in attended posture.
+The project's merger lands each PR, and `bin/fm-pr-merge.sh --stack` merges a GitHub stacked pull request set in attended posture.
+The merger does not itself check that a stacked PR's base is the development branch: GitHub retargets the child to the parent's base only when the parent's head branch is deleted on merge, so the Definition of done tells the worker to retarget a PR still based on a merged or deleted parent branch with `gh pr edit <n> --base <parent's base>` and recheck it before it reports the PR ready.
 
 ## PR text selection (data/projects.md pr= token)
 
