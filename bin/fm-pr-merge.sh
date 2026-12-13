@@ -38,6 +38,9 @@
 # the merge; it is refused while the away-posture record exists, for an office,
 # and for --stack. A --stack merge applies the same check to every member
 # before anything merges, and refuses the whole stack, naming the member.
+# A single GitHub pull request whose base is the head branch of a merged or
+# closed pull request (with none open), or a branch gone from origin, is refused
+# with the gh pr edit --base fix, because the merge would land on a dead branch.
 # The one exception is the merge commit this script's own --update-branch
 # created for the task: when the update lands, it appends
 # merge_update_branch=<new head> <base tip> to the task's meta, the base tip
@@ -1752,6 +1755,65 @@ EOF
   FM_PR_GITHUB_BASE=$base
 }
 
+# A dependent pull request stays based on its parent's head branch after the
+# parent merges unless GitHub retargets it, and GitHub retargets only when that
+# branch is deleted, which this merger refuses by default. Merging the child
+# then reports success while its commits land on the dead parent branch. Refuse
+# a base that is the head of a merged or closed pull request (with no open
+# one), or a branch that no longer exists. One GraphQL read answers both; an
+# unreadable answer refuses, because the base cannot be ruled out. An open
+# parent stays allowed and --stack never reaches this check.
+github_refuse_dead_base() {
+  local fields line base_exists='' more='' dead='' open='' number state parent_base='' refusals=''
+  # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
+  if ! fields=$(gh api graphql \
+    -f query='query($owner:String!,$repo:String!,$ref:String!,$head:String!){repository(owner:$owner,name:$repo){ref(qualifiedName:$ref){name} pullRequests(headRefName:$head,states:[OPEN,MERGED,CLOSED],first:20){pageInfo{hasNextPage} nodes{number state baseRefName headRepository{nameWithOwner}}}}}' \
+    -f "owner=$PR_OWNER" -f "repo=$PR_REPO" -f "ref=refs/heads/$FM_PR_GITHUB_BASE" -f "head=$FM_PR_GITHUB_BASE" \
+    --jq '.data.repository | "ref=" + (if .ref == null then "no" else "yes" end), "more=" + (.pullRequests.pageInfo.hasNextPage | tostring), (.pullRequests.nodes[] | "pr=" + (.number | tostring) + ":" + .state + ":" + .baseRefName + ":" + (.headRepository.nameWithOwner // ""))' \
+    2>/dev/null) || [ -z "$fields" ]; then
+    echo "error: refusing to merge $URL: could not read whether its base branch $FM_PR_GITHUB_BASE is still live" >&2
+    return 1
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      ref=*) base_exists=${line#ref=} ;;
+      more=*) more=${line#more=} ;;
+      pr=*)
+        number=${line#pr=}
+        state=${number#*:}
+        number=${number%%:*}
+        # A fork can reuse the branch name; only this repository's PRs count.
+        [ "${state##*:}" = "$PR_OWNER/$PR_REPO" ] || continue
+        state=${state%:*}
+        case "$state" in
+          OPEN:*) open=$number ;;
+          MERGED:* | CLOSED:*)
+            dead=${dead:-$number}
+            [ -n "$parent_base" ] || parent_base=${state#*:}
+            ;;
+        esac
+        ;;
+    esac
+  done <<FIELDS
+$fields
+FIELDS
+  [ -n "$base_exists" ] && [ "$more" = false ] || {
+    echo "error: refusing to merge $URL: could not read whether its base branch $FM_PR_GITHUB_BASE is still live" >&2
+    return 1
+  }
+  [ -z "$open" ] || [ "$base_exists" = no ] || return 0
+  if [ "$base_exists" = no ]; then
+    refusals="base branch $FM_PR_GITHUB_BASE no longer exists on origin"
+  elif [ -n "$dead" ]; then
+    refusals="base branch $FM_PR_GITHUB_BASE is the head of pull request #$dead, which is not open"
+  else
+    return 0
+  fi
+  echo "error: refusing to merge $URL: $refusals, so the merge would land on a dead parent branch and never reach the trunk" >&2
+  echo "error: retarget it first: gh pr edit ${URL##*/} --repo $PR_OWNER/$PR_REPO --base ${parent_base:-<parent-base-branch>}" >&2
+  return 1
+}
+
 # mergeable reads UNKNOWN for a short while after a push or base-branch change
 # while GitHub recomputes it; retry a bounded number of times, re-reading and
 # re-checking every live condition on each attempt, rather than refusing a pull
@@ -2980,6 +3042,7 @@ case "$PROVIDER" in
     github_add_squash_summary "$@"
     FM_PR_GITHUB_CALLER_METHOD=$(caller_merge_method "$@")
     github_verify_mergeable_with_retry || exit 1
+    github_refuse_dead_base || exit 1
     github_merge_explicit=false
     [ -z "$FM_PR_GITHUB_CALLER_METHOD" ] || github_merge_explicit=true
     github_guard_merge_commits "${FM_PR_GITHUB_CALLER_METHOD:-$github_default_method}" "$github_merge_explicit" || exit 1
