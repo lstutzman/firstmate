@@ -82,8 +82,12 @@ Standing commitments. Each --home keeps a register of its "from now on" promises
 format, the spec grammar and the evaluation: data/standing-commitments.json). Every unretired row of every read home
 is evaluated on each run, page "Standing commitments":
 
-  commitment-unproven   high. A row whose enforcement point is missing, or is `memory` or `none`, or whose
-                 verification finds nothing. The evidence says which part failed. A row with only a memory note is red.
+  commitment-unproven   high. A row rated red by fm-commitment.py rate(): an enforcement point that is missing, or is
+                 `memory` or `none` with no outcome check, a verification that finds nothing, or an outcome check that fails.
+                 The evidence says which part failed. A row is green only from a passing outcome check (a read-only count of
+                 GitHub, Linear, git or a backlog) or a tested refusal, never because a file exists; amber (watched but
+                 unproven: an unread check, or an enforcement point no test or check proves) is listed in the digest and
+                 files nothing. A row of Lee's rules (kind lee-rule) lists each check's query, result and link.
   commitment-unrecorded medium. A status line from the last 48 hours in any read home whose text says "from now on",
                  "every time" or "standing" about the home's own behaviour (fm-commitment.py PHRASES: quoted spans,
                  trigger terms listed with "or", "outstanding", the Linear Standing label and a rule id do not count)
@@ -93,7 +97,7 @@ is evaluated on each run, page "Standing commitments":
 
 Both go through the filing, digest and auto-close paths below unchanged, routed `owner home: enforce or retire the
 commitment`, and never start work (neither is in START_SOURCES). The digest ends with a "Standing commitments" section
-listing every row, green or red, with the reason. An unreadable register is a coverage note and stops its rows' findings
+listing every row, green, amber or red, with the reason. An unreadable register is a coverage note and stops its rows' findings
 from counting toward an auto-close; while any register is unread, a status line that carries a [commitment=<id>] mark is
 not flagged commitment-unrecorded, because its row may be in the register that was not read.
 A home's id is its folder's basename. When several --home paths share a basename (a main home and its worktree copies),
@@ -418,9 +422,10 @@ def display_ids(paths):
 
 
 def commitment_findings(homes, now):
-    """(findings, rows, coverage, retired, complete): the unproven and unrecorded commitments of every local --home.
-    rows: one dict per unretired register row, green or red with its reasons, for the digest; retired counts the skipped
-    rows. complete is False when a home or register could not be read, so no commitment finding counts toward an auto-close."""
+    """(findings, rows, coverage, retired, complete, unread_rows): the unproven and unrecorded commitments of every local --home.
+    rows: one dict per unretired register row, green, amber or red with its reasons and check evidence, for the digest; retired counts the skipped
+    rows. complete is False when a home or register could not be read, so no commitment finding counts toward an auto-close.
+    unread_rows holds one commitment-unproven finding per row with an unread outcome check, so only that row's item is held."""
     out, rows, coverage = [], [], []
     paths = {}
     for h in homes:
@@ -445,19 +450,26 @@ def commitment_findings(homes, now):
             continue
         registers[hid] = reg
     known = {r["id"] for reg in registers.values() for r in reg}
-    retired = 0
+    retired, unread_rows = 0, []
     for hid, reg in registers.items():
         for r in sorted(reg, key=lambda r: r["id"]):
             if commit.is_retired(r):
                 retired += 1
                 continue
-            green, reasons = commit.evaluate(r, now, roots)
+            rated = commit.rate(r, now, roots)
+            reasons = rated["reasons"]
+            rid = r["id"] if commit.ID_RE.fullmatch(r["id"]) else "invalid-id"
+            unread_checks = [friction.scrub(str(c.get("id") or "?"), 60) for c in rated["checks"] if c.get("state") == "unread"]
+            for cid in unread_checks:
+                coverage.append("home %s commitment %s: check %s was unread, so its item does not close on this check" % (hid, rid, cid))
+            if unread_checks:
+                unread_rows.append(finding("commitment-unproven", COMMITMENT_PAGE, "%s:%s" % (hid, rid), "", "", ""))
             rows.append({"home": hid, "id": r["id"], "owner": r.get("owner"), "commitment": friction.scrub(str(r.get("commitment") or ""), 100),
-                         "status": "green" if green else "red", "reasons": reasons})
-            if not green:
+                         "status": rated["colour"], "reasons": reasons,
+                         "checks": [{k: friction.scrub(str(c.get(k) or ""), 300) for k in ("id", "state", "query", "result", "link")} for c in rated["checks"]]})
+            if rated["colour"] == "red":
                 # The finding goes to Linear (third-party storage): a hand-edited row's id and owner are checked against
                 # the recorder's own patterns, and the evidence is token-scrubbed and cut.
-                rid = r["id"] if commit.ID_RE.fullmatch(r["id"]) else "invalid-id"
                 owner = r.get("owner") if isinstance(r.get("owner"), str) and commit.HOME_RE.fullmatch(r["owner"]) else "<invalid owner>"
                 out.append(finding("commitment-unproven", COMMITMENT_PAGE, "%s:%s" % (hid, rid),
                                    "commitment %s is unproven" % rid,
@@ -497,7 +509,7 @@ def commitment_findings(homes, now):
                                COMMITMENT_ROUTE))
     if not homes:
         unread = True
-    return out, rows, coverage, retired, (not unread and bool(registers))
+    return out, rows, coverage, retired, (not unread and bool(registers)), unread_rows
 
 
 def page_findings(app, now):
@@ -696,14 +708,15 @@ def settled_card(log, ref):
     return True, None
 
 
-def auto_close(lib, lin, args, key, ledger, found, state, findings, docs, unread_kinds, done, notes):
+def auto_close(lib, lin, args, key, ledger, found, state, findings, docs, unread_kinds, held_fps, done, notes):
     """Closes the page-check officer's own single items whose finding is over (docs/officers/contract.md "File" names
     this the one close an officer makes; docs/officers/page-check-rubric.md "Closing its own items" owns the rules).
 
     An item is closed only when it is open, filed by this officer in its own shape, not started or assigned, in no
     reserved class, and its finding is not in this check, and either (a) its card is settled (a card finding only) or (b) the
     finding was absent from this and the check before it. A check counts for a finding only when the page it concerns
-    was read and its kind is not in `unread_kinds` (an input that kind needs was not read in this check). One comment giving the reason goes first. Appends to `done` (closes) and `notes` (items it left open and why);
+    was read, its kind is not in `unread_kinds` (an input that kind needs was not read in this check) and its fingerprint is
+    not in `held_fps` (an input that one finding needs was not read). One comment giving the reason goes first. Appends to `done` (closes) and `notes` (items it left open and why);
     RATE_LIMITED and CALL_BUDGET stop the pass and are raised, with `done` and `state` holding what was finished.
     """
     ac = state.setdefault("autoclose", {})
@@ -730,14 +743,14 @@ def auto_close(lib, lin, args, key, ledger, found, state, findings, docs, unread
 
     for fp, ident in todo:
         try:
-            _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, view, found, done, notes)
+            _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, held_fps, view, found, done, notes)
         except lib.LinearError as exc:
             if exc.code in lib.RATE_OR_BUDGET:
                 raise
             notes.append("%s: %s" % (ident, exc))
 
 
-def _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, view, found, done, notes):
+def _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, held_fps, view, found, done, notes):
     """One ledger item's close decision (see auto_close)."""
     absent, info, never, closed_rows = ac["absent"], ac["info"], ac["never"], ac["closed"]
     if fp not in info:
@@ -754,7 +767,7 @@ def _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, view
     if docs.get(meta["page"]) is None:
         return  # the page was not read, so its absence says nothing
     seen = absent.setdefault(fp, [])
-    if meta["kind"] not in unread_kinds and key not in seen:
+    if meta["kind"] not in unread_kinds and fp not in held_fps and key not in seen:
         seen.append(key)
         del seen[:-CLOSE_CHECKS]
     reason = None
@@ -858,7 +871,7 @@ def sample_new_items(lib, lin, args):
     return findings, coverage
 
 
-def linear_pass(raw, args, key, docs, unread_kinds):
+def linear_pass(raw, args, key, docs, unread_kinds, unread_rows):
     """Files the findings in Linear (writes: linear) and hands the page defects to the owning office.
 
     Returns (the digest's Linear fields, the library findings). A start needs the finding's Linear item, so without
@@ -888,7 +901,8 @@ def linear_pass(raw, args, key, docs, unread_kinds):
             absent.pop(f["fingerprint"], None)
     if linear and not blocked:
         try:
-            auto_close(lib, lin, args, key, ledger, found, state, every, docs, unread_kinds, closes, close_notes)
+            auto_close(lib, lin, args, key, ledger, found, state, every, docs, unread_kinds,
+                       {f["fingerprint"] for f in lib_findings(lib, unread_rows)}, closes, close_notes)
         except lib.LinearError as exc:
             if exc.code == "RATE_LIMITED":
                 lib.pause_for_rate_limit(out, args.now)
@@ -931,14 +945,16 @@ def linear_pass(raw, args, key, docs, unread_kinds):
 
 
 def render_commitments(rows, retired):
-    red = [r for r in rows if r["status"] == "red"]
+    count = {c: len([r for r in rows if r["status"] == c]) for c in commit.COLOURS}
     lines = ["", "## Standing commitments", "",
-             "%d row(s): %d green, %d red.%s" % (len(rows), len(rows) - len(red), len(red),
-                                                 " %d retired row(s) not checked." % retired if retired else "")]
+             "%d row(s): %d green, %d amber, %d red.%s" % (len(rows), count["green"], count["amber"], count["red"],
+                                                           " %d retired row(s) not checked." % retired if retired else "")]
     if not rows:
         lines.append("No standing commitment is recorded in any home read.")
-    for r in sorted(rows, key=lambda r: (r["status"] != "red", r["home"], r["id"])):
+    for r in sorted(rows, key=lambda r: (-commit.COLOURS.index(r["status"]), r["home"], r["id"])):
         lines.append("- %s %s/%s (owner %s): %s - %s" % (r["status"].upper(), r["home"], r["id"], r["owner"], "; ".join(r["reasons"]), r["commitment"]))
+        for c in r.get("checks") or []:
+            lines.append("  - check %s %s: %s (query: %s; link: %s)" % (c["id"], c["state"], c["result"], c["query"], c["link"] or "none"))
     return lines
 
 
@@ -988,7 +1004,7 @@ def run(args):
                 coverage.append("card record for source %s was %s" % (source, fstate))
         findings += card_findings(doc if isinstance(doc, dict) else {}, rules, settled_by_status(args.home), known_closed,
                                   now, args.stale_days, coverage, unread_kinds)
-    cfindings, crows, ccoverage, cretired, complete = commitment_findings(args.home, now)
+    cfindings, crows, ccoverage, cretired, complete, unread_rows = commitment_findings(args.home, now)
     findings += cfindings
     coverage.extend(ccoverage)
     docs[COMMITMENT_PAGE] = {} if args.home else None
@@ -996,7 +1012,7 @@ def run(args):
         unread_kinds.update(COMMITMENT_KINDS)
     os.makedirs(args.out, exist_ok=True)
     findings.sort(key=lambda f: f["id"])
-    linear = linear_pass(findings, args, args.key, docs, unread_kinds)
+    linear = linear_pass(findings, args, args.key, docs, unread_kinds, unread_rows)
     findings.sort(key=lambda f: f["id"])
     coverage.extend(linear["linear_gaps"])
     seen_path = os.path.join(args.out, "state.json")

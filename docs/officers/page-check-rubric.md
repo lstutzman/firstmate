@@ -14,7 +14,7 @@ The reserved classes below are fixed in the code, so no line here can admit one.
 - `shown-after-done`: a card shown although its record was settled by a captain answer or is closed in the app's own card record.
 - `page-old`: a page older than its normal cadence allows, a failing job on the Runs page, a Runs job whose latest finished run has no summary (a run still in progress is not itself judged, and a job that never ran is not flagged), or a page that is unreachable, unreadable or never published.
   The failing `nightly-e2e` job is the exception: it is red whenever any test fails, so its finding names the open per-failure nightly E2E and flaky-test bundles of teams PC and FLEET and files no item of its own.
-- `commitment-unproven`: a row in a home's standing-commitments register (`data/standing-commitments.json`, owned by `bin/fm-commitment.sh`) that is not retired and whose enforcement point is missing or is `memory` or `none`, or whose verification finds nothing.
+- `commitment-unproven`: a row in a home's standing-commitments register (`data/standing-commitments.json`, owned by `bin/fm-commitment.sh`) that is not retired and that `bin/fm-commitment.sh` rates red: an enforcement point that is missing, or is `memory` or `none` with no outcome check, a verification that finds nothing, or an outcome check that fails. A row is green only from a passing outcome check or a tested refusal, never because a file exists; an amber row (watched but unproven, for example an unread check) is listed in the digest and files nothing.
   A row with only a memory note is not enforced, so it is red.
   The evidence says which part failed.
 - `commitment-unrecorded`: a status line from the last 48 hours in any read home that says "from now on", "every time" or "standing" about the home's own behaviour (quoted words, a list of the trigger terms joined by "or", "outstanding", the Linear Standing label and a rule id do not count) and carries no `[commitment=<id>]` mark naming a recorded row.
@@ -61,7 +61,7 @@ This is the one close any officer makes (Lee, main chat, 2026-11-12), and [the c
 - Rule (a), card settled: a `standing-rule`, `stale-card` or `shown-after-done` item closes at once when its finding is gone from the check and the Captain's Log no longer shows the card it names.
 - Rule (b), not recurred: any item, a `page-old` one included, closes when its finding was absent from this check and the check before it.
   A check counts only if the page the finding concerns was read in it, so an unreachable app never closes anything, and, for a card finding, every input its kind needs was read too: the standing rules file for `standing-rule`, every PR the cards name for `stale-card`, and the app's card records for `shown-after-done`; a Captain's Log with no card list counts for no card finding.
-  For a commitment finding every local home's register must have been read (a missing register is empty, an unreadable one counts for nothing).
+  For a commitment finding every local home's register must have been read (a missing register is empty, an unreadable one counts for nothing), and a check in which one of a row's outcome checks was unread counts for nothing toward that row's own item, while every other item still counts it.
   A check in which the finding is present clears its count, even when filing stopped early.
 - A close whose comment landed but whose move to Done failed retries only the move, so an item never gets a second close comment.
 - A `page-old` item closes on rule (b) only.
