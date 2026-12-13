@@ -1523,11 +1523,40 @@ test_worker_role_scope() {
   pass "fm-brief: scaffolds leave the worker role scope to the launch boundary and keep the secondmate contract"
 }
 
+linear_stub() {
+  local bin=$1 mode=$2
+  mkdir -p "$bin"
+  cat > "$bin/linear-axi" <<'SH'
+#!/usr/bin/env bash
+[ -z "${STUB_JOB_LOG:-}" ] || printf '%s\n' "${LINEAR_JOB-}" >> "$STUB_JOB_LOG"
+[ "$1 $2" = "issue view" ] || exit 2
+case "$STUB_MODE" in
+  fail) echo "Linear request failed: boom" >&2; exit 1 ;;
+  full)
+    printf 'issue:\n  identifier: %s\n  description: "Intro text.\\n\\nAudience: Free members\\nEntry point: /discover, Saved tab\\nAcceptance:\\n- Free user sees the tab\\n- Admin sees the count\\n\\nEpic: none"\n' "$3" ;;
+  heading)
+    printf 'issue:\n  identifier: %s\n  description: "## Why\\n\\nBecause.\\n\\n## Audience\\n\\nAdmins only\\n\\n## Acceptance criteria\\n\\nThe admin page lists every member.\\n\\nIt loads within two seconds.\\n\\n## Evidence\\n\\nEvidence prose stays out.\\n\\nEntry point: /admin/members\\n\\nThe other slices are separate issues.\\n\\n+++ Agent notes\\n\\nAcceptance plan stays out.\\nAcceptance: run the migration first\\n\\n## Audience\\n\\nAgents in notes\\n\\n+++"\n' "$3" ;;
+  long)
+    line=$(printf 'x%.0s' $(seq 1 1000))
+    desc="Acceptance:"
+    for n in 1 2 3 4 5 6 7 8 9 10; do desc="$desc\\n- $n$line"; done
+    printf 'issue:\n  identifier: %s\n  description: "%s"\n' "$3" "$desc" ;;
+  empty) printf 'issue:\n  identifier: %s\n  description: ""\n' "$3" ;;
+  null) printf 'issue:\n  identifier: %s\n  description: null\n' "$3" ;;
+  norecord) printf 'help[1]:\n  Run linear-axi issue list\n' ;;
+  *)
+    printf 'issue:\n  identifier: %s\n  description: "What it is for: tooling only."\n' "$3" ;;
+esac
+SH
+  chmod +x "$bin/linear-axi"
+  export STUB_MODE=$mode
+}
+
 # A tagged block reaches only briefs for the listed projects; untagged text
 # always reaches every brief, and an include with no tag line is unchanged.
 test_home_brief_include_project_blocks() {
-  local home config pc fm tagged plain err
-  home="$TMP_ROOT/include-tags"
+  local home config pc fm tagged plain err bin
+  home="$TMP_ROOT/include-tags"; bin="$TMP_ROOT/include-tags-bin"
   config="$home/config"
   mkdir -p "$config"
   tagged="$config/tagged.md"
@@ -1535,13 +1564,13 @@ test_home_brief_include_project_blocks() {
 
   printf '%s\n' 'Shared rule.' '' 'PC-only rule.' '' 'Shared tail.' > "$plain"
   cp "$plain" "$config/brief-include.md"
-  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-untagged-pc PropertyCompass2 --scout >/dev/null || fail "untagged pc scaffold failed"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-untagged-pc PropertyCompass2 --scout --no-linear "include-tag test" >/dev/null || fail "untagged pc scaffold failed"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-untagged-fm firstmate --scout >/dev/null || fail "untagged fm scaffold failed"
   assert_grep 'PC-only rule.' "$home/data/tag-untagged-fm/brief.md" "an include with no tag lines lost text"
 
   printf '%s\n' 'Shared rule.' '' '<!-- project: PropertyCompass2, Other -->' 'PC-only rule.' '' '<!-- /project -->' 'Shared tail.' > "$tagged"
   cp "$tagged" "$config/brief-include.md"
-  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-pc PropertyCompass2 --scout >/dev/null || fail "tagged pc scaffold failed"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-pc PropertyCompass2 --scout --no-linear "include-tag test" >/dev/null || fail "tagged pc scaffold failed"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-fm firstmate --scout >/dev/null || fail "tagged fm scaffold failed"
   pc="$home/data/tag-pc/brief.md"
   fm="$home/data/tag-fm/brief.md"
@@ -1553,12 +1582,13 @@ test_home_brief_include_project_blocks() {
   assert_no_grep '<!-- /project' "$pc" "a closing tag line reached a brief"
   # The PropertyCompass2 brief equals the untagged brief with the tag lines removed.
   grep -v '^<!-- ' "$tagged" > "$config/brief-include.md"
-  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ref2 PropertyCompass2 --scout >/dev/null || fail "ref2 scaffold failed"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ref2 PropertyCompass2 --scout --no-linear "include-tag test" >/dev/null || fail "ref2 scaffold failed"
   diff <(sed 's/tag-pc/ID/g' "$pc") <(sed 's/tag-ref2/ID/g' "$home/data/tag-ref2/brief.md") >/dev/null \
     || fail "a PropertyCompass2 brief is not identical to the untagged brief"
 
   cp "$tagged" "$config/brief-include.md"
-  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ship-pc PropertyCompass2 --mode no-mistakes >/dev/null || fail "tagged pc ship scaffold failed"
+  linear_stub "$bin" full
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ship-pc PropertyCompass2 --mode no-mistakes --linear PC-42 >/dev/null || fail "tagged pc ship scaffold failed"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ship-fm firstmate --mode no-mistakes >/dev/null || fail "tagged fm ship scaffold failed"
   assert_grep 'PC-only rule.' "$home/data/tag-ship-pc/brief.md" "a PropertyCompass2 ship brief lost its tagged block"
   assert_no_grep 'PC-only rule.' "$home/data/tag-ship-fm/brief.md" "a firstmate ship brief received a PropertyCompass2 block"
@@ -2303,35 +2333,6 @@ test_crewmate_scaffolds_teach_captain_steps_waits_and_resume_check
 
 # --linear <PC-n>: the scaffold reads the item read-only with a stub linear-axi
 # and quotes its audience, entry point and acceptance under Captain's intent.
-linear_stub() {
-  local bin=$1 mode=$2
-  mkdir -p "$bin"
-  cat > "$bin/linear-axi" <<'SH'
-#!/usr/bin/env bash
-[ -z "${STUB_JOB_LOG:-}" ] || printf '%s\n' "${LINEAR_JOB-}" >> "$STUB_JOB_LOG"
-[ "$1 $2" = "issue view" ] || exit 2
-case "$STUB_MODE" in
-  fail) echo "Linear request failed: boom" >&2; exit 1 ;;
-  full)
-    printf 'issue:\n  identifier: %s\n  description: "Intro text.\\n\\nAudience: Free members\\nEntry point: /discover, Saved tab\\nAcceptance:\\n- Free user sees the tab\\n- Admin sees the count\\n\\nEpic: none"\n' "$3" ;;
-  heading)
-    printf 'issue:\n  identifier: %s\n  description: "## Why\\n\\nBecause.\\n\\n## Audience\\n\\nAdmins only\\n\\n## Acceptance criteria\\n\\nThe admin page lists every member.\\n\\nIt loads within two seconds.\\n\\n## Evidence\\n\\nEvidence prose stays out.\\n\\nEntry point: /admin/members\\n\\nThe other slices are separate issues.\\n\\n+++ Agent notes\\n\\nAcceptance plan stays out.\\nAcceptance: run the migration first\\n\\n## Audience\\n\\nAgents in notes\\n\\n+++"\n' "$3" ;;
-  long)
-    line=$(printf 'x%.0s' $(seq 1 1000))
-    desc="Acceptance:"
-    for n in 1 2 3 4 5 6 7 8 9 10; do desc="$desc\\n- $n$line"; done
-    printf 'issue:\n  identifier: %s\n  description: "%s"\n' "$3" "$desc" ;;
-  empty) printf 'issue:\n  identifier: %s\n  description: ""\n' "$3" ;;
-  null) printf 'issue:\n  identifier: %s\n  description: null\n' "$3" ;;
-  norecord) printf 'help[1]:\n  Run linear-axi issue list\n' ;;
-  *)
-    printf 'issue:\n  identifier: %s\n  description: "What it is for: tooling only."\n' "$3" ;;
-esac
-SH
-  chmod +x "$bin/linear-axi"
-  export STUB_MODE=$mode
-}
-
 test_linear_item_is_quoted_into_the_intent() {
   local home bin brief rc
   home="$TMP_ROOT/linear-home"; bin="$TMP_ROOT/linear-bin"
@@ -2440,6 +2441,7 @@ test_linear_required_projects_gate_briefs() {
   [ ! -e "$home/data/lr-ship-opt/brief.md" ] || fail "a ship brief was written despite --no-linear"
   PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" lr-ship-other beta --mode no-mistakes --no-linear "x" >/dev/null 2>&1 \
     && fail "an unlisted project's ship brief accepted --no-linear"
+  [ ! -e "$home/data/lr-ship-other/brief.md" ] || fail "an unlisted ship brief was written despite --no-linear"
   PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" lr-opt alpha --scout --no-linear "survey, no item yet" >/dev/null 2>&1 \
     || fail "a listed project's scout brief with --no-linear and a reason was refused"
   brief="$home/data/lr-opt/brief.md"
@@ -2453,6 +2455,35 @@ test_linear_required_projects_gate_briefs() {
   if grep -q 'Linear item: none' "$home/data/lr-other/brief.md"; then fail "an unlisted brief gained a no-linear line"; fi
   pass "fm-brief.sh: config/linear-required-projects requires --linear on listed ship briefs and allows --no-linear on scouts only"
 }
+
+test_propertycompass2_is_linear_required_without_config() {
+  local home bin
+  home="$TMP_ROOT/pc2req-home"; bin="$TMP_ROOT/pc2req-bin"
+  mkdir -p "$home/config"
+  linear_stub "$bin" full
+  [ ! -e "$home/config/linear-required-projects" ] || fail "the fixture home has a linear-required-projects file"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-no PropertyCompass2 --mode no-mistakes >/dev/null 2>"$TMP_ROOT/pcr-no.err" \
+    && fail "a PropertyCompass2 ship brief with neither --linear nor --no-linear was accepted"
+  assert_grep 'Linear-required project' "$TMP_ROOT/pcr-no.err" "the refusal did not name the missing Linear item"
+  [ ! -e "$home/data/pcr-no/brief.md" ] || fail "a brief was written despite the refusal"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-yes PropertyCompass2 --mode no-mistakes --linear PC-42 >/dev/null 2>&1 \
+    || fail "a PropertyCompass2 ship brief with --linear was refused"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-dep PropertyCompass2 --mode no-mistakes --no-linear "Dependabot bump, no item" >/dev/null 2>"$TMP_ROOT/pcr-dep.err" \
+    && fail "a PropertyCompass2 ship brief accepted --no-linear"
+  assert_grep 'only to scout briefs' "$TMP_ROOT/pcr-dep.err" "the ship --no-linear refusal did not explain itself"
+  [ ! -e "$home/data/pcr-dep/brief.md" ] || fail "a PropertyCompass2 ship brief was written despite --no-linear"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-scout PropertyCompass2 --scout >/dev/null 2>"$TMP_ROOT/pcr-scout.err" \
+    && fail "a PropertyCompass2 scout brief with neither flag was accepted"
+  assert_grep 'no-linear' "$TMP_ROOT/pcr-scout.err" "the scout refusal did not name --no-linear"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-scout-opt PropertyCompass2 --scout --no-linear "survey, no item yet" >/dev/null 2>&1 \
+    || fail "a PropertyCompass2 scout brief with --no-linear and a reason was refused"
+  assert_grep 'Linear item: none (survey, no item yet)' "$home/data/pcr-scout-opt/brief.md" "the scout --no-linear reason was not recorded"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-other firstmate --mode no-mistakes >/dev/null 2>&1 \
+    || fail "an unrelated project's brief was refused"
+  pass "fm-brief.sh: PropertyCompass2 ship briefs need --linear and scouts --linear or --no-linear with no config file"
+}
+
+test_propertycompass2_is_linear_required_without_config
 
 test_briefs_end_with_the_complaint_step() {
   local home mode brief want cmd
