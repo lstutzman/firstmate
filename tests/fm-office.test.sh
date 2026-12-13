@@ -1047,6 +1047,7 @@ test_idle_maintenance_in_flight_lane_suppresses_its_kind() {
 test_idle_maintenance_one_request_per_kind_per_episode() {
   local w
   w=$(idle_world episode)
+  printf 'bosun 0\n' > "$w/navigator/config/idle-maintenance-interval"
   drain_on "$w"
   idle_check "$w" >/dev/null
   assert_equals 3 "$(idle_requests "$w" | wc -l | tr -d ' ')" "first check enqueues three"
@@ -1062,6 +1063,58 @@ test_idle_maintenance_one_request_per_kind_per_episode() {
   idle_check "$w" $((SRC_NOW + 7200)) >/dev/null
   assert_equals 6 "$(idle_requests "$w" | wc -l | tr -d ' ')" "a new episode (drain off, then on) enqueues again"
   pass 'at most one request per kind per idle episode'
+}
+
+# idle_second_episode <world> <epoch>: ends the first episode (drain off), handles its notes, and opens a second at <epoch>.
+idle_second_episode() {
+  mkdir -p "$1/navigator/state/inbox/handled"
+  mv "$1"/navigator/state/inbox/*.note "$1/navigator/state/inbox/handled/" 2>/dev/null || true
+  drain_off "$1"
+  idle_check "$1" $(($2 - 900)) >/dev/null
+  drain_on "$1"
+  idle_check "$1" "$2" >/dev/null
+}
+
+test_idle_maintenance_bosun_minimum_interval_holds_back_a_second_episode() {
+  local w log
+  w=$(idle_world interval)
+  drain_on "$w"
+  idle_check "$w" >/dev/null
+  assert_equals 3 "$(idle_requests "$w" | wc -l | tr -d ' ')" "the first episode enqueues three"
+  idle_second_episode "$w" $((SRC_NOW + 7200))
+  assert_equals "$(printf 'bosun\nlinear\nlinear\nsdlc\nsdlc')" "$(idle_requests "$w")" "a second episode within 12 h sends linear and sdlc but no bosun"
+  log=$(cat "$w/navigator/data/office/idle-maintenance.log")
+  assert_contains "$log" "skipped bosun: last start 2026-11-03T" "the skip names the last start"
+  assert_contains "$log" ", minimum interval 12 h" "the skip names the interval"
+  idle_check "$w" $((SRC_NOW + 8100)) >/dev/null
+  assert_equals 1 "$(grep -c 'skipped bosun: last start' "$w/navigator/data/office/idle-maintenance.log")" "the skip counts as sent for the episode and logs once"
+  pass 'a second episode within the bosun minimum interval sends no bosun request but still sends linear and sdlc'
+}
+
+test_idle_maintenance_bosun_sends_again_after_the_minimum_interval() {
+  local w
+  w=$(idle_world intervalafter)
+  drain_on "$w"
+  idle_check "$w" >/dev/null
+  idle_second_episode "$w" $((SRC_NOW + 12 * 3600))
+  assert_equals 2 "$(idle_requests "$w" | grep -c bosun)" "a second episode 12 h after the last start sends bosun again"
+  pass 'a second episode after the bosun minimum interval sends bosun'
+}
+
+test_idle_maintenance_interval_config_overrides_and_a_stale_record_is_not_authoritative() {
+  local w
+  w=$(idle_world intervalcfg)
+  printf '# comment\nbosun 1\nlinear 6\n' > "$w/navigator/config/idle-maintenance-interval"
+  drain_on "$w"
+  idle_check "$w" >/dev/null
+  idle_second_episode "$w" $((SRC_NOW + 7200))
+  assert_equals 2 "$(idle_requests "$w" | grep -c bosun)" "bosun 1 h: a second episode 2 h later sends bosun"
+  assert_equals 1 "$(idle_requests "$w" | grep -c linear)" "linear 6 h: a second episode 2 h later is held back"
+  assert_equals 2 "$(idle_requests "$w" | grep -c sdlc)" "sdlc has no interval and is sent again"
+  printf 'garbage\n' > "$w/navigator/data/office/idle-maintenance.last"
+  idle_second_episode "$w" $((SRC_NOW + 20000))
+  assert_equals 3 "$(idle_requests "$w" | grep -c sdlc)" "an unreadable last-start record does not block a kind"
+  pass 'the interval config overrides the default and an unreadable record does not hold a kind back'
 }
 
 test_idle_maintenance_unhandled_request_suppresses_a_new_episode() {
@@ -1099,6 +1152,7 @@ test_idle_maintenance_project_off_github_does_not_hold_the_episode_open() {
   w=$(idle_world mixed)
   sed -i.bak 's/dispatch: PropertyCompass2;/dispatch: PropertyCompass2,skills;/' "$w/data/offices.md" && rm -f "$w/data/offices.md.bak"
   mkdir -p "$w/navigator/projects/skills"
+  printf 'bosun 0\n' > "$w/navigator/config/idle-maintenance-interval"
   cat > "$w/drain-stub.sh" <<'EOF'
 #!/usr/bin/env bash
 case "$3" in
@@ -1864,6 +1918,9 @@ test_idle_maintenance_drain_off_or_unreadable_enqueues_none
 test_idle_maintenance_is_off_unless_the_source_is_listed
 test_idle_maintenance_in_flight_lane_suppresses_its_kind
 test_idle_maintenance_one_request_per_kind_per_episode
+test_idle_maintenance_bosun_minimum_interval_holds_back_a_second_episode
+test_idle_maintenance_bosun_sends_again_after_the_minimum_interval
+test_idle_maintenance_interval_config_overrides_and_a_stale_record_is_not_authoritative
 test_idle_maintenance_unhandled_request_suppresses_a_new_episode
 test_idle_maintenance_reads_the_drain_at_most_every_interval
 test_idle_maintenance_project_off_github_does_not_hold_the_episode_open

@@ -1110,6 +1110,39 @@ idle_no_new_evidence() {
   return 1
 }
 
+# idle_interval_hours <kind>: prints the minimum hours between start requests of <kind>: the last matching line of the
+# optional config/idle-maintenance-interval ("<kind> <hours>"; 0 turns it off) or else the default (12 for bosun, none
+# for the others). A line whose hours are not a whole number is ignored.
+idle_interval_hours() {
+  local cfg="$CONFIG/idle-maintenance-interval" k h out=''
+  case "$1" in bosun) out=12 ;; esac
+  if [ -f "$cfg" ]; then
+    while read -r k h _ || [ -n "$k" ]; do
+      [ "$k" = "$1" ] && [[ "$h" =~ ^[0-9]+$ ]] && out=$h
+    done < "$cfg"
+  fi
+  printf '%s\n' "${out:-0}"
+}
+
+# idle_interval_hold <kind> <epoch>: 0 (and logs "skipped <kind>: last start <UTC time>, minimum interval <h> h") when
+# the last start request of <kind> in data/office/idle-maintenance.last ("<kind> <epoch>" lines) is newer than its
+# minimum interval. A missing or unreadable record, or one from the future, holds nothing back.
+idle_interval_hold() {
+  local hours last
+  hours=$(idle_interval_hours "$1")
+  [ "$hours" -gt 0 ] || return 1
+  last=$(awk -v k="$1" '$1 == k { v = $2 } END { print v }' "$DATA/office/idle-maintenance.last" 2>/dev/null || true)
+  [[ "$last" =~ ^[0-9]+$ ]] && [ "$2" -ge "$last" ] && [ $(($2 - last)) -lt $((hours * 3600)) ] || return 1
+  idle_log "$2" "skipped $1: last start $(date -u -d "@$last" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$last" +%Y-%m-%dT%H:%M:%SZ), minimum interval $hours h"
+}
+
+# idle_record_start <kind> <epoch>: records <epoch> as the last start request of <kind>, replacing its earlier line.
+idle_record_start() {
+  local f="$DATA/office/idle-maintenance.last" keep
+  keep=$(grep -v "^$1 " "$f" 2>/dev/null || true)
+  { [ -z "$keep" ] || printf '%s\n' "$keep"; printf '%s %s\n' "$1" "$2"; } > "$f.tmp" 2>/dev/null && mv "$f.tmp" "$f" 2>/dev/null || true
+}
+
 # check_idle_maintenance: the opt-in idle-maintenance source (listed in the office's sources:). When a listed project's
 # PR drain reads "on", forward work is parked, so it enqueues one start request per kind of maintenance lane (Bosun
 # clean-up, Linear triage and validation, SDLC review) into this office's own inbox through fm-inbox.sh note
@@ -1117,7 +1150,9 @@ idle_no_new_evidence() {
 # id prefixes, when its request is still unhandled in the inbox, when a lane of its prefixes was dispatched (its
 # data/<id>/brief.md written) in the read interval before the episode opened, live or finished (recorded in .sent), when the
 # optional config/idle-maintenance-evidence line "<kind> <command>" exits 1 (no new evidence; logged as "skipped"), or
-# when it was already sent in this episode (an episode
+# when its minimum interval since the kind's last start request has not passed (default 12 h for bosun, none for the
+# others; config/idle-maintenance-interval "<kind> <hours>"; record: data/office/idle-maintenance.last; logged as
+# "skipped"), or when it was already sent in this episode (an episode
 # runs from the first "on" to the next "off"; records: data/office/idle-maintenance.episode and .sent). The drain is read
 # at most every FM_OFFICE_IDLE_MAINT_SECS (default 900); "unknown" and "none" change nothing, and a project that reads
 # "none" (no GitHub remote) is left out of the episode-end count. The PR drain is the only trigger wired: a demo
@@ -1165,6 +1200,10 @@ $sent
 " in *"
 $ep $kind
 "*) continue ;; esac
+    if idle_interval_hold "$kind" "$now"; then
+      printf '%s %s\n' "$ep" "$kind" >> "$DATA/office/idle-maintenance.sent" 2>/dev/null || true
+      continue
+    fi
     if idle_lane_dispatched_between "$prefixes" $((ep - interval)) "$ep"; then
       printf '%s %s\n' "$ep" "$kind" >> "$DATA/office/idle-maintenance.sent" 2>/dev/null || true
       idle_log "$now" "skipped $kind: lane $IM_LANE dispatched in the read interval before episode $ep (brief at $IM_LANE_AT)"
@@ -1179,6 +1218,7 @@ $ep $kind
     body="Idle maintenance ($kind): forward work is parked (PR drain is on for $on_project), so a maintenance lane runs instead of idling. $ask Dispatch one lane with a task id beginning with $first (lanes are recognised by the prefixes $prefixes). One request per kind per idle episode."
     if FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-inbox.sh" note --request-id "$rid" --json -- "$body" >/dev/null 2>&1; then
       printf '%s %s\n' "$ep" "$kind" >> "$DATA/office/idle-maintenance.sent" 2>/dev/null || true
+      idle_record_start "$kind" "$now"
       idle_log "$now" "started $kind request $rid (PR drain on for $on_project)"
     fi
   done <<EOF
