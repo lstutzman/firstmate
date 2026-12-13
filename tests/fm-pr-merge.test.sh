@@ -301,7 +301,7 @@ case "${1:-} ${2:-}" in
         # targets the outcome read): a live branch with no pull request
         # unless the case writes github-base-guard.json beside the outcome.
         gh_api_jq "$(dirname "$FM_TEST_GH_OUTCOME")/github-base-guard.json" \
-          '{"data":{"repository":{"ref":{"name":"main"},"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}' "$@"
+          '{"data":{"repository":{"defaultBranchRef":{"name":"main"},"ref":{"name":"main"},"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}' "$@"
         exit $?
         ;;
     esac
@@ -7351,16 +7351,19 @@ test_squash_summary_ignores_headings_inside_code_fences() {
 
 # A child based on its parent's head branch merges onto a dead branch once the
 # parent has merged and the branch is kept, so the single-PR path refuses it.
-write_base_guard() {  # <case_dir> <ref-json|null> <nodes-json> [more] [head-repo]
+write_base_guard() {  # <case_dir> <ref-json|null> <nodes-json> [more] [head-repo] [default-json]
+  local default='{"name":"staging"}'
+  [ -z "${6:-}" ] || default=$6
   jq -nc --argjson ref "$2" --argjson nodes "$3" --argjson more "${4:-false}" --arg repo "${5:-example/repo}" \
-    '{data:{repository:{ref:$ref,pullRequests:{pageInfo:{hasNextPage:$more},
+    --argjson default "$default" \
+    '{data:{repository:{defaultBranchRef:$default,ref:$ref,pullRequests:{pageInfo:{hasNextPage:$more},
       nodes:($nodes | map(.headRepository //= {nameWithOwner: $repo}))}}}}' \
     > "$1/github-base-guard.json"
 }
 
 test_dead_base_is_refused_on_the_single_path() {
   local variant case_dir ref nodes expected
-  for variant in merged-parent closed-parent deleted-branch open-parent development-base unreadable fork-open-masks-merged fork-only more-pages; do
+  for variant in merged-parent closed-parent deleted-branch open-parent development-base unreadable fork-open-masks-merged fork-only more-pages default-base-merged-head default-base-more-pages default-unreadable; do
     ref='{"name":"fm/parent"}'
     nodes='[{"number":41,"state":"MERGED","baseRefName":"staging"}]'
     expected=1
@@ -7377,6 +7380,11 @@ test_dead_base_is_refused_on_the_single_path() {
         write_base_guard "$case_dir" "$ref" '[{"number":41,"state":"MERGED","baseRefName":"staging"},{"number":42,"state":"OPEN","baseRefName":"main","headRepository":{"nameWithOwner":"other/fork"}}]' ;;
       fork-only) write_base_guard "$case_dir" "$ref" '[{"number":42,"state":"MERGED","baseRefName":"main"}]' false other/fork; expected=0 ;;
       more-pages) write_base_guard "$case_dir" "$ref" '[]' true ;;
+      default-base-merged-head)
+        write_base_guard "$case_dir" "$ref" '[{"number":43,"state":"MERGED","baseRefName":"staging"}]' false example/repo '{"name":"main"}'; expected=0 ;;
+      default-base-more-pages)
+        write_base_guard "$case_dir" "$ref" '[{"number":43,"state":"MERGED","baseRefName":"staging"}]' true example/repo '{"name":"main"}'; expected=0 ;;
+      default-unreadable) write_base_guard "$case_dir" "$ref" '[]' false example/repo null ;;
       *) write_base_guard "$case_dir" "$ref" "$nodes" ;;
     esac
     [ "$variant" != unreadable ] || printf '{}\n' > "$case_dir/github-base-guard.json"
@@ -7393,13 +7401,13 @@ test_dead_base_is_refused_on_the_single_path() {
         assert_grep 'gh pr edit 120 --repo example/repo --base staging' "$case_dir/stderr" "dead-base-$variant: fix" ;;
       deleted-branch)
         assert_grep 'no longer exists on origin' "$case_dir/stderr" "dead-base-$variant: reason" ;;
-      unreadable | more-pages)
+      unreadable | more-pages | default-unreadable)
         assert_grep 'could not read whether its base branch' "$case_dir/stderr" "dead-base-$variant: reason" ;;
       fork-open-masks-merged)
         assert_grep 'is the head of pull request #41' "$case_dir/stderr" "dead-base-$variant: reason" ;;
     esac
   done
-  pass "fm-pr-merge refuses a base that is a merged or closed parent's branch or is gone, and allows an open parent or a normal base"
+  pass "fm-pr-merge refuses a base that is a merged or closed parent's branch or is gone, and allows an open parent, a normal base, or the default branch even after a back-merge PR had it as head"
 }
 
 

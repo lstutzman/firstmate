@@ -1762,20 +1762,26 @@ EOF
 # a base that is the head of a merged or closed pull request (with no open
 # one), or a branch that no longer exists. One GraphQL read answers both; an
 # unreadable answer refuses, because the base cannot be ruled out. An open
-# parent stays allowed and --stack never reaches this check.
+# parent stays allowed and --stack never reaches this check. The repository's
+# default branch is never dead, even when a back-merge PR once had it as head.
+# No other long-lived trunk is exempt: the registry names no development branch,
+# and a task's base_branch= is the parent branch for a stacked task, so a PR
+# into a non-default trunk (such as staging) after a merged release PR whose
+# head is that trunk is still refused.
 github_refuse_dead_base() {
-  local fields line base_exists='' more='' dead='' open='' number state parent_base='' refusals=''
+  local fields line base_exists='' more='' default='' dead='' open='' number state parent_base='' refusals=''
   # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
   if ! fields=$(gh api graphql \
-    -f query='query($owner:String!,$repo:String!,$ref:String!,$head:String!){repository(owner:$owner,name:$repo){ref(qualifiedName:$ref){name} pullRequests(headRefName:$head,states:[OPEN,MERGED,CLOSED],first:20){pageInfo{hasNextPage} nodes{number state baseRefName headRepository{nameWithOwner}}}}}' \
+    -f query='query($owner:String!,$repo:String!,$ref:String!,$head:String!){repository(owner:$owner,name:$repo){defaultBranchRef{name} ref(qualifiedName:$ref){name} pullRequests(headRefName:$head,states:[OPEN,MERGED,CLOSED],first:20){pageInfo{hasNextPage} nodes{number state baseRefName headRepository{nameWithOwner}}}}}' \
     -f "owner=$PR_OWNER" -f "repo=$PR_REPO" -f "ref=refs/heads/$FM_PR_GITHUB_BASE" -f "head=$FM_PR_GITHUB_BASE" \
-    --jq '.data.repository | "ref=" + (if .ref == null then "no" else "yes" end), "more=" + (.pullRequests.pageInfo.hasNextPage | tostring), (.pullRequests.nodes[] | "pr=" + (.number | tostring) + ":" + .state + ":" + .baseRefName + ":" + (.headRepository.nameWithOwner // ""))' \
+    --jq '.data.repository | "default=" + (.defaultBranchRef.name // ""), "ref=" + (if .ref == null then "no" else "yes" end), "more=" + (.pullRequests.pageInfo.hasNextPage | tostring), (.pullRequests.nodes[] | "pr=" + (.number | tostring) + ":" + .state + ":" + .baseRefName + ":" + (.headRepository.nameWithOwner // ""))' \
     2>/dev/null) || [ -z "$fields" ]; then
     echo "error: refusing to merge $URL: could not read whether its base branch $FM_PR_GITHUB_BASE is still live" >&2
     return 1
   fi
   while IFS= read -r line; do
     case "$line" in
+      default=*) default=${line#default=} ;;
       ref=*) base_exists=${line#ref=} ;;
       more=*) more=${line#more=} ;;
       pr=*)
@@ -1797,7 +1803,8 @@ github_refuse_dead_base() {
   done <<FIELDS
 $fields
 FIELDS
-  [ -n "$base_exists" ] && [ "$more" = false ] || {
+  [ -z "$default" ] || [ "$default" != "$FM_PR_GITHUB_BASE" ] || return 0
+  [ -n "$default" ] && [ -n "$base_exists" ] && [ "$more" = false ] || {
     echo "error: refusing to merge $URL: could not read whether its base branch $FM_PR_GITHUB_BASE is still live" >&2
     return 1
   }
