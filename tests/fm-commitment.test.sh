@@ -181,17 +181,17 @@ colours_of() {  # <home> [PATH prefix]: "<id>=<colour> ..." from check --json
   FM_HOME="$1" PATH="${2:-$PATH}" bash "$COMMIT" check --json | jq -r 'sort_by(.id) | map("\(.id)=\(.colour)") | join(" ")'
 }
 
-test_seed_records_the_thirteen_rules_and_is_idempotent() {
+test_seed_records_the_tracked_rules_and_is_idempotent() {
   local home out
   home=$(new_home seed-all)
   out=$(FM_HOME="$home" bash "$COMMIT" seed 2>&1) || fail "seeding the tracked rules was refused: $out"
-  assert_equals "13" "$(jq '[.rows[] | select(.kind == "lee-rule")] | length' "$home/data/standing-commitments.json")" "every rule becomes a row"
-  assert_equals "1 2 3 4 5 6 7 8 9 10 11 12 13" "$(jq -r '[.rows[].rule] | sort | map(tostring) | join(" ")' "$home/data/standing-commitments.json")" "the rows number the rules 1 to 13"
+  assert_equals "12" "$(jq '[.rows[] | select(.kind == "lee-rule")] | length' "$home/data/standing-commitments.json")" "every rule becomes a row"
+  assert_equals "1 2 3 4 5 6 7 9 10 11 12 13" "$(jq -r '[.rows[].rule] | sort | map(tostring) | join(" ")' "$home/data/standing-commitments.json")" "the rows number the rules 1 to 13, with 8 retired from the file"
   assert_equals "true" "$(jq '[.rows[] | (.lee_words | length > 0) and (.source | length > 0) and (.refusal | length > 0) and (.owner | length > 0)] | all' "$home/data/standing-commitments.json")" "each row carries his words, source, refusal and owner"
   out=$(FM_HOME="$home" bash "$COMMIT" seed) || fail "a second seed failed"
-  assert_equals "13" "$(grep -c '^unchanged ' <<<"$out")" "seeding again changes nothing"
+  assert_equals "12" "$(grep -c '^unchanged ' <<<"$out")" "seeding again changes nothing"
   assert_equals "0" "$(jq '[.rows[] | select(.history)] | length' "$home/data/standing-commitments.json")" "a repeat seed records no history"
-  pass "seed records the 13 tracked rules once, each with Lee's words, source, refusal and owner, and a repeat seed changes nothing"
+  pass "seed records the 12 tracked rules once, each with Lee's words, source, refusal and owner, and a repeat seed changes nothing"
 }
 
 test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file() {
@@ -539,20 +539,20 @@ test_tracked_rules_resolve_against_this_checkout() {
   FM_HOME="$home" bash "$COMMIT" seed >/dev/null || fail "the tracked rules were refused"
   out=$(FM_HOME="$home" PATH="$(fake_gh "$TMP_ROOT/tracked-gh"):$PATH" bash "$COMMIT" check --json)
   # A rule's tested refusal and repo: enforcement point must exist in this checkout; the three hook rows point at installed hooks.
-  for n in 03 04 06 09; do
+  for n in 01 03 04 05 06 09 13; do
     assert_equals "true" "$(jq --arg n "$n" '[.[] | select(.id | startswith("rule-" + $n))] | .[0].reasons | map(select(startswith("refusal test:") or startswith("enforcement:"))) | length == 0' <<<"$out")" \
       "rule $n: its repo: enforcement point and its refusal test resolve in this checkout"
   done
-  assert_equals "none" "$(jq -r '[.[] | select(.id | test("^rule-(01|05|07|13)")) | select(.colour != "red")] | map(.id) | if length == 0 then "none" else join(" ") end' <<<"$out")" "the rules with no enforcement point and no check are red"
+  assert_equals "none" "$(jq -r '[.[] | select(.id | test("^rule-07")) | select(.colour != "red")] | map(.id) | if length == 0 then "none" else join(" ") end' <<<"$out")" "the rule with no enforcement point and no check is red"
   assert_equals "0" "$(jq '[.[] | select(.id | test("^rule-1[012]")) | select(.colour == "green")] | length' <<<"$out")" "an installed hook with no test in this repository is never green"
-  pass "the tracked rules resolve: refusal tests and repo: enforcement points exist here, unwatched rules are red, installed hooks are never green"
+  pass "the tracked rules resolve: refusal tests and repo: enforcement points exist here, the unwatched rule is red, installed hooks are never green"
 }
 
 fm_test_run test_add_records_one_row_with_every_field test_a_row_may_be_recorded_for_another_home \
   test_memory_and_none_are_accepted test_malformed_specs_are_refused test_a_home_relative_enforcement_path_resolves_under_home \
   test_a_regex_may_hold_a_semicolon_and_options_follow_it test_a_duplicate_id_is_refused_and_retire_keeps_the_row \
   test_list_shows_active_rows_and_all_on_request test_an_unreadable_register_is_not_overwritten \
-  test_seed_records_the_thirteen_rules_and_is_idempotent test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file \
+  test_seed_records_the_tracked_rules_and_is_idempotent test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file \
   test_check_colours_follow_tested_refusals_and_checks test_a_failed_read_is_amber_and_never_a_zero_count \
   test_linear_checks_read_the_team_without_echoing_the_credential test_a_stack_check_is_red_for_related_open_prs_with_none_stacked test_git_and_backlog_checks_read_this_checkout_and_a_home_backlog \
   test_a_legacy_row_is_never_green_because_a_file_exists test_tracked_rules_resolve_against_this_checkout
