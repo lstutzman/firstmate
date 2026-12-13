@@ -28,12 +28,18 @@ run() {
   printf '%s' "$rc"
 }
 
+# Named so the rule 1 row of docs/officers/lee-rules.json can cite it as its refusal_test.
+test_refuses_non_top_work_while_a_top_row_waits() {
+  local home
+  home=$(make_home waiting "$READY")
+  [ "$(run "$home" other-task)" = 3 ] || fail "a startable top row must refuse non-top work: $(cat "$TMP_ROOT/out")"
+  assert_grep 'wv-ready' "$TMP_ROOT/out" 'the refusal names the waiting row'
+  assert_grep 'top-stream-override' "$TMP_ROOT/out" 'the refusal names the override flag'
+  [ ! -s "$TMP_ROOT/stdout" ] || fail "a refusal must print no override line: $(cat "$TMP_ROOT/stdout")"
+  pass 'refused when a startable top row waits'
+}
+test_refuses_non_top_work_while_a_top_row_waits
 home=$(make_home waiting "$READY")
-[ "$(run "$home" other-task)" = 3 ] || fail "a startable top row must refuse non-top work: $(cat "$TMP_ROOT/out")"
-assert_grep 'wv-ready' "$TMP_ROOT/out" 'the refusal names the waiting row'
-assert_grep 'top-stream-override' "$TMP_ROOT/out" 'the refusal names the override flag'
-[ ! -s "$TMP_ROOT/stdout" ] || fail "a refusal must print no override line: $(cat "$TMP_ROOT/stdout")"
-pass 'refused when a startable top row waits'
 
 [ "$(run "$home" wv-next)" = 0 ] || fail "a task in the stream by id must launch: $(cat "$TMP_ROOT/out")"
 home_band=$(make_home banded "$READY$BAND")

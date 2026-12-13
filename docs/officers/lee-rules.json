@@ -9,9 +9,12 @@
    "commitment": "Top stream first: Wolverine work is started before other Lee streams",
    "lee_words": "Lee, main chat, 2026-12-07T23:10:20Z: \"On the nine stream status checks, Wolverine first ... it's pretty much in this order. Wolverine has to happen.\"",
    "source": "firstmate-skipper data/lee-streams-2310.txt",
-   "enforcement": "none",
-   "refusal": "None. At origin/main 92b3bd40 `git grep -i -E 'top.stream|wolverine' -- bin/` returns nothing. The top-stream alarm (backlog item top-stream-alarm) and the dispatch refusal are built by other items; they fill this row.",
-   "checks": []
+   "enforcement": "repo:bin/fm-top-stream-guard.py#contains=spawn refused: top stream",
+   "refusal": "bin/fm-top-stream-guard.py:116 (origin/main 11b483cd), run by bin/fm-spawn.sh:4855 for a fresh ship (https://github.com/lstutzman/firstmate/pull/548): \"spawn refused: top stream <name> has startable queued row(s) ..., and task <id> is not in it\", exit 3; fm-spawn exits 1 before anything is created. Startable means queued, no hold, no unresolved blocker, no future hold-until. Exempt: a task in the stream, eight PR-drain classes (cve, security, restack, red-gate-fix, returned-pr-fix, review, lee-explicit, production-outage), relaunch, scout, secondmate, and --top-stream-override <reason>. Alarm (https://github.com/lstutzman/firstmate/pull/545): bin/fm-fleet-alarm.py:415 top_stream_findings raises top-stream-empty (:428) and top-stream-jumped (:448); tests/fm-fleet-alarm.test.sh:3757-3885.",
+   "checks": [],
+   "refusal_test": "tests/fm-top-stream-guard.test.sh::test_refuses_non_top_work_while_a_top_row_waits",
+   "scope_gap": "The guard and the alarm read the top_stream object of config/fleet-alarm.json and do nothing without it. Read 2026-12-13: none of the four homes under /home/lee/fm-homes on this machine (alchemist, navigator, quartermaster, slarti) has that file, so the guard launches everything and the alarm is off there. The refusal covers only a fresh ship started in the stream's owning home; a ship started in another home is never refused.",
+   "correction": "The earlier row said nothing in bin/ refused or alarmed on a top-stream jump. PR 545 (alarm) and PR 548 (start refusal) landed on 2026-12-13."
   },
   {
    "id": "rule-02-stacked-prs-default",
@@ -44,9 +47,9 @@
    "lee_words": "Lee, 2026-10-12: \"any code changes or anything like that require a linear item. It might mean that we append to an existing working one, but everything has to go through a linear item.\"",
    "source": "captain-shared.md:18; PropertyCompass2 sdlc.md:327",
    "enforcement": "repo:bin/fm-brief.sh#contains=so its ship briefs must name their Linear item",
-   "refusal": "bin/fm-brief.sh:776-787 (origin/main 92b3bd40): a ship or scout brief for a project listed in config/linear-required-projects without --linear is refused: \"... is listed in $LINEAR_REQUIRED_FILE, so its ship briefs must name their Linear item: pass --linear <PC-n>\".",
-   "refusal_test": "tests/fm-brief.test.sh::test_linear_required_projects_gate_briefs",
-   "correction": "The draft register said no refusal was found because a ship brief with neither --linear nor --no-linear passes. At origin/main 92b3bd40 it is refused for any project listed in config/linear-required-projects. Read 2026-12-13: the navigator home's list names PropertyCompass2 (Lee, 2026-11-07); slarti, quartermaster and alchemist have no such file.",
+   "refusal": "bin/fm-brief.sh:818-826 (origin/main 11b483cd): a ship brief for a Linear-required project without --linear is refused: \"... is a Linear-required project, so its ship briefs must name their Linear item: pass --linear <PC-n>\"; a scout brief may give --no-linear \"<reason>\" instead. fm_linear_required (:311) makes PropertyCompass2 Linear-required with no config file (https://github.com/lstutzman/firstmate/pull/552, guard 3); config/linear-required-projects can add projects.",
+   "refusal_test": "tests/fm-brief.test.sh::test_propertycompass2_is_linear_required_without_config",
+   "correction": "The draft register said no refusal was found because a ship brief with neither --linear nor --no-linear passes. It is refused. Before PR 552 only a project listed in config/linear-required-projects was refused, and only the navigator home listed PropertyCompass2; since PR 552 PropertyCompass2 is built in, so every home refuses it.",
    "checks": [
     {
      "id": "merged-prs-without-item",
@@ -80,10 +83,12 @@
    "commitment": "PropertyCompass2 payments, legal text, data-rewriting migrations, gate files and production actions merge only with Lee's recorded word",
    "lee_words": "Fleet rules v54 section 3: \"In PropertyCompass2, Lee's merge word is needed only for payments (billing counts as payments ...), legal text, data-rewriting migrations, protected gate files ..., and production actions.\"",
    "source": "fleet rules section 3; PropertyCompass2 sdlc.md:239 (release audit, PC-7022)",
-   "enforcement": "none",
-   "refusal": "None in this repository. fm-pr-merge.sh:2197 (\"which need the captain's recorded word for this PR before merging\") refuses the admission classes (authority, credentials) of a project's config/admission/<project>.rules; at 2026-12-13 that directory holds rules for CLIProxyAPI, firstmate, infinitary-trial and skills, none for PropertyCompass2. PropertyCompass2's own merge flow lives in that repository and was not read (repository scope).",
-   "correction": "The draft register said fm-pr-merge.sh:2197 refuses payments, legal, data-rewriting, gate-file and production PRs. It refuses admission classes, which PropertyCompass2 has none of, so the draft's row described a different rule.",
-   "checks": []
+   "enforcement": "repo:bin/fm-pr-merge.sh#contains=which need the captain's recorded word for this PR",
+   "refusal": "bin/fm-pr-merge.sh:2201 (origin/main 11b483cd): \"PR merge refused: <url> changes <classes>, which need the captain's recorded word for this PR before merging\", one hold per class, for every class a project's config/admission/<project> classifier flags and its classes= line names. https://github.com/lstutzman/firstmate/pull/552 (guard 5) added a test only: the refusal is unchanged, and the test pins it for payments, legal-text, data-rewriting-migration, gate-file and production, and shows a word for one class admits no other.",
+   "correction": "The draft register said fm-pr-merge.sh:2197 refuses payments, legal, data-rewriting, gate-file and production PRs. It refuses the admission classes a project's config names, which PropertyCompass2 has none of, so the draft's row described a different rule. PR 552 pins that refusal per reserved class with a test; it adds no coverage for PropertyCompass2.",
+   "checks": [],
+   "refusal_test": "tests/fm-pr-merge.test.sh::test_reserved_classes_each_refuse_without_the_recorded_word",
+   "scope_gap": "The guard proves the mechanism on a fixture project, not for PropertyCompass2. Read 2026-12-13: no home under /home/lee/fm-homes has config/admission/PropertyCompass2 (quartermaster holds CLIProxyAPI, firstmate, infinitary-trial and skills; alchemist local-jev and transcript-archive; navigator and slarti none), and PropertyCompass2 merges through gh pr merge --match-head-commit, not fm-pr-merge.sh. PropertyCompass2's own merge flow lives in that repository and was not read (repository scope). Guard 5 does not cover this rule for PropertyCompass2 PRs."
   },
   {
    "id": "rule-06-working-branch-cap",
@@ -107,31 +112,9 @@
    "lee_words": "Lee, main chat, 2026-12-04T08:38:19Z: \"no new property compass work until our PR account goes down below 8\". Lift point 6: Captain's Log card pc-drain-hysteresis, 2026-12-09T13:35:27Z.",
    "source": "bin/fm-pr-drain.py docstring",
    "enforcement": "none",
-   "refusal": "None. bin/fm-pr-drain.py:375 gate() returns hold only for a task no-PR order or a project freeze and never for the drain count (tests/fm-pr-drain.test.sh::test_gate_never_holds_a_pr_opening pins that). The drain reaches a worker as brief text (fm-brief.sh:1315, \"A PR drain holds pull request openings, never ship starts\") and the worker's own state check; nothing refuses a PR opening. The fm-pr-drain label and the fleet alarm record the drain's state, not whether PRs opened while it was on.",
-   "correction": "The draft register rated this amber and said the worker runs fm-pr-drain.py gate before it opens a PR. gate() does not read the drain, so no code refusal exists at origin/main 92b3bd40. See also the written-rule conflict A in the draft (20 PRs, off for PropertyCompass2) for Lee.",
+   "refusal": "None. bin/fm-pr-drain.py:403 gate() returns hold only for a task no-PR order or a project freeze, never for the drain count, and reads no GitHub (tests/fm-pr-drain.test.sh:374 test_gate_never_holds_a_pr_opening pins that at 8, 16 and 40 open PRs). The drain (THRESHOLD = 8 at :129, LIFT = 6 at :132, state() at :418) reaches a worker as brief text: bin/fm-brief.sh:1341-1353 adds a \"# PR drain\" section only when state() is on at brief time (\"A PR drain holds pull request openings, never ship starts\", :1352), and the worker runs the drain check itself (tests/fm-pr-drain.test.sh:117 test_brief_tells_workers_to_check_drain_before_a_pr; :600 test_drain_starts_at_eight_and_lifts_only_at_six pins 8 and 6). bin/fm-spawn.sh:4812-4843 refuses nothing for a drained repository. Nothing refuses a PR opening. The fm-pr-drain label and the fleet alarm record the drain's state, not whether PRs opened while it was on.",
+   "correction": "The draft register rated this amber and said the worker runs fm-pr-drain.py gate before it opens a PR. gate() does not read the drain, so no code refusal exists at origin/main 11b483cd. The draft's conflict A (20 PRs, off for PropertyCompass2) is stale: read 2026-12-13, config/pr-drain-projects in the navigator, quartermaster and slarti homes lists PropertyCompass2, config/pr-drain-off holds only a comment, and the code uses 8 and 6, as Lee's 2026-12-04T08:38:19Z word and the 2026-12-09T13:35:27Z card say.",
    "checks": []
-  },
-  {
-   "id": "rule-08-open-prs-within-slots",
-   "rule": 8,
-   "owner": "quartermaster",
-   "owner_note": "the fleet alarm is Quartermaster's",
-   "commitment": "Open PRs never exceed CI slots (P <= S)",
-   "lee_words": "Lee, 2026-11-17T15:59:48Z: \"We should never get into a spot where (Open PRs: P) > (Total CI Slots: S)\". Later, 2026-11-24T07:55:24Z: \"I don't want you limiting the number of slots or anything like that.\"",
-   "source": "captain-shared.md; bin/fm-pr-drain.py:83",
-   "enforcement": "none",
-   "refusal": "None, by design: bin/fm-pr-drain.py:83 \"No cap on open PRs exists\" (Lee, 2026-11-24T07:55:24Z). Only the alarm remains: bin/fm-fleet-alarm.py:1907 appends working [key=ci-slots-over-<repo>] when P > S. The written rule and the code disagree (conflict B in the draft); Lee decides which wins.",
-   "correction": "The draft register cited the alarm at fm-fleet-alarm.py:158-160,1638; at origin/main 92b3bd40 the P > S announcement is at :1907 (the :158-160 lines are its docstring).",
-   "checks": [
-    {
-     "id": "eligible-open-prs-within-slots",
-     "kind": "gh",
-     "repo": "lstutzman/PropertyCompass2",
-     "q": "is:pr is:open draft:false -label:held -head:staging",
-     "max": 10,
-     "label": "PropertyCompass2 ready open PRs not labelled held and not the staging promotion, against S = 10 (the navigator home's config/ci-slots on 2026-12-13); a landing pile counts here although the alarm leaves it out"
-    }
-   ]
   },
   {
    "id": "rule-09-landing-beats-building",
@@ -191,9 +174,12 @@
    "commitment": "Every decision put to Lee is on the Captain's Log, keyed, with options and a recommendation",
    "lee_words": "Lee, 2026-10-12 (PC-2652): every needs-decision line and captain hold states the question, the lettered options and what each does, and a recommendation with the reason. 2026-10-16, firm standing rule: any decision put to Lee in any session must also be a Captain's Log card, with options and a recommendation, in the same turn.",
    "source": "captain-shared.md:20-21 and :65",
-   "enforcement": "none",
-   "refusal": "None found. At origin/main 92b3bd40 fm-captain-hold.sh validates a recommendation only for a deadline default (--default-recommend); no refusal catches a decision without options or a recommendation. Page check flags stale cards, not missing options.",
-   "checks": []
+   "enforcement": "repo:bin/fm-captain-hold.sh#contains=its reason must list the choices",
+   "refusal": "bin/fm-captain-hold.sh:1511-1535 require_decision_shape, called at :1566 (origin/main 11b483cd; https://github.com/lstutzman/firstmate/pull/552, guard 4): a hold with cause decision or policy is refused, naming what is missing, when its reason lists no options (an options word, two enumerators such as 1) and 2), or a yes/no pair) or no recommendation (the word recommend, or --recommend). Exempt: causes external, tool, credential, sudo and physical, and an --until deferral re-hold. fm-pr-merge.sh's printed hold command now carries options and a recommendation.",
+   "checks": [],
+   "refusal_test": "tests/fm-captain-hold-lifecycle.test.sh::test_decision_hold_refuses_a_reason_without_options_and_recommendation",
+   "scope_gap": "The check is lexical (a reason that says \"no recommendation yet\" passes) and guards fm-captain-hold.sh hold only. A crewmate's needs-decision status line is plain text no script reads, and nothing refuses a decision put to Lee without a card; guard 4 does not cover those parts of the rule. Page check flags stale cards, not missing options.",
+   "correction": "The earlier row said no refusal catches a decision without options or a recommendation. PR 552 added one for cards made through fm-captain-hold.sh hold."
   }
  ]
 }
