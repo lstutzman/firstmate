@@ -1509,7 +1509,8 @@ default_logged() {  # <task-id> <hold-set> <by>
 # word, at least two enumerators such as "1)" or "(b)", or a yes/no pair; a
 # recommendation is the word "recommend" in any form, or --recommend.
 require_decision_shape() {  # <cause> <reason> <until> <recommend-flag>
-  local cause=$1 reason=${2,,} until=$3 recommend=$4 enumerators='' missing='' rest
+  local cause=$1 reason until=$3 recommend=$4 enumerators='' missing='' rest
+  reason=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
   case "$cause" in decision | policy) ;; *) return 0 ;; esac
   [ -z "$until" ] || return 0
   # Test seam: tests/lib.sh arms FM_TEST_SEAM, and the many suites that hold a
