@@ -284,10 +284,17 @@ mkdir -p "$LARGE_CHILD_HOME/state" "$LARGE_CHILD_HOME/data" \
   "$LARGE_CHILD_HOME/config" "$LARGE_CHILD_HOME/projects" "$LARGE_CHILD_HOME/bin"
 printf '# Seeded Firstmate home\n' > "$LARGE_CHILD_HOME/AGENTS.md"
 printf 'large-child\n' > "$LARGE_CHILD_HOME/.fm-secondmate-home"
+# The summary must land between the per-argument limit (131072) and the parent
+# snapshot's FM_SNAPSHOT_SECONDMATE_MAX_BYTES cap (262144). Each in-flight row
+# appears several times in it (stream, invalidity ids, reason), so a new per-row
+# field grows every copy. 600 rows sat at 95% of the cap (249673 bytes) and a
+# later per-row field pushed them over it (270830). 400 rows leave room on
+# both sides: 198874 bytes before that field, 220074 after.
+large_child_rows=400
 {
   printf '%s\n' '## In flight'
   i=1
-  while [ "$i" -le 600 ]; do
+  while [ "$i" -le "$large_child_rows" ]; do
     printf '%s\n' "- [ ] orphan-$i-$large_id_suffix - Missing metadata (repo: firstmate) (kind: ship)"
     i=$((i + 1))
   done
@@ -311,10 +318,10 @@ PATH="$FAKEBIN:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$LARGE_PARENT_HOME" \
   FM_SNAPSHOT_NOW="$NOW_ONE" FM_SNAPSHOT_NOW_EPOCH="$EPOCH_ONE" \
   "$SNAPSHOT" --json > "$TMP_ROOT/large-parent-snapshot.json" \
   || fail "parent fleet snapshot failed for a large child ledger"
-jq -e '.secondmate_current.records[0]
+jq -e --argjson rows "$large_child_rows" '.secondmate_current.records[0]
   | .provenance.summary_source == "local-ledger"
     and .invalidity.kind == "orphan_in_flight"
-    and (.invalidity.ids | length) == 600' \
+    and (.invalidity.ids | length) == $rows' \
   "$TMP_ROOT/large-parent-snapshot.json" >/dev/null \
   || fail "parent fleet snapshot did not preserve the large child invalidity"
 pass "parent snapshot consumes large child ledgers without argument transport"
