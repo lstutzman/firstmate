@@ -102,8 +102,9 @@
 #     counts.queued_oldest_since the earliest `since` date among them (null when none is
 #     dated); the queued array is capped and newest-first, so neither can be read from it.
 #     stream: {total,truncated,rows[]} lists every in-flight or queued backlog row (up to 400,
-#     truncated says more existed) as {id,state,band,startable,live} so a parent can follow one
-#     priority stream (fm-fleet-alarm.py top_stream): band is the row's `band:` body line (null
+#     truncated says more existed) as {id,state,kind,drain_class,band,startable,live} so a parent can follow one
+#     priority stream (fm-fleet-alarm.py top_stream): kind is the row's task kind (null when unknown),
+#     drain_class the PR-drain class its brief declares (null when none), band is the row's `band:` body line (null
 #     when it has none), startable is a queued row with no hold, no unresolved blocker and no
 #     hold-until after today, and live is an in-flight row whose child is not done and whose endpoint
 #     exists or could not be read (remote, timed out, generation changed).
@@ -880,7 +881,7 @@ prefetch_task_current_states() {
 
 # Compose one task row from the observations its own worker captured.
 task_json_row() {  # <captured-meta> <id>
-  local meta=$1 id=$2 original_meta kind harness mode yolo project worktree home projects spawn_gen branch backend target status_log report_path
+  local meta=$1 id=$2 original_meta drain_class kind harness mode yolo project worktree home projects spawn_gen branch backend target status_log report_path
   local remote_host remote_root current_file endpoint_file observation_line
   local pr pr_source endpoint_exists agent_alive meta_json report_json worktree_json home_json
   local event_file decisions_file merge_check_armed parked_handoff ready_branch_waiting
@@ -1000,9 +1001,12 @@ task_json_row() {  # <captured-meta> <id>
   fi
 
   printf '%s' "$open_decisions_json" > "$decisions_file" || return 1
+  # The PR-drain class the task's brief declares (bin/fm-brief.sh --pr-drain); the stream rows carry it for the top-stream alarm.
+  drain_class=$(sed -n 's/^PR drain: \([^ ]*\)$/\1/p' "$DATA/$id/brief.md" 2>/dev/null | head -n 1)
   jq -n \
     --arg id "$id" \
     --arg kind "$kind" \
+    --arg drain_class "$drain_class" \
     --arg harness "$harness" \
     --arg mode "$mode" \
     --arg yolo "$yolo" \
@@ -1043,6 +1047,7 @@ task_json_row() {  # <captured-meta> <id>
      | {
       id:$id,
       kind:$kind,
+      drain_class:($drain_class | if . == "" then null else . end),
       harness:($harness // ""),
       mode:($mode // ""),
       yolo:($yolo // ""),
@@ -1372,6 +1377,8 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           rows:[ $stream_all[:400][] | . as $row
             | {id:(.id | trunc(100)),
                state,
+               kind:(.kind // ([$tasks[] | select(.id == $row.id) | .kind][0])),
+               drain_class:([$tasks[] | select(.id == $row.id) | .drain_class][0]),
                band:(([ .body_lines[]? | capture("^band:[[:space:]]*(?<v>.*)$")? | .v ][0]) | if . == null then null else trunc(160) end),
                startable:(.state == "queued" and .hold_reason == null and .hold_kind == null
                           and ((.unresolved_blocker_ids // []) | length) == 0

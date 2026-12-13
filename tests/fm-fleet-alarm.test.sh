@@ -3757,7 +3757,7 @@ herdr_reset; rm -f "$HOME_FIX/send-calls" "$BIN_FIX/fm-send.sh"
 TOP_CFG='{"persist_polls":1,"top_stream":{"name":"Wolverine","home":"mate","id_prefixes":["wolv-"],"band_pattern":"(?i)wolverine"}}'
 rm -f "$HOME_FIX/state/.fleet-alarm.json" "$HOME_FIX/state/fleet-alarm.status" "$HOME_FIX/send-calls"
 mate 0 0 9000
-set_stream() { # rows as "id:state:band:startable:live" words, band "-" for none
+set_stream() { # rows as "id:state:band:startable:live[:kind[:drain_class]]" words, band "-" for none, "_" a space, "~" a colon
   python3 - "$TMP_ROOT/mate/state/home-summary.json" "$@" <<'PY_STREAM'
 from pathlib import Path
 import json,sys
@@ -3765,8 +3765,10 @@ path=Path(sys.argv[1])
 value=json.loads(path.read_text())
 rows=[]
 for word in sys.argv[2:]:
-    ident,state,band,startable,live=word.split(':')
-    rows.append(dict(id=ident,state=state,band=None if band=='-' else band.replace('_',' '),startable=startable=='1',live=live=='1'))
+    ident,state,band,startable,live,*extra=word.split(':')
+    kind=extra[0] if extra else 'ship'
+    drain=extra[1] if len(extra)>1 else None
+    rows.append(dict(id=ident,state=state,band=None if band=='-' else band.replace('_',' ').replace('~',':'),startable=startable=='1',live=live=='1',kind=kind,drain_class=drain))
 value['stream']=dict(total=len(rows),truncated=False,rows=rows)
 path.write_text(json.dumps(value))
 PY_STREAM
@@ -3851,6 +3853,50 @@ set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
 set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 other-3:in_flight:-:0:1
 assert_contains "$(run_alarm check)" 'other-3 started while top stream Wolverine' 'a new jump after a clear alarms again'
 pass 'top stream: a jump needs a startable top row left waiting, alarms once and rearms'
+# Exempt starts (FLEET-706): a scout, a secondmate or a ship declaring a class the start guard exempts is not a jump; a
+# ship with no class, or with a class the guard does not exempt, still is.
+for exempt in scout secondmate ship:security ship:cve ship:restack ship:red-gate-fix ship:returned-pr-fix ship:review ship:lee-explicit ship:production-outage; do
+  reset_top
+  set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+  run_alarm check >/dev/null
+  set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 "other-2:in_flight:-:0:1:$exempt"
+  out=$(run_alarm check)
+  [ -z "$out" ] || fail "an exempt start ($exempt) must raise no jump: $out"
+done
+for plain in ship:sdlc-fix ship:brittle-test ship:gate-speed ship ship:not-a-class; do
+  reset_top
+  set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+  run_alarm check >/dev/null
+  set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 "other-2:in_flight:-:0:1:$plain"
+  assert_contains "$(run_alarm check)" 'other-2 started while top stream Wolverine' "a non-exempt start ($plain) is still a jump"
+done
+# An exempt row beside a non-exempt one: only the non-exempt row is named.
+reset_top
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+run_alarm check >/dev/null
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 other-2:in_flight:-:0:1:scout other-3:in_flight:-:0:1:ship
+out=$(run_alarm check)
+assert_contains "$out" 'other-3 started while' 'the non-exempt start is named'
+assert_not_contains "$out" 'other-2' 'the scout start is not named'
+pass 'top stream: scouts, secondmates and exempt PR-drain classes never count as a jump'
+# Membership (FLEET-706): the documented band_pattern's lookbehinds exclude "behind", "after" and "above Wolverine",
+# so a stream parked next to the top stream is not a member, while every real Wolverine band still is.
+printf '%s\n' '{"persist_polls":1,"top_stream":{"name":"Wolverine","home":"mate","id_prefixes":["wolv-"],"band_pattern":"(?i)(?<!behind )(?<!after )(?<!above )(?<!ahead of )(?<!before )wolverine"}}' > "$HOME_FIX/config/fleet-alarm.json"
+for band in '0_(Lee_stream,_behind_Wolverine)' "0_(Lee's_stream,_One_Ring_after_Wolverine)" '1_(above_Wolverine)'; do
+  reset_top
+  set_stream "behind-1:queued:$band:1:0" other-1:in_flight:-:0:1
+  assert_contains "$(run_alarm check)" 'no live worker and no queued row' "a band '$band' is not top-stream membership"
+done
+for band in "0~_Wolverine,_Lee's_number_one" '0_(Wolverine)' "0_(Lee's_pushed_ask,_stream_1_Wolverine)"; do
+  reset_top
+  set_stream "member-1:queued:$band:1:0" other-1:in_flight:-:0:1
+  [ -z "$(run_alarm check)" ] || fail "a band '$band' must stay top-stream membership"
+done
+reset_top
+set_stream 'wolv-9:queued:0_(Lee_stream,_behind_Wolverine):1:0'
+[ -z "$(run_alarm check)" ] || fail 'a wolv- id is a member whatever its band says'
+printf '%s\n' "$TOP_CFG" > "$HOME_FIX/config/fleet-alarm.json"
+pass 'top stream: the documented band_pattern keeps "behind", "after" and "above Wolverine" rows out of the stream'
 # Unreadable input never reads as empty: a summary without stream rows, or cut short, is a read finding that
 # keeps an open empty finding rather than resolving it.
 reset_top

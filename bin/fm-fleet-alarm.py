@@ -202,7 +202,8 @@ decisions, persist_polls polls each like inventory findings:
 top-stream-empty:<home> - no stream row is live (in flight with a not-done child whose endpoint exists or could not be read) and no stream row is queued
 (a held queued row still counts as queued); top-stream-jumped:<home> - a row outside the stream moved to in flight since the
 previous poll of this channel while a startable stream row (queued, no hold, no unresolved blocker, no hold-until after today)
-was queued in both polls. The first poll has no baseline and raises no jump; the jump stays open while that row is in flight and a
+was queued in both polls; a row that is a scout or a secondmate, or declares a PR-drain class the start guard exempts
+(TOP_STREAM_EXEMPT_CLASSES, shared with bin/fm-top-stream-guard.py), never counts as a jump. The first poll has no baseline and raises no jump; the jump stays open while that row is in flight and a
 startable stream row waits, then resolves. A free-text `gate:` line is not a hold. A summary without stream rows (older producer),
 with truncated or malformed rows, or a home missing from the registry raises top-stream-read:<home> (tool) and keeps any open
 top-stream finding rather than resolving it.
@@ -370,6 +371,16 @@ def proxy_thresholds(text):
 
 
 TOP_STREAM_KEYS = {'name', 'home', 'id_prefixes', 'band_pattern'}
+# The one list of what the top stream never holds back (FLEET-706): bin/fm-top-stream-guard.py refuses a fresh ship outside
+# the stream unless it declares one of these PR-drain classes, and the top-stream-jumped finding below ignores a started row
+# that is a scout or a secondmate (the guard never runs for those kinds) or declares one of them.
+TOP_STREAM_EXEMPT_CLASSES = ('security', 'cve', 'restack', 'red-gate-fix', 'returned-pr-fix', 'review', 'lee-explicit',
+                             'production-outage')
+TOP_STREAM_EXEMPT_KINDS = ('scout', 'secondmate')
+
+
+def top_stream_exempt(kind, drain_class):
+    return kind in TOP_STREAM_EXEMPT_KINDS or drain_class in TOP_STREAM_EXEMPT_CLASSES
 
 
 def top_stream_config(supplied):
@@ -407,7 +418,8 @@ def top_stream_rows(summary):
     for row in rows:
         if (not isinstance(row, dict) or not isinstance(row.get('id'), str) or row.get('state') not in ('in_flight', 'queued')
                 or any(type(row.get(k)) is not bool for k in ('startable', 'live'))
-                or not (row.get('band') is None or isinstance(row['band'], str))):
+                or not (row.get('band') is None or isinstance(row['band'], str))
+                or any(not (row.get(k) is None or isinstance(row[k], str)) for k in ('kind', 'drain_class'))):
             raise ValueError('home summary stream rows are malformed')
     return rows
 
@@ -429,7 +441,10 @@ def top_stream_findings(name, summary, top, seen, now):
             f"Top stream {top['name']} has no live worker and no queued row in {name} "
             f"({sum(row['state'] == 'in_flight' for row in mine)} in-flight rows without a live worker): "
             'the number-one stream is idle; queue its next rows or start one')
-    others_in = {row['id'] for row in rows if row['state'] == 'in_flight' and not in_stream(row)}
+    # A scout, a secondmate or a row declaring an exempt PR-drain class is not a queue jump (top_stream_exempt); its id
+    # still joins `inflight` below, so a later poll that finds it gone and back counts only a row that is not exempt.
+    others_in = {row['id'] for row in rows if row['state'] == 'in_flight' and not in_stream(row)
+                 and not top_stream_exempt(row.get('kind'), row.get('drain_class'))}
     waiting_now = {row['id'] for row in mine if row['startable']}
     previous = seen.get(name)
     jumped = {}

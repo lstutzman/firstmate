@@ -1706,6 +1706,8 @@ test_home_summary_stream_rows() {
     printf -- '- [ ] top-gone - Top gone (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
     printf -- '- [ ] top-remote - Top remote (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
     printf -- '- [ ] top-orphan - Top orphan (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] other-scout - Other scout (repo: alpha) (kind: scout) (since 2026-12-01)\n'
+    printf -- '- [ ] other-sec - Other security (repo: alpha) (kind: ship) (since 2026-12-01)\n'
     printf '\n## Queued\n'
     printf -- '- [ ] top-ready - Top ready (repo: alpha) (kind: ship) (since 2026-12-02)\n  source: lee\n  band: 0: Wolverine, number one\n'
     printf -- '- [ ] top-held - Top held (repo: alpha) (kind: ship) (since 2026-12-02) (hold: waits on PC-1) (hold-kind: external)\n  band: 0: Wolverine\n'
@@ -1722,6 +1724,10 @@ test_home_summary_stream_rows() {
   record_claude_idle "$home/state" top-finished
   printf 'done [at=%s]: finished\n' "$(( $(date +%s) - 5000 ))" > "$home/state/top-finished.status"
   fm_write_meta "$home/state/top-gone.meta" "window=firstmate:fm-top-gone" "project=alpha" "harness=claude" "kind=ship"
+  fm_write_meta "$home/state/other-scout.meta" "window=firstmate:fm-other-scout" "project=alpha" "harness=claude" "kind=scout"
+  fm_write_meta "$home/state/other-sec.meta" "window=firstmate:fm-other-sec" "project=alpha" "harness=claude" "kind=ship"
+  mkdir -p "$home/data/other-sec"
+  printf '# Setup\nPR drain: security\n' > "$home/data/other-sec/brief.md"
   fm_write_meta "$home/state/top-remote.meta" "remote_host=fixture.invalid" "remote_backend=tmux" "project=alpha" "harness=claude" "kind=ship"
   cat > "$fakebin/tmux-real" < "$fakebin/tmux"
   # shellcheck disable=SC2016 # The wrapper's own arguments expand when it runs.
@@ -1730,7 +1736,9 @@ test_home_summary_stream_rows() {
   chmod +x "$fakebin/tmux-real"
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_SECONDMATE_QUEUED=1 "$SNAPSHOT" --secondmate-home-summary)
   printf '%s' "$out" | jq -e '(.stream.rows | map({(.id): .}) | add) as $r
-    | .stream.total == 10 and .stream.truncated == false and (.queued | length) == 1
+    | .stream.total == 12 and .stream.truncated == false and (.queued | length) == 1
+    and $r["other-scout"].kind == "scout" and $r["other-scout"].drain_class == null
+    and $r["other-sec"].kind == "ship" and $r["other-sec"].drain_class == "security" and $r["top-live"].drain_class == null
     and $r["top-live"].state == "in_flight" and $r["top-live"].band == "0: Wolverine, number one" and $r["top-live"].live == true
     and $r["top-finished"].live == false and $r["top-gone"].live == false and $r["top-orphan"].live == false
     and $r["top-remote"].live == true
