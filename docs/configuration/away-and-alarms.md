@@ -132,7 +132,7 @@ Three conditions are reported:
 (b) a branch the Navigator released has no open PR more than `stuck_released_hours` (default 3) after the release;
 (c) a branch with commits ahead of `staging` that no home's task record names and no open PR carries has been in that state more than `stuck_orphan_hours` (default 24).
 The thresholds sit in `config/fleet-alarm.json` next to the others.
-Screenshot and scratch branches, and tasks in the Navigator's `data/parked-release/exclude.tsv`, raise no branch finding.
+Screenshot and scratch branches, and tasks in the Navigator's `data/parked-release/exclude.tsv`, raise no branch finding, and a branch whose latest Navigator action is `skipped` (triaged and kept) raises no orphan finding.
 No condition is a question for the captain: the timer appends one keyed `working` line when a finding opens (and a `resolved` line when it clears) and sends the new findings to the owning home, or to the Navigator for free places and orphans.
 A reader that fails or answers short raises no branch alarm and becomes the `stuck-read:<owner/repo>` tool finding; a partial ownership read (a home's records unread, or a remote home's summary stale) freezes the findings and the timer's `RUN-RESULT` summary names the project as `stuck-branch unread`.
 The Navigator's release record (`data/parked-release/releases.tsv` in its home) supplies the releases, returns and expiries the free-place and released-branch clocks use; a missing file is no record.
