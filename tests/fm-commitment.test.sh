@@ -84,6 +84,21 @@ test_malformed_specs_are_refused() {
   pass "malformed or unfulfilled specs and fields are refused and record nothing"
 }
 
+test_a_home_relative_enforcement_path_resolves_under_home() {
+  local fakehome out
+  fakehome="$TMP_ROOT/fake-user-home"
+  mkdir -p "$fakehome/.claude/hooks"
+  printf 'BLOCKED (fixture)\n' > "$fakehome/.claude/hooks/guard.sh"
+  HOME="$fakehome" add home-ok 'file:~/.claude/hooks/guard.sh#contains=BLOCKED (fixture)' none >/dev/null 2>&1 \
+    || fail "a ~/ enforcement path to a file under HOME was refused"
+  out=$(HOME="$fakehome" add home-missing 'file:~/.claude/hooks/no-such-guard.sh' none 2>&1) \
+    && fail "a ~/ enforcement path to a missing file must be refused"
+  assert_contains "$out" "$fakehome/.claude/hooks/no-such-guard.sh does not exist" "the refusal names the missing file under HOME"
+  out=$(HOME="$fakehome" add home-user 'file:~lee/.claude/hooks/guard.sh' none 2>&1) && fail "a ~user path must be refused"
+  assert_contains "$out" "must be absolute" "only a leading ~/ is expanded"
+  pass "a file: enforcement path with a leading ~/ resolves under HOME, and a missing file there is still refused"
+}
+
 test_a_regex_may_hold_a_semicolon_and_options_follow_it() {
   add semi none 'log:/x/*.log;regex=a;b;max-count=2;max-age=6h' >/dev/null 2>&1 || fail "a regex with a semicolon must be accepted"
   add status-ok none 'status:navigator;regex=^done;max-age=12h' >/dev/null 2>&1 || fail "a status spec must be accepted"
@@ -202,6 +217,8 @@ test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file() {
              'rule(1, checks=[{"id": "c", "kind": "gh", "repo": "o/r", "q": "x", "max": 1}, {"id": "c", "kind": "gh", "repo": "o/r", "q": "y", "max": 1}])' \
              'rule(1, checks=[{"id": "c", "kind": "ftp", "max": 1}])' \
              'rule(1, refusal_test="tests/x.test.sh::test_x")' \
+             'rule(1, checks=[{"id": "c", "kind": "backlog", "home": "x", "max": 0}])' \
+             'rule(1, checks=[{"id": "c", "kind": "backlog", "home": "x", "regex": "", "max": 0}])' \
              'rule(1, enforcement="repo:/etc/passwd")' \
              'rule(1, enforcement="repo:../x")' \
              'rule(1, owner="Bad Owner")' \
@@ -398,7 +415,7 @@ test_tracked_rules_resolve_against_this_checkout() {
 }
 
 fm_test_run test_add_records_one_row_with_every_field test_a_row_may_be_recorded_for_another_home \
-  test_memory_and_none_are_accepted test_malformed_specs_are_refused \
+  test_memory_and_none_are_accepted test_malformed_specs_are_refused test_a_home_relative_enforcement_path_resolves_under_home \
   test_a_regex_may_hold_a_semicolon_and_options_follow_it test_a_duplicate_id_is_refused_and_retire_keeps_the_row \
   test_list_shows_active_rows_and_all_on_request test_an_unreadable_register_is_not_overwritten \
   test_seed_records_the_thirteen_rules_and_is_idempotent test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file \

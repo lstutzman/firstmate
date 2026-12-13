@@ -20,7 +20,7 @@
 # Specs (typed and read-only: the officer never runs a shell command from a row). Both are validated at add; a malformed
 # one is refused with exit 2.
 #   --enforcement  the check, hook or guard that makes the old behaviour fail:
-#     file:<absolute path>                        the file must exist (refused at add when it does not)
+#     file:<absolute path>                        the file must exist (refused at add when it does not); a leading ~/ is the user's home
 #     file:<absolute path>#contains=<literal>     and contain that literal, proving the check is wired in
 #     repo:<relative path>[#contains=<literal>]   the same, in this firstmate checkout (no .. part)
 #     memory | none                               accepted, always red: a memory note is not enforcement

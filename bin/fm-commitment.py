@@ -60,6 +60,8 @@ def parse_enforcement(spec):
     if not spec.startswith("file:"):
         return None, "enforcement must be file:<absolute path>[#contains=<literal>], repo:<relative path>[#contains=<literal>], memory or none"
     path, sep, literal = spec[5:].partition("#contains=")
+    if path.startswith("~/"):
+        path = os.path.join(os.path.expanduser("~"), path[2:])
     if not os.path.isabs(path) or "\0" in path:
         return None, "enforcement file path must be absolute"
     if sep and not literal:
@@ -340,9 +342,11 @@ def parse_check(spec):
     else:
         if not isinstance(spec.get("home"), str) or not HOME_RE.fullmatch(spec["home"]):
             return None, "check %s: home must be a home id" % cid
+        if not isinstance(spec.get("regex"), str) or not spec["regex"]:
+            return None, "check %s: regex must be a non-empty pattern" % cid
         try:
-            pattern = re.compile(spec.get("regex") or "")
-        except (re.error, TypeError):
+            pattern = re.compile(spec["regex"])
+        except re.error:
             return None, "check %s: regex does not compile" % cid
         parsed.update(home=spec["home"], regex=pattern, regex_text=spec["regex"])
     return parsed, None

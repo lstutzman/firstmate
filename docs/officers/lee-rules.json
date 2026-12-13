@@ -145,7 +145,7 @@
    "commitment": "Never bypass a hook: no --no-verify, no core.hooksPath",
    "lee_words": "Fleet rules v54 section 9: \"Never bypass a verification hook or a commit, push or gate guard: no `--no-verify`, no `core.hooksPath`\".",
    "source": "fleet rules section 9",
-   "enforcement": "file:/home/lee/.claude/hooks/pre-bash-footgun.sh#contains=setting core.hooksPath bypasses the repository hooks",
+   "enforcement": "file:~/.claude/hooks/pre-bash-footgun.sh#contains=setting core.hooksPath bypasses the repository hooks",
    "refusal": "Installed ~/.claude/hooks/pre-bash-footgun.sh:296 (core.hooksPath) and :791 (\"git --no-verify is blocked\"). An installed copy from lstutzman/skills; its test pre-bash-footgun.test.sh sits beside it and is not run by this repository. OMP, Pi and Kimi run no such hook.",
    "checks": []
   },
@@ -157,7 +157,7 @@
    "commitment": "Delete with Trash; rm only inside ~/fm-scratch/",
    "lee_words": "Fleet rules v54 section 6: \"Prefer recoverable deletion: move files to the Trash (`/usr/bin/trash`), not `rm`, `unlink` or `find -delete`.\"",
    "source": "fleet rules section 6",
-   "enforcement": "file:/home/lee/.claude/hooks/pre-bash-footgun.sh#contains=is outside ~/fm-scratch/",
+   "enforcement": "file:~/.claude/hooks/pre-bash-footgun.sh#contains=is outside ~/fm-scratch/",
    "refusal": "Installed ~/.claude/hooks/pre-bash-footgun.sh:331-350 and :631 (\"is outside ~/fm-scratch/<task-id>/\") refuse rm, unlink, shred and find -delete outside ~/fm-scratch/. Its test pre-bash-footgun.test.sh sits beside it and is not run by this repository.",
    "checks": []
   },
@@ -169,7 +169,7 @@
    "commitment": "Never print a secret",
    "lee_words": "Fleet rules v54 section 5: \"Never print a secret. A secret that reaches output counts as leaked: stop, tell Lee and name the credential.\"",
    "source": "fleet rules section 5",
-   "enforcement": "file:/home/lee/.claude/hooks/pre-bash-secret-exposure.py#contains=BLOCKED (secret exposure)",
+   "enforcement": "file:~/.claude/hooks/pre-bash-secret-exposure.py#contains=BLOCKED (secret exposure)",
    "refusal": "Installed ~/.claude/hooks/pre-bash-secret-exposure.py:236 blocks a narrow list of commands before they run. post-bash-secret-scan.py alarms after the fact and cannot take the output back. Its test pre-bash-secret-exposure.test.sh sits beside it and is not run by this repository. A scout printed a settings env block on 2026-12-13 (home brief additions).",
    "checks": []
   },
