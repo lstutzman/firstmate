@@ -256,6 +256,31 @@ done
 "$FM_BIN/fm-pr-head-evidence.sh" --receipt pc-pre-handoff:v1 admission --marker review-evidence "$1" "$2"
 ```
 
+## Stacked tasks (bin/fm-brief.sh --stacked-on)
+
+A ship whose work builds on an unmerged pull request is dispatched stacked on it, not held until the parent merges.
+Lee, main chat, 2026-12-13T15:11:44Z: "YES, start using it again. It saved a lot of time".
+A project's own rule says the same where it has one, for example PropertyCompass2's `.claude/rules/sdlc.md` "Stacked PRs are the default".
+The parent is the task whose record in `state/<parent>.meta` has a `pr=` and a `branch=` that origin already carries.
+Either the child's backlog item has a `blocked-by` edge to that task, or the captain names it.
+Stacking reuses the base-branch machinery.
+The child's base is the parent's branch, so its copy starts at `origin/<parent-branch>`, its pull request opens against that branch, and `base_branch=` in its task record carries it.
+Dispatch is three steps.
+
+1. Release the dependency edge with `bin/fm-tasks-axi.sh unblock <child> --by <parent>` and note `stacked on <parent> <PR URL>` in the item, because `bin/fm-spawn.sh` refuses a blocked backlog item.
+2. Scaffold the brief with `bin/fm-brief.sh <child> <repo> --mode <mode> --stacked-on <parent-branch>`, plus the project's usual `--branch-prefix` and other flags.
+   It writes the `Base branch:` line and a `Stacked on:` line under `# Setup`.
+   The Definition of done tells the worker to open its PR against the parent, to restack with `git rebase --onto origin/<parent-branch> <old parent head> <branch>` when the parent moves, and to republish with a pinned lease.
+   On direct-PR that is `git push --force-with-lease=<branch>:<last pushed sha>`; on no-mistakes it is a new `no-mistakes axi run` with the same `--base-branch`.
+   `bin/fm-dod-lib.sh` (`fm_stack_valid`, `fm_stack_note`) owns the rules and the text: no-mistakes or direct-PR on no forge, never local-only.
+3. Spawn with `bin/fm-spawn.sh <child> <project> --mode <mode> --yolo <on|off> --base-branch <parent-branch>`, the same branch the brief names.
+
+The capacity guards treat a stacked ship like any other fresh ship.
+It holds one project place and one working branch, counted once under its branch name and then as an open PR.
+The landing lag and the branch cap hold it, because stacking does not reduce its branch count; only the `--base-branch main` hotfix lane is exempt.
+The project's merger lands each PR, and `bin/fm-pr-merge.sh --stack` merges a GitHub stacked pull request set in attended posture.
+The merger does not itself check that a stacked PR's base is the development branch: GitHub retargets the child to the parent's base only when the parent's head branch is deleted on merge, so the Definition of done tells the worker to retarget a PR still based on a merged or deleted parent branch with `gh pr edit <n> --base <parent's base>` and recheck it before it reports the PR ready.
+
 ## PR text selection (data/projects.md pr= token)
 
 A project with no `pr=` token keeps today's behavior: the no-mistakes pipeline's `pr` step writes the pull request title and body and refreshes them on every validated push.
