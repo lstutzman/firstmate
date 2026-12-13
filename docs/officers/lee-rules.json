@@ -1,0 +1,189 @@
+{
+ "version": 1,
+ "rules": [
+  {
+   "id": "rule-01-top-stream-first",
+   "rule": 1,
+   "owner": "navigator",
+   "owner_note": "Navigator dispatches the Wolverine workers; main is accountable",
+   "commitment": "Top stream first: Wolverine work is started before other Lee streams",
+   "lee_words": "Lee, main chat, 2026-12-07T23:10:20Z: \"On the nine stream status checks, Wolverine first ... it's pretty much in this order. Wolverine has to happen.\"",
+   "source": "firstmate-skipper data/lee-streams-2310.txt",
+   "enforcement": "none",
+   "refusal": "None. At origin/main 92b3bd40 `git grep -i -E 'top.stream|wolverine' -- bin/` returns nothing. The top-stream alarm (backlog item top-stream-alarm) and the dispatch refusal are built by other items; they fill this row.",
+   "checks": []
+  },
+  {
+   "id": "rule-02-stacked-prs-default",
+   "rule": 2,
+   "owner": "navigator",
+   "owner_note": "dispatching homes (Navigator, Slarti); Slarti lands stacks",
+   "commitment": "Stacked PRs are the default: dependent work branches from its unmerged parent",
+   "lee_words": "Lee, 2026-10-13: \"Stacked PRs are the default\". 2026-10-28: \"respect my standing rule that we will use stacked PRs as much as possible\". 2026-11-17: \"Use stacking, if there is a problem in one of them, remove it and continue with the rest of the stack\".",
+   "source": "captain-shared.md 'Codex and PR landing'; PropertyCompass2 sdlc.md:88",
+   "enforcement": "none",
+   "refusal": "None. At origin/main 92b3bd40 fm-brief.sh and fm-spawn.sh accept an optional --base-branch but nothing picks the parent branch; fm-brief.sh refuses --shape stack, which is a Gerrit-only shape. Backlog items pc-stack-brief-path and pr-drain-stack-once, and the stack outcome check, fill this row.",
+   "checks": []
+  },
+  {
+   "id": "rule-03-linear-item",
+   "rule": 3,
+   "owner": "navigator",
+   "owner_note": "dispatching homes",
+   "commitment": "Every PropertyCompass2 code change has a Linear item, and the PR cites it",
+   "lee_words": "Lee, 2026-10-12: \"any code changes or anything like that require a linear item. It might mean that we append to an existing working one, but everything has to go through a linear item.\"",
+   "source": "captain-shared.md:18; PropertyCompass2 sdlc.md:327",
+   "enforcement": "repo:bin/fm-brief.sh#contains=so its ship briefs must name their Linear item",
+   "refusal": "bin/fm-brief.sh:776-787 (origin/main 92b3bd40): a ship or scout brief for a project listed in config/linear-required-projects without --linear is refused: \"... is listed in $LINEAR_REQUIRED_FILE, so its ship briefs must name their Linear item: pass --linear <PC-n>\".",
+   "refusal_test": "tests/fm-brief.test.sh::test_linear_required_projects_gate_briefs",
+   "correction": "The draft register said no refusal was found because a ship brief with neither --linear nor --no-linear passes. At origin/main 92b3bd40 it is refused for any project listed in config/linear-required-projects. Read 2026-12-13: the navigator home's list names PropertyCompass2 (Lee, 2026-11-07); slarti, quartermaster and alchemist have no such file.",
+   "checks": [
+    {
+     "id": "merged-prs-without-item",
+     "kind": "gh",
+     "repo": "lstutzman/PropertyCompass2",
+     "q": "is:pr is:merged merged:>={-7d} -author:app/dependabot NOT PC in:title,body",
+     "max": 0,
+     "label": "PropertyCompass2 PRs merged in the last 7 days that mention no PC item (Dependabot excluded); GitHub keyword search, so a PR that says only the word PC counts as citing"
+    }
+   ]
+  },
+  {
+   "id": "rule-04-no-red-merge",
+   "rule": 4,
+   "owner": "slarti",
+   "owner_note": "each project's merger; Slarti for PropertyCompass2",
+   "commitment": "Never merge a red PR, or one with unreported checks, without a named waiver",
+   "lee_words": "Fleet rules v54 section 3, Lee's standing rule: \"Never merge a red PR or one with unreported checks without a named waiver.\"",
+   "source": "fleet rules section 3",
+   "enforcement": "repo:bin/fm-pr-merge.sh#contains=is not green",
+   "refusal": "bin/fm-pr-merge.sh:1681 (origin/main 92b3bd40): refusals=\"$refusals  - check '$name' is not green\"; a waiver is --allow-red <check> (:480).",
+   "refusal_test": "tests/fm-pr-merge.test.sh::test_github_red_checks_refuse_and_allow_red_waives_named",
+   "scope_gap": "The refusal covers merges made through fm-pr-merge.sh. PropertyCompass2 merges through gh pr merge --match-head-commit (fleet rules section 3), whose branch protection was not read here.",
+   "checks": []
+  },
+  {
+   "id": "rule-05-reserved-merge-word",
+   "rule": 5,
+   "owner": "slarti",
+   "owner_note": "Slarti merges PropertyCompass2",
+   "commitment": "PropertyCompass2 payments, legal text, data-rewriting migrations, gate files and production actions merge only with Lee's recorded word",
+   "lee_words": "Fleet rules v54 section 3: \"In PropertyCompass2, Lee's merge word is needed only for payments (billing counts as payments ...), legal text, data-rewriting migrations, protected gate files ..., and production actions.\"",
+   "source": "fleet rules section 3; PropertyCompass2 sdlc.md:239 (release audit, PC-7022)",
+   "enforcement": "none",
+   "refusal": "None in this repository. fm-pr-merge.sh:2197 (\"which need the captain's recorded word for this PR before merging\") refuses the admission classes (authority, credentials) of a project's config/admission/<project>.rules; at 2026-12-13 that directory holds rules for CLIProxyAPI, firstmate, infinitary-trial and skills, none for PropertyCompass2. PropertyCompass2's own merge flow lives in that repository and was not read (repository scope).",
+   "correction": "The draft register said fm-pr-merge.sh:2197 refuses payments, legal, data-rewriting, gate-file and production PRs. It refuses admission classes, which PropertyCompass2 has none of, so the draft's row described a different rule.",
+   "checks": []
+  },
+  {
+   "id": "rule-06-working-branch-cap",
+   "rule": 6,
+   "owner": "quartermaster",
+   "owner_note": "Quartermaster owns the code; dispatching homes",
+   "commitment": "PropertyCompass2 working branches stay at or below 2 x the PR threshold (16)",
+   "lee_words": "Lee, main chat, 2026-12-06T13:55:34Z: \"Limit the number of working branches on PC2 to 2X the available PR slots - ~16.\"",
+   "source": "captain-shared.md; bin/fm-pr-drain.py branch-cap",
+   "enforcement": "repo:bin/fm-spawn.sh#contains=at or above its cap of",
+   "refusal": "bin/fm-spawn.sh:4961 (origin/main 92b3bd40): \"deferred: project ... has N working branches, at or above its cap of 16 (2 x the PR cap) ... task was not launched\". Applies to a project in config/pr-drain-projects (the navigator home lists PropertyCompass2); a relaunch, a scout, a secondmate and a production hotfix are never held.",
+   "refusal_test": "tests/fm-project-capacity.test.sh::test_branch_cap_admits_a_ship_under_the_cap_and_defers_at_it",
+   "checks": []
+  },
+  {
+   "id": "rule-07-pr-drain",
+   "rule": 7,
+   "owner": "quartermaster",
+   "owner_note": "Quartermaster owns the drain tools",
+   "commitment": "PR drain: at 8 or more eligible PropertyCompass2 PRs, no new PRs open until 6 or fewer",
+   "lee_words": "Lee, main chat, 2026-12-04T08:38:19Z: \"no new property compass work until our PR account goes down below 8\". Lift point 6: Captain's Log card pc-drain-hysteresis, 2026-12-09T13:35:27Z.",
+   "source": "bin/fm-pr-drain.py docstring",
+   "enforcement": "none",
+   "refusal": "None. bin/fm-pr-drain.py:375 gate() returns hold only for a task no-PR order or a project freeze and never for the drain count (tests/fm-pr-drain.test.sh::test_gate_never_holds_a_pr_opening pins that). The drain reaches a worker as brief text (fm-brief.sh:1315, \"A PR drain holds pull request openings, never ship starts\") and the worker's own state check; nothing refuses a PR opening. The fm-pr-drain label and the fleet alarm record the drain's state, not whether PRs opened while it was on.",
+   "correction": "The draft register rated this amber and said the worker runs fm-pr-drain.py gate before it opens a PR. gate() does not read the drain, so no code refusal exists at origin/main 92b3bd40. See also the written-rule conflict A in the draft (20 PRs, off for PropertyCompass2) for Lee.",
+   "checks": []
+  },
+  {
+   "id": "rule-08-open-prs-within-slots",
+   "rule": 8,
+   "owner": "quartermaster",
+   "owner_note": "the fleet alarm is Quartermaster's",
+   "commitment": "Open PRs never exceed CI slots (P <= S)",
+   "lee_words": "Lee, 2026-11-17T15:59:48Z: \"We should never get into a spot where (Open PRs: P) > (Total CI Slots: S)\". Later, 2026-11-24T07:55:24Z: \"I don't want you limiting the number of slots or anything like that.\"",
+   "source": "captain-shared.md; bin/fm-pr-drain.py:83",
+   "enforcement": "none",
+   "refusal": "None, by design: bin/fm-pr-drain.py:83 \"No cap on open PRs exists\" (Lee, 2026-11-24T07:55:24Z). Only the alarm remains: bin/fm-fleet-alarm.py:1907 appends working [key=ci-slots-over-<repo>] when P > S. The written rule and the code disagree (conflict B in the draft); Lee decides which wins.",
+   "correction": "The draft register cited the alarm at fm-fleet-alarm.py:158-160,1638; at origin/main 92b3bd40 the P > S announcement is at :1907 (the :158-160 lines are its docstring).",
+   "checks": [
+    {
+     "id": "eligible-open-prs-within-slots",
+     "kind": "gh",
+     "repo": "lstutzman/PropertyCompass2",
+     "q": "is:pr is:open draft:false -label:held -head:staging",
+     "max": 10,
+     "label": "PropertyCompass2 ready open PRs not labelled held and not the staging promotion, against S = 10 (the navigator home's config/ci-slots on 2026-12-13); a landing pile counts here although the alarm leaves it out"
+    }
+   ]
+  },
+  {
+   "id": "rule-09-landing-beats-building",
+   "rule": 9,
+   "owner": "navigator",
+   "owner_note": "dispatching homes; Slarti lands",
+   "commitment": "Landing beats building: no new ship starts while a ready PR waits past its landing lag",
+   "lee_words": "Lee, 2026-10-14: \"we actually have a lot MORE PRs now than when I gave the rule...\" (captain-shared.md:47, landing beats building).",
+   "source": "captain-shared.md:47; PropertyCompass2 sdlc.md:124",
+   "enforcement": "repo:bin/fm-spawn.sh#contains=lets a ready PR wait",
+   "refusal": "bin/fm-spawn.sh:4938 (origin/main 92b3bd40): \"deferred: project ... lets a ready PR wait N hour(s) to land (landing-lag=N in data/projects.md) ... task was not launched\".",
+   "refusal_test": "tests/fm-project-capacity.test.sh::test_lagging_landing_defers_without_leaving_anything_behind",
+   "scope_gap": "The refusal fires only for a project whose data/projects.md entry carries landing-lag=<hours>. Read 2026-12-13: PropertyCompass2's entry in the navigator and slarti homes carries none, so it is off for PropertyCompass2 there.",
+   "checks": []
+  },
+  {
+   "id": "rule-10-no-hook-bypass",
+   "rule": 10,
+   "owner": "main",
+   "owner_note": "the skills repository owns the hook",
+   "commitment": "Never bypass a hook: no --no-verify, no core.hooksPath",
+   "lee_words": "Fleet rules v54 section 9: \"Never bypass a verification hook or a commit, push or gate guard: no `--no-verify`, no `core.hooksPath`\".",
+   "source": "fleet rules section 9",
+   "enforcement": "file:~/.claude/hooks/pre-bash-footgun.sh#contains=setting core.hooksPath bypasses the repository hooks",
+   "refusal": "Installed ~/.claude/hooks/pre-bash-footgun.sh:296 (core.hooksPath) and :791 (\"git --no-verify is blocked\"). An installed copy from lstutzman/skills; its test pre-bash-footgun.test.sh sits beside it and is not run by this repository. OMP, Pi and Kimi run no such hook.",
+   "checks": []
+  },
+  {
+   "id": "rule-11-trash-not-rm",
+   "rule": 11,
+   "owner": "main",
+   "owner_note": "the skills repository owns the hook",
+   "commitment": "Delete with Trash; rm only inside ~/fm-scratch/",
+   "lee_words": "Fleet rules v54 section 6: \"Prefer recoverable deletion: move files to the Trash (`/usr/bin/trash`), not `rm`, `unlink` or `find -delete`.\"",
+   "source": "fleet rules section 6",
+   "enforcement": "file:~/.claude/hooks/pre-bash-footgun.sh#contains=is outside ~/fm-scratch/",
+   "refusal": "Installed ~/.claude/hooks/pre-bash-footgun.sh:331-350 and :631 (\"is outside ~/fm-scratch/<task-id>/\") refuse rm, unlink, shred and find -delete outside ~/fm-scratch/. Its test pre-bash-footgun.test.sh sits beside it and is not run by this repository.",
+   "checks": []
+  },
+  {
+   "id": "rule-12-never-print-a-secret",
+   "rule": 12,
+   "owner": "main",
+   "owner_note": "the skills repository owns the hooks",
+   "commitment": "Never print a secret",
+   "lee_words": "Fleet rules v54 section 5: \"Never print a secret. A secret that reaches output counts as leaked: stop, tell Lee and name the credential.\"",
+   "source": "fleet rules section 5",
+   "enforcement": "file:~/.claude/hooks/pre-bash-secret-exposure.py#contains=BLOCKED (secret exposure)",
+   "refusal": "Installed ~/.claude/hooks/pre-bash-secret-exposure.py:236 blocks a narrow list of commands before they run. post-bash-secret-scan.py alarms after the fact and cannot take the output back. Its test pre-bash-secret-exposure.test.sh sits beside it and is not run by this repository. A scout printed a settings env block on 2026-12-13 (home brief additions).",
+   "checks": []
+  },
+  {
+   "id": "rule-13-decisions-on-the-log",
+   "rule": 13,
+   "owner": "main",
+   "owner_note": "main and the Captain's Log keeper",
+   "commitment": "Every decision put to Lee is on the Captain's Log, keyed, with options and a recommendation",
+   "lee_words": "Lee, 2026-10-12 (PC-2652): every needs-decision line and captain hold states the question, the lettered options and what each does, and a recommendation with the reason. 2026-10-16, firm standing rule: any decision put to Lee in any session must also be a Captain's Log card, with options and a recommendation, in the same turn.",
+   "source": "captain-shared.md:20-21 and :65",
+   "enforcement": "none",
+   "refusal": "None found. At origin/main 92b3bd40 fm-captain-hold.sh validates a recommendation only for a deadline default (--default-recommend); no refusal catches a decision without options or a recommendation. Page check flags stale cards, not missing options.",
+   "checks": []
+  }
+ ]
+}
