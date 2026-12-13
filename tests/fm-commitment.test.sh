@@ -446,8 +446,9 @@ SERVER
   port=$(cat "$dir/port") || fail "the stub Linear server did not start"
   rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0}])]'
   FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the fixture rules were refused"
-  pr() {  # <number> <title> <head> <base> <updated>: one pull request line as the GitHub read returns it
-    jq -nc --argjson n "$1" --arg t "$2" --arg h "$3" --arg b "$4" --arg u "$5" '{n: $n, h: $h, b: $b, t: $t, u: $u, body: ""}'
+  pr() {  # <number> <title> <head> <base> <updated> [closed]: one pull request line as the GitHub read returns it
+    jq -nc --argjson n "$1" --arg t "$2" --arg h "$3" --arg b "$4" --arg u "$5" --arg c "${6:-}" \
+      '{n: $n, h: $h, b: $b, t: $t, u: $u, c: (if $c == "" then null else $c end), body: ""}'
   }
   verdict() {  # the rule's colour and result for the current stubs
     FM_HOME="$home" PATH="$fakebin:$PATH" FM_TEST_SEAM=1 FM_COMMITMENT_LINEAR_URL="http://127.0.0.1:$port/graphql" bash "$COMMIT" check --json 2>&1
@@ -482,10 +483,12 @@ SERVER
   assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a related pair with no PR in the window is red"
 
   # green: a PR merged inside the window was stacked on an open related PR; one merged before the window does not count
-  pr 13 'feat: sibling (PC-2)' fm/sibling fm/one "$now" > "$dir/closed.jsonl"
+  pr 13 'feat: sibling (PC-2)' fm/sibling fm/one "$now" "$now" > "$dir/closed.jsonl"
   assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a recently merged PR stacked on an open related PR is green"
-  pr 13 'feat: sibling (PC-2)' fm/sibling fm/one "$old" > "$dir/closed.jsonl"
+  pr 13 'feat: sibling (PC-2)' fm/sibling fm/one "$old" "$old" > "$dir/closed.jsonl"
   assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a PR stacked and closed before the window does not count"
+  pr 13 'feat: sibling (PC-2)' fm/sibling fm/one "$now" "$old" > "$dir/closed.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a PR closed before the window and commented on since does not count"
   rm -f "$dir/closed.jsonl"
   { pr 31 'feat (PC-999)' fm/a staging "$now"; pr 32 'feat (PC-998)' fm/b staging "$now"; } > "$dir/pulls.jsonl"
   assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "items Linear does not know are unrelated, not a failed read"

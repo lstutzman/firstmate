@@ -450,7 +450,7 @@ def _stack_issue_ids(pr, team):
     return [m.group(0).upper()] if m else []
 
 
-STACK_PR_JQ = ('.[] | {n: .number, h: .head.ref, b: .base.ref, t: .title, u: .updated_at, '
+STACK_PR_JQ = ('.[] | {n: .number, h: .head.ref, b: .base.ref, t: .title, u: .updated_at, c: .closed_at, '
                'body: ((.body // "")[0:300])} | tojson')
 
 
@@ -470,12 +470,13 @@ def _read_pr_lines(args, timeout, query, link):
         try:
             pr = json.loads(line, strict=False)
             updated = datetime.datetime.fromisoformat(pr["u"].replace("Z", "+00:00")).timestamp()
+            closed = datetime.datetime.fromisoformat(pr["c"].replace("Z", "+00:00")).timestamp() if pr.get("c") is not None else None
             ok = isinstance(pr["n"], int) and isinstance(pr["h"], str) and isinstance(pr["b"], str)
         except (ValueError, KeyError, TypeError, AttributeError):
             ok = False
         if not ok:
             raise ReadFailed("GitHub answered a pull request line this check cannot read", query, link)
-        pr["updated"] = updated
+        pr["updated"], pr["closed"] = updated, closed
         prs.append(pr)
     return prs
 
@@ -488,7 +489,7 @@ def _read_stack_prs(parsed, now, query, link):
     for page in range(1, STACK_PAGES + 1):
         lines = _read_pr_lines(["/repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=%d" % (parsed["repo"], page)],
                                check_timeout(), query, link)
-        prs.extend(dict(pr, open=False) for pr in lines if pr["updated"] >= cutoff)
+        prs.extend(dict(pr, open=False) for pr in lines if pr["closed"] is not None and pr["closed"] >= cutoff)
         if len(lines) < 100 or any(pr["updated"] < cutoff for pr in lines):
             return prs
     raise ReadFailed("more than %d pull requests closed inside the window" % (STACK_PAGES * 100), query, link)
