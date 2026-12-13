@@ -251,7 +251,7 @@ A `standing-rule`, `stale-card`, `commitment-unproven` or `commitment-unrecorded
 The reserved-class check judges what the started fix would change, so it reads the finding's own kind, page, evidence and route, and the object id only when the object is the fix target (a page or a Runs job), never a card's id or question; a finding whose fix is in a reserved class is held as one keyed `needs-decision` line in the digest.
 A `page-old` or `shown-after-done` finding is a bug, so its bad pattern (the kind and the page or Runs job, with the route as the safe form, and no timestamps or card id) is remembered once and handed on in the digest's `patterns` and one batched pattern-memory start request (not for a failing job, route "page owner: fix the job": a stale run, not a code pattern).
 The officer also closes a single item it filed itself once its card settles or its finding has not recurred for two checks; [the rubric](../officers/page-check-rubric.md#closing-its-own-items) owns the conditions.
-Without `writes: linear` nothing is filed, closed or started.
+Without `writes: linear` nothing is filed, closed or started, except the weekly report's start requests for newly red rules (see [Page-check officer](#page-check-officer)).
 Whatever `writes` says, a daily read-only sample reports FLEET and PC items created in the last 24 hours that lack a priority, an estimate or a code location (`linear-new-item-incomplete`, [rubric](../officers/page-check-rubric.md)).
 `bin/fm-officer-page-check.py`'s header owns the filing and the start requests.
 
