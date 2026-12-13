@@ -206,6 +206,7 @@ It is a role of its own rather than part of the friction officer because it read
 `bin/fm-officer-page-check.py`'s header owns the checks and the table of pages with their normal gaps.
 It only reads: one `GET` per page through `curl`, the status logs of every home it reads (see below), and `gh-axi api GET` for the state of a PR a card names.
 Its only writes are the Linear filing and the closing of its own settled or unrecurred items, described under [Page-check officer and Linear](#page-check-officer-and-linear), and only with `writes: linear`.
+On the first run of each ISO week it also writes one weekly page of Lee's rules (colour and evidence per rule, plus each home's top-stream override count) into its lane directory and raises one keyed Captain's Log ask per rule newly red or home over two overrides; the script header's "Weekly report" owns the rules.
 
 Its findings are one of six kinds, each naming the page and the object so firstmate can route the fix:
 

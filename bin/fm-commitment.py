@@ -377,13 +377,25 @@ def time_ymd(epoch):
     return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%d")
 
 
+def query_link(parsed, now):
+    """(query, link) a gh or stack check reads, built from its declared fields alone; None for the other kinds."""
+    if parsed["kind"] == "gh":
+        q = _expand_dates(parsed["q"], now)
+        side = "pulls" if "is:pr" in "repo:%s %s" % (parsed["repo"], q) else "issues"
+        return ("gh-axi api GET /search/issues?q=repo:%s %s" % (parsed["repo"], q),
+                "https://github.com/%s/%s?q=%s" % (parsed["repo"], side, urllib.parse.quote(q, safe="")))
+    if parsed["kind"] == "stack":
+        return (("gh-axi api GET /repos/%s/pulls?state=open (--paginate) and ?state=closed (updated inside the window), then Linear "
+                 "parent and blocks relations of the %s items they cite" % (parsed["repo"], parsed["team"])),
+                "https://github.com/%s/pulls?q=%s" % (parsed["repo"], urllib.parse.quote("is:pr is:open", safe="")))
+    return None
+
+
 def _read_gh(parsed, now):
     """(count, query, link); raises ReadFailed."""
     full = "repo:%s %s" % (parsed["repo"], _expand_dates(parsed["q"], now))
     path = "/search/issues?q=%s&per_page=1" % urllib.parse.quote(full, safe="")
-    side = "pulls" if "is:pr" in full else "issues"
-    link = "https://github.com/%s/%s?q=%s" % (parsed["repo"], side, urllib.parse.quote(_expand_dates(parsed["q"], now), safe=""))
-    query = "gh-axi api GET /search/issues?q=%s" % full
+    query, link = query_link(parsed, now)
     try:
         proc = subprocess.run(["gh-axi", "api", "GET", path, "--jq", ".total_count"], stdin=subprocess.DEVNULL,
                               capture_output=True, timeout=check_timeout(), check=False)
@@ -561,9 +573,7 @@ def _stack_groups(prs, cited, relations):
 def _read_stack(parsed, now):
     """(count, query, link, detail); raises ReadFailed. The count is the related groups holding two or more open PRs with no
     stacked pair: no PR, open or closed inside the window, based on another group member's head branch."""
-    query = ("gh-axi api GET /repos/%s/pulls?state=open (--paginate) and ?state=closed (updated inside the window), then Linear "
-             "parent and blocks relations of the %s items they cite" % (parsed["repo"], parsed["team"]))
-    link = "https://github.com/%s/pulls?q=%s" % (parsed["repo"], urllib.parse.quote("is:pr is:open", safe=""))
+    query, link = query_link(parsed, now)
     prs = _read_stack_prs(parsed, now, query, link)
     cited = {pr["n"]: _stack_issue_ids(pr, parsed["team"]) for pr in prs}
     ids = {i for found in cited.values() for i in found}

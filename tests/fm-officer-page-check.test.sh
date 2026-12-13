@@ -1056,6 +1056,177 @@ SH
   pass "fm-officer page-check: an unread outcome check is a coverage gap and holds only its own row's item from closing"
 }
 
+# weekly_world <name> <check query of rule-2: pass|fail|deny> [repo]: a home whose register holds three Lee rules (rule-1 and rule-3
+# pass), a fake gh-axi that answers by query (deny fails the read with a token-like string on stderr), and a fixture rules file the
+# weekly page reads in place of docs/officers/lee-rules.json.
+# Every check searches [repo], o/r by default.
+weekly_world() {
+  local name=$1 home fakebin
+  home=$(make_world "$name")
+  fakebin="$TMP_ROOT/$name/fakebin"
+  cat > "$fakebin/gh-axi" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *deny*) echo "denied abcdefghij0123456789klmno" >&2; exit 1 ;;
+  *fail*) echo 3 ;;
+  *pass*) echo 0 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/gh-axi"
+  python3 -I - "$TMP_ROOT/$name/rules.json" "$2" "${3:-o/r}" <<'PY'
+import json, sys
+def rule(n, q):
+    return {"id": "rule-%d" % n, "rule": n, "owner": "quartermaster", "commitment": "Rule %d" % n, "lee_words": "Lee, 2026-12-13: \"w\"",
+            "source": "src", "enforcement": "none", "refusal": "none quoted",
+            "checks": [{"id": "c-%d" % n, "kind": "gh", "repo": sys.argv[3], "q": "is:pr " + q, "max": 0}]}
+json.dump({"version": 1, "rules": [rule(1, "pass"), rule(2, sys.argv[2]), rule(3, "pass")]}, open(sys.argv[1], "w"))
+PY
+  FM_HOME="$home" bash "$ROOT/bin/fm-commitment.sh" seed --file "$TMP_ROOT/$name/rules.json" >/dev/null || fail "could not seed the rules"
+  printf '%s\n' "$home"
+}
+
+# weekly_run <name> <epoch>: one page-check run at that time; the script is called directly so the fixture rules file can be named.
+weekly_run() {
+  local name=$1 home="$TMP_ROOT/$1/home"
+  PATH="$TMP_ROOT/$name/fakebin:$PATH" python3 -I "$ROOT/bin/fm-officer-page-check.py" run --key "$(date -u -d "@$2" +%Y-%m-%dT%H)" \
+    --out "$home/data/officers/page-check" --now "$2" --app https://app.test --rules "$home/data/captain-shared.md" --home "$home" \
+    --lee-rules "$TMP_ROOT/$name/rules.json"
+}
+
+# weekly_json <name> <epoch>: the digest json of the run at that time.
+weekly_json() {
+  printf '%s/%s/home/data/officers/page-check/%s.json\n' "$TMP_ROOT" "$1" "$(date -u -d "@$2" +%Y-%m-%dT%H)"
+}
+
+MONDAY=1797206700       # 2026-12-14T00:05:00Z, the first run of 2026-W51
+NEXT_MONDAY=1797811500  # 2026-12-21T00:05:00Z, the first run of 2026-W52
+
+# override_log <home> <epoch>...: one override line per epoch, in the spawn guard's format.
+override_log() {
+  local home=$1 at
+  shift
+  for at in "$@"; do
+    printf '%s\tt-%s\tLee direct ask\twv-ready\n' "$(date -u -d "@$at" +%Y-%m-%dT%H:%M:%SZ)" "$at" >> "$home/data/top-stream-overrides.log"
+  done
+}
+
+test_the_weekly_page_posts_once_per_iso_week_across_restarts() {
+  local home out md
+  home=$(weekly_world weeklyonce fail)
+  out="$home/data/officers/page-check"
+  weekly_run weeklyonce "$MONDAY" > "$TMP_ROOT/weeklyonce/run1" || fail "the Monday run must succeed"
+  md=$(<"$out/weekly-2026-W51.md")
+  assert_contains "$md" "GREEN rule 1 (rule-1, owner quartermaster): Rule 1. Evidence: check c-1 pass: 0 (limit max 0) (query: gh-axi api GET /search/issues?q=repo:o/r is:pr pass; link: https://github.com/o/r/pulls?q=" \
+    "a rule's line has its colour, then the check's query, result and link"
+  assert_contains "$md" "RED rule 2 (rule-2, owner quartermaster)" "a failing check is red on the page"
+  assert_equals "3" "$(grep -c -E '^- (GREEN|AMBER|RED|UNRATED) rule' <<<"$md")" "one line per rule of the rules file"
+  assert_contains "$(<"$TMP_ROOT/weeklyonce/run1")" "DIGEST 2026-12-14T00 " "the run prints its digest"
+  assert_equals "2026-W51" "$(jq -r .week "$out/weekly.json")" "the marker names the posted week"
+  assert_equals "true" "$(jq .weekly.posted "$(weekly_json weeklyonce "$MONDAY")")" "the digest says the page was posted"
+  assert_contains "$(<"$out/2026-12-14T00.md")" "- Weekly rule report: weekly-2026-W51.md (cards: rule-report-rule-2-2026-W51)" \
+    "the digest main is pointed at names the page and its cards"
+  # A restart is a fresh process reading only the lane directory: later runs of the same ISO week post and card nothing.
+  weekly_run weeklyonce $((MONDAY + 7200)) >/dev/null || fail "the second run must succeed"
+  weekly_run weeklyonce $((MONDAY + 5 * 86400)) >/dev/null || fail "the Saturday run must succeed"
+  assert_equals "false" "$(jq .weekly.posted "$(weekly_json weeklyonce $((MONDAY + 5 * 86400)))")" "a later run of the same week does not post again"
+  assert_not_contains "$(<"$out/$(date -u -d "@$((MONDAY + 5 * 86400))" +%Y-%m-%dT%H).md")" "Weekly rule report" "and its digest names no page"
+  assert_equals "[]" "$(jq -c '[.asks_for_lee[] | select(.key | startswith("rule-report-"))]' "$(weekly_json weeklyonce $((MONDAY + 7200)))")" "and raises no second card for the same rule"
+  assert_equals "1" "$(find "$out" -name 'weekly-*.md' | wc -l | tr -d ' ')" "one page exists for the week"
+  weekly_run weeklyonce "$NEXT_MONDAY" >/dev/null || fail "the next Monday run must succeed"
+  [ -f "$out/weekly-2026-W52.md" ] || fail "the next ISO week posts its own page"
+  assert_equals "[]" "$(jq -c '[.asks_for_lee[] | select(.key | startswith("rule-report-"))]' "$(weekly_json weeklyonce "$NEXT_MONDAY")")" \
+    "a rule that was already red last week is not carded again"
+  pass "fm-officer page-check: the weekly page renders one line per rule and posts once per ISO week across restarts"
+}
+
+test_the_weekly_page_keeps_a_long_repository_link_whole_and_redacts_a_credential() {
+  local md
+  # Real register repositories, such as lstutzman/PropertyCompass2, are long and carry a digit, which the generic token scrub
+  # redacts. The page builds the query and link from the rules file's repo and query, as GitHub's search URL for the repository's
+  # pull requests (https://github.com/<repo>/pulls?q=<percent-encoded query>), and scrubs the free-text query before it is encoded.
+  weekly_world weeklylink "deny ghp_abcdefghijklmnop0123" lstutzman/PropertyCompass2 >/dev/null
+  weekly_run weeklylink "$MONDAY" >/dev/null || fail "the Monday run must succeed"
+  md=$(<"$TMP_ROOT/weeklylink/home/data/officers/page-check/weekly-2026-W51.md")
+  assert_contains "$md" "GREEN rule 1 (rule-1, owner quartermaster): Rule 1. Evidence: check c-1 pass: 0 (limit max 0) (query: gh-axi api GET /search/issues?q=repo:lstutzman/PropertyCompass2 is:pr pass; link: https://github.com/lstutzman/PropertyCompass2/pulls?q=is%3Apr%20pass)" \
+    "a long, digit-bearing repository keeps its query and link whole"
+  assert_contains "$md" "(query: gh-axi api GET /search/issues?q=repo:lstutzman/PropertyCompass2 is:pr deny <token>; link: https://github.com/lstutzman/PropertyCompass2/pulls?q=is%3Apr%20deny%20%3Ctoken%3E)" \
+    "a credential in the rules file's query is still redacted from the query and the link"
+  assert_contains "$md" "AMBER rule 2" "a failed read is unread, so its rule is amber"
+  [[ "$md" != *ghp_* ]] || fail "no credential reaches the weekly page"
+  [[ "$md" != *abcdefghij0123456789klmno* ]] || fail "a token-like string in the check's output is still scrubbed from its result"
+  pass "fm-officer page-check: the weekly page keeps a long repository link whole and still redacts a credential"
+}
+
+test_a_run_that_stops_before_the_marker_posts_the_week_again_under_the_same_keys() {
+  local home out
+  home=$(weekly_world weeklycrash fail)
+  out="$home/data/officers/page-check"
+  weekly_run weeklycrash "$MONDAY" >/dev/null || fail "the Monday run must succeed"
+  # A stop between the page and the marker leaves the page and the asks without weekly.json.
+  rm -f "$out/weekly.json"
+  weekly_run weeklycrash $((MONDAY + 3600)) >/dev/null || fail "the rerun must succeed"
+  assert_equals "true" "$(jq .weekly.posted "$(weekly_json weeklycrash $((MONDAY + 3600)))")" "the rerun posts the week again"
+  assert_equals "rule-report-rule-2-2026-W51" "$(jq -r '[.asks_for_lee[].key | select(startswith("rule-report-"))] | join(" ")' "$(weekly_json weeklycrash $((MONDAY + 3600)))")" \
+    "under the same card key as the first run"
+  assert_equals "2026-W51" "$(jq -r .week "$out/weekly.json")" "and writes the marker"
+  pass "fm-officer page-check: a run that stops before the weekly marker posts the week again under the same card keys"
+}
+
+test_a_newly_red_rule_and_three_overrides_each_raise_one_keyed_card() {
+  local home out json
+  home=$(weekly_world weeklycards fail)
+  out="$home/data/officers/page-check"
+  override_log "$home" $((MONDAY - 86400)) $((MONDAY - 2 * 86400)) $((MONDAY - 3 * 86400)) $((MONDAY - 8 * 86400))
+  weekly_run weeklycards "$MONDAY" >/dev/null || fail "the Monday run must succeed"
+  json=$(weekly_json weeklycards "$MONDAY")
+  assert_equals "override-report-home-2026-W51 rule-report-rule-2-2026-W51" "$(jq -r '[.asks_for_lee[].key] | sort | join(" ")' "$json")" \
+    "the red rule and the three overrides in the week (the fourth is older) are one keyed card each"
+  assert_contains "$(jq -r '.asks_for_lee[] | select(.key == "rule-report-rule-2-2026-W51") | .line' "$json")" "Options: (a)" "the card states its options"
+  assert_contains "$(jq -r '.asks_for_lee[] | select(.key == "rule-report-rule-2-2026-W51") | .line' "$json")" "Recommend (a)" "and a recommendation"
+  assert_contains "$(jq -r '.asks_for_lee[] | select(.key | startswith("override-")) | .line' "$json")" "3 times in the last 7 days" "the override card names the count"
+  assert_contains "$(<"$out/weekly-2026-W51.md")" "- home: 3" "the page lists the week's override count"
+  # The next week the rule is still red and the count is below the limit: nothing new.
+  weekly_run weeklycards "$NEXT_MONDAY" >/dev/null || fail "the next Monday run must succeed"
+  assert_equals "[]" "$(jq -c '.asks_for_lee' "$(weekly_json weeklycards "$NEXT_MONDAY")")" "a rule that stays red and a quiet week raise no new card"
+  pass "fm-officer page-check: a newly red rule and an override count of 3 each raise one keyed card with options and a recommendation"
+}
+
+test_a_green_week_raises_no_card() {
+  local home out json
+  home=$(weekly_world weeklygreen pass)
+  out="$home/data/officers/page-check"
+  override_log "$home" $((MONDAY - 86400)) $((MONDAY - 2 * 86400))
+  weekly_run weeklygreen "$MONDAY" >/dev/null || fail "the Monday run must succeed"
+  json=$(weekly_json weeklygreen "$MONDAY")
+  assert_equals "true" "$(jq .weekly.posted "$json")" "the page is posted"
+  assert_equals "[]" "$(jq -c '.asks_for_lee' "$json")" "all green and two overrides (not more than two) raise no card"
+  assert_contains "$(<"$out/weekly-2026-W51.md")" "- home: 2" "the two overrides are still listed"
+  pass "fm-officer page-check: a green week with two overrides raises no card"
+}
+
+test_an_unread_register_or_log_is_not_read_as_an_empty_week() {
+  local home out json
+  home=$(weekly_world weeklyunread fail)
+  out="$home/data/officers/page-check"
+  cp "$home/data/standing-commitments.json" "$TMP_ROOT/weeklyunread/register.good"
+  printf '{not json' > "$home/data/standing-commitments.json"
+  weekly_run weeklyunread "$MONDAY" >/dev/null || fail "an unreadable register must not fail the run"
+  json=$(weekly_json weeklyunread "$MONDAY")
+  [ ! -e "$out/weekly-2026-W51.md" ] || fail "no page is posted from an unread register"
+  [ ! -e "$out/weekly.json" ] || fail "no marker is written while the page is not posted"
+  assert_contains "$(jq -r '.coverage | join("\n")' "$json")" "the weekly report was not posted" "the digest names the gap"
+  cp "$TMP_ROOT/weeklyunread/register.good" "$home/data/standing-commitments.json"
+  mkdir "$home/data/top-stream-overrides.log"
+  weekly_run weeklyunread $((MONDAY + 7200)) >/dev/null || fail "the recovery run must succeed"
+  json=$(weekly_json weeklyunread $((MONDAY + 7200)))
+  [ -f "$out/weekly-2026-W51.md" ] || fail "the next run, with the register readable, posts the week"
+  assert_contains "$(jq -r '.coverage | join("\n")' "$json")" "home home: top-stream-overrides.log was unreadable" "an unreadable override log is a coverage note"
+  assert_equals "rule-report-rule-2-2026-W51" "$(jq -r '[.asks_for_lee[].key] | join(" ")' "$json")" "the red rule is carded once, and no override card comes from an unread log"
+  assert_not_contains "$(<"$out/weekly-2026-W51.md")" "- home:" "an unread log is left off the page, not listed as zero"
+  pass "fm-officer page-check: an unread register posts nothing and recovers next run; an unread override log is a gap, not zero"
+}
+
 # status_line <home> <task> <at> <text>
 status_line() {
   printf 'working [at=%d]: %s\n' "$3" "$4" >> "$1/state/$2.status"
@@ -1292,3 +1463,9 @@ test_remote_form_homes_are_read_in_place_or_named_as_a_gap
 test_an_unreadable_register_is_a_coverage_note_not_a_close
 test_commitment_findings_are_filed_and_never_started
 test_a_commitment_item_closes_once_its_row_is_retired_but_not_while_unread
+test_the_weekly_page_posts_once_per_iso_week_across_restarts
+test_the_weekly_page_keeps_a_long_repository_link_whole_and_redacts_a_credential
+test_a_run_that_stops_before_the_marker_posts_the_week_again_under_the_same_keys
+test_a_newly_red_rule_and_three_overrides_each_raise_one_keyed_card
+test_a_green_week_raises_no_card
+test_an_unread_register_or_log_is_not_read_as_an_empty_week
