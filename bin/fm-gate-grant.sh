@@ -254,6 +254,12 @@ cmd_grant() {
   refuse_worker_caller "$id"
   task_kind=$(grep '^kind=' "$meta" | tail -1 | cut -d= -f2- || true)
   case "${task_kind:-ship}" in ship | scout) ;; *) die "task $id is a ${task_kind}, not a ship or scout worker" ;; esac
+  # Codex runs commands with shell_environment_policy inherit=core, so the grant's variables never reach them.
+  if [ "$(grep '^harness=' "$meta" | tail -1 | cut -d= -f2- || true)" = codex ]; then
+    log_line grant-refused "the task's harness is codex" 2>/dev/null || true
+    echo "gate grants do not reach Codex commands (inherit=core); relaunch this task on claude" >&2
+    exit 1
+  fi
   case "$kind" in tighten | signoff) ;; *) die "--kind must be tighten or signoff" ;; esac
   fm_gate_files_valid "$files" || die "--files must be comma-separated plain repo-relative paths (letters, digits and ._/@+- only; no .., glob or space)"
   case "$pr" in none | https://*[!\ ]*) ;; *) die "--pr must be a full https:// pull request URL, or none" ;; esac
