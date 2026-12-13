@@ -450,13 +450,15 @@ def _stack_issue_ids(pr, team):
     return [m.group(0).upper()] if m else []
 
 
-def _read_stack_prs(parsed, query, link):
-    path = "/repos/%s/pulls?state=open&per_page=100" % parsed["repo"]
+STACK_PR_JQ = ('.[] | {n: .number, h: .head.ref, b: .base.ref, t: .title, u: .updated_at, '
+               'body: ((.body // "")[0:300])} | tojson')
+
+
+def _read_pr_lines(args, timeout, query, link):
+    """The pull request lines one gh-axi read prints; raises ReadFailed."""
     try:
-        proc = subprocess.run(["gh-axi", "api", "GET", path, "--paginate", "--full", "--jq",
-                               '.[] | {n: .number, h: .head.ref, b: .base.ref, t: .title, c: .created_at, '
-                               'body: ((.body // "")[0:300])} | tojson'],
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=check_timeout() * STACK_PAGES, check=False)
+        proc = subprocess.run(["gh-axi", "api", "GET"] + args + ["--full", "--jq", STACK_PR_JQ],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ReadFailed("gh-axi could not be run (%s)" % type(exc).__name__, query, link) from None
     if proc.returncode:
@@ -467,37 +469,48 @@ def _read_stack_prs(parsed, query, link):
             continue
         try:
             pr = json.loads(line, strict=False)
-            created = datetime.datetime.fromisoformat(pr["c"].replace("Z", "+00:00")).timestamp()
+            updated = datetime.datetime.fromisoformat(pr["u"].replace("Z", "+00:00")).timestamp()
             ok = isinstance(pr["n"], int) and isinstance(pr["h"], str) and isinstance(pr["b"], str)
         except (ValueError, KeyError, TypeError, AttributeError):
             ok = False
         if not ok:
             raise ReadFailed("GitHub answered a pull request line this check cannot read", query, link)
-        pr["created"] = created
+        pr["updated"] = updated
         prs.append(pr)
     return prs
 
 
-def _read_stack_relations(ids, query, link):
+def _read_stack_prs(parsed, now, query, link):
+    """The open PRs and the PRs closed or merged inside the window, each marked open or not; raises ReadFailed."""
+    prs = [dict(pr, open=True) for pr in _read_pr_lines(["/repos/%s/pulls?state=open&per_page=100" % parsed["repo"], "--paginate"],
+                                                        check_timeout() * STACK_PAGES, query, link)]
+    cutoff = now - parsed["window"] * 3600
+    for page in range(1, STACK_PAGES + 1):
+        lines = _read_pr_lines(["/repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=%d" % (parsed["repo"], page)],
+                               check_timeout(), query, link)
+        prs.extend(dict(pr, open=False) for pr in lines if pr["updated"] >= cutoff)
+        if len(lines) < 100 or any(pr["updated"] < cutoff for pr in lines):
+            return prs
+    raise ReadFailed("more than %d pull requests closed inside the window" % (STACK_PAGES * 100), query, link)
+
+
+def _read_stack_relations(ids, team, query, link):
     """{identifier: {"parent": id or None, "blocks": set of ids it blocks}} for the cited issues; raises ReadFailed.
-    An identifier Linear does not know is left out, so a PR that cites a mistyped item is simply unrelated."""
-    relations, ids = {}, sorted(ids)
-    for start in range(0, len(ids), STACK_CHUNK):
-        chunk = ids[start:start + STACK_CHUNK]
-        aliases = {"i%d" % i: ident for i, ident in enumerate(chunk)}
-        gql = "query { %s }" % " ".join('%s: issue(id: "%s") { %s }' % (a, ident, STACK_ISSUE_FIELDS) for a, ident in aliases.items())
-        doc = _linear_post(gql, {}, query, link)
+    An identifier Linear does not know is simply absent from the answer, so a PR that cites a mistyped item is unrelated."""
+    relations, numbers = {}, sorted({int(i.rsplit("-", 1)[1]) for i in ids})
+    gql = ("query($filter: IssueFilter, $first: Int){ issues(filter: $filter, first: $first){ nodes { %s } } }" % STACK_ISSUE_FIELDS)
+    for start in range(0, len(numbers), STACK_CHUNK):
+        chunk = numbers[start:start + STACK_CHUNK]
+        doc = _linear_post(gql, {"filter": {"team": {"key": {"eq": team}}, "number": {"in": chunk}}, "first": len(chunk)}, query, link)
         data = doc.get("data") if isinstance(doc, dict) else None
-        if not isinstance(data, dict):
+        nodes = ((data or {}).get("issues") or {}).get("nodes") if isinstance(data, dict) else None
+        if (isinstance(doc, dict) and doc.get("errors")) or not isinstance(nodes, list):
             raise ReadFailed("Linear GraphQL answered an error or an unexpected shape", query, link)
-        for err in (doc.get("errors") or []):
-            path = err.get("path") if isinstance(err, dict) else None
-            if not (isinstance(path, list) and len(path) == 1 and path[0] in aliases and data.get(path[0]) is None):
-                raise ReadFailed("Linear GraphQL answered an error or an unexpected shape", query, link)
-        for alias, ident in aliases.items():
-            node = data.get(alias)
-            if not isinstance(node, dict):
+        for node in nodes:
+            ident = node.get("identifier") if isinstance(node, dict) else None
+            if not isinstance(ident, str):
                 continue
+            ident = ident.upper()
             entry = relations.setdefault(ident, {"parent": None, "blocks": set()})
             parent = node.get("parent")
             if isinstance(parent, dict) and isinstance(parent.get("identifier"), str):
@@ -545,22 +558,20 @@ def _stack_groups(prs, cited, relations):
 
 
 def _read_stack(parsed, now):
-    """(count, query, link, detail); raises ReadFailed. The count is the related groups of open PRs, at least one created inside
-    the window, with no stacked pair (a PR whose base is another PR's head branch in the group)."""
-    query = ("gh-axi api GET /repos/%s/pulls?state=open (--paginate), then Linear parent and blocks relations of the %s items they cite"
-             % (parsed["repo"], parsed["team"]))
+    """(count, query, link, detail); raises ReadFailed. The count is the related groups holding two or more open PRs with no
+    stacked pair: no PR, open or closed inside the window, based on another group member's head branch."""
+    query = ("gh-axi api GET /repos/%s/pulls?state=open (--paginate) and ?state=closed (updated inside the window), then Linear "
+             "parent and blocks relations of the %s items they cite" % (parsed["repo"], parsed["team"]))
     link = "https://github.com/%s/pulls?q=%s" % (parsed["repo"], urllib.parse.quote("is:pr is:open", safe=""))
-    prs = _read_stack_prs(parsed, query, link)
+    prs = _read_stack_prs(parsed, now, query, link)
     cited = {pr["n"]: _stack_issue_ids(pr, parsed["team"]) for pr in prs}
     ids = {i for found in cited.values() for i in found}
-    relations = _read_stack_relations(ids, query, link) if len(prs) > 1 and ids else {}
+    relations = _read_stack_relations(ids, parsed["team"], query, link) if sum(p["open"] for p in prs) > 1 and ids else {}
     unstacked = []
     for members in _stack_groups([p for p in prs if cited[p["n"]]], cited, relations):
-        if max(p["created"] for p in members) < now - parsed["window"] * 3600:
-            continue
         heads = {p["h"] for p in members}
-        if not any(p["b"] in heads for p in members):
-            unstacked.append(members)
+        if sum(p["open"] for p in members) > 1 and not any(p["b"] in heads for p in members):
+            unstacked.append([p for p in members if p["open"]])
     detail = "; ".join("%s unstacked" % ", ".join("%s#%d" % (parsed["repo"], p["n"]) for p in sorted(g, key=lambda p: p["n"]))
                        for g in unstacked[:3])
     return len(unstacked), query, link, detail

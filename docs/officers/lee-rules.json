@@ -31,7 +31,7 @@
      "team": "PC",
      "window_hours": 48,
      "max": 0,
-     "label": "Groups of open PropertyCompass2 PRs that share a Linear parent or a blocked-by link, with one opened in the last 48 hours, and no PR in the group based on another's branch"
+     "label": "Groups of related open PropertyCompass2 PRs (a shared Linear parent or a blocked-by link) where no PR in the group, open or closed in the last 48 hours, is based on another's branch"
     }
    ]
   },

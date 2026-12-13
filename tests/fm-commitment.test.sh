@@ -393,7 +393,11 @@ test_a_stack_check_is_red_for_related_open_prs_with_none_stacked() {
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$dir/gh.calls"
 [ ! -e "$dir/gh-fail" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
-cat "$dir/pulls.jsonl"
+case "\$*" in
+  *state=closed*page=1\ *) cat "$dir/closed.jsonl" 2>/dev/null || true ;;
+  *state=closed*) ;;
+  *) cat "$dir/pulls.jsonl" ;;
+esac
 SH
   cat > "$fakebin/linear-token" <<SH
 #!/usr/bin/env bash
@@ -401,7 +405,7 @@ printf 'Bearer lin_api_stack_SECRET\n'
 SH
   chmod +x "$fakebin/gh-axi" "$fakebin/linear-token"
   cat > "$server" <<'SERVER'
-import http.server, json, os, re, sys
+import http.server, json, os, sys
 root = sys.argv[1]
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
@@ -411,21 +415,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         db = json.load(open(f'{root}/linear.json'))
-        data, errors = {}, []
-        for alias, ident in re.findall(r'(i\d+): issue\(id: "([^"]+)"\)', body['query']):
+        flt = body['variables']['filter']
+        team = flt['team']['key']['eq']
+        nodes = []
+        for number in flt['number']['in']:
+            ident = f'{team}-{number}'
             item = db.get(ident)
             if item is None:
-                data[alias] = None
-                errors.append({'message': 'Entity not found', 'path': [alias]})
                 continue
-            data[alias] = {'identifier': ident,
-                           'parent': {'identifier': item['parent']} if item.get('parent') else None,
-                           'relations': {'nodes': [{'type': 'blocks', 'relatedIssue': {'identifier': o}} for o in item.get('blocks', [])]},
-                           'inverseRelations': {'nodes': [{'type': 'blocks', 'issue': {'identifier': o}} for o in item.get('blocked_by', [])]}}
+            nodes.append({'identifier': ident,
+                          'parent': {'identifier': item['parent']} if item.get('parent') else None,
+                          'relations': {'nodes': [{'type': 'blocks', 'relatedIssue': {'identifier': o}} for o in item.get('blocks', [])]},
+                          'inverseRelations': {'nodes': [{'type': 'blocks', 'issue': {'identifier': o}} for o in item.get('blocked_by', [])]}})
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
-        self.wfile.write(json.dumps({'data': data, **({'errors': errors} if errors else {})}).encode())
+        self.wfile.write(json.dumps({'data': {'issues': {'nodes': nodes[:body['variables']['first']]}}}).encode())
     def log_message(self, *args):
         pass
 server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
@@ -441,8 +446,8 @@ SERVER
   port=$(cat "$dir/port") || fail "the stub Linear server did not start"
   rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0}])]'
   FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the fixture rules were refused"
-  pr() {  # <number> <title> <head> <base> <created>: one pull request line as the GitHub read returns it
-    jq -nc --argjson n "$1" --arg t "$2" --arg h "$3" --arg b "$4" --arg c "$5" '{n: $n, h: $h, b: $b, t: $t, c: $c, body: ""}'
+  pr() {  # <number> <title> <head> <base> <updated>: one pull request line as the GitHub read returns it
+    jq -nc --argjson n "$1" --arg t "$2" --arg h "$3" --arg b "$4" --arg u "$5" '{n: $n, h: $h, b: $b, t: $t, u: $u, body: ""}'
   }
   verdict() {  # the rule's colour and result for the current stubs
     FM_HOME="$home" PATH="$fakebin:$PATH" FM_TEST_SEAM=1 FM_COMMITMENT_LINEAR_URL="http://127.0.0.1:$port/graphql" bash "$COMMIT" check --json 2>&1
@@ -472,9 +477,16 @@ SERVER
   assert_equals "green" "$(jq -r '.[0].colour' <<<"$out")" "open PRs under different parents are green"
   assert_equals "0 (limit max 0)" "$(jq -r '.[0].checks[0].result' <<<"$out")" "no related PRs counts 0"
 
-  # green: related and unstacked, but every PR is older than the window; an item Linear does not know is no relation
+  # red: related and unstacked however old the PRs are; an item Linear does not know is no relation
   { pr 11 'feat: one (PC-1)' fm/one staging "$old"; pr 12 'feat: two (PC-2)' fm/two staging "$old"; } > "$dir/pulls.jsonl"
-  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a related pair with no PR in the window is green"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a related pair with no PR in the window is red"
+
+  # green: a PR merged inside the window was stacked on an open related PR; one merged before the window does not count
+  pr 13 'feat: sibling (PC-2)' fm/sibling fm/one "$now" > "$dir/closed.jsonl"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a recently merged PR stacked on an open related PR is green"
+  pr 13 'feat: sibling (PC-2)' fm/sibling fm/one "$old" > "$dir/closed.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a PR stacked and closed before the window does not count"
+  rm -f "$dir/closed.jsonl"
   { pr 31 'feat (PC-999)' fm/a staging "$now"; pr 32 'feat (PC-998)' fm/b staging "$now"; } > "$dir/pulls.jsonl"
   assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "items Linear does not know are unrelated, not a failed read"
 
@@ -498,7 +510,7 @@ SERVER
     FM_HOME="$(new_home stack-bad)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "a malformed stack check was accepted: $bad"
   done
   kill "$STACK_SERVER_PID" 2>/dev/null || true
-  pass "a stack check is red for a related group of open PRs with none stacked, green for a stacked pair, no related PRs or none in the window, and amber when GitHub or Linear cannot be read"
+  pass "a stack check is red for a related group of open PRs with none stacked, green for a stacked pair, a recently closed stacked member or no related PRs, and amber when GitHub or Linear cannot be read"
 }
 
 test_a_legacy_row_is_never_green_because_a_file_exists() {
