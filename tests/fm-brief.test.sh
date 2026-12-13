@@ -1834,6 +1834,8 @@ test_stacked_on_renders_the_stack_and_is_bounded() {
       "the stacked $mode brief does not tell the worker to retarget a PR left on a merged parent"
     assert_grep 'Never ask for a merge while your PR'"'"'s base is a merged parent'"'"'s branch.' "$brief" \
       "the stacked $mode brief does not forbid a merge ask on a merged parent's branch"
+    grep -q "^This task is a stacked PR: .* Never ask for a merge while your PR's base is a merged parent's branch\\.\$" "$brief" \
+      || fail "the stacked $mode brief runs its stack paragraph into the next sentence"
     ! grep -q -e 'retargets your PR to the default branch' -e 'never the repository default' "$brief" \
       || fail "the stacked $mode brief still claims an unconditional retarget to the default branch"
   done

@@ -804,7 +804,7 @@ fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<p
     nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto, opens its PR against, and watches CI for that branch.
 "
   fi
-  [ -z "$stack" ] || stack_note=$(fm_stack_note "$mode" "$stack" "$branch")
+  [ -z "$stack" ] || stack_note="$(fm_stack_note "$mode" "$stack" "$branch")"$'\n'
   case "$mode:$forge" in
     direct-PR:gerrit)
       fm_dod_ship_header "direct-PR forge=gerrit shape=squash$contract_consent" "$branch"
