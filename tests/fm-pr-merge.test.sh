@@ -295,6 +295,16 @@ case "${1:-} ${2:-}" in
     exit "$merge_rc"
     ;;
   "api graphql")
+    case " $* " in
+      *headRefName*)
+        # The base-branch liveness read (never failed by GRAPHQL_FAIL, which
+        # targets the outcome read): a live branch with no pull request
+        # unless the case writes github-base-guard.json beside the outcome.
+        gh_api_jq "$(dirname "$FM_TEST_GH_OUTCOME")/github-base-guard.json" \
+          '{"data":{"repository":{"defaultBranchRef":{"name":"main"},"ref":{"name":"main"},"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}' "$@"
+        exit $?
+        ;;
+    esac
     if [ -f "${FM_TEST_GH_GRAPHQL_FAIL:-}" ]; then
       echo 'error: could not reach the GitHub API' >&2
       exit 1
@@ -7385,6 +7395,83 @@ test_squash_summary_ignores_headings_inside_code_fences() {
   pass "fm-pr-merge ignores headings inside fenced code, and treats a backtick run holding a backtick as inline code, when reading the What Changed section"
 }
 
+# A child based on its parent's head branch merges onto a dead branch once the
+# parent has merged and the branch is kept, so the single-PR path refuses it.
+# A node's headRefOid defaults to the base tip, so a merged parent the branch
+# has not moved past.
+write_base_guard() {  # <case_dir> <ref-json|null> <nodes-json> [more] [head-repo] [default-json]
+  local default='{"name":"trunk"}'
+  [ -z "${6:-}" ] || default=$6
+  jq -nc --argjson ref "$2" --argjson nodes "$3" --argjson more "${4:-false}" --arg repo "${5:-example/repo}" \
+    --argjson default "$default" \
+    '{data:{repository:{defaultBranchRef:$default,ref:$ref,pullRequests:{pageInfo:{hasNextPage:$more},
+      nodes:($nodes | map(.headRepository //= {nameWithOwner: $repo} | .headRefOid //= ($ref.target.oid // "")))}}}}' \
+    > "$1/github-base-guard.json"
+}
+
+set_pr_base() {  # <case_dir> <branch>
+  jq -c --arg base "$2" '.baseRefName = $base' "$1/github-view.json" > "$1/github-view.json.new"
+  mv "$1/github-view.json.new" "$1/github-view.json"
+}
+
+test_dead_base_is_refused_on_the_single_path() {
+  local variant case_dir ref nodes expected
+  for variant in merged-parent closed-parent deleted-branch open-parent development-base unreadable fork-open-masks-merged fork-only more-pages default-base-merged-head default-base-more-pages default-unreadable promotion-merged-head promotion-moved trunk-moved-past-merged-head no-tip; do
+    ref='{"target":{"oid":"1111111111111111111111111111111111111111"}}'
+    nodes='[{"number":41,"state":"MERGED","baseRefName":"staging"}]'
+    expected=1
+    case "$variant" in
+      closed-parent) nodes='[{"number":41,"state":"CLOSED","baseRefName":"staging"}]' ;;
+      deleted-branch) ref=null ;;
+      open-parent) nodes='[{"number":41,"state":"OPEN","baseRefName":"staging"}]'; expected=0 ;;
+      development-base) nodes='[]'; expected=0 ;;
+    esac
+    case_dir=$(make_case "dead-base-$variant")
+    add_gh_mocks "$case_dir" 7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a
+    case "$variant" in
+      fork-open-masks-merged)
+        write_base_guard "$case_dir" "$ref" '[{"number":41,"state":"MERGED","baseRefName":"staging"},{"number":42,"state":"OPEN","baseRefName":"main","headRepository":{"nameWithOwner":"other/fork"}}]' ;;
+      fork-only) write_base_guard "$case_dir" "$ref" '[{"number":42,"state":"MERGED","baseRefName":"main"}]' false other/fork; expected=0 ;;
+      more-pages) write_base_guard "$case_dir" "$ref" '[]' true ;;
+      default-base-merged-head)
+        write_base_guard "$case_dir" "$ref" '[{"number":43,"state":"MERGED","baseRefName":"staging"}]' false example/repo '{"name":"main"}'; expected=0 ;;
+      default-base-more-pages)
+        write_base_guard "$case_dir" "$ref" '[{"number":43,"state":"MERGED","baseRefName":"staging"}]' true example/repo '{"name":"main"}'; expected=0 ;;
+      default-unreadable) write_base_guard "$case_dir" "$ref" '[]' false example/repo null ;;
+      promotion-merged-head | promotion-moved)
+        set_pr_base "$case_dir" staging
+        [ "$variant" = promotion-merged-head ] || nodes='[{"number":44,"state":"MERGED","baseRefName":"main","headRefOid":"2222222222222222222222222222222222222222"}]'
+        [ "$variant" = promotion-moved ] || nodes='[{"number":44,"state":"MERGED","baseRefName":"main"}]'
+        write_base_guard "$case_dir" "$ref" "$nodes" false example/repo '{"name":"main"}'; expected=0 ;;
+      trunk-moved-past-merged-head)
+        write_base_guard "$case_dir" "$ref" '[{"number":45,"state":"MERGED","baseRefName":"trunk","headRefOid":"2222222222222222222222222222222222222222"}]'; expected=0 ;;
+      no-tip) write_base_guard "$case_dir" '{"target":null}' "$nodes" ;;
+      *) write_base_guard "$case_dir" "$ref" "$nodes" ;;
+    esac
+    [ "$variant" != unreadable ] || printf '{}\n' > "$case_dir/github-base-guard.json"
+    run_required_case "$case_dir" 120 --attended-override -- --admin
+    expect_code "$expected" "$RC" "dead-base-$variant: $(cat "$case_dir/stderr")"
+    if [ "$expected" = 1 ]; then
+      assert_no_grep 'pr merge' "$case_dir/gh.log" "dead-base-$variant: reached merge"
+    else
+      assert_grep 'pr merge' "$case_dir/gh.log" "dead-base-$variant: did not merge"
+    fi
+    case "$variant" in
+      merged-parent | closed-parent)
+        assert_grep 'is still at the head of pull request #41, which is not open' "$case_dir/stderr" "dead-base-$variant: reason"
+        assert_grep 'gh pr edit 120 --repo example/repo --base staging' "$case_dir/stderr" "dead-base-$variant: fix" ;;
+      deleted-branch)
+        assert_grep 'no longer exists on origin' "$case_dir/stderr" "dead-base-$variant: reason" ;;
+      unreadable | more-pages | default-unreadable | no-tip)
+        assert_grep 'could not read whether its base branch' "$case_dir/stderr" "dead-base-$variant: reason" ;;
+      fork-open-masks-merged)
+        assert_grep 'is still at the head of pull request #41' "$case_dir/stderr" "dead-base-$variant: reason" ;;
+    esac
+  done
+  pass "fm-pr-merge refuses a base that is a merged or closed parent's branch or is gone, and allows an open parent, a normal base, a base that moved past a merged head, the default branch, or the promotion head"
+}
+
+
 test_squash_summary_uses_title_and_what_changed
 test_squash_summary_reads_crlf_bodies
 test_squash_summary_falls_back_to_repository_default
@@ -7396,3 +7483,4 @@ test_merge_commit_project_refuses_squash_and_rebase
 test_merge_commit_project_ignores_squash_summary
 test_merge_commit_project_forgejo_and_gitlab
 test_malformed_merge_field_refuses
+test_dead_base_is_refused_on_the_single_path

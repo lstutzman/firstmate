@@ -5,6 +5,7 @@ Usage: fm-pr-drain.py state <project-dir> [<project-name>]
        fm-pr-drain.py open <project-dir>
        fm-pr-drain.py gate <project-dir> [<project-name> [<task-id>]]
        fm-pr-drain.py thresholds
+       fm-pr-drain.py promotion-head
        fm-pr-drain.py branch-cap
        fm-pr-drain.py branch-prs <project-dir>
        fm-pr-drain.py branches-ahead <project-dir>
@@ -59,6 +60,7 @@ CI slots (config/ci-slots; bin/fm-project-capacity-lib.sh owns it), from one `gh
   unknown <owner/repo> <why>   GitHub could not be read
   none                         the clone's origin is not on github.com
 thresholds prints `start <THRESHOLD> lift <LIFT>`, the two bounds, for bin/fm-fleet-alarm.py's drain notices.
+promotion-head prints PROMOTION_HEAD, the promotion PRs' head branch, for bin/fm-pr-merge.sh's dead-base guard.
 branch-cap prints the working-branch cap, 2 x the PR cap THRESHOLD (Lee, main chat, 2026-12-06T13:55:34Z: "Limit the number of
 working branches on PC2 to 2X the available PR slots - ~16"). branch-prs prints the first of the cap's three parts, from one
 `gh pr list` read: every open PR of the clone's repository that is a working branch, drafts and held PRs included, and
@@ -565,6 +567,8 @@ if __name__ == '__main__':
         sys.exit(1 if verdict.startswith('hold ') else 0)
     elif len(sys.argv) == 2 and sys.argv[1] == 'thresholds':
         print(f'start {THRESHOLD} lift {LIFT}')
+    elif len(sys.argv) == 2 and sys.argv[1] == 'promotion-head':
+        print(PROMOTION_HEAD)
     elif len(sys.argv) == 2 and sys.argv[1] == 'branch-cap':
         print(branch_cap())
     elif len(sys.argv) == 3 and sys.argv[1] == 'branch-prs':
