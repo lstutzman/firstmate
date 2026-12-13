@@ -277,7 +277,8 @@ REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+\Z")
 TEAM_RE = re.compile(r"[A-Z][A-Z0-9]{1,9}\Z")
 DATE_TOKEN_RE = re.compile(r"\{-(\d{1,3})d\}")
 GIT_READS = ("rev-list", "log", "ls-files", "for-each-ref")
-CHECK_KEYS = {"gh": {"repo", "q"}, "linear": {"team", "filter"}, "git": {"args"}, "backlog": {"home", "regex"}}
+CHECK_KEYS = {"gh": {"repo", "q"}, "linear": {"team", "filter"}, "git": {"args"}, "backlog": {"home", "regex"},
+              "stack": {"repo", "team", "window_hours"}}
 LINEAR_URL = "https://api.linear.app/graphql"
 LINEAR_QUERY = ("query($filter: IssueFilter){ organization { urlKey } "
                 "issues(filter: $filter, first: 250){ nodes { identifier } pageInfo { hasNextPage } } }")
@@ -300,7 +301,7 @@ def parse_check(spec):
     if not isinstance(cid, str) or not ID_RE.fullmatch(cid):
         return None, "a check needs an id slug"
     if kind not in CHECK_KEYS:
-        return None, "check %s: kind must be gh, linear, git or backlog" % cid
+        return None, "check %s: kind must be gh, linear, git, backlog or stack" % cid
     extra = set(spec) - CHECK_KEYS[kind] - {"id", "kind", "max", "min", "label"}
     if extra:
         return None, "check %s: unknown field(s) %s" % (cid, ", ".join(sorted(extra)))
@@ -332,6 +333,15 @@ def parse_check(spec):
         if not isinstance(flt, dict) or "team" in flt:
             return None, "check %s: filter must be an object without a team (the team field names it)" % cid
         parsed.update(team=spec["team"], filter=flt)
+    elif kind == "stack":
+        window = spec.get("window_hours", 48)
+        if not isinstance(spec.get("repo"), str) or not REPO_RE.fullmatch(spec["repo"]):
+            return None, "check %s: repo must be owner/name" % cid
+        if not isinstance(spec.get("team"), str) or not TEAM_RE.fullmatch(spec["team"]):
+            return None, "check %s: team must be the Linear team key the repository's PRs cite, such as PC" % cid
+        if isinstance(window, bool) or not isinstance(window, int) or not 1 <= window <= 720:
+            return None, "check %s: window_hours must be a whole number from 1 to 720" % cid
+        parsed.update(repo=spec["repo"], team=spec["team"], window=window)
     elif kind == "git":
         args = spec.get("args")
         if not isinstance(args, list) or not args or not all(isinstance(a, str) and a and "\0" not in a for a in args):
@@ -386,11 +396,8 @@ def _read_gh(parsed, now):
     return int(out), query, link
 
 
-def _read_linear(parsed, now):
-    """(count, query, link, more); raises ReadFailed. The credential comes from linear-token and is never printed."""
-    flt = dict(parsed["filter"], team={"key": {"eq": parsed["team"]}})
-    query = "Linear issues(filter=%s, first=250)" % json.dumps(flt, sort_keys=True)
-    link = "https://linear.app/team/%s/all" % parsed["team"]
+def _linear_post(gql, variables, query, link):
+    """The decoded GraphQL answer; raises ReadFailed. The credential comes from linear-token and is never printed."""
     timeout = check_timeout()
     try:
         token = subprocess.run(["linear-token", "header", "--print-to-pipe"], stdin=subprocess.DEVNULL, capture_output=True,
@@ -401,13 +408,21 @@ def _read_linear(parsed, now):
     if token.returncode or not header:
         raise ReadFailed("linear-token gave no credential (exit %d)" % token.returncode, query, link)
     url = os.environ.get("FM_COMMITMENT_LINEAR_URL") if os.environ.get("FM_TEST_SEAM") == "1" else None
-    request = urllib.request.Request(url or LINEAR_URL, data=json.dumps({"query": LINEAR_QUERY, "variables": {"filter": flt}}).encode(),
+    request = urllib.request.Request(url or LINEAR_URL, data=json.dumps({"query": gql, "variables": variables}).encode(),
                                      headers={"Authorization": header, "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            doc = json.load(response)
+            return json.load(response)
     except Exception:  # never echo the exception: a header error can quote the Authorization value
         raise ReadFailed("Linear GraphQL read failed", query, link) from None
+
+
+def _read_linear(parsed, now):
+    """(count, query, link, more); raises ReadFailed."""
+    flt = dict(parsed["filter"], team={"key": {"eq": parsed["team"]}})
+    query = "Linear issues(filter=%s, first=250)" % json.dumps(flt, sort_keys=True)
+    link = "https://linear.app/team/%s/all" % parsed["team"]
+    doc = _linear_post(LINEAR_QUERY, {"filter": flt}, query, link)
     data = doc.get("data") if isinstance(doc, dict) else None
     issues = data.get("issues") if isinstance(data, dict) else None
     if (isinstance(doc, dict) and doc.get("errors")) or not isinstance(issues, dict) or not isinstance(issues.get("nodes"), list):
@@ -416,6 +431,151 @@ def _read_linear(parsed, now):
     if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9._-]+", key):
         link = "https://linear.app/%s/team/%s/all" % (key, parsed["team"])
     return len(issues["nodes"]), query, link, bool((issues.get("pageInfo") or {}).get("hasNextPage"))
+
+
+STACK_PAGES = 5
+STACK_CHUNK = 20
+STACK_ISSUE_FIELDS = ("identifier parent { identifier } relations { nodes { type relatedIssue { identifier } } } "
+                      "inverseRelations { nodes { type issue { identifier } } }")
+
+
+def _stack_issue_ids(pr, team):
+    """The Linear identifiers a PR cites: its title, else its branch, else the first one in its body."""
+    pattern = re.compile(r"\b%s-\d+\b" % re.escape(team), re.I)
+    for text in (pr.get("t"), pr.get("h")):
+        found = sorted({m.upper() for m in pattern.findall(text or "")})
+        if found:
+            return found
+    m = pattern.search(pr.get("body") or "")
+    return [m.group(0).upper()] if m else []
+
+
+STACK_PR_JQ = ('.[] | {n: .number, h: .head.ref, b: .base.ref, t: .title, u: .updated_at, c: .closed_at, '
+               'body: ((.body // "")[0:300])} | tojson')
+
+
+def _read_pr_lines(args, timeout, query, link):
+    """The pull request lines one gh-axi read prints; raises ReadFailed."""
+    try:
+        proc = subprocess.run(["gh-axi", "api", "GET"] + args + ["--full", "--jq", STACK_PR_JQ],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ReadFailed("gh-axi could not be run (%s)" % type(exc).__name__, query, link) from None
+    if proc.returncode:
+        raise ReadFailed("GitHub read failed (exit %d)%s" % (proc.returncode, ": " + _hint(proc.stderr) if proc.stderr.strip() else ""), query, link)
+    prs = []
+    for line in proc.stdout.decode("utf-8", "replace").split("\n"):
+        if not line.strip():
+            continue
+        try:
+            pr = json.loads(line, strict=False)
+            updated = datetime.datetime.fromisoformat(pr["u"].replace("Z", "+00:00")).timestamp()
+            closed = datetime.datetime.fromisoformat(pr["c"].replace("Z", "+00:00")).timestamp() if pr.get("c") is not None else None
+            ok = isinstance(pr["n"], int) and isinstance(pr["h"], str) and isinstance(pr["b"], str)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            ok = False
+        if not ok:
+            raise ReadFailed("GitHub answered a pull request line this check cannot read", query, link)
+        pr["updated"], pr["closed"] = updated, closed
+        prs.append(pr)
+    return prs
+
+
+def _read_stack_prs(parsed, now, query, link):
+    """The open PRs and the PRs closed or merged inside the window, each marked open or not; raises ReadFailed."""
+    prs = [dict(pr, open=True) for pr in _read_pr_lines(["/repos/%s/pulls?state=open&per_page=100" % parsed["repo"], "--paginate"],
+                                                        check_timeout() * STACK_PAGES, query, link)]
+    cutoff = now - parsed["window"] * 3600
+    for page in range(1, STACK_PAGES + 1):
+        lines = _read_pr_lines(["/repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=%d" % (parsed["repo"], page)],
+                               check_timeout(), query, link)
+        prs.extend(dict(pr, open=False) for pr in lines if pr["closed"] is not None and pr["closed"] >= cutoff)
+        if len(lines) < 100 or any(pr["updated"] < cutoff for pr in lines):
+            return prs
+    raise ReadFailed("more than %d pull requests closed inside the window" % (STACK_PAGES * 100), query, link)
+
+
+def _read_stack_relations(ids, team, query, link):
+    """{identifier: {"parent": id or None, "blocks": set of ids it blocks}} for the cited issues; raises ReadFailed.
+    An identifier Linear does not know is simply absent from the answer, so a PR that cites a mistyped item is unrelated."""
+    relations, numbers = {}, sorted({int(i.rsplit("-", 1)[1]) for i in ids})
+    gql = ("query($filter: IssueFilter, $first: Int){ issues(filter: $filter, first: $first){ nodes { %s } } }" % STACK_ISSUE_FIELDS)
+    for start in range(0, len(numbers), STACK_CHUNK):
+        chunk = numbers[start:start + STACK_CHUNK]
+        doc = _linear_post(gql, {"filter": {"team": {"key": {"eq": team}}, "number": {"in": chunk}}, "first": len(chunk)}, query, link)
+        data = doc.get("data") if isinstance(doc, dict) else None
+        nodes = ((data or {}).get("issues") or {}).get("nodes") if isinstance(data, dict) else None
+        if (isinstance(doc, dict) and doc.get("errors")) or not isinstance(nodes, list):
+            raise ReadFailed("Linear GraphQL answered an error or an unexpected shape", query, link)
+        for node in nodes:
+            ident = node.get("identifier") if isinstance(node, dict) else None
+            if not isinstance(ident, str):
+                continue
+            ident = ident.upper()
+            entry = relations.setdefault(ident, {"parent": None, "blocks": set()})
+            parent = node.get("parent")
+            if isinstance(parent, dict) and isinstance(parent.get("identifier"), str):
+                entry["parent"] = parent["identifier"].upper()
+            for rel in ((node.get("relations") or {}).get("nodes") or []):
+                other = (rel.get("relatedIssue") or {}).get("identifier") if isinstance(rel, dict) else None
+                if isinstance(other, str) and rel.get("type") == "blocks":
+                    entry["blocks"].add(other.upper())
+            for rel in ((node.get("inverseRelations") or {}).get("nodes") or []):
+                other = (rel.get("issue") or {}).get("identifier") if isinstance(rel, dict) else None
+                if isinstance(other, str) and rel.get("type") == "blocks":
+                    relations.setdefault(other.upper(), {"parent": None, "blocks": set()})["blocks"].add(ident)
+    return relations
+
+
+def _stack_groups(prs, cited, relations):
+    """Groups (lists of PRs, two or more) that share a Linear parent or where one PR's issue blocks another's."""
+    group = list(range(len(prs)))
+
+    def find(i):
+        while group[i] != i:
+            group[i] = group[group[i]]
+            i = group[i]
+        return i
+
+    for i, a in enumerate(prs):
+        for j in range(i + 1, len(prs)):
+            related = False
+            for x in cited[a["n"]]:
+                for y in cited[prs[j]["n"]]:
+                    if x == y:
+                        continue
+                    rx, ry = relations.get(x), relations.get(y)
+                    parent_x, parent_y = (rx or {}).get("parent"), (ry or {}).get("parent")
+                    if parent_x and parent_x == parent_y:
+                        related = True
+                    if y in (rx or {}).get("blocks", ()) or x in (ry or {}).get("blocks", ()):
+                        related = True
+            if related:
+                group[find(i)] = find(j)
+    members = {}
+    for i, pr in enumerate(prs):
+        members.setdefault(find(i), []).append(pr)
+    return [m for m in members.values() if len(m) > 1]
+
+
+def _read_stack(parsed, now):
+    """(count, query, link, detail); raises ReadFailed. The count is the related groups holding two or more open PRs with no
+    stacked pair: no PR, open or closed inside the window, based on another group member's head branch."""
+    query = ("gh-axi api GET /repos/%s/pulls?state=open (--paginate) and ?state=closed (updated inside the window), then Linear "
+             "parent and blocks relations of the %s items they cite" % (parsed["repo"], parsed["team"]))
+    link = "https://github.com/%s/pulls?q=%s" % (parsed["repo"], urllib.parse.quote("is:pr is:open", safe=""))
+    prs = _read_stack_prs(parsed, now, query, link)
+    cited = {pr["n"]: _stack_issue_ids(pr, parsed["team"]) for pr in prs}
+    ids = {i for found in cited.values() for i in found}
+    relations = _read_stack_relations(ids, parsed["team"], query, link) if sum(p["open"] for p in prs) > 1 and ids else {}
+    unstacked = []
+    for members in _stack_groups([p for p in prs if cited[p["n"]]], cited, relations):
+        heads = {p["h"] for p in members}
+        if sum(p["open"] for p in members) > 1 and not any(p["b"] in heads for p in members):
+            unstacked.append([p for p in members if p["open"]])
+    detail = "; ".join("%s unstacked" % ", ".join("%s#%d" % (parsed["repo"], p["n"]) for p in sorted(g, key=lambda p: p["n"]))
+                       for g in unstacked[:3])
+    return len(unstacked), query, link, detail
 
 
 def _read_git(parsed):
@@ -462,12 +622,14 @@ def run_check(parsed, now, homes):
     """The result of one outcome check: {id, kind, label, state pass|fail|unread, query, result, link}. A failed read is
     unread and never a count of 0."""
     result = {"id": parsed["id"], "kind": parsed["kind"], "label": parsed.get("label"), "state": "unread", "query": "", "result": "", "link": ""}
-    more = False
+    more, detail = False, ""
     try:
         if parsed["kind"] == "gh":
             count, result["query"], result["link"] = _read_gh(parsed, now)
         elif parsed["kind"] == "linear":
             count, result["query"], result["link"], more = _read_linear(parsed, now)
+        elif parsed["kind"] == "stack":
+            count, result["query"], result["link"], detail = _read_stack(parsed, now)
         elif parsed["kind"] == "git":
             count, result["query"], result["link"] = _read_git(parsed)
         else:
@@ -489,7 +651,7 @@ def run_check(parsed, now, homes):
         return result
     ok = ("min" not in parsed or count >= parsed["min"]) and ("max" not in parsed or count <= parsed["max"])
     result["state"] = "pass" if ok else "fail"
-    result["result"] = "%d (limit %s)" % (count, limit)
+    result["result"] = "%d (limit %s)%s" % (count, limit, ": " + detail if detail else "")
     return result
 
 

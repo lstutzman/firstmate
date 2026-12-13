@@ -61,6 +61,11 @@
 #   git      {args}          a read-only git list of this checkout: rev-list, log, ls-files or for-each-ref (no --output); with
 #                            --count the number it prints, otherwise the number of lines
 #   backlog  {home, regex}   lines of that home's data/backlog.md matching the regex
+#   stack    {repo, team, window_hours}  open PRs of the repo, and PRs closed or merged inside window_hours (default 48), read with
+#                            gh-axi GET /repos/<repo>/pulls and grouped by Linear relation (the <team>-n items a PR's title, branch or
+#                            body cites; a shared Linear parent or a blocks link makes two PRs related, read through linear-token). The
+#                            count is the groups with two or more open PRs, however old, and no PR (open, or closed inside the window)
+#                            based on another group member's head branch. Two PRs for the same item are not related.
 # A read that fails, times out or answers something unexpected is unread: amber, never a count of 0.
 #
 # Colour (`check` prints it; the page-check officer shows it): derived on every run, never stored.
