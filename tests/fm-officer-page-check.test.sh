@@ -1056,8 +1056,9 @@ SH
   pass "fm-officer page-check: an unread outcome check is a coverage gap and holds only its own row's item from closing"
 }
 
-# weekly_world <name> <check query of rule-2: pass|fail> [repo]: a home whose register holds three Lee rules (rule-1 and rule-3 pass),
-# a fake gh-axi that answers by query, and a fixture rules file the weekly page reads in place of docs/officers/lee-rules.json.
+# weekly_world <name> <check query of rule-2: pass|fail|deny> [repo]: a home whose register holds three Lee rules (rule-1 and rule-3
+# pass), a fake gh-axi that answers by query (deny fails the read with a token-like string on stderr), and a fixture rules file the
+# weekly page reads in place of docs/officers/lee-rules.json.
 # Every check searches [repo], o/r by default.
 weekly_world() {
   local name=$1 home fakebin
@@ -1066,6 +1067,7 @@ weekly_world() {
   cat > "$fakebin/gh-axi" <<SH
 #!/usr/bin/env bash
 case "\$*" in
+  *deny*) echo "denied abcdefghij0123456789klmno" >&2; exit 1 ;;
   *fail*) echo 3 ;;
   *pass*) echo 0 ;;
   *) exit 1 ;;
@@ -1140,16 +1142,19 @@ test_the_weekly_page_posts_once_per_iso_week_across_restarts() {
 
 test_the_weekly_page_keeps_a_long_repository_link_whole_and_redacts_a_credential() {
   local md
-  # Real register repositories, such as lstutzman/PropertyCompass2, are long and carry a digit. The link is the search URL that
-  # fm-commitment builds: https://github.com/<repo>/pulls?q=<encoded query>.
-  weekly_world weeklylink "fail ghp_abcdefghijklmnop0123" acme/Platform2Repository >/dev/null
+  # Real register repositories, such as lstutzman/PropertyCompass2, are long and carry a digit, which the generic token scrub
+  # redacts. The page builds the query and link from the rules file's repo and query, as GitHub's search URL for the repository's
+  # pull requests (https://github.com/<repo>/pulls?q=<percent-encoded query>), and scrubs the free-text query before it is encoded.
+  weekly_world weeklylink "deny ghp_abcdefghijklmnop0123" lstutzman/PropertyCompass2 >/dev/null
   weekly_run weeklylink "$MONDAY" >/dev/null || fail "the Monday run must succeed"
   md=$(<"$TMP_ROOT/weeklylink/home/data/officers/page-check/weekly-2026-W51.md")
-  assert_contains "$md" "GREEN rule 1 (rule-1, owner quartermaster): Rule 1. Evidence: check c-1 pass: 0 (limit max 0) (query: gh-axi api GET /search/issues?q=repo:acme/Platform2Repository is:pr pass; link: https://github.com/acme/Platform2Repository/pulls?q=is%3Apr%20pass)" \
+  assert_contains "$md" "GREEN rule 1 (rule-1, owner quartermaster): Rule 1. Evidence: check c-1 pass: 0 (limit max 0) (query: gh-axi api GET /search/issues?q=repo:lstutzman/PropertyCompass2 is:pr pass; link: https://github.com/lstutzman/PropertyCompass2/pulls?q=is%3Apr%20pass)" \
     "a long, digit-bearing repository keeps its query and link whole"
-  assert_contains "$md" "(query: gh-axi api GET /search/issues?q=repo:acme/Platform2Repository is:pr fail <token>; link: https://github.com/acme/Platform2Repository/pulls?q=is%3Apr%20fail%20<token>)" \
-    "a credential in the query is still redacted from the query and the link"
+  assert_contains "$md" "(query: gh-axi api GET /search/issues?q=repo:lstutzman/PropertyCompass2 is:pr deny <token>; link: https://github.com/lstutzman/PropertyCompass2/pulls?q=is%3Apr%20deny%20%3Ctoken%3E)" \
+    "a credential in the rules file's query is still redacted from the query and the link"
+  assert_contains "$md" "AMBER rule 2" "a failed read is unread, so its rule is amber"
   [[ "$md" != *ghp_* ]] || fail "no credential reaches the weekly page"
+  [[ "$md" != *abcdefghij0123456789klmno* ]] || fail "a token-like string in the check's output is still scrubbed from its result"
   pass "fm-officer page-check: the weekly page keeps a long repository link whole and still redacts a credential"
 }
 

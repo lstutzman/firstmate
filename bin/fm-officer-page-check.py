@@ -436,16 +436,6 @@ def display_ids(paths):
     return out
 
 
-# Known credential prefixes, also after a URL-encoded separator. The weekly page keeps the register-built query and link
-# otherwise whole: the generic long-token rule would redact a repository path such as owner/Project2 and break every link.
-PAGE_SECRET_RE = re.compile(r"(?:(?<![A-Za-z0-9_+/=.-])|(?<=%[0-9A-Fa-f]{2}))(?:ghp_|gho_|ghs_|ghu_|github_pat_|sk-|xox[abprs]-|AKIA)[A-Za-z0-9_+/=.-]*")
-
-
-def page_text(text):
-    """A check's query or link for the weekly page: known credentials redacted, whitespace collapsed, never cut."""
-    return re.sub(r"\s+", " ", PAGE_SECRET_RE.sub("<token>", str(text or ""))).strip()
-
-
 def commitment_findings(homes, now):
     """(findings, rows, coverage, retired, complete, unread_rows, roots): the unproven and unrecorded commitments of every local --home.
     rows: one dict per unretired register row, green, amber or red with its reasons and check evidence, for the digest; retired counts the skipped
@@ -492,9 +482,7 @@ def commitment_findings(homes, now):
                 unread_rows.append(finding("commitment-unproven", COMMITMENT_PAGE, "%s:%s" % (hid, rid), "", "", ""))
             rows.append({"home": hid, "id": r["id"], "kind": r.get("kind"), "rule": r.get("rule"), "owner": r.get("owner"), "commitment": friction.scrub(str(r.get("commitment") or ""), 100),
                          "status": rated["colour"], "reasons": reasons,
-                         "checks": [{k: friction.scrub(str(c.get(k) or ""), 300) for k in ("id", "state", "query", "result", "link")} for c in rated["checks"]],
-                         "page_checks": [dict({k: friction.scrub(str(c.get(k) or ""), 300) for k in ("id", "state", "result")},
-                                              **{k: page_text(c.get(k)) for k in ("query", "link")}) for c in rated["checks"]]})
+                         "checks": [{k: friction.scrub(str(c.get(k) or ""), 300) for k in ("id", "state", "query", "result", "link")} for c in rated["checks"]]})
             if rated["colour"] == "red":
                 # The finding goes to Linear (third-party storage): a hand-edited row's id and owner are checked against
                 # the recorder's own patterns, and the evidence is token-scrubbed and cut.
@@ -1019,12 +1007,14 @@ def weekly_marker(out):
 
 
 def lee_rule_rows(rows, rules_path):
-    """[(rule number, id, row or None)] over docs/officers/lee-rules.json, each with the worst row any home holds for it."""
+    """[(rule number, id, row or None, {check id: parsed check})] over docs/officers/lee-rules.json, each with the worst row any
+    home holds for it and the checks the rules file declares for it."""
     try:
         with open(rules_path, encoding="utf-8") as fh:
             seeded = json.load(fh)["rules"]
         want = sorted((int(r["rule"]), str(r["id"])) for r in seeded)
-    except (OSError, ValueError, KeyError, TypeError):
+        declared = {str(r["id"]): [commit.parse_check(c)[0] for c in r.get("checks") or [] if isinstance(c, dict)] for r in seeded}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     best = {}
     for r in rows:
@@ -1033,14 +1023,19 @@ def lee_rule_rows(rows, rules_path):
         old = best.get(r["id"])
         if old is None or commit.COLOURS.index(r["status"]) > commit.COLOURS.index(old["status"]):
             best[r["id"]] = r
-    return [(n, rid, best.get(rid)) for n, rid in want]
+    return [(n, rid, best.get(rid), {c["id"]: c for c in declared[rid] if c}) for n, rid in want]
 
 
-def evidence_line(row):
-    if row["page_checks"]:
-        return " | ".join("check %s %s: %s (query: %s; link: %s)" % (c["id"], c["state"], c["result"], c["query"], c["link"] or "none")
-                          for c in row["page_checks"])
-    return "; ".join(row["reasons"]) or "no check recorded"
+def evidence_line(row, declared, now):
+    """The row's check evidence. A gh or stack check the rules file declares shows the query and link built from that reviewed
+    text, its free-text query scrubbed first, so a long repository name stays whole; the others show the scrubbed check fields."""
+    parts = []
+    for c in row["checks"]:
+        spec = declared.get(c["id"])
+        shown = commit.query_link(dict(spec, q=friction.scrub(spec["q"], 500)) if "q" in spec else spec, now) if spec else None
+        query, link = shown or (c["query"], c["link"])
+        parts.append("check %s %s: %s (query: %s; link: %s)" % (c["id"], c["state"], c["result"], query, link or "none"))
+    return " | ".join(parts) or "; ".join(row["reasons"]) or "no check recorded"
 
 
 def weekly_report(out, now, rows, complete, roots, rules_path):
@@ -1056,19 +1051,19 @@ def weekly_report(out, now, rows, complete, roots, rules_path):
     table = lee_rule_rows(rows, rules_path)
     if table is None:
         return week, None, [], coverage + ["the weekly report was not posted: %s could not be read" % os.path.basename(rules_path)], None
-    if not complete or not any(r for _n, _i, r in table):
+    if not complete or not any(r for _n, _i, r, _c in table):
         return week, None, [], coverage + ["the weekly report was not posted: the standing-commitment registers were not fully read or hold no Lee rule"], None
     counts, notes = read_overrides(roots, now)
     coverage += notes
     before = marker.get("colours", {})
     lines = ["# Weekly rule report %s" % week, "", "Posted %s by the page-check officer. One line per rule of Lee's: colour, then the evidence." % time.strftime("%Y-%m-%d %H:%MZ", time.gmtime(now)), ""]
     asks, colours = [], {}
-    for n, rid, r in table:
+    for n, rid, r, declared in table:
         if r is None:
             lines.append("- UNRATED rule %d (%s): no register read holds this rule, so it was not checked" % (n, rid))
             continue
         colours[rid] = r["status"]
-        lines.append("- %s rule %d (%s, owner %s): %s. Evidence: %s" % (r["status"].upper(), n, rid, r["owner"], r["commitment"], evidence_line(r)))
+        lines.append("- %s rule %d (%s, owner %s): %s. Evidence: %s" % (r["status"].upper(), n, rid, r["owner"], r["commitment"], evidence_line(r, declared, now)))
         if r["status"] == "red" and before.get(rid) != "red":
             key = "rule-report-%s-%s" % (rid, week)
             asks.append({"key": key, "findings": [rid], "line": (
@@ -1179,7 +1174,7 @@ def run(args):
     weekly = {"week": week, "posted": page is not None, "page": "weekly-%s.md" % week if page is not None else None, "cards": [a["key"] for a in wasks]}
     triage.write_if_changed(os.path.join(args.out, args.key + ".json"),
                             json.dumps(dict(linear, key=args.key, findings=findings, new=sorted(new_ids), coverage=coverage,
-                                            commitments=[{k: v for k, v in r.items() if k != "page_checks"} for r in crows], commitments_retired=cretired,
+                                            commitments=crows, commitments_retired=cretired,
                                             weekly=weekly),
                                        sort_keys=True, indent=1, ensure_ascii=False) + "\n")
     triage.write_if_changed(os.path.join(args.out, args.key + ".md"), render_md(args.key, findings, new_ids, coverage, linear, crows, cretired, weekly))
