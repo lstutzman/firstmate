@@ -2,7 +2,7 @@
 """Top-stream start guard: refuse non-top work while a startable top-stream row waits.
 
 Usage: fm-top-stream-guard.py check <task-id> <root-config-dir> [--drain-class <class>] [--override <reason>]
-FM_HOME selects the home that is spawning; FM_DATA_OVERRIDE its data directory.
+FM_HOME selects the home that is spawning.
 
 bin/fm-spawn.sh runs it for a fresh ship spawn. It reads the same top_stream object that bin/fm-fleet-alarm.py reads
 from <root-config-dir>/fleet-alarm.json (name, home, id_prefixes, band_pattern) and matches rows with the alarm's own
@@ -10,13 +10,15 @@ matcher, so the stream is defined once. The rows are this home's `stream` rows f
 `bin/fm-fleet-snapshot.sh --secondmate-home-summary`.
 
 Exit 0: launch. This covers no top_stream config, a home that is not the stream's owning home (read from the
-.fm-secondmate-home marker), a task that belongs to the stream, a declared PR-drain class (security, cve, landing work,
-lee-explicit, production-outage and the other classes bin/fm-pr-drain.py recognises), no startable stream row
-(queued, no hold, no unresolved blocker, no hold-until after today), and an override. A config or summary that cannot
-be read prints one `warning:` line and launches, as the branch cap does.
+.fm-secondmate-home marker), a task that belongs to the stream, a declared exempt PR-drain class (EXEMPT_CLASSES:
+security, cve, the landing classes, lee-explicit and production-outage; sdlc-fix, brittle-test and gate-speed are
+not exempt), no startable stream row (queued, no hold, no unresolved blocker, no hold-until after today), and an
+override. A config or summary that cannot be read prints one `warning:` line and launches, as the branch cap does.
 Exit 3: refused. The message names the waiting rows and the override flag.
---override <reason> launches anyway and appends one line to $DATA/top-stream-overrides.log:
-<UTC time><TAB><task><TAB><reason><TAB><waiting top rows, comma separated>. An empty reason is not an override.
+--override <reason> launches anyway and prints the override log line on stdout:
+<UTC time><TAB><task><TAB><reason><TAB><waiting top rows, comma separated>. The guard writes no file; bin/fm-spawn.sh
+appends that line to data/top-stream-overrides.log only once the launch has succeeded, so a deferred or failed spawn
+logs nothing. An empty reason is not an override.
 """
 import importlib.util
 import json
@@ -28,9 +30,10 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
 HOME = Path(os.environ.get('FM_HOME', BIN.parent)).resolve()
-DATA = Path(os.environ.get('FM_DATA_OVERRIDE', HOME / 'data'))
 REFUSED = 3
 SUMMARY_TIMEOUT = 60
+EXEMPT_CLASSES = ('security', 'cve', 'restack', 'red-gate-fix', 'returned-pr-fix', 'review', 'lee-explicit',
+                  'production-outage')
 
 
 def load(name, filename):
@@ -71,7 +74,6 @@ def main(argv):
             print(__doc__, file=sys.stderr)
             return 2
     alarm = load('fm_fleet_alarm_for_guard', 'fm-fleet-alarm.py')
-    drain = load('fm_pr_drain_for_guard', 'fm-pr-drain.py')
     path = config_dir / 'fleet-alarm.json'
     if not path.is_file():
         return 0
@@ -83,7 +85,7 @@ def main(argv):
         return 0
     if top is None or own_home_id() != top['home']:
         return 0
-    if drain_class in drain.EXEMPT + drain.LANDING + drain.SLOTS_ONLY:
+    if drain_class in EXEMPT_CLASSES:
         return 0
     try:
         done = subprocess.run([str(BIN / 'fm-fleet-snapshot.sh'), '--secondmate-home-summary'], capture_output=True,
@@ -106,12 +108,10 @@ def main(argv):
         return 0
     shown = ', '.join(waiting[:5]) + (f' and {len(waiting) - 5} more' if len(waiting) > 5 else '')
     if override:
-        DATA.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
         clean = ' '.join(override.split())
-        with open(DATA / 'top-stream-overrides.log', 'a') as log:
-            log.write(f'{stamp}\t{task}\t{clean}\t{",".join(waiting)}\n')
-        print(f'top-stream guard: override logged for task {task} (waiting: {shown})', file=sys.stderr)
+        print(f'{stamp}\t{task}\t{clean}\t{",".join(waiting)}')
+        print(f'top-stream guard: override for task {task} (waiting: {shown})', file=sys.stderr)
         return 0
     print(f"error: spawn refused: top stream {top['name']} has startable queued row(s) {shown}, and task {task} is not in it; "
           f'start a top-stream row first, or pass --top-stream-override "<one-line reason>" (logged to data/top-stream-overrides.log)',

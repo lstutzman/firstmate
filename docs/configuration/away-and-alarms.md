@@ -122,8 +122,9 @@ A summary without stream rows, with truncated rows, or a home that is not regist
 
 The same `top_stream` object drives a start guard (`bin/fm-top-stream-guard.py`, run by `bin/fm-spawn.sh`).
 In the stream's owning home, a fresh ship outside the stream is refused while a startable stream row waits.
-A PR-drain class the brief declares (security, cve, landing work, lee-explicit, production-outage), a scout, a secondmate and a relaunch are never refused, and neither is a home that does not own the stream or a config without `top_stream`.
-`--top-stream-override "<reason>"` launches anyway and appends one line (time, task, reason, waiting rows) to `data/top-stream-overrides.log`, so the weekly register report can count overrides.
+A PR-drain class the brief declares (security or cve with a qualifying Linear item, the landing classes restack, red-gate-fix, returned-pr-fix and review, lee-explicit, production-outage), a scout, a secondmate and a relaunch are never refused, and neither is a home that does not own the stream or a config without `top_stream`.
+The other drain classes (sdlc-fix, brittle-test, gate-speed) are not exempt.
+`--top-stream-override "<reason>"` launches anyway and, once the launch succeeds, appends one line (time, task, reason, waiting rows) to `data/top-stream-overrides.log`, so the weekly register report can count overrides.
 
 Each poll also scans this host's own process table for orphaned build and test processes, and never stops anything.
 A process counts when it is a dotnet build or test process (MSBuild, VBCSCompiler or testhost, with or without the dotnet host in front), node running vitest, jest or playwright, or a browser Playwright launched from its own cache or profile directory, its parent is PID 1 or its session leader is gone, and it is older than `orphan_proc_hours` (default 3, next to the other thresholds in `config/fleet-alarm.json`).

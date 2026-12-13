@@ -294,9 +294,9 @@
 #   refused on --scout and --secondmate spawns, which are never held for it.
 #   Top-stream guard: in the home that owns config/fleet-alarm.json's top_stream, a fresh ship
 #   outside that stream is refused (exit 1, nothing created) while a startable stream row waits
-#   (bin/fm-top-stream-guard.py owns the rule). A declared PR-drain class, a scout, a secondmate and
-#   a relaunch are never refused; --top-stream-override <reason> launches anyway and appends the
-#   reason to data/top-stream-overrides.log.
+#   (bin/fm-top-stream-guard.py owns the rule). An exempt PR-drain class, a scout, a secondmate and
+#   a relaunch are never refused; --top-stream-override <reason> launches anyway and, once the
+#   launch succeeds, appends the reason to data/top-stream-overrides.log.
 #   Branch cap: a fresh ship for a project config/pr-drain-projects lists is deferred
 #   the same way (`deferred:` line, exit 75, nothing created, item still queued) while
 #   its open PRs, parked no-PR branches and ships in flight, across every home,
@@ -4844,13 +4844,15 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
 fi
 # Top-stream start guard (bin/fm-top-stream-guard.py owns the rule and its exemptions): in the stream's owning home,
 # a fresh ship outside the stream is refused while a startable top-stream row waits, unless it declares a PR-drain
-# class that qualified above or passes --top-stream-override with a reason, which is logged.
+# class that qualified above or passes --top-stream-override with a reason. An override's log line is appended
+# only after the launch succeeds (below, next to the ledger), so a deferred or failed spawn logs nothing.
+SPAWN_TOP_OVERRIDE_LINE=
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
   SPAWN_TOP_GUARD_ARGS=()
   [ -z "${SPAWN_DRAIN_CLASS:-}" ] || [ -n "$SPAWN_SECURITY_UNPROVEN" ] || SPAWN_TOP_GUARD_ARGS+=(--drain-class "$SPAWN_DRAIN_CLASS")
   [ -z "$TOP_STREAM_OVERRIDE" ] || SPAWN_TOP_GUARD_ARGS+=(--override "$TOP_STREAM_OVERRIDE")
   SPAWN_TOP_GUARD_CONFIG=$(fm_project_capacity_config_dir "$FM_HOME" "$CONFIG") || SPAWN_TOP_GUARD_CONFIG=$CONFIG
-  FM_HOME=$FM_HOME FM_DATA_OVERRIDE=$DATA python3 "$FM_ROOT/bin/fm-top-stream-guard.py" check "$ID" "$SPAWN_TOP_GUARD_CONFIG" ${SPAWN_TOP_GUARD_ARGS[@]+"${SPAWN_TOP_GUARD_ARGS[@]}"} || exit 1
+  SPAWN_TOP_OVERRIDE_LINE=$(FM_HOME=$FM_HOME python3 "$FM_ROOT/bin/fm-top-stream-guard.py" check "$ID" "$SPAWN_TOP_GUARD_CONFIG" ${SPAWN_TOP_GUARD_ARGS[@]+"${SPAWN_TOP_GUARD_ARGS[@]}"}) || exit 1
 fi
 # Branch-cap read (bin/fm-project-capacity-lib.sh owns it; the admission is below, with
 # the landing-lag check): the one network read, so it runs before the shared project
@@ -9554,6 +9556,8 @@ SPAWN_ACCOUNT=
 LEDGER_EVENT=dispatched
 [ "$RELAUNCH" -eq 0 ] || LEDGER_EVENT=relaunched
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" "$LEDGER_EVENT" "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" "${EFFORT:-default}" || true
+[ -z "$SPAWN_TOP_OVERRIDE_LINE" ] || printf '%s\n' "$SPAWN_TOP_OVERRIDE_LINE" >>"$DATA/top-stream-overrides.log" ||
+  echo "warning: could not append the top-stream override for task $ID to $DATA/top-stream-overrides.log" >&2
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
