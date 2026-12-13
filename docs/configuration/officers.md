@@ -226,7 +226,7 @@ The two commitment kinds read each local `--home`'s `data/standing-commitments.j
 The homes are this home, each local second mate home, and each remote-form home whose directory exists on this machine, read in place; a remote-form home that is not on this machine is named in the coverage notes as on another host, and its register and status logs are not read.
 The officer only evaluates typed specs (a file, a log line, a status line, or a read-only GitHub, Linear, git or backlog count); it never runs a command from a row.
 The digest ends with a "Standing commitments" section that lists every unretired row, green, amber or red, with the reason and, for a rule of Lee's, each check's query, result and link, so the digest shows the whole register and not only new findings.
-An unreadable register, or an unread outcome check on any row, is a coverage note and counts for no auto-close, and while any register is unread a status line with a `[commitment=<id>]` mark is not flagged `commitment-unrecorded`; neither kind ever starts work.
+An unreadable register is a coverage note and counts for no auto-close; an unread outcome check is a coverage note naming its row and check, and that row's own item does not count the check toward an auto-close while every other item still does; and while any register is unread a status line with a `[commitment=<id>]` mark is not flagged `commitment-unrecorded`; neither kind ever starts work.
 
 The run keeps `state.json` in its lane, when each finding was last reported.
 Its digest line counts only findings not reported in the last `remind-hours`, so an unchanged page set is silent every slot while a finding nobody fixed returns daily.
