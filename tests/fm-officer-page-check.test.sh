@@ -1121,10 +1121,13 @@ test_the_weekly_page_posts_once_per_iso_week_across_restarts() {
   assert_contains "$(<"$TMP_ROOT/weeklyonce/run1")" "DIGEST 2026-12-14T00 " "the run prints its digest"
   assert_equals "2026-W51" "$(jq -r .week "$out/weekly.json")" "the marker names the posted week"
   assert_equals "true" "$(jq .weekly.posted "$(weekly_json weeklyonce "$MONDAY")")" "the digest says the page was posted"
+  assert_contains "$(<"$out/2026-12-14T00.md")" "- Weekly rule report: weekly-2026-W51.md (cards: rule-report-rule-2-2026-W51)" \
+    "the digest main is pointed at names the page and its cards"
   # A restart is a fresh process reading only the lane directory: later runs of the same ISO week post and card nothing.
   weekly_run weeklyonce $((MONDAY + 7200)) >/dev/null || fail "the second run must succeed"
   weekly_run weeklyonce $((MONDAY + 5 * 86400)) >/dev/null || fail "the Saturday run must succeed"
   assert_equals "false" "$(jq .weekly.posted "$(weekly_json weeklyonce $((MONDAY + 5 * 86400)))")" "a later run of the same week does not post again"
+  assert_not_contains "$(<"$out/$(date -u -d "@$((MONDAY + 5 * 86400))" +%Y-%m-%dT%H).md")" "Weekly rule report" "and its digest names no page"
   assert_equals "[]" "$(jq -c '[.asks_for_lee[] | select(.key | startswith("rule-report-"))]' "$(weekly_json weeklyonce $((MONDAY + 7200)))")" "and raises no second card for the same rule"
   assert_equals "1" "$(find "$out" -name 'weekly-*.md' | wc -l | tr -d ' ')" "one page exists for the week"
   weekly_run weeklyonce "$NEXT_MONDAY" >/dev/null || fail "the next Monday run must succeed"
@@ -1132,6 +1135,21 @@ test_the_weekly_page_posts_once_per_iso_week_across_restarts() {
   assert_equals "[]" "$(jq -c '[.asks_for_lee[] | select(.key | startswith("rule-report-"))]' "$(weekly_json weeklyonce "$NEXT_MONDAY")")" \
     "a rule that was already red last week is not carded again"
   pass "fm-officer page-check: the weekly page renders one line per rule and posts once per ISO week across restarts"
+}
+
+test_a_run_that_stops_before_the_marker_posts_the_week_again_under_the_same_keys() {
+  local home out
+  home=$(weekly_world weeklycrash fail)
+  out="$home/data/officers/page-check"
+  weekly_run weeklycrash "$MONDAY" >/dev/null || fail "the Monday run must succeed"
+  # A stop between the page and the marker leaves the page and the asks without weekly.json.
+  rm -f "$out/weekly.json"
+  weekly_run weeklycrash $((MONDAY + 3600)) >/dev/null || fail "the rerun must succeed"
+  assert_equals "true" "$(jq .weekly.posted "$(weekly_json weeklycrash $((MONDAY + 3600)))")" "the rerun posts the week again"
+  assert_equals "rule-report-rule-2-2026-W51" "$(jq -r '[.asks_for_lee[].key | select(startswith("rule-report-"))] | join(" ")' "$(weekly_json weeklycrash $((MONDAY + 3600)))")" \
+    "under the same card key as the first run"
+  assert_equals "2026-W51" "$(jq -r .week "$out/weekly.json")" "and writes the marker"
+  pass "fm-officer page-check: a run that stops before the weekly marker posts the week again under the same card keys"
 }
 
 test_a_newly_red_rule_and_three_overrides_each_raise_one_keyed_card() {
@@ -1425,6 +1443,7 @@ test_an_unreadable_register_is_a_coverage_note_not_a_close
 test_commitment_findings_are_filed_and_never_started
 test_a_commitment_item_closes_once_its_row_is_retired_but_not_while_unread
 test_the_weekly_page_posts_once_per_iso_week_across_restarts
+test_a_run_that_stops_before_the_marker_posts_the_week_again_under_the_same_keys
 test_a_newly_red_rule_and_three_overrides_each_raise_one_keyed_card
 test_a_green_week_raises_no_card
 test_an_unread_register_or_log_is_not_read_as_an_empty_week

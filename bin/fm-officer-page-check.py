@@ -1090,8 +1090,10 @@ def render_commitments(rows, retired):
     return lines
 
 
-def render_md(key, findings, new_ids, coverage, linear, rows=(), retired=0):
+def render_md(key, findings, new_ids, coverage, linear, rows=(), retired=0, weekly=None):
     lines = ["# Page check %s" % key, "", "%d open finding(s), %d new." % (len(findings), len(new_ids)), ""]
+    if weekly and weekly["posted"]:
+        lines.append("- Weekly rule report: %s (cards: %s)" % (weekly["page"], ", ".join(weekly["cards"]) or "none"))
     lines += ["Coverage: " + c for c in coverage]
     lines += ["- Linear: writes %s; %d of %d call(s) used%s." % (
         linear["writes"], linear["linear_calls"], linear["linear_call_budget"],
@@ -1162,13 +1164,13 @@ def run(args):
     new_ids = {f["id"] for f in findings if now - seen.get(f["id"], -window - 1) >= window}
     kept = {f["id"]: (now if f["id"] in new_ids else seen[f["id"]]) for f in findings}
     triage.write_if_changed(seen_path, json.dumps(kept, sort_keys=True, indent=1) + "\n")
+    weekly = {"week": week, "posted": page is not None, "page": "weekly-%s.md" % week if page is not None else None, "cards": [a["key"] for a in wasks]}
     triage.write_if_changed(os.path.join(args.out, args.key + ".json"),
                             json.dumps(dict(linear, key=args.key, findings=findings, new=sorted(new_ids), coverage=coverage,
                                             commitments=crows, commitments_retired=cretired,
-                                            weekly={"week": week, "posted": page is not None, "page": "weekly-%s.md" % week if page is not None else None,
-                                                    "cards": [a["key"] for a in wasks]}),
+                                            weekly=weekly),
                                        sort_keys=True, indent=1, ensure_ascii=False) + "\n")
-    triage.write_if_changed(os.path.join(args.out, args.key + ".md"), render_md(args.key, findings, new_ids, coverage, linear, crows, cretired))
+    triage.write_if_changed(os.path.join(args.out, args.key + ".md"), render_md(args.key, findings, new_ids, coverage, linear, crows, cretired, weekly))
     if args.fm_home:
         friction._progress().write_handoff(os.path.join(args.out, args.key + ".start-requests.sh"),
                                            [r["execute"] for r in linear["start_requests"] if r["execute"]["env"]["FM_HOME"] == args.fm_home])
