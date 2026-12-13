@@ -38,9 +38,10 @@
 # the merge; it is refused while the away-posture record exists, for an office,
 # and for --stack. A --stack merge applies the same check to every member
 # before anything merges, and refuses the whole stack, naming the member.
-# A single GitHub pull request whose base is the head branch of a merged or
-# closed pull request (with none open), or a branch gone from origin, is refused
-# with the gh pr edit --base fix, because the merge would land on a dead branch.
+# A single GitHub pull request whose base is a branch gone from origin, or one
+# whose tip is still the head of a merged or closed pull request (with none
+# open), is refused with the gh pr edit --base fix, because the merge would land
+# on a dead branch; the default branch and the promotion head are never refused.
 # The one exception is the merge commit this script's own --update-branch
 # created for the task: when the update lands, it appends
 # merge_update_branch=<new head> <base tip> to the task's meta, the base tip
