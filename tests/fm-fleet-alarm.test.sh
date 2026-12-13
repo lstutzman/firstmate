@@ -3206,6 +3206,20 @@ stuck_tick 1
 [ "$(stuck_events resolved "$orphan_key")" -eq 1 ] || fail 'the orphan finding must clear when the branch is no longer ahead'
 pass 'the 24-hour orphan alarm keeps its clock, ownership check, and clear behavior'
 
+# A branch whose latest Navigator action is skipped (triaged and kept) is handled: no orphan finding.
+# A later returned row supersedes the skip, so that branch alarms again.
+stuck_rows 'row inflight fm/owned task-o in home-y'
+stuck_ahead 'ahead o/r 3' 'branch fm/triaged 2' 'branch fm/unskipped 2' 'branch fm/owned 4'
+stuck_record "$((at - 100))" pc-7361-alert-queue-red fm/triaged skipped 'class 2 (superseded, kept)'
+stuck_record "$((at - 100))" pc-7361-alert-queue-red fm/unskipped skipped 'class 2 (superseded, kept)'
+stuck_record "$((at - 50))" pc-7361-alert-queue-red fm/unskipped returned
+stuck_tick 1
+stuck_tick $((25 * 3600))
+stuck_tick 1
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-triaged\]')" -eq 0 ] || fail 'an orphan whose latest Navigator action is skipped must never fire'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-unskipped\]')" -eq 1 ] || fail 'a returned row after the skip must let the orphan alarm fire'
+pass 'a skipped Navigator row handles an orphan branch until a later row supersedes it'
+
 # Failed and partial reads preserve the previous findings and clocks.
 read_failures() { grep -c 'Stuck-branch reader failed' "$status" || true; }
 stuck_count 7
