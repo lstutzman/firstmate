@@ -22,7 +22,7 @@
    "lee_words": "Lee, 2026-10-13: \"Stacked PRs are the default\". 2026-10-28: \"respect my standing rule that we will use stacked PRs as much as possible\". 2026-11-17: \"Use stacking, if there is a problem in one of them, remove it and continue with the rest of the stack\".",
    "source": "captain-shared.md 'Codex and PR landing'; PropertyCompass2 sdlc.md:88",
    "enforcement": "none",
-   "refusal": "None. At origin/main 92b3bd40 fm-brief.sh and fm-spawn.sh accept an optional --base-branch but nothing picks the parent branch; fm-brief.sh refuses --shape stack, which is a Gerrit-only shape. Backlog items pc-stack-brief-path and pr-drain-stack-once fill the refusal; the stack outcome check below watches the outcome.",
+   "refusal": "None. Dispatch can stack (https://github.com/lstutzman/firstmate/pull/547, FLEET-698): fm-brief.sh --stacked-on <parent-branch> with fm-spawn.sh --base-branch starts a ship on an unmerged PR on its parent's branch, and AGENTS.md says such a ship dispatches stacked. Nothing refuses an unstacked dispatch, so the stack outcome check below rates the row.",
    "checks": [
     {
      "id": "related-open-prs-unstacked",
