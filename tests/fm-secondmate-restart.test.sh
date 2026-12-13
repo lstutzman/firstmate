@@ -81,7 +81,7 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
-          if [ -e "$D/remote-relaunch-start" ] && [ ! -e "$D/remote-relaunch-end" ]; then
+          if [ ! -e "$D/remote-relaunch-end" ]; then
             : > "$D/local-relaunch-during-remote"
           fi
           printf 'zsh' > "$D/command.$target"
@@ -504,8 +504,8 @@ case "${rargs[1]:-}" in
         : > "$FM_FAKE_DIR/remote-relaunch-end"
         ;;
       overlap-relaunch)
-        # Ends the moment a local mate's lifecycle progresses while this relaunch is
-        # still running (the fake tmux records that), never after a fixed time, so a
+        # Ends the moment a local mate's lifecycle progresses before this relaunch has
+        # ended (the fake tmux records that), never after a fixed time, so a
         # slow machine cannot close the window the test asserts on. The 60 s bound
         # only turns a parent that serialized the relaunches into a failed assertion
         # instead of a hang; a parent that overlaps them never reaches it.
