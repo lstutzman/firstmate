@@ -82,8 +82,12 @@ Standing commitments. Each --home keeps a register of its "from now on" promises
 format, the spec grammar and the evaluation: data/standing-commitments.json). Every unretired row of every read home
 is evaluated on each run, page "Standing commitments":
 
-  commitment-unproven   high. A row whose enforcement point is missing, or is `memory` or `none`, or whose
-                 verification finds nothing. The evidence says which part failed. A row with only a memory note is red.
+  commitment-unproven   high. A row rated red by fm-commitment.py rate(): an enforcement point that is missing, or is
+                 `memory` or `none` with no outcome check, a verification that finds nothing, or an outcome check that fails.
+                 The evidence says which part failed. A row is green only from a passing outcome check (a read-only count of
+                 GitHub, Linear, git or a backlog) or a tested refusal, never because a file exists; amber (watched but
+                 unproven: an unread check, or an enforcement point no test or check proves) is listed in the digest and
+                 files nothing. A row of Lee's rules (kind lee-rule) lists each check's query, result and link.
   commitment-unrecorded medium. A status line from the last 48 hours in any read home whose text says "from now on",
                  "every time" or "standing" about the home's own behaviour (fm-commitment.py PHRASES: quoted spans,
                  trigger terms listed with "or", "outstanding", the Linear Standing label and a rule id do not count)
@@ -93,7 +97,7 @@ is evaluated on each run, page "Standing commitments":
 
 Both go through the filing, digest and auto-close paths below unchanged, routed `owner home: enforce or retire the
 commitment`, and never start work (neither is in START_SOURCES). The digest ends with a "Standing commitments" section
-listing every row, green or red, with the reason. An unreadable register is a coverage note and stops its rows' findings
+listing every row, green, amber or red, with the reason. An unreadable register is a coverage note and stops its rows' findings
 from counting toward an auto-close; while any register is unread, a status line that carries a [commitment=<id>] mark is
 not flagged commitment-unrecorded, because its row may be in the register that was not read.
 A home's id is its folder's basename. When several --home paths share a basename (a main home and its worktree copies),
@@ -419,7 +423,7 @@ def display_ids(paths):
 
 def commitment_findings(homes, now):
     """(findings, rows, coverage, retired, complete): the unproven and unrecorded commitments of every local --home.
-    rows: one dict per unretired register row, green or red with its reasons, for the digest; retired counts the skipped
+    rows: one dict per unretired register row, green, amber or red with its reasons and check evidence, for the digest; retired counts the skipped
     rows. complete is False when a home or register could not be read, so no commitment finding counts toward an auto-close."""
     out, rows, coverage = [], [], []
     paths = {}
@@ -451,10 +455,12 @@ def commitment_findings(homes, now):
             if commit.is_retired(r):
                 retired += 1
                 continue
-            green, reasons = commit.evaluate(r, now, roots)
+            rated = commit.rate(r, now, roots)
+            reasons = rated["reasons"]
             rows.append({"home": hid, "id": r["id"], "owner": r.get("owner"), "commitment": friction.scrub(str(r.get("commitment") or ""), 100),
-                         "status": "green" if green else "red", "reasons": reasons})
-            if not green:
+                         "status": rated["colour"], "reasons": reasons,
+                         "checks": [{k: friction.scrub(str(c.get(k) or ""), 300) for k in ("id", "state", "query", "result", "link")} for c in rated["checks"]]})
+            if rated["colour"] == "red":
                 # The finding goes to Linear (third-party storage): a hand-edited row's id and owner are checked against
                 # the recorder's own patterns, and the evidence is token-scrubbed and cut.
                 rid = r["id"] if commit.ID_RE.fullmatch(r["id"]) else "invalid-id"
@@ -931,14 +937,16 @@ def linear_pass(raw, args, key, docs, unread_kinds):
 
 
 def render_commitments(rows, retired):
-    red = [r for r in rows if r["status"] == "red"]
+    count = {c: len([r for r in rows if r["status"] == c]) for c in commit.COLOURS}
     lines = ["", "## Standing commitments", "",
-             "%d row(s): %d green, %d red.%s" % (len(rows), len(rows) - len(red), len(red),
-                                                 " %d retired row(s) not checked." % retired if retired else "")]
+             "%d row(s): %d green, %d amber, %d red.%s" % (len(rows), count["green"], count["amber"], count["red"],
+                                                           " %d retired row(s) not checked." % retired if retired else "")]
     if not rows:
         lines.append("No standing commitment is recorded in any home read.")
-    for r in sorted(rows, key=lambda r: (r["status"] != "red", r["home"], r["id"])):
+    for r in sorted(rows, key=lambda r: (-commit.COLOURS.index(r["status"]), r["home"], r["id"])):
         lines.append("- %s %s/%s (owner %s): %s - %s" % (r["status"].upper(), r["home"], r["id"], r["owner"], "; ".join(r["reasons"]), r["commitment"]))
+        for c in r.get("checks") or []:
+            lines.append("  - check %s %s: %s (query: %s; link: %s)" % (c["id"], c["state"], c["result"], c["query"], c["link"] or "none"))
     return lines
 
 

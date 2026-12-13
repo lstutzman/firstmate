@@ -950,9 +950,9 @@ test_every_spec_type_is_green_or_red_in_the_digest() {
   assert_equals "high" "$(jq -r '[.findings[] | select(.kind == "commitment-unproven") | .severity] | unique | join(",")' "$json")" "commitment-unproven is high"
   assert_equals "owner home: enforce or retire the commitment" "$(jq -r '[.findings[] | select(.kind == "commitment-unproven") | .route] | unique | join(",")' "$json")" "the route names the owner home"
   assert_contains "$md" "## Standing commitments" "the digest has a Standing commitments section"
-  assert_contains "$md" "15 row(s): 4 green, 11 red. 1 retired row(s) not checked." "the section counts every unretired row and the retired one"
-  assert_contains "$md" "GREEN $(basename "$home")/g-file" "a green row is listed"
-  assert_contains "$md" "GREEN $(basename "$home")/g-status" "a status row with a fresh matching line is green"
+  assert_contains "$md" "15 row(s): 0 green, 4 amber, 11 red. 1 retired row(s) not checked." "the section counts every unretired row and the retired one; a file and an agent's own log are never green"
+  assert_contains "$md" "AMBER $(basename "$home")/g-file" "a row whose file exists and whose proof passes is amber, not green"
+  assert_contains "$md" "AMBER $(basename "$home")/g-status" "a status row with a fresh matching line is amber: an agent's own status is not an outcome check"
   assert_contains "$md" "enforcement: enforcement is a memory note only, which is not enforcement" "a memory row is red and says so"
   assert_contains "$md" "enforcement: no enforcement point is named; verification: no verification is named" "a none/none row names both parts"
   assert_contains "$md" "enforcement: enforcement file" "a vanished enforcement file is named as the failed part"
@@ -967,7 +967,52 @@ test_every_spec_type_is_green_or_red_in_the_digest() {
   assert_equals "15" "$(jq '.commitments | length' "$json")" "the json digest lists every unretired row"
   assert_equals "false" "$(jq '[.findings[].id] | any(contains("retired-red"))' "$json")" "a retired row raises no finding"
   assert_equals "" "$(jq -r '[.start_requests[] | select(.id | startswith("commitment-"))] | map(.id) | join(" ")' "$json")" "a commitment finding never starts work"
-  pass "fm-officer page-check: every spec type is green or red, memory and none are red, a retired row is skipped, and the digest lists the whole register"
+  pass "fm-officer page-check: every spec type is amber or red, memory and none are red, a retired row is skipped, and the digest lists the whole register"
+}
+
+test_green_needs_a_passing_outcome_check_or_a_tested_refusal() {
+  local home json md fakebin id
+  home=$(make_world ruleregs)
+  fakebin="$TMP_ROOT/ruleregs/fakebin"
+  cat > "$fakebin/gh-axi" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$fakebin/gh.calls"
+case "\$*" in
+  *unread*) echo "HTTP 502: bad gateway" >&2; exit 1 ;;
+  *fail*) echo 3 ;;
+  *pass*) echo 0 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$fakebin/gh-axi"
+  python3 -I - "$TMP_ROOT/ruleregs/rules.json" <<'PY'
+import json, sys
+def rule(n, **kw):
+    r = {"id": "rule-%d" % n, "rule": n, "owner": "quartermaster", "commitment": "Rule %d" % n, "lee_words": "Lee, 2026-12-13: \"w\"",
+         "source": "src", "enforcement": "none", "refusal": "none quoted", "checks": []}
+    r.update(kw)
+    return r
+check = lambda cid: {"id": "c-" + cid, "kind": "gh", "repo": "o/r", "q": "is:pr " + cid, "max": 0}
+enf = "repo:bin/fm-commitment.sh#contains=exec python3"
+json.dump({"version": 1, "rules": [
+    rule(1, enforcement=enf, refusal_test="tests/fm-officer-page-check.test.sh::test_green_needs_a_passing_outcome_check_or_a_tested_refusal"),
+    rule(2, checks=[check("pass")]), rule(3, checks=[check("fail")]), rule(4, checks=[check("unread")]), rule(5)]}, open(sys.argv[1], "w"))
+PY
+  FM_HOME="$home" bash "$ROOT/bin/fm-commitment.sh" seed --file "$TMP_ROOT/ruleregs/rules.json" >/dev/null || fail "could not seed the rules"
+  officer ruleregs run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$home/data/officers/page-check/$KEY.json"
+  md=$(<"$home/data/officers/page-check/$KEY.md")
+  id=$(basename "$home")
+  assert_contains "$md" "5 row(s): 2 green, 1 amber, 2 red." "a tested refusal and a passing check are green, an unread check amber, a failing check and an unwatched rule red"
+  assert_equals "$id:rule-3 $id:rule-5" "$(commit_ids "$json" commitment-unproven)" "only the red rules are filed; an amber rule files nothing"
+  assert_contains "$md" "GREEN $id/rule-1" "a tested refusal is green"
+  assert_contains "$md" "AMBER $id/rule-4" "an unread check is amber"
+  assert_contains "$md" "unread: GitHub read failed (exit 1): HTTP 502" "the amber row says why its read failed"
+  assert_contains "$md" "check c-fail fail: 3 (limit max 0) (query: gh-axi api GET /search/issues?q=repo:o/r is:pr fail; link: https://github.com/o/r/pulls?q=" \
+    "a check's line carries its query, result and link"
+  assert_equals "3" "$(jq -r '.commitments[] | select(.id == "rule-3") | .checks[0].result | split(" ")[0]' "$json")" "the json digest carries the check evidence"
+  assert_equals "0" "$(grep -c -E 'POST|PUT|PATCH|DELETE' "$fakebin/gh.calls")" "the checks read GitHub only"
+  pass "fm-officer page-check: a row is green only from a passing outcome check or a tested refusal; amber files nothing; checks quote their query, result and link"
 }
 
 # status_line <home> <task> <at> <text>
@@ -1005,7 +1050,7 @@ test_unrecorded_commitments_match_tightly() {
     "the finding never carries the status line's own words"
   assert_equals "owner home: enforce or retire the commitment" "$(jq -r '[.findings[] | select(.kind == "commitment-unrecorded") | .route] | unique | join(",")' "$json")" "the route is the owner's"
   md=$(<"$home/data/officers/page-check/$KEY.md")
-  assert_contains "$md" "1 row(s): 0 green, 1 red." "the section counts the one unretired row, which has no proof"
+  assert_contains "$md" "1 row(s): 0 green, 0 amber, 1 red." "the section counts the one unretired row, which has no proof"
   pass "fm-officer page-check: an unrecorded commitment is matched tightly (outstanding, the Linear label, quotes, a rule id and results are not)"
 }
 
@@ -1197,6 +1242,7 @@ test_an_unread_rules_file_or_card_record_does_not_count
 test_a_recurrence_in_a_blocked_check_resets_the_count
 test_a_log_without_cards_does_not_count
 test_every_spec_type_is_green_or_red_in_the_digest
+test_green_needs_a_passing_outcome_check_or_a_tested_refusal
 test_unrecorded_commitments_match_tightly
 test_a_parent_channel_line_is_counted_once_and_listed_terms_are_not_commitments
 test_homes_with_one_basename_are_each_read
