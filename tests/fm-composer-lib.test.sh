@@ -528,11 +528,24 @@ test_matrix_cursor_reverse_video_placeholder_remnant() {
   # Claude's suggestion), so the row reduces to nothing.
   stripped=$(printf '%s' "$row" | fm_composer_strip_ghost)
   fm_composer_normalize_trim_var stripped
-  [ "$stripped" = '→' ] || [ -z "$stripped" ] \
+  [ -z "$stripped" ] \
     || fail "cursor's reverse-video cell before dim text must be stripped, got '$stripped'"
 
   assert_screen "cursor idle on herdr" empty "$CAPS_STYLED" "$screen"
   assert_screen "cursor idle on zellij" empty "$CAPS_STYLED_NOID" "$screen"
+
+  # A reverse-video cell on the LAST placeholder character has no dim text
+  # after it, so it survives the strip as a lone `g`. The plain-row remnant
+  # signal must still prove the composer empty.
+  local tail_row tail_screen
+  tail_row="${ESC}[48;2;21;21;21m ${ESC}[2m→ Plan, search, build anythin${ESC}[0;7m${ESC}[48;2;21;21;21mg${ESC}[0m"
+  tail_screen=$'transcript\n\n'"$tail_row"
+  stripped=$(printf '%s' "$tail_row" | fm_composer_strip_ghost)
+  fm_composer_normalize_trim_var stripped
+  [ "$stripped" = g ] \
+    || fail "cursor's reverse-video cell on the last placeholder character must survive stripping as 'g', got '$stripped'"
+  assert_screen "cursor idle with tail cursor on herdr" empty "$CAPS_STYLED" "$tail_screen"
+  assert_screen "cursor idle with tail cursor on zellij" empty "$CAPS_STYLED_NOID" "$tail_screen"
   # An UNSTYLED capture carries no ghost-strip proof, so a bare row matching a
   # placeholder is indistinguishable from typed text and must stay unknown -
   # the same degradation every other bare-row placeholder already takes.

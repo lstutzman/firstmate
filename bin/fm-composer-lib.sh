@@ -921,10 +921,10 @@ fm_composer_classify_content() {  # <bordered> <content> [idle_re] [idle_case] [
   # emptying it, because a terminal draws the cell under its cursor in reverse
   # video (SGR 7) - neither dim/faint nor a dark foreground, so that one
   # character survives a stripper built for the other two. cursor-agent renders
-  # exactly this shape: a dim `Plan, search, build anything` whose first
-  # character is reverse-video, leaving a lone `P` (verified live on
-  # cursor-agent 2026.08.11-e8db854). Judging that remnant on its own reads
-  # `pending` on a genuinely idle pane.
+  # this shape: a dim `Plan, search, build anything` with the cursor cell in
+  # reverse video. A cursor cell directly before dim text is stripped with it,
+  # but one on the last character survives as a lone `g`. Judging that remnant
+  # on its own reads `pending` on a genuinely idle pane.
   # The plain row is the styling-independent signal, so consult it here. This
   # stays safe in the false-EMPTY direction because it demands the remnant be a
   # PROPER, strictly shorter substring of a plain row that matches a full
