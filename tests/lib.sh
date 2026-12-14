@@ -59,6 +59,11 @@ export FM_TEST_SEAM=1
 # for the cases that pin the check.
 export FM_TEST_HOLD_SHAPE=off
 
+# Every suite that spawns a ship would be refused for want of a batch-overlap review verdict
+# (bin/fm-batch-overlap.sh); the seam above switches the check off. tests/fm-batch-overlap.test.sh
+# unsets it to drive the real refusal.
+export FM_TEST_BATCH_OVERLAP=off
+
 # Launch-wiring suites spawn ship tasks on every adapter; the production table
 # (bin/fm-harness-safety-lib.sh) refuses a ship on a harness with no wired safety
 # hooks, so the suite applies a permissive table. tests/fm-spawn-harness-safety.test.sh
