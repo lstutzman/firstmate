@@ -11,7 +11,11 @@
 #   3. A branch origin does not carry is refused: meta unchanged, nothing sent.
 #   4. A steer without the option leaves the record unchanged, even when its
 #      text names another branch.
-#   5. Misuse (--key, no text, duplicate option) is refused with nothing changed.
+#   5. Misuse (--key, --notice, no text, duplicate option) is refused with
+#      nothing changed.
+#   6. A project with no origin accepts a local branch and refuses a missing one.
+#   7. A project on a forge, and a task that is not a ship or scout, are refused
+#      with nothing changed.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -146,12 +150,58 @@ test_misuse_refused() {
   before=$(cat "$HOME_DIR/state/t1.meta")
   run_send t1 --base-branch feature/parent --key Enter; rc=$?
   [ "$rc" -ne 0 ] || fail "--base-branch with --key must be refused"
+  run_send t1 --base-branch feature/parent --notice "x"; rc=$?
+  [ "$rc" -ne 0 ] || fail "--base-branch with --notice must be refused"
+  [ ! -e "$HOME_DIR/state/t1.inbox/001.msg" ] && [ ! -e "$HOME_DIR/state/t1.inbox/handled/001.msg" ] \
+    || fail "nothing may be sent on a refused --notice"
   run_send t1 --base-branch feature/parent; rc=$?
   [ "$rc" -ne 0 ] || fail "--base-branch without text must be refused"
   run_send t1 --base-branch feature/parent --base-branch staging "x"; rc=$?
   [ "$rc" -ne 0 ] || fail "a duplicate --base-branch must be refused"
   [ "$(cat "$HOME_DIR/state/t1.meta")" = "$before" ] || fail "meta changed on a refused misuse"
-  pass "fm-send --base-branch: --key, no text and a duplicate option are refused"
+  pass "fm-send --base-branch: --key, --notice, no text and a duplicate option are refused"
+}
+
+test_no_origin_uses_local_branches() {
+  local rc before
+  setup noorigin
+  git -C "$PROJ" remote remove origin
+  git -C "$PROJ" branch -q feature/local staging
+  write_meta "base_branch=staging"
+  before=$(cat "$HOME_DIR/state/t1.meta")
+  run_send t1 --base-branch feature/nowhere "restack"; rc=$?
+  [ "$rc" -ne 0 ] || fail "a branch missing locally must be refused when there is no origin"
+  [ "$(cat "$HOME_DIR/state/t1.meta")" = "$before" ] || fail "meta changed on a refused local base"
+  run_send t1 --base-branch feature/local "restack on the local branch"; rc=$?
+  expect_code 0 "$rc" "a local branch should be accepted when the project has no origin"
+  [ "$(fm_meta_get "$HOME_DIR/state/t1.meta" base_branch)" = feature/local ] \
+    || fail "base_branch= was not updated to the local branch: $(cat "$HOME_DIR/state/t1.meta")"
+  pass "fm-send --base-branch: with no origin, a local branch is accepted and a missing one refused"
+}
+
+test_forge_and_kind_refused() {
+  local rc before
+  setup forge
+  mkdir -p "$HOME_DIR/data"
+  printf '%s\n' '- proj [no-mistakes forge=gerrit] - fixture (added 2026-01-01)' > "$HOME_DIR/data/projects.md"
+  write_meta "base_branch=staging"
+  before=$(cat "$HOME_DIR/state/t1.meta")
+  run_send t1 --base-branch feature/parent "restack"; rc=$?
+  [ "$rc" -ne 0 ] || fail "a base change on a forge project must be refused"
+  grep -qF "forge=gerrit" "$HOME_DIR/send.err" || fail "the forge refusal should say why: $(cat "$HOME_DIR/send.err")"
+  [ "$(cat "$HOME_DIR/state/t1.meta")" = "$before" ] || fail "meta changed on a forge refusal"
+  [ ! -e "$HOME_DIR/state/t1.inbox/001.msg" ] && [ ! -e "$HOME_DIR/state/t1.inbox/handled/001.msg" ] \
+    || fail "nothing may be sent on a forge refusal"
+
+  setup kind
+  fm_write_meta "$HOME_DIR/state/t1.meta" "window=sess:fm-t1" "kind=secondmate" \
+    "mode=no-mistakes" "project=$PROJ" "worktree=$WT" "branch=fm/t1" "base_branch=staging"
+  before=$(cat "$HOME_DIR/state/t1.meta")
+  run_send t1 --base-branch feature/parent "restack"; rc=$?
+  [ "$rc" -ne 0 ] || fail "a base change on a non-ship, non-scout task must be refused"
+  grep -qF "kind=secondmate" "$HOME_DIR/send.err" || fail "the kind refusal should say why: $(cat "$HOME_DIR/send.err")"
+  [ "$(cat "$HOME_DIR/state/t1.meta")" = "$before" ] || fail "meta changed on a kind refusal"
+  pass "fm-send --base-branch: a forge project or a task of another kind is refused, meta unchanged"
 }
 
 test_option_rewrites_meta_and_readers_follow
@@ -159,3 +209,5 @@ test_missing_base_branch_line_is_added_before_pr
 test_unknown_branch_refused_and_meta_unchanged
 test_steer_without_option_leaves_meta
 test_misuse_refused
+test_no_origin_uses_local_branches
+test_forge_and_kind_refused

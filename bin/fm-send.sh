@@ -737,7 +737,7 @@ done
 # delivery (including the unpark relaunch below, which reads the record).
 # Nothing is changed or sent unless every check passes.
 fm_send_set_base_branch() {
-  local id project mode forge kind tmp line placed=0 had_base
+  local id project mode forge kind lock rc
   if [ -z "$TARGET_SELECTOR" ] || [ -z "$TARGET_META" ] || [ "$TARGET_BACKEND" = remote ]; then
     echo "error: --base-branch needs a recorded local task selector; nothing was sent" >&2
     return 1
@@ -776,6 +776,16 @@ fm_send_set_base_branch() {
       return 1
     }
   fi
+  lock=$(fm_meta_lock_path "$TARGET_META") || return 1
+  fm_lock_acquire_wait "$lock" || return 1
+  fm_send_rewrite_base_line "$id"
+  rc=$?
+  fm_lock_release "$lock" || true
+  return "$rc"
+}
+fm_send_rewrite_base_line() {  # <id>; caller holds the task's meta lock
+  local id=$1 tmp line placed=0 had_base
+  [ -f "$TARGET_META" ] || { echo "error: --base-branch: task $id's record is gone; nothing was sent" >&2; return 1; }
   tmp=$(mktemp "$STATE/.fm-send-meta.XXXXXX") || return 1
   cp -p "$TARGET_META" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
   # The new line replaces the old one in place; with none recorded it goes

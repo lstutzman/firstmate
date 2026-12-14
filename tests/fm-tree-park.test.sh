@@ -70,6 +70,7 @@ case "${2:-}" in
     printf 'relaunch worktree=%s head=%s branch=%s\n' "$wt" "$(git -C "$wt" rev-parse HEAD)" \
       "$(git -C "$wt" symbolic-ref --quiet --short HEAD)" >> "$FM_TEST_LAB/control.log"
     [ "${3:-}" != --note-file ] || cp "$4" "$FM_TEST_LAB/relaunch-note"
+    grep '^base_branch=' "$FM_TEST_LAB/home/state/$1.meta" | tail -1 > "$FM_TEST_LAB/relaunch-base"
     exit "${FM_TEST_CONTROL_RELAUNCH_RC:-0}"
     ;;
 esac
@@ -484,6 +485,21 @@ test_steer_unparks_on_the_recorded_head() {
   ls "$dir/home/state/$ID.inbox/"*.msg >/dev/null 2>&1 || fail "unpark: the steer was not recorded after the relaunch"
   grep -rqF 'restack onto main' "$dir/home/state/$ID.inbox" || fail "unpark: the recorded steer lost its text"
   pass "a steer to a parked task leases a fresh copy at the recorded PR head, relaunches the worker there, then records the steer"
+}
+
+test_steer_with_base_branch_relaunches_on_the_new_base() {
+  local dir out
+  dir=$(make_lab unpark-base)
+  park "$dir" >/dev/null 2>"$dir/err" || fail "unpark-base: setup park failed: $(cat "$dir/err")"
+  out=$(lab_env "$dir" "$dir/root/bin/fm-send.sh" "$ID" --base-branch main "stack on main now" 2>&1) \
+    || fail "unpark-base: the steer with --base-branch to a parked task failed: $out"
+  grep -q "^$ID relaunch --note-file .* --reason unpark$" "$dir/control.log" \
+    || fail "unpark-base: the parked task was not relaunched: $(cat "$dir/control.log")"
+  [ "$(cat "$dir/relaunch-base")" = base_branch=main ] \
+    || fail "unpark-base: the relaunch read a stale base: '$(cat "$dir/relaunch-base")'"
+  [ "$(meta_value "$dir" pr)" = "$URL" ] || fail "unpark-base: the PR record was lost"
+  grep -rqF 'stack on main now' "$dir/home/state/$ID.inbox" || fail "unpark-base: the steer was not recorded"
+  pass "a steer with --base-branch to a parked task records the new base before the unpark relaunch reads it"
 }
 
 # push_moved_head <dir>: the merger home restacks the PR branch while the task
@@ -1298,6 +1314,7 @@ fm_test_run \
   test_codex_task_parks_only_once_its_rollout_proves_it_settled \
   test_transient_refusals_are_retried_on_a_later_sweep \
   test_steer_unparks_on_the_recorded_head \
+  test_steer_with_base_branch_relaunches_on_the_new_base \
   test_steer_follows_a_moved_pr_head \
   test_refused_unpark_stays_parked_and_sends_nothing \
   test_failed_rollback_names_the_copy_it_still_holds \
