@@ -762,7 +762,7 @@ fm_send_set_base_branch() {
     return 1
   }
   forge=$("$SCRIPT_DIR/fm-project-mode.sh" --forge "$(basename "$project")" 2>/dev/null) || forge=none
-  # shellcheck source=fm-dod-lib.sh
+  # shellcheck source=bin/fm-dod-lib.sh
   . "$SCRIPT_DIR/fm-dod-lib.sh"
   fm_base_branch_valid "$NEW_BASE_BRANCH" "$mode" "${forge:-none}" "fm-send.sh --base-branch" || return 1
   if git -C "$project" remote get-url origin >/dev/null 2>&1; then
