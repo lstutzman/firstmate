@@ -2812,8 +2812,11 @@ SH
   env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
-    "$ROOT/bin/fm-send.sh" "$id" --resolve-key chat-choice "go with option A" >/dev/null 2>&1 \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key chat-choice "go with option A" >/dev/null 2>"$home/chat-choice.err" \
     || fail "an answer to a transferred legacy decision was refused by the chat channel"
+  if grep -F 'not recorded on captain-held task answers' "$home/chat-choice.err" >/dev/null; then
+    fail "a hold answer without --answerer printed the answerer note"
+  fi
   # The answer rides fm-send's durable inbox plane: the record carries the
   # text while the typed channel carries only the doorbell.
   grep -qF "go with option A" "$home/state/$id.inbox/001.msg" \
@@ -2826,8 +2829,11 @@ SH
   env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
-    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-followup "B" >/dev/null 2>&1 \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-followup --answerer captain-relay "B" \
+    >/dev/null 2>"$home/chat-followup.err" \
     || fail "an answer keyed by a task id was refused by the chat channel"
+  assert_grep "answerer captain-relay is not recorded on captain-held task answers (sample-chat-followup)" \
+    "$home/chat-followup.err" "an explicit --answerer on a hold key must say the hold records no answerer"
   show=$(tasks_in "$home" show sample-chat-followup --full)
   assert_contains "$show" "state: done" "a chat answer left the task-id call open"
   assert_contains "$show" "Resolution mode: answered" "the chat-answered call did not record its close path"

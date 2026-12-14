@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Steer a task by durable record: write the message into the task's steering
 # inbox and ring a doorbell through its backend endpoint, best-effort.
-# Usage: fm-send.sh <target> [--resolve-key <key>]... [--base-branch <branch>] [--fire-and-forget <delivery-id> | --notice] <text...>
+# Usage: fm-send.sh <target> [--resolve-key <key>]... [--answerer <firstmate|captain-relay>] [--base-branch <branch>] [--fire-and-forget <delivery-id> | --notice] <text...>
 #        fm-send.sh --check-key <task-id> <key>   (prints open, closed, or unknown; sends nothing)
 # A text steer to a remote secondmate that names a path under this host's HOME
 # or FM_HOME warns on stderr that the remote mate cannot read it, and still sends.
@@ -189,8 +189,16 @@
 # appends the closing resolved line to that status file, so the captain-facing
 # OPEN DECISIONS record closes at answer time and never depends on the busy
 # worker writing a matching resolved line. For ordinary keys the payload is
-# "resolved [key=<key>]: answered: <capped excerpt>" before the emission-time
-# handling owned by bin/fm-classify-lib.sh. A reserved key
+# "resolved [key=<key>]: answered: by=<answerer>: <capped excerpt>" before the emission-time
+# handling owned by bin/fm-classify-lib.sh. <answerer> is written by the tool,
+# never read from the message: firstmate by default (the sending home decided),
+# or captain-relay only when the caller passes --answerer captain-relay (before
+# the message) because the message relays the captain's quoted words. Any other
+# value is refused, and --answerer without --resolve-key is refused. The answerer
+# labels status-log closes only: a key answered through its captain-held task
+# (below) closes through fm-captain-hold.sh answers, which records no answerer,
+# so an explicit --answerer on such a key prints a stderr note and still sends.
+# A reserved key
 # (pending-reply-* today; bin/fm-classify-lib.sh's reserved-key guard) is
 # closed with the owning library's vocabulary note
 # (fm_pending_reply_close_note_for_key / fm_pending_reply_resolved_note), so
@@ -649,6 +657,23 @@ RESOLVE_KEYS=
 FIRE_AND_FORGET_ID=
 NEW_BASE_BRANCH=
 NEW_BASE_BRANCH_SET=0
+RESOLVE_ANSWERER=firstmate
+RESOLVE_ANSWERER_SET=0
+fm_send_set_answerer() { # <value>
+  case "$1" in
+  firstmate | captain-relay) ;;
+  *)
+    echo "error: --answerer '$1' is not a known answerer (allowed: firstmate, captain-relay)" >&2
+    return 1
+    ;;
+  esac
+  [ "$RESOLVE_ANSWERER_SET" -eq 0 ] || {
+    echo "error: duplicate --answerer" >&2
+    return 1
+  }
+  RESOLVE_ANSWERER=$1
+  RESOLVE_ANSWERER_SET=1
+}
 fm_send_add_resolve_key() { # <key>
   local k=$1
   case "$k" in
@@ -701,6 +726,18 @@ while :; do
       exit 1
     }
     ;;
+  --answerer)
+    [ $# -ge 2 ] || {
+      echo "error: --answerer requires a value (firstmate or captain-relay)" >&2
+      exit 1
+    }
+    fm_send_set_answerer "$2" || exit 1
+    shift 2
+    ;;
+  --answerer=*)
+    fm_send_set_answerer "${1#--answerer=}" || exit 1
+    shift
+    ;;
   --fire-and-forget)
     [ $# -ge 2 ] || {
       echo "error: --fire-and-forget requires a delivery id" >&2
@@ -732,6 +769,10 @@ while :; do
   *) break ;;
   esac
 done
+if [ "$RESOLVE_ANSWERER_SET" -eq 1 ] && [ -z "$RESOLVE_KEYS" ]; then
+  echo "error: --answerer only labels a --resolve-key close; nothing was sent" >&2
+  exit 1
+fi
 
 # --base-branch: verify, then rewrite base_branch= in the task's meta before any
 # delivery (including the unpark relaunch below, which reads the record).
@@ -939,7 +980,7 @@ fm_send_resend_env() {  # -> "FM_HOME=<q> [FM_STATE_OVERRIDE=<q> ]"
 fm_send_resend_exe() {
   printf '%q' "$SCRIPT_DIR/fm-send.sh"
 }
-# Close-note body for --resolve-key. Ordinary keys keep answered: <excerpt>.
+# Close-note body for --resolve-key. Ordinary keys write answered: by=<answerer>: <excerpt>.
 # A pending-reply-* key uses the owning library's vocabulary so the reserved-key
 # fold actually closes it (fm_pending_reply_close_note_for_key).
 fm_send_resolve_close_note() { # <key> <excerpt>
@@ -948,7 +989,7 @@ fm_send_resolve_close_note() { # <key> <excerpt>
     printf '%s' "$owned"
     return 0
   fi
-  printf 'answered: %s' "$excerpt"
+  printf 'answered: by=%s: %s' "$RESOLVE_ANSWERER" "$excerpt"
 }
 
 if [ -n "$FIRE_AND_FORGET_ID" ]; then
@@ -1043,6 +1084,7 @@ if [ -n "$RESOLVE_KEYS" ]; then
   # The cost of refusing is paid here instead of by the operator: name what is
   # actually open and hand the message back quoted so a refused key never
   # costs the text they typed.
+  [ "$RESOLVE_ANSWERER_SET" -eq 0 ] || resolve_resend_args="$resolve_resend_args --answerer $RESOLVE_ANSWERER"
   if [ -n "$resolve_refused_keys" ]; then
     {
       for k in $resolve_refused_keys; do
@@ -1076,6 +1118,9 @@ if [ -n "$RESOLVE_KEYS" ]; then
       esac
     done
     RESOLVE_KEYS=$resolve_kept_keys
+  fi
+  if [ "$RESOLVE_ANSWERER_SET" -eq 1 ] && [ -n "$RESOLVE_HOLD_KEYS" ]; then
+    echo "note: --answerer $RESOLVE_ANSWERER is not recorded on captain-held task answers ($RESOLVE_HOLD_KEYS); fm-captain-hold.sh closes them without an answerer." >&2
   fi
   # The decision-answer partition (the header's "Answering a decision"
   # contract): a key that is an open needs-decision, or already a captain-held
