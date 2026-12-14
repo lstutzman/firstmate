@@ -297,6 +297,12 @@
 #   (bin/fm-top-stream-guard.py owns the rule). An exempt PR-drain class, a scout, a secondmate and
 #   a relaunch are never refused; --top-stream-override <reason> launches anyway and, once the
 #   launch succeeds, appends the reason to data/top-stream-overrides.log.
+#   Batch-overlap check: a fresh ship in a delivery mode that opens a PR (not local-only) is refused (exit 1,
+#   nothing created) unless bin/fm-batch-overlap.sh check finds it covered: a Fable 5.2 verdict from the last 24 hours
+#   lists it, or its brief has a "Batch-overlap: <reason>" line (that script owns the rule, the verdict format and the
+#   reviewer scout's brief shape). A scout, a secondmate and a relaunch are never checked.
+#   FM_BATCH_OVERLAP_OVERRIDE=<reason> in the environment launches anyway (a captain-ordered urgent start) and, once
+#   the launch succeeds, appends the reason to data/batch-overlap-overrides.log.
 #   Branch cap: a fresh ship for a project config/pr-drain-projects lists is deferred
 #   the same way (`deferred:` line, exit 75, nothing created, item still queued) while
 #   its open PRs, parked no-PR branches and ships in flight, across every home,
@@ -4854,6 +4860,20 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
   [ -z "$TOP_STREAM_OVERRIDE" ] || SPAWN_TOP_GUARD_ARGS+=(--override "$TOP_STREAM_OVERRIDE")
   SPAWN_TOP_GUARD_CONFIG=$(fm_project_capacity_config_dir "$FM_HOME" "$CONFIG") || SPAWN_TOP_GUARD_CONFIG=$CONFIG
   SPAWN_TOP_OVERRIDE_LINE=$(FM_HOME=$FM_HOME python3 "$FM_ROOT/bin/fm-top-stream-guard.py" check "$ID" "$SPAWN_TOP_GUARD_CONFIG" ${SPAWN_TOP_GUARD_ARGS[@]+"${SPAWN_TOP_GUARD_ARGS[@]}"}) || exit 1
+fi
+# Batch-overlap check (bin/fm-batch-overlap.sh owns the rule): a fresh ship that opens a PR needs a recent review
+# verdict or a brief line. FM_BATCH_OVERLAP_OVERRIDE logs a reason once the launch succeeds (below, next to the ledger);
+# a suite switches the check off with FM_TEST_BATCH_OVERLAP=off under FM_TEST_SEAM=1 (tests/lib.sh).
+SPAWN_BATCH_OVERRIDE_LINE=
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] &&
+  ! { [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_TEST_BATCH_OVERLAP:-}" = off ]; }; then
+  SPAWN_BATCH_OUT=$(FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA "$FM_ROOT/bin/fm-batch-overlap.sh" check "$ID" --kind ship --mode "${SPAWN_DRAIN_MODE:-$MODE}") || {
+    if [ -z "${FM_BATCH_OVERLAP_OVERRIDE:-}" ]; then
+      echo "error: spawn refused: $SPAWN_BATCH_OUT; run the Fable 5.2 batch-overlap review of the next 10 queued items (reviewer scout brief shape: 'bin/fm-batch-overlap.sh --help'), or add a 'Batch-overlap: <reason>' line to the task's brief, then spawn again (a captain-ordered urgent start: FM_BATCH_OVERLAP_OVERRIDE='<reason>')" >&2
+      exit 1
+    fi
+    SPAWN_BATCH_OVERRIDE_LINE="$(date -u +%Y-%m-%dT%H:%M:%SZ) $ID ${FM_BATCH_OVERLAP_OVERRIDE//[$'\n\r']/ }"
+  }
 fi
 # Branch-cap read (bin/fm-project-capacity-lib.sh owns it; the admission is below, with
 # the landing-lag check): the one network read, so it runs before the shared project
@@ -9559,6 +9579,8 @@ LEDGER_EVENT=dispatched
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" "$LEDGER_EVENT" "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" "${EFFORT:-default}" || true
 [ -z "$SPAWN_TOP_OVERRIDE_LINE" ] || printf '%s\n' "$SPAWN_TOP_OVERRIDE_LINE" >>"$DATA/top-stream-overrides.log" ||
   echo "warning: could not append the top-stream override for task $ID to $DATA/top-stream-overrides.log" >&2
+[ -z "$SPAWN_BATCH_OVERRIDE_LINE" ] || printf '%s\n' "$SPAWN_BATCH_OVERRIDE_LINE" >>"$DATA/batch-overlap-overrides.log" ||
+  echo "warning: could not append the batch-overlap override for task $ID to $DATA/batch-overlap-overrides.log" >&2
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
