@@ -275,6 +275,11 @@ Dispatch is three steps.
    `bin/fm-dod-lib.sh` (`fm_stack_valid`, `fm_stack_note`) owns the rules and the text: no-mistakes or direct-PR on no forge, never local-only.
 3. Spawn with `bin/fm-spawn.sh <child> <project> --mode <mode> --yolo <on|off> --base-branch <parent-branch>`, the same branch the brief names.
 
+A task spawned on one base and later steered onto a parent branch changes its record with `bin/fm-send.sh <task> --base-branch <parent-branch> <steer text>`.
+It checks that the branch exists on the project's origin (a local branch for a project with no origin), rewrites `base_branch=` in the task record before the steer is delivered, and refuses with the record unchanged otherwise.
+A parked task's unpark relaunch and every later reader of the record then use the new base; steer text alone never changes it.
+The stored brief is not rewritten, so the steer text states the new base and the restack command.
+
 The capacity guards treat a stacked ship like any other fresh ship.
 It holds one project place and one working branch, counted once under its branch name and then as an open PR.
 The landing lag and the branch cap hold it, because stacking does not reduce its branch count; only the `--base-branch main` hotfix lane is exempt.
