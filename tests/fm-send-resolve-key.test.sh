@@ -139,7 +139,7 @@ test_answer_send_closes_open_decision() {
   grep -qF "go with REST" "$(fm_inbox_record "$home/state/t1.inbox" 001)" \
     || fail "the answer text should reach the worker's durable inbox record"
   assert_contains "$(cat "$log")" "Firstmate instruction waiting" "the doorbell should be rung for the answer"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by=firstmate: go with REST' \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered: by=firstmate: go with REST' \
     || fail "fm-send did not append the closing resolved line:"$'\n'"$(cat "$home/state/t1.status")"
   # The drain folded the worker's `working:` line but never listed it, so the
   # close must leave the file for the watcher instead of marking it seen.
@@ -177,7 +177,7 @@ test_pointer_answer_send_closes_open_decision() {
   grep -qF "keep the old paths" "$home/state/t1.inbox/001.msg" \
     || fail "the answer text should reach the worker's durable inbox record"
   assert_contains "$(cat "$log")" "Firstmate instruction waiting" "the pointer doorbell should be rung for the answer"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by=firstmate: go with REST' \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered: by=firstmate: go with REST' \
     || fail "fm-send did not append the closing resolved line for a pointer answer:"$'\n'"$(cat "$home/state/t1.status")"
   pass "fm-send --resolve-key: a multi-line answer closes the decision exactly as a one-line one does"
 }
@@ -197,11 +197,11 @@ test_answerer_field_default_relay_and_unknown() {
   run_send "$fb" "$home" "$log" t1 --resolve-key k-eq --answerer=captain-relay "Lee said: go"; rc=$?
   expect_code 0 "$rc" "--answerer=<value> should succeed"
   line=$(sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status")
-  printf '%s\n' "$line" | grep -qF 'resolved [key=k-def]: answered by=firstmate: use REST' \
+  printf '%s\n' "$line" | grep -qF 'resolved [key=k-def]: answered: by=firstmate: use REST' \
     || fail "the default answerer should be firstmate:"$'\n'"$line"
-  printf '%s\n' "$line" | grep -qF 'resolved [key=k-rel]: answered by=captain-relay: Lee said: use RPC' \
+  printf '%s\n' "$line" | grep -qF 'resolved [key=k-rel]: answered: by=captain-relay: Lee said: use RPC' \
     || fail "an explicit relay should write by=captain-relay:"$'\n'"$line"
-  printf '%s\n' "$line" | grep -qF 'resolved [key=k-eq]: answered by=captain-relay: Lee said: go' \
+  printf '%s\n' "$line" | grep -qF 'resolved [key=k-eq]: answered: by=captain-relay: Lee said: go' \
     || fail "--answerer=<value> should write by=captain-relay:"$'\n'"$line"
   # Prose never picks the answerer.
   printf '%s\n' "$line" | grep -F 'k-def' | grep -qF 'by=captain-relay' && fail "prose must not set the answerer"
@@ -234,7 +234,7 @@ test_answer_close_is_self_announced() {
 
   run_send "$fb" "$home" "$log" t9 --resolve-key port-choice "use 9090"; rc=$?
   expect_code 0 "$rc" "the answer send should succeed"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t9.status" | grep -qF 'resolved [key=port-choice]: answered by=firstmate: use 9090' \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t9.status" | grep -qF 'resolved [key=port-choice]: answered: by=firstmate: use 9090' \
     || fail "the closing resolved line is missing"
   FM_STATE_OVERRIDE="$home/state" bash -c '
     . "$1"; fm_wake_signal_seen_current "$2" "$3"
@@ -326,7 +326,7 @@ test_colon_first_key_position_is_answerable() {
 
   run_send "$fb" "$home" "$log" t8 --resolve-key seam-max-bound "cap it at 4"; rc=$?
   expect_code 0 "$rc" "answering a colon-first stated key should succeed, not refuse as unknown"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t8.status" | grep -qF 'resolved [key=seam-max-bound]: answered by=firstmate: cap it at 4' \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t8.status" | grep -qF 'resolved [key=seam-max-bound]: answered: by=firstmate: cap it at 4' \
     || fail "the closing resolved line is missing:"$'\n'"$(cat "$home/state/t8.status")"
 
   out=$(drain_out "$home")
@@ -452,7 +452,7 @@ test_check_key_reports_without_sending() {
   fm_write_meta "$home/state/t4.meta" "window=sess:fm-t4" "kind=ship"
   printf 'needs-decision [key=still-open]: choose\n' > "$home/state/t4.status"
   printf 'needs-decision [key=was-open]: choose again\n' >> "$home/state/t4.status"
-  printf 'resolved [key=was-open]: answered by=firstmate: B\n' >> "$home/state/t4.status"
+  printf 'resolved [key=was-open]: answered: by=firstmate: B\n' >> "$home/state/t4.status"
   : > "$log"
   out=$(run_send "$fb" "$home" "$log" --check-key t4 still-open) || fail "--check-key of an open key failed"
   assert_equals "open" "$out" "an open key should read open"
@@ -537,7 +537,7 @@ test_failed_ring_still_closes_at_enqueue() {
   expect_code 0 "$rc" "a failed doorbell must not fail the durably enqueued answer"
   grep -qF 'token is in the vault now' "$(fm_inbox_record "$home/state/t5.inbox" 001)" \
     || fail "the answer must be durably recorded despite the failed ring"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t5.status" | grep -qF 'resolved [key=creds]: answered by=firstmate: token is in the vault now' \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t5.status" | grep -qF 'resolved [key=creds]: answered: by=firstmate: token is in the vault now' \
     || fail "the enqueued answer must close the decision at answer time: $(cat "$home/state/t5.status")"
   out=$(drain_out "$home")
   if printf '%s' "$out" | grep -F '[key=creds]' >/dev/null; then
@@ -699,7 +699,7 @@ test_remote_secondmate_answer_closes_locally() {
   expect_code 0 "$rc" "a remote secondmate answer send should succeed"
   assert_grep 'fm-remote-entrypoint.sh' "$ssh_log" \
     "the answer message should cross the remote transport"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/rsm.status" | grep -qF 'resolved [key=upgrade-window]: answered by=firstmate: the weekend, freeze Friday' \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/rsm.status" | grep -qF 'resolved [key=upgrade-window]: answered: by=firstmate: the weekend, freeze Friday' \
     || fail "the remote answer did not close the local ledger: $(cat "$home/state/rsm.status")"
   out=$(drain_out "$home")
   if printf '%s' "$out" | grep -F 'OPEN DECISIONS' >/dev/null; then
@@ -734,7 +734,7 @@ test_remote_reply_corr_tag_does_not_block_resolve_key() {
     FM_SSH_BIN="$fb/fake-ssh" FM_SSH_LOG="$ssh_log" FM_FAKE_SSH_RC=0 \
     "$SEND" rsm --resolve-key loan-installment-cadence-amount "monthly" >/dev/null 2>&1; rc=$?
   expect_code 0 "$rc" "answering a corr-tagged remote decision should succeed, not refuse as unknown"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/rsm.status" | grep -qF 'resolved [key=loan-installment-cadence-amount]: answered by=firstmate: monthly' \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/rsm.status" | grep -qF 'resolved [key=loan-installment-cadence-amount]: answered: by=firstmate: monthly' \
     || fail "the closing resolved line is missing:"$'\n'"$(cat "$home/state/rsm.status")"
 
   out=$(drain_out "$home")
@@ -1081,7 +1081,7 @@ test_decision_answer_partition_relocates_under_the_record() {
   # ordinary lease guard alone.
   FM_SUPERVISION_ACTOR=branch run_send "$fb" "$home" "$log" t1 --resolve-key token "refreshed the token; resume"; rc=$?
   expect_code 0 "$rc" "an attended branch resolving a blocker is ordinary steering"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=token]: answered by=firstmate: refreshed the token; resume' \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=token]: answered: by=firstmate: refreshed the token; resume' \
     || fail "the branch's blocker answer did not close the key:"$'\n'"$(cat "$home/state/t1.status")"
   grep -qF "refreshed the token; resume" "$(fm_inbox_record "$home/state/t1.inbox" 001)" \
     || fail "the branch's blocker answer did not reach the worker's inbox"
@@ -1092,7 +1092,7 @@ test_decision_answer_partition_relocates_under_the_record() {
     FM_SUPERVISION_ACTOR=branch "$SEND" t1 --resolve-key api-shape "go with REST" 2>&1); rc=$?
   expect_code 0 "$rc" "under the away-posture record the branch's decision answer must be sent: $out"
   assert_contains "$out" "main is parked" "the relocation did not announce itself"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by=firstmate: go with REST' \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered: by=firstmate: go with REST' \
     || fail "the relocated answer did not close the decision:"$'\n'"$(cat "$home/state/t1.status")"
   grep -qF "go with REST" "$(fm_inbox_record "$home/state/t1.inbox" 002)" \
     || fail "the relocated answer did not reach the worker's inbox"
@@ -1106,7 +1106,7 @@ test_decision_answer_partition_relocates_under_the_record() {
   printf 'needs-decision [key=db]: postgres or sqlite\n' >> "$home/state/t1.status"
   run_send "$fb" "$home" "$log" t1 --resolve-key db "postgres"; rc=$?
   expect_code 0 "$rc" "main answering a decision attended is unaffected by the partition"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=db]: answered by=firstmate: postgres' \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=db]: answered: by=firstmate: postgres' \
     || fail "main's attended decision answer did not close the key"
   pass "fm-send --resolve-key: a decision answer refuses the attended branch before sending, a blocked: key stays steering, and the away-posture record relocates the answer"
 }
@@ -1142,7 +1142,7 @@ test_listed_key_closes_a_trailing_token_blocker() {
     "the key the listing showed ('$key') must close the entry the listing showed it for"
   grep -qF "restart the run" "$(fm_inbox_record "$home/state/t10.inbox" 001)" \
     || fail "the answer never reached the worker's durable inbox record"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t10.status" | grep -F "resolved [key=$key]: answered by=firstmate: restart the run" >/dev/null \
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t10.status" | grep -F "resolved [key=$key]: answered: by=firstmate: restart the run" >/dev/null \
     || fail "the closing resolved line is missing:"$'\n'"$(cat "$home/state/t10.status")"
 
   out=$(drain_out "$home")

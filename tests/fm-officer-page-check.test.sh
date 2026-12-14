@@ -139,7 +139,7 @@ make_world() {
 needs-decision [at=$((E - 600))] [key=k1]: pick a key
 resolved [key=k1] [at=$((E + 60))]: answered: Lee chose
 needs-decision [at=$((E - 600))] [key=k2]: pick a mode
-resolved [key=k2] [at=$((E + 60))]: answered by=captain-relay: Lee chose
+resolved [key=k2] [at=$((E + 60))]: answered: Lee chose
 needs-decision [at=$((E - 600))] [key=k3]: pick a size
 resolved [key=k3] [at=$((E + 60))]: decision-sweep
 EOF

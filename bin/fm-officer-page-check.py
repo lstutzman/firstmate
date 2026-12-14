@@ -51,7 +51,7 @@ it). It acts on nothing itself.
                  * A `resolved` line alone does not stale a card unless the
                    captain answered. Evidence is a card `answer`, or a
                    resolved line written by an answer: fm-send --resolve-key
-                   ("answered by=<answerer>: ..." or the older "answered: ...") or `fm-captain-hold.sh answer`
+                   ("answered: ...") or `fm-captain-hold.sh answer`
                    ("captain hold <id>: answered" or "...: released"). A
                    routing or reconcile acknowledgement (decision-sweep,
                    pending-reply, reconciled) is not evidence.
@@ -201,7 +201,7 @@ ACTIVATION_ID_RE = re.compile(r"-(?:install|golive|go-live|activate|run-these)(?
 # A card asks for a decision on a PR itself when its question opens with one of these asks and it names no production or activation action.
 REVIEW_RE = re.compile(r"^(?:\w+,\s*)?(?:please\s+)?(?:approve|approval|review|(?:release|lift)\s+(?:the\s+)?hold)\b", re.I)
 # A resolved status line written by an answer, as opposed to a routing or reconcile acknowledgement.
-ANSWER_RE = re.compile(r"^(?:answered(?: by=\S+)?:|captain hold \S+: (?:answered|released))", re.I)
+ANSWER_RE = re.compile(r"^(?:answered:|captain hold \S+: (?:answered|released))", re.I)
 RULE_RE = re.compile(r"^\s*(?:-\s*)?standing-rule\s+([a-z0-9-]+)\s+/(.+)/\s+-\s+(.+?)\s*$", re.M)
 
 # page -> (GET path, dotted timestamp keys tried in order (newest value wins), longest normal gap in hours).

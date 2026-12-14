@@ -189,7 +189,7 @@
 # appends the closing resolved line to that status file, so the captain-facing
 # OPEN DECISIONS record closes at answer time and never depends on the busy
 # worker writing a matching resolved line. For ordinary keys the payload is
-# "resolved [key=<key>]: answered by=<answerer>: <capped excerpt>" before the emission-time
+# "resolved [key=<key>]: answered: by=<answerer>: <capped excerpt>" before the emission-time
 # handling owned by bin/fm-classify-lib.sh. <answerer> is written by the tool,
 # never read from the message: firstmate by default (the sending home decided),
 # or captain-relay only when the caller passes --answerer captain-relay (before
@@ -980,7 +980,7 @@ fm_send_resend_env() {  # -> "FM_HOME=<q> [FM_STATE_OVERRIDE=<q> ]"
 fm_send_resend_exe() {
   printf '%q' "$SCRIPT_DIR/fm-send.sh"
 }
-# Close-note body for --resolve-key. Ordinary keys write answered by=<answerer>: <excerpt>.
+# Close-note body for --resolve-key. Ordinary keys write answered: by=<answerer>: <excerpt>.
 # A pending-reply-* key uses the owning library's vocabulary so the reserved-key
 # fold actually closes it (fm_pending_reply_close_note_for_key).
 fm_send_resolve_close_note() { # <key> <excerpt>
@@ -989,7 +989,7 @@ fm_send_resolve_close_note() { # <key> <excerpt>
     printf '%s' "$owned"
     return 0
   fi
-  printf 'answered by=%s: %s' "$RESOLVE_ANSWERER" "$excerpt"
+  printf 'answered: by=%s: %s' "$RESOLVE_ANSWERER" "$excerpt"
 }
 
 if [ -n "$FIRE_AND_FORGET_ID" ]; then
