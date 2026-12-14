@@ -706,7 +706,7 @@ cmd_resume() {
   # Written before the launch, so the fresh worker's own reports always follow
   # it; while the record stays, crew state still reads the record, not this.
   status_append "$id" "working [at=$(date +%s)]: relaunched from review park: $trigger"
-  out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch --note-file "$note" 2>&1) || rc=$?
+  out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch --note-file "$note" --reason review-park 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
     record_write "$id" "pr=$pr" "head=$head" "parked_at=$(record_get "$id" parked_at)" \
       "slot_leased=$(record_get "$id" slot_leased)" "resume_error=$(date +%s)" || true

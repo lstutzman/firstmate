@@ -5,6 +5,7 @@ Usage: fm-pr-drain.py state <project-dir> [<project-name>]
        fm-pr-drain.py open <project-dir>
        fm-pr-drain.py gate <project-dir> [<project-name> [<task-id>]]
        fm-pr-drain.py thresholds
+       fm-pr-drain.py promotion-head
        fm-pr-drain.py branch-cap
        fm-pr-drain.py branch-prs <project-dir>
        fm-pr-drain.py branches-ahead <project-dir>
@@ -22,39 +23,44 @@ and 8). The drain applies
 only to the projects the home's config/pr-drain-projects lists (one registered project name per line, `#` comments allowed;
 same config directory and inheritance as config/ci-slots); any other project reads `off <owner/repo> <n> (not in
 config/pr-drain-projects: ...)` however many PRs it has, and so does every project when the file is absent. An eligible PR is
-a ready (non-draft) open PR that is not a promotion PR (head branch `staging`) and, where a local task record shows it, not
-waiting for the captain's merge word; a PR held for a release day (Wednesday) or another home's wait is left out when its
-holding home labels it `held`.
+a ready (non-draft) open PR that is not a promotion PR (head branch `staging`) and does not carry the label `held`. The label
+is the one hold signal: a PR waiting for the captain's merge word, held for a release day (Wednesday) or held for another
+home's wait is left out only when its holding home labels it. No local task record or cached home summary is read, so every
+home on every machine counts the same PRs from the same GitHub list.
 One function, tally, counts for state and open, so the two read the same PRs. A landing pile (a PR whose head branch
 starts `landing/pile-`) is a landing vehicle, not work, so it is never counted, whatever its body says and whether or not
 it is a draft; the member PRs it carries stay open and count on their own as ordinary PRs.
+A stack counts once: an open PR whose base branch is the head branch of another open PR folds into the bottom PR of its
+chain (fold_stacks), whose draft and held state decide the stack; the branch cap still counts each member.
 state prints one line and exits 0:
   on <owner/repo> <open>       in drain
   off <owner/repo> <open>      not in drain
   unknown <owner/repo> <why>   GitHub or config/pr-drain-projects could not be read
   none                         the clone's origin is not on github.com, so the rule does not apply
 The eligible count comes from GitHub itself (one `gh pr list` of open PRs, no walk-back through closed PRs). The previous
-state comes from the drain record that every home of this user on this machine shares, one file per repository:
-<dir>/<owner>-<repo>.json (an `owner/repo: on|off` entry), where <dir> is FM_PR_DRAIN_STATE_DIR, else
-$XDG_STATE_HOME/fm-pr-drain, else ~/.local/state/fm-pr-drain. It is written under a lock and replaced atomically, only when a
-read crosses a bound: a count of THRESHOLD or more records `on`, LIFT or fewer records `off`, and a count between them
-reads the recorded side. Every home's read, and so the fleet alarm's, updates the same record, so every home on the
-machine reads the same side; the record is never shared across machines. With no readable record for the repository a
-count between the bounds reads `on`, with a note, and records nothing: a missing record is never taken as `off`. A
-record that cannot be written leaves the answer of that read unchanged. Only a listed, not
-switched-off project with a readable count touches the record. FM_PR_DRAIN_TIMEOUT (default 20) bounds each read in seconds.
+state comes from the drain record, which GitHub holds, one per repository: the repository label `fm-pr-drain` (DRAIN_LABEL),
+whose description is `on` or `off`. It is written (`gh label create --force`) only when a read crosses a bound and the
+record does not already hold that side: a count of THRESHOLD or more records `on`, LIFT or fewer records `off`, and a count
+between them reads the recorded side. Every home on every machine, the fleet alarm's reads included, reads and updates that
+one record, so every home reads the same side (FLEET-636). Two homes writing at once each write the side their own count
+decides, so the record always holds the side of a recent crossing. With no record (no such label) or an unreadable one (a
+GitHub error, or a description other than `on` or `off`) a count between the bounds reads `on`, with a note, and records
+nothing: a missing record is never taken as `off`. A record that cannot be written leaves the answer of that read
+unchanged. Only a listed, not switched-off project with a readable count touches the record. FM_PR_DRAIN_TIMEOUT (default
+20) bounds each read in seconds.
 When the home's config/pr-drain-off also lists a listed project (same format and inheritance), state prints
 `off <owner/repo> <n> (drain off by config/pr-drain-off)`: Lee, main chat, 2026-11-26T14:29:24Z: "pr drain: go with (a) -
 switch the drain off for PropertyCompass2 now and amend the rule by PR so only the CI-slot gate holds PRs". A malformed
 pr-drain-off (unreadable, or a project named twice) is named in the line and ignored; a malformed pr-drain-projects makes
 the state unknown. gate, open and the CI-slot count are unchanged.
-open prints one line, the CI-slot count (P: the eligible count state reads, so drafts, promotion PRs, PRs waiting for the
-captain, PRs labelled `held` and landing piles are left out) that bin/fm-fleet-alarm.py compares with a project's
+open prints one line, the CI-slot count (P: the eligible count state reads, so drafts, promotion PRs, PRs labelled `held`
+and landing piles are left out) that bin/fm-fleet-alarm.py compares with a project's
 CI slots (config/ci-slots; bin/fm-project-capacity-lib.sh owns it), from one `gh pr list` read:
   open <owner/repo> <n>        the repository has n eligible open PRs
   unknown <owner/repo> <why>   GitHub could not be read
   none                         the clone's origin is not on github.com
 thresholds prints `start <THRESHOLD> lift <LIFT>`, the two bounds, for bin/fm-fleet-alarm.py's drain notices.
+promotion-head prints PROMOTION_HEAD, the promotion PRs' head branch, for bin/fm-pr-merge.sh's dead-base guard.
 branch-cap prints the working-branch cap, 2 x the PR cap THRESHOLD (Lee, main chat, 2026-12-06T13:55:34Z: "Limit the number of
 working branches on PC2 to 2X the available PR slots - ~16"). branch-prs prints the first of the cap's three parts, from one
 `gh pr list` read: every open PR of the clone's repository that is a working branch, drafts and held PRs included, and
@@ -74,12 +80,12 @@ lands) are left out, as is a branch whose comparison GitHub could not give. A br
 its commits in staging already and is not listed.
 gate is the worker's pre-PR check, run just before it opens a pull request (bin/fm-dod-lib.sh writes the step into
 a brief, passing the task id). It prints one line:
-  hold <reason>               exit 1: a no-PR order or a PR freeze applies, so the worker pushes its branch and stops
+  hold <reason>               exit 1: a no-PR order, a PR freeze or the PR drain applies, so the worker pushes its branch and stops
   open <owner/repo>           no hold applies
   unknown <owner/repo> <why>  config/pr-freeze or the production version could not be read; never a silent open
   none                        the clone's origin is not on github.com (a task no-PR order still holds)
 No cap on open PRs exists: the CI slots cap running gates, never open PRs (Lee, main chat, 2026-11-24T07:55:24Z: "I don't
-want you limiting the number of slots or anything like that. We need to keep pressing."). Two things hold, task order first:
+want you limiting the number of slots or anything like that. We need to keep pressing."). Three things hold, in this order:
   state/<task-id>.no-pr       the task's own order (contents: the reason). bin/fm-brief.sh --no-pr writes the brief line,
                               bin/fm-spawn.sh writes the file at launch, bin/fm-teardown.sh removes it.
   config/pr-freeze            a project release freeze, same config directory as config/ci-slots. The first line is the
@@ -88,6 +94,15 @@ want you limiting the number of slots or anything like that. We need to keep pre
                               freeze once the JSON `version` field at that URL equals the project's
                               origin/<default branch>:VERSION (read from the local clone, no fetch); while they differ the
                               freeze holds. Any other line, a missing VERSION or an unreadable URL reads `unknown`.
+  the PR drain                while state() reads `on` for the project, gate prints `hold` for a task unless the task's
+                              declared drain class is a drain exemption (DRAIN_OPEN: cve, security, sdlc-fix, brittle-test, gate-speed or a LANDING job). The class is the brief's
+                              `PR drain: <class>` line (data/<task-id>/brief.md); a security or cve class that
+                              bin/fm-spawn.sh could not prove (state/<task-id>.meta pr_drain_unexempt=1), no class, no task id
+                              production-outage and lee-explicit (work Lee named is exempt from the CI-slots cap, not from the drain) are all held. Fleet rules section 3: the drain stops every new non-fix
+                              pull request; a product bug fix does not open. It is the drain's own count (THRESHOLD, LIFT),
+                              read only for a project config/pr-drain-projects lists (PropertyCompass2), so every other
+                              project is never held by it; an unreadable drain state is `open`, as for the worker's own
+                              state check. The hold applies to opening a PR, never to starting or building a ship.
 FM_PR_FREEZE_VERSION_READER names an executable that replaces the HTTP read (tests): it gets the URL as its argument and
 prints the JSON. FM_PR_DRAIN_TIMEOUT bounds the read.
 class exits 0 when <value> is a recognised drain declaration: an exemption class (cve, security, sdlc-fix, brittle-test, gate-speed, lee-explicit) or a landing job (restack,
@@ -113,13 +128,11 @@ FM_PR_DRAIN_LINEAR_READER names an executable that replaces it (tests): it gets 
 prints JSON such as {"priority": 1, "labels": ["Bug", "security"]}. FM_PR_DRAIN_LINEAR_URL replaces the GraphQL
 endpoint (tests).
 """
-import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
 import urllib.request
 
 BIN = os.path.dirname(os.path.abspath(__file__))
@@ -129,8 +142,12 @@ THRESHOLD = 8
 # accepting its recommendation (a): keep the start at 8 and lift the drain only at 6.
 LIFT = 6
 PROMOTION_HEAD = 'staging'
-# The one label a holding home sets on a PR it holds (Wednesday pile, waiting for the captain's word) and removes when the
-# hold ends: the PR uses no CI slot, so it leaves the slot counts.
+# The drain record (FLEET-636): one repository label whose description is the side, `on` or `off`. GitHub holds it, so every
+# home on every machine reads and writes the same record.
+DRAIN_LABEL = 'fm-pr-drain'
+DRAIN_LABEL_COLOR = 'BFD4F2'
+# The one hold signal: the label a holding home sets on a PR it holds (Wednesday pile, waiting for the captain's word) and
+# removes when the hold ends. The PR uses no CI slot, so it leaves the slot counts; every home reads it from GitHub.
 HELD_LABEL = 'held'
 # A landing pile (Slarti's merge train: several member PRs merged onto one branch, gated once on its merged tree) is a PR
 # whose head branch starts with PILE_HEAD. It is a landing vehicle, not work, so tally leaves it out; its members stay open
@@ -138,6 +155,10 @@ HELD_LABEL = 'held'
 PILE_HEAD = 'landing/pile-'
 EXEMPT = ('cve', 'security', 'sdlc-fix', 'brittle-test', 'gate-speed', 'lee-explicit')
 LANDING = ('restack', 'red-gate-fix', 'returned-pr-fix', 'review')
+# The classes whose PR opening gate() lets through while the drain is on: fleet rules section 3 exempts only SDLC fixes,
+# drain-rate work (brittle-test, gate-speed, landing work) and high or critical security fixes. lee-explicit is in EXEMPT
+# (it starts past the branch cap and skips the CI-slots cap) but is not a drain exemption: the drain still holds its PR.
+DRAIN_OPEN = ('cve', 'security', 'sdlc-fix', 'brittle-test', 'gate-speed') + LANDING
 # Not a drain exemption (fleet rules v39: the drain still holds an outage fix's PR), but still a recognised declaration:
 # fleet rules section 3 keeps production outages exempt from the CI-slots cap (SLOTS_EXEMPT).
 SLOTS_ONLY = ('production-outage',)
@@ -176,6 +197,7 @@ def normal(pr):
     """One PR from `gh pr list --json` as the fields every count reads."""
     return {'number': pr.get('number'), 'createdAt': pr.get('createdAt'), 'closedAt': pr.get('closedAt'),
             'isDraft': bool(pr.get('isDraft')), 'url': pr.get('url') or '', 'head': pr.get('headRefName') or '',
+            'base': pr.get('baseRefName') or '',
             'body': pr.get('body') or '', 'promotion': pr.get('headRefName') == PROMOTION_HEAD,
             'labelHeld': any(label.get('name') == HELD_LABEL for label in pr.get('labels') or [])}
 
@@ -187,29 +209,48 @@ def open_prs(project):
     if not repo:
         return 'none'
     try:
-        prs = gh(repo, '--state', 'open', '--limit', '1000', '--json', 'number,createdAt,isDraft,url,headRefName,labels,body')
+        prs = gh(repo, '--state', 'open', '--limit', '1000', '--json', 'number,createdAt,isDraft,url,headRefName,baseRefName,labels,body')
         return repo, [normal(pr) for pr in prs]
     except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired, AttributeError) as error:
         return f'unknown {repo} GitHub unreadable: {error}'.replace('\n', ' ')
 
 
-def tally(project, prs):
-    """The one count behind `state` and `open`. Returns a dict: `units`, the eligible PRs (ready, not a promotion PR, not a
-    landing pile, not labelled held, not waiting for the captain), and the counts left out of it: `drafts`, `promotion`,
-    `piles` (ready landing piles), `held` (waiting for the captain, by a task record) and `labelled` (labelled held, no
-    record showing them waiting for the captain). `held` and `labelled` PRs use no CI slot, so `units` is the CI-slot
-    count (state and open)."""
+def fold_stacks(prs):
+    """A stack counts once (Lee, main chat, 2026-12-13T15:24:29Z: "a"): an open PR whose base branch is the head branch of
+    another open PR joins that PR's chain, and only the bottom PR of the chain stays in the list, so the bottom's draft and
+    held state decide the whole stack. A promotion PR (head `staging`) is never a chain's bottom, so a PR based on staging
+    stays its own. A base whose PR is closed or merged is not in the list, so that PR counts normally. The branch cap reads
+    the unfolded list."""
+    owner = {}
+    for pr in prs:
+        if pr['head'] and not pr['promotion']:
+            owner.setdefault(pr['head'], pr)
+    folded = set()
+    for pr in prs:
+        parent = owner.get(pr['base'])
+        # A PR is never its own parent, and a cycle (a based on b, b based on a) is left unfolded rather than emptied.
+        seen = {pr['head']}
+        while parent and parent['head'] not in seen:
+            seen.add(parent['head'])
+            if not owner.get(parent['base']):
+                folded.add(id(pr))
+                break
+            parent = owner.get(parent['base'])
+    return [pr for pr in prs if id(pr) not in folded]
+
+
+def tally(prs):
+    """The one count behind `state` and `open`, from the GitHub list alone. Returns a dict: `units`, the eligible PRs
+    (ready, not a promotion PR, not a landing pile, not labelled held), and the counts left out of it: `drafts`,
+    `promotion`, `piles` (ready landing piles) and `labelled` (labelled held). `labelled` PRs use no CI slot, so `units`
+    is the CI-slot count (state and open)."""
     piles = [pr for pr in prs if pr['head'].startswith(PILE_HEAD)]
     prs = [pr for pr in prs if not pr['head'].startswith(PILE_HEAD)]
+    prs = fold_stacks(prs)
     ready = [pr for pr in prs if not pr['isDraft'] and not pr['promotion']]
-    urls = [pr['url'] for pr in ready]
-    recorded = held_urls(project, urls) if urls else set()
-    held = recorded & {pr['url'] for pr in ready}
-    units = [pr for pr in ready if pr['url'] not in held and not pr['labelHeld']]
-    labelled = sum(1 for pr in ready if pr['labelHeld'] and pr['url'] not in held)
-    return {'units': units, 'drafts': sum(1 for pr in prs if pr['isDraft']),
-            'held': len(held), 'promotion': sum(1 for pr in prs if pr['promotion'] and not pr['isDraft']),
-            'labelled': labelled, 'piles': sum(1 for pr in piles if not pr['isDraft'])}
+    return {'units': [pr for pr in ready if not pr['labelHeld']], 'drafts': sum(1 for pr in prs if pr['isDraft']),
+            'promotion': sum(1 for pr in prs if pr['promotion'] and not pr['isDraft']),
+            'labelled': sum(1 for pr in ready if pr['labelHeld']), 'piles': sum(1 for pr in piles if not pr['isDraft'])}
 
 
 def open_count(project):
@@ -218,7 +259,7 @@ def open_count(project):
     if isinstance(found, str):
         return found
     repo, prs = found
-    return f"open {repo} {len(tally(project, prs)['units'])}"
+    return f"open {repo} {len(tally(prs)['units'])}"
 
 
 def branch_cap():
@@ -287,17 +328,6 @@ def project_mode(flag, name):
     if out.returncode:
         raise ValueError((out.stderr.strip().splitlines() or ['unreadable'])[0][:160])
     return out.stdout.strip()
-
-
-def held_urls(project, urls):
-    """The ready PR URLs that wait for the captain's merge word, an empty set when that cannot be read."""
-    try:
-        out = subprocess.run([os.path.join(BIN, 'fm-ci-slots-held.sh'), project], input='\n'.join(urls) + '\n',
-                             capture_output=True, text=True, check=False,
-                             timeout=float(os.environ.get('FM_PR_DRAIN_TIMEOUT', 20)))
-        return set(out.stdout.split()) & set(urls) if not out.returncode else set()
-    except (OSError, subprocess.TimeoutExpired):
-        return set()
 
 
 TASK_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
@@ -385,9 +415,36 @@ def freeze_hold(project, name):
     return None if live == main else f'hold {reason} (production serves {live}, main VERSION is {main})'
 
 
+def task_drain_class(task):
+    """The PR drain class a task's brief declares (its `PR drain: <class>` line under `# Setup`, written by
+    bin/fm-brief.sh --pr-drain), or '' when the task declares none, has no brief or its brief is unreadable. A security
+    or cve declaration that bin/fm-spawn.sh could not prove (state/<task>.meta carries pr_drain_unexempt=1) counts as
+    none. The class is read from this one line, never inferred from the task's wording."""
+    if not task:
+        return ''
+    try:
+        with open(os.path.join(home_dir('data', 'FM_DATA_OVERRIDE'), task, 'brief.md'), encoding='utf-8') as handle:
+            found = [m.group(1) for m in (re.match(r'PR drain: (\S+)$', line.rstrip('\n')) for line in handle) if m]
+    except (OSError, UnicodeDecodeError):
+        return ''
+    if not found:
+        return ''
+    try:
+        with open(os.path.join(home_dir('state', 'FM_STATE_OVERRIDE'), f'{task}.meta'), encoding='utf-8') as handle:
+            if any(line.rstrip('\n') == 'pr_drain_unexempt=1' for line in handle):
+                return ''
+    except (OSError, UnicodeDecodeError):
+        pass
+    return found[0]
+
+
 def gate(project, name, task=None):
-    """The worker's pre-PR check as one line: `hold <reason>` (a task no-PR order, then a project freeze),
-    `unknown <owner/repo> <why>`, `open <owner/repo>`, or `none` off github.com. No open-PR cap exists."""
+    """The worker's pre-PR check as one line: `hold <reason>` (a task no-PR order, a project freeze, then the PR drain),
+    `unknown <owner/repo> <why>`, `open <owner/repo>`, or `none` off github.com.
+    The PR drain holds a PR opening, never a ship start: while state() reads `on` for the project (only a project
+    config/pr-drain-projects lists, which is PropertyCompass2 in practice), a task whose declared class is not a drain
+    exemption (DRAIN_OPEN: not lee-explicit, which only skips the CI-slots and branch caps) gets `hold`. An unreadable drain state never holds (state() already says `unknown`).
+    No open-PR count cap exists beyond the drain's own thresholds (cc2be422 removed it)."""
     reason = task_no_pr(task)
     if reason:
         return f'hold {reason}'
@@ -395,9 +452,15 @@ def gate(project, name, task=None):
     if not repo:
         return 'none'
     frozen = freeze_hold(project, name)
-    if frozen is None:
+    if frozen is not None:
+        return frozen.replace('unknown ', f'unknown {repo} ', 1) if frozen.startswith('unknown ') else frozen
+    if task_drain_class(task) in DRAIN_OPEN:
         return f'open {repo}'
-    return frozen.replace('unknown ', f'unknown {repo} ', 1) if frozen.startswith('unknown ') else frozen
+    drain = state(project, name).split()
+    if drain and drain[0] == 'on':
+        return (f'hold PR drain: {repo} has {drain[2]} eligible open PRs and takes no new pull requests until '
+                f'{LIFT} or fewer; only an SDLC fix, drain-rate work, landing work or a high or critical security fix opens')
+    return f'open {repo}'
 
 
 def state(project, name=None):
@@ -418,7 +481,7 @@ def state(project, name=None):
     found = open_prs(project)
     if isinstance(found, str):
         return found
-    count = len(tally(project, found[1])['units'])
+    count = len(tally(found[1])['units'])
     if not listed:
         return f'off {found[0]} {count} (not in config/pr-drain-projects: the drain applies only to the projects it lists)'
     if switched_off:
@@ -427,41 +490,47 @@ def state(project, name=None):
     return f"{side} {found[0]} {count}{held}{note}"
 
 
-def latch(repo, count):
-    """(side, note) for repo at count: the hysteretic drain side, from and into the shared drain record (module notes)."""
-    side = 'on' if count >= THRESHOLD else 'off' if count <= LIFT else None
-    folder = os.environ.get('FM_PR_DRAIN_STATE_DIR') or os.path.join(
-        os.environ.get('XDG_STATE_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'state'), 'fm-pr-drain')
-    name = repo.replace('/', '-') + '.json'
-    path = os.path.join(folder, name)
-    broken = None
+def drain_gh(*argv):
+    """One `gh` call for the drain record, as (returncode, stdout, stderr)."""
+    result = subprocess.run(['gh', *argv], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            timeout=float(os.environ.get('FM_PR_DRAIN_TIMEOUT', 20)), check=False)
+    return result.returncode, result.stdout, result.stderr
+
+
+def read_record(repo):
+    """The side the drain record on GitHub holds for repo: ('on' | 'off' | None, why-unreadable | None).
+    None with no reason is a missing record (the label does not exist); a reason names a record that could not be read."""
+    where = f'drain record (label {DRAIN_LABEL} on {repo})'
     try:
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, '.' + name + '.lock'), 'a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            try:
-                with open(path, encoding='utf-8') as handle:
-                    record = json.load(handle)
-                if not isinstance(record, dict):
-                    raise ValueError('not a JSON object')
-            except FileNotFoundError:
-                record = {}
-            except (OSError, ValueError, UnicodeDecodeError) as error:
-                record, broken = {}, f'drain record {path} is unreadable: {error}'.replace('\n', ' ')[:160]
-            if side is None:
-                if record.get(repo) in ('on', 'off'):
-                    return record[repo], ''
-            elif record.get(repo) != side:
-                record[repo] = side
-                with tempfile.NamedTemporaryFile('w', dir=folder, prefix='.' + name + '-', delete=False,
-                                                 encoding='utf-8') as out:
-                    json.dump(record, out, sort_keys=True)
-                os.replace(out.name, path)
-    except OSError as error:
-        broken = broken or f'drain record {path} is unreadable: {error}'.replace('\n', ' ')[:160]
-    if side is not None:
-        return side, ''
-    return 'on', f' ({broken or "no drain record for " + repo}; held until {LIFT} or fewer)'
+        code, out, err = drain_gh('api', f'repos/{repo}/labels/{DRAIN_LABEL}')
+        if code:
+            if 'HTTP 404' in err:
+                return None, None
+            raise ValueError((err.strip().splitlines() or ['gh failed'])[0][:120])
+        side = json.loads(out).get('description')
+        if side not in ('on', 'off'):
+            raise ValueError(f'description is {side!r}, not on or off')
+        return side, None
+    except (ValueError, AttributeError, OSError, subprocess.TimeoutExpired) as error:
+        return None, f'{where} is unreadable: {error}'.replace('\n', ' ')[:160]
+
+
+def latch(repo, count):
+    """(side, note) for repo at count: the hysteretic drain side, from and into the drain record on GitHub (module notes)."""
+    side = 'on' if count >= THRESHOLD else 'off' if count <= LIFT else None
+    recorded, broken = read_record(repo)
+    if side is None:
+        if recorded:
+            return recorded, ''
+        return 'on', f' ({broken or "no drain record for " + repo}; held until {LIFT} or fewer)'
+    if recorded != side:
+        # A write that fails leaves this read's answer unchanged; the next crossing read writes again.
+        try:
+            drain_gh('label', 'create', DRAIN_LABEL, '-R', repo, '--description', side, '--color', DRAIN_LABEL_COLOR,
+                     '--force')
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return side, ''
 
 
 def evidence(text):
@@ -544,6 +613,8 @@ if __name__ == '__main__':
         sys.exit(1 if verdict.startswith('hold ') else 0)
     elif len(sys.argv) == 2 and sys.argv[1] == 'thresholds':
         print(f'start {THRESHOLD} lift {LIFT}')
+    elif len(sys.argv) == 2 and sys.argv[1] == 'promotion-head':
+        print(PROMOTION_HEAD)
     elif len(sys.argv) == 2 and sys.argv[1] == 'branch-cap':
         print(branch_cap())
     elif len(sys.argv) == 3 and sys.argv[1] == 'branch-prs':

@@ -42,6 +42,22 @@
 #                               a blocked or needs-decision wait on a PR is closed by bin/fm-decision-sweep.sh)
 #   task/<id>                   state/<id>.status ends in a `done` line
 # Any other dependency name is kept for the repeat count but never re-checked.
+#
+# Two more report-only signals for a pr/<owner>/<repo>/<number> dependency that is
+# still OPEN, on a paused, blocked or needs-decision wait alike (the wait stays
+# open; the sweep never edits the PR, closes the wait or steers anyone):
+#   returned    a PR comment, posted after the head commit, whose first line starts
+#               `Merger: ` and whose first 300 characters say `failed`, `pulled out
+#               of cx<N>`, `returned to its owner` or `re-cut as cx<N> without`
+#               (case-insensitive): the wording a merger uses to return a PR out of
+#               a landing pile (PropertyCompass2 PR 8295, 2026-12-10). A comment
+#               older than the head commit is ignored, because the owner has
+#               answered it with a new head.
+#   stalled     the head commit's committer date is at least
+#               FM_DEP_PR_STALL_SECS (default 86400, 24 hours) old.
+# Each is reported once per wait line and PR head (a new head re-arms both) as
+#   home=<home> file=<status> dep=<dep> verdict=<returned|stalled> new=<0|1> head=<sha12> detail=<text>
+# in addition to the wait's own line. A read the forge refuses reports nothing.
 # Each cleared and each overdue verdict is reported once per wait line, kept in
 # state/.external-wait-recheck.seen (only with --apply) for as long as that line
 # stays the task's current wait, whatever later passes find; the sweep never writes
@@ -68,7 +84,10 @@
 # (FM_EXTERNAL_WAIT_RECHECK_INTERVAL_SECS, default 300 seconds, 0 turns it off).
 # One pass runs at most 12 re-checks of at most 15 seconds each (an https
 # re-check spends at most 5 of them resolving the host and 10 on the request),
-# so it ends well inside the watcher's 300-second bound.
+# so it ends well inside the watcher's 300-second bound. One forge read of a
+# dependency PR serves both its wait's re-check and its signals; the signals run
+# after every wait's own re-check, on the checks left in the pass (one more read
+# for the head commit's date), and a signal the cap skips reports nothing.
 # Environment: FM_HOME (required), FM_STATE_OVERRIDE, FM_CONFIG_OVERRIDE.
 # Exit: 0 done, 2 usage or setup error.
 set -eu
@@ -106,6 +125,7 @@ CHECK_TIMEOUT=15
 RESOLVE_TIMEOUT=5
 REQUEST_TIMEOUT=$((CHECK_TIMEOUT - RESOLVE_TIMEOUT))
 REPEAT_MIN=3
+STALL_SECS=$(num_or "${FM_DEP_PR_STALL_SECS:-}" 86400)
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 SEEN="$STATE/.external-wait-recheck.seen"
 REPEATED="$STATE/.external-wait-recheck.repeat"
@@ -182,7 +202,7 @@ addr_public_ok() {  # <address>
 # dependency kind has, or the pass cap was reached) or refuse (the https host
 # resolves to a non-public address or not at all) plus a detail after a tab.
 probe() {  # <dep>
-  local dep=$1 kind rest host path url state f addrs addr pin
+  local dep=$1 kind rest host path url f addrs addr pin
   kind=${dep%%/*}
   rest=${dep#*/}
   case "$kind" in
@@ -211,15 +231,6 @@ probe() {  # <dep>
         --resolve "$host:443:$pin" -o /dev/null -- "$url" \
         </dev/null >/dev/null 2>&1 && printf 'up\tanswers' || printf 'down\tno answer'
       ;;
-    pr)
-      url=$(status_dep_pr_url "$dep") || { printf 'skip\tmalformed'; return 0; }
-      if state=$(fm_run_timed "$CHECK_TIMEOUT" gh pr view "$url" --json state --jq .state </dev/null 2>/dev/null) \
-        && case "$state" in MERGED | CLOSED | OPEN) true ;; *) false ;; esac; then
-        if [ "$state" = OPEN ]; then printf 'down\topen'; else printf 'up\t%s' "$state"; fi
-      else
-        printf 'down\tunreadable'
-      fi
-      ;;
     task)
       part_ok "$rest" && [ "$rest" = "${rest%%/*}" ] || { printf 'skip\tmalformed'; return 0; }
       f="$STATE/$rest.status"
@@ -243,13 +254,82 @@ result_for() {  # <dep>
   if [ -z "$hit" ]; then
     if [ "$checks" -ge "$MAX_CHECKS" ]; then
       hit="capped	pass cap reached"
+    elif [ "${dep%%/*}" = pr ]; then
+      hit="skip	malformed"
+      if status_dep_pr_url "$dep" >/dev/null; then
+        pr_view "$dep"
+        case "$(printf '%s' "$VIEW" | jq -r '.state // empty' 2>/dev/null)" in
+          OPEN) hit="down	open" ;;
+          MERGED) hit="up	MERGED" ;;
+          CLOSED) hit="up	CLOSED" ;;
+          *) hit="down	unreadable" ;;
+        esac
+      fi
     else
-      case "${dep%%/*}" in ssh | https | pr | task) checks=$((checks + 1)) ;; esac
+      case "${dep%%/*}" in ssh | https | task) checks=$((checks + 1)) ;; esac
       hit=$(probe "$dep")
     fi
     CACHE="$CACHE$dep	$hit"$'\n'
   fi
   RESULT=$hit
+}
+
+# Read a dependency PR's state, head and comments once per run into VIEW (compact
+# JSON, or nothing when the read fails or the pass cap is reached before it); the
+# wait's own re-check and the report-only signals share the one read.
+VIEW_CACHE=''
+VIEW=''
+pr_view() {  # <dep>
+  local dep=$1 url hit
+  hit=$(printf '%s' "$VIEW_CACHE" | awk -F'\t' -v d="$dep" '$1 == d { sub(/^[^\t]*\t/, ""); print; exit }')
+  VIEW=''
+  if [ -z "$hit" ]; then
+    [ "$checks" -lt "$MAX_CHECKS" ] && url=$(status_dep_pr_url "$dep") || return 0
+    checks=$((checks + 1))
+    hit=$(fm_run_timed "$CHECK_TIMEOUT" gh pr view "$url" --json state,headRefOid,comments </dev/null 2>/dev/null \
+      | jq -c . 2>/dev/null) && [ -n "$hit" ] || hit=-
+    VIEW_CACHE="$VIEW_CACHE$dep	$hit"$'\n'
+  fi
+  [ "$hit" = - ] || VIEW=$hit
+}
+
+# Report-only signals for an open dependency PR (see the header). Sets SIGNAL to
+# "<head12>\t<returned detail>\t<stalled detail>" (either detail may be empty), or
+# to nothing when the PR is not open, the pass cap is reached or a forge read
+# fails. Cached per dependency per run; costs two checks when it reads the forge.
+SIGNAL_CACHE=''
+SIGNAL=''
+signal_for() {  # <dep>
+  local dep=$1 view head slug hdate hepoch ret='' stall='' hit age
+  hit=$(printf '%s' "$SIGNAL_CACHE" | awk -F'\t' -v d="$dep" '$1 == d { sub(/^[^\t]*\t/, ""); print; exit }')
+  if [ -z "$hit" ]; then
+    hit=none
+    slug=${dep#pr/}
+    slug=${slug%/*}
+    pr_view "$dep"
+    view=$VIEW
+    if [ -n "$view" ] && [ "$(printf '%s' "$view" | jq -r '.state' 2>/dev/null)" = OPEN ] \
+      && head=$(printf '%s' "$view" | jq -r '.headRefOid // empty' 2>/dev/null) && [ -n "$head" ] \
+      && [ "$checks" -lt "$MAX_CHECKS" ] && checks=$((checks + 1)) \
+      && hdate=$(fm_run_timed "$CHECK_TIMEOUT" gh api "repos/$slug/commits/$head" </dev/null 2>/dev/null \
+        | jq -r '.commit.committer.date | fromdateiso8601' 2>/dev/null) \
+      && case "$hdate" in '' | *[!0-9]*) false ;; *) true ;; esac; then
+      hepoch=$hdate
+      # The latest merger return posted after the head commit.
+      ret=$(printf '%s' "$view" | jq -r --argjson h "$hepoch" '
+        [.comments[]?
+         | select((.createdAt | fromdateiso8601) > $h)
+         | select((.body // "") | test("^Merger: "))
+         | select(((.body // "")[0:300]) | test("failed|pulled out of cx[0-9]+|returned to its owner|re-cut as cx[0-9]+ without"; "i"))]
+        | last | if . == null then "" else "merger comment " + (.createdAt) end' 2>/dev/null) || ret=''
+      age=$((NOW - hepoch))
+      if [ "$age" -ge "$STALL_SECS" ]; then stall="no new head for $((age / 3600))h"; fi
+      hit="${head:0:12}	$ret	$stall"
+    fi
+    SIGNAL_CACHE="$SIGNAL_CACHE$dep	$hit"$'\n'
+  fi
+  SIGNAL=''
+  [ "$hit" = none ] || SIGNAL=$hit
 }
 
 line_id() {  # <status-line> -> short stable id
@@ -274,9 +354,10 @@ current_external_wait() {  # <status-file>
   printf '%s\n' "$wait"
 }
 
-waits=0 cleared=0 overdue=0 waiting=0 unchecked=0 repeats=0
+waits=0 cleared=0 overdue=0 waiting=0 unchecked=0 repeats=0 returned=0 stalled=0
 LIVE_WAITS=''
 NEW_SEEN=''
+PENDING_SIGNALS=''
 
 for f in "$STATE"/*.status; do
   [ -f "$f" ] || continue
@@ -328,7 +409,35 @@ for f in "$STATE"/*.status; do
   [ -z "$until_epoch" ] || out="$out until=$until_epoch"
   [ -z "$detail" ] || out="$out detail=$detail"
   echo "$out"
+  # Report-only return and stall signals for a dependency PR that is still open,
+  # whatever verb declared the wait; they never change the wait's own verdict.
+  [ "${dep%%/*}" != pr ] || [ "$verdict" = cleared ] || PENDING_SIGNALS="$PENDING_SIGNALS$task	$id	$base	$dep"$'\n'
 done
+
+# The signals run after every wait's own re-check, on the checks left in the pass.
+while IFS=$'\t' read -r task id base dep; do
+  [ -n "$task" ] || continue
+  signal_for "$dep"
+  if [ -n "$SIGNAL" ]; then
+    sig_head=${SIGNAL%%$'\t'*}
+    sig_rest=${SIGNAL#*$'\t'}
+    sig_ret=${sig_rest%%$'\t'*}
+    sig_stall=${sig_rest#*$'\t'}
+    for sig in returned stalled; do
+      if [ "$sig" = returned ]; then sig_detail=$sig_ret; else sig_detail=$sig_stall; fi
+      [ -n "$sig_detail" ] || continue
+      new=0
+      if ! seen_has "$task" "$id" "$sig:$sig_head"; then
+        new=1
+        NEW_SEEN="$NEW_SEEN$task	$id	$sig:$sig_head"$'\n'
+      fi
+      if [ "$sig" = returned ]; then returned=$((returned + 1)); else stalled=$((stalled + 1)); fi
+      echo "home=$FM_HOME file=$base dep=$dep verdict=$sig new=$new head=$sig_head detail=$sig_detail"
+    done
+  fi
+done <<EOF
+$PENDING_SIGNALS
+EOF
 
 # Repeat count over every log: one declaration per distinct line per log.
 REPEAT_OUT=$(
@@ -373,4 +482,4 @@ if [ "$APPLY" -eq 1 ]; then
   } > "$SEEN.tmp" && mv -f "$SEEN.tmp" "$SEEN"
   printf '%s' "$NEW_REPEAT" > "$REPEATED.tmp" && mv -f "$REPEATED.tmp" "$REPEATED"
 fi
-echo "totals mode=$mode waits=$waits cleared=$cleared overdue=$overdue waiting=$waiting unchecked=$unchecked repeats=$repeats checks-run=$checks"
+echo "totals mode=$mode waits=$waits cleared=$cleared overdue=$overdue waiting=$waiting unchecked=$unchecked repeats=$repeats checks-run=$checks returned=$returned stalled=$stalled"

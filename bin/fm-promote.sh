@@ -375,7 +375,7 @@ EOF
     *)
       printf '%s\n' "$(fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "${PROMOTE_PROJECT:+$(basename "$PROMOTE_PROJECT")}")"
       # A project that declares CI slots or a PR freeze never holds a ship start: the worker runs the pre-PR check
-      # (bin/fm-pr-drain.py gate), which holds only for a no-PR order or a PR freeze.
+      # (bin/fm-pr-drain.py gate), which holds for a no-PR order, a PR freeze or a PR drain that is on.
       if [ -n "$PROMOTE_PROJECT" ] &&
         { [ -n "$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-project-mode.sh" --ci-slots "$(basename "$PROMOTE_PROJECT")" 2>/dev/null)" ] ||
           [ -s "$CONFIG/pr-freeze" ]; }; then

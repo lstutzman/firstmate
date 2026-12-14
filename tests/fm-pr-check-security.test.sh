@@ -143,6 +143,10 @@ printf 'host=%s\n' "${GH_HOST:-}" >> "$FM_TEST_GH_LOG"
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
 case "${1:-} ${2:-}" in
   "api graphql")
+    case " $* " in
+      # The merger's base-liveness read: main is the default branch.
+      *headRefName*) printf 'default=main\n'; exit 0 ;;
+    esac
     printf '%s\n' \
       "state=${FM_TEST_GH_GRAPHQL_STATE:-MERGED}" \
       "merged=${FM_TEST_GH_GRAPHQL_MERGED:-true}" \
@@ -191,7 +195,15 @@ case "${1:-} ${2:-}" in
     ;;
 esac
 case " $* " in
-  *" api repos/"*"/issues/"*"/comments?per_page=100 "*|*" api repos/"*"/pulls/"*"/reviews?per_page=100 "*|*" api repos/"*"/pulls/"*"/comments?per_page=100 "*)
+  *" api repos/"*"/issues/"*"/comments?per_page=100 "*)
+    # FM_TEST_GH_COMMENTS names a file of slurped comment pages; "fail" fails the read.
+    case "${FM_TEST_GH_COMMENTS:-}" in
+      '') printf '%s\n' '[[]]' ;;
+      fail) exit 1 ;;
+      *) cat "$FM_TEST_GH_COMMENTS" ;;
+    esac
+    ;;
+  *" api repos/"*"/pulls/"*"/reviews?per_page=100 "*|*" api repos/"*"/pulls/"*"/comments?per_page=100 "*)
     printf '%s\n' '[[]]'
     ;;
   *" api repos/"*"/commits/"*"/check-runs?filter=all&per_page=100 "*)
@@ -983,6 +995,55 @@ test_parked_pr_registration_uses_recorded_ready_evidence() {
   grep -qxF "pr_head=$head" "$meta" || fail "registration did not record the matching forge head"
   grep -qxF "ready_evidence=pass $head $url" "$meta" || fail "registration lost the recorded verdict"
   pass "fm-pr-check arms a parked PR with matching recorded ready evidence"
+}
+
+# FLEET-586: a parked task has no copy, so registration runs the project's
+# ready evidence against the live forge head when the task's last done line
+# names this URL and the head it parked at is still the live head.
+test_parked_pr_registration_runs_ready_evidence_from_the_done_line() {
+  local dir state meta url head other_head
+  local -a parked_meta
+  dir=$(make_case parked-ready-evidence-run)
+  state="$dir/home/state"
+  meta="$state/task-a.meta"
+  url=https://github.com/o/r/pull/4
+  head=0123456789abcdef0123456789abcdef01234567
+  other_head=abcdef0123456789abcdef0123456789abcdef01
+  mkdir -p "$dir/project" "$dir/home/config/ready-evidence"
+  printf '%s\n' '- project [no-mistakes ready-evidence=pc] - fixture (added 2026-01-01)' > "$dir/home/data/projects.md"
+  printf '%s\n' "printf '%s %s\\n' \"\$1\" \"\$2\" >> '$dir/evidence.log'" 'exit 0' \
+    > "$dir/home/config/ready-evidence/pc"
+  parked_meta=('parked=1' "parked_head=$head" "project=$dir/project" 'kind=ship' 'mode=no-mistakes')
+
+  # A done line naming another PR, or a parked head that is not the live head, still refuses.
+  fm_write_meta "$meta" "${parked_meta[@]}"
+  printf 'done [at=1]: PR %s checks green\n' "${url%/4}/5" > "$state/task-a.status"
+  cp "$meta" "$dir/meta.before"
+  FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a "$url" \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "parked PR registered from a done line naming another PR"
+  printf 'done [at=1]: PR %s checks green\n' "$url" > "$state/task-a.status"
+  FM_TEST_GH_HEAD=$other_head run_check_entry "$dir" task-a "$url" \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "parked PR registered although the live head moved"
+  grep -Fq 'is parked and needs a relaunch' "$dir/stderr" || fail "moved head did not explain recovery: $(cat "$dir/stderr")"
+  cmp -s "$dir/meta.before" "$meta" || fail "a refused parked registration rewrote the task record"
+  [ ! -s "$dir/evidence.log" ] || fail "ready evidence ran for a head the done line did not name"
+
+  # A failing evidence script still refuses and records the fail.
+  printf '%s\n' 'echo nope' 'exit 1' > "$dir/home/config/ready-evidence/pc"
+  FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a "$url" \
+    > "$dir/stdout" 2> "$dir/stderr" && fail "parked PR registered with failing ready evidence"
+  grep -Fq 'ready evidence pc refused' "$dir/stderr" || fail "failing evidence was not reported: $(cat "$dir/stderr")"
+  [ ! -e "$state/task-a.check.sh" ] || fail "failing evidence armed a poll"
+
+  # A passing script with a done line naming the live head registers.
+  printf '%s\n' "printf '%s %s\\n' \"\$1\" \"\$2\" >> '$dir/evidence.log'" 'exit 0' \
+    > "$dir/home/config/ready-evidence/pc"
+  FM_TEST_GH_HEAD=$head run_check_entry "$dir" task-a "$url" \
+    > "$dir/stdout" 2> "$dir/stderr" || fail "parked PR with a done line naming the live head was refused: $(cat "$dir/stderr")"
+  grep -qxF "$url $head" "$dir/evidence.log" || fail "evidence was not given the URL and live head: $(cat "$dir/evidence.log")"
+  grep -qxF "ready_evidence=pass $head $url" "$meta" || fail "registration did not record the pass"
+  fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "parked PR did not arm a valid poll"
+  pass "fm-pr-check registers a parked PR's ready evidence from its done line and the live head"
 }
 
 # With no forge-reported head (gh cannot supply one), the named head is the
@@ -2364,6 +2425,63 @@ test_ready_pr_handoff_goes_straight_to_the_merger_inbox() {
   [ "$(sends)" -eq 3 ] || fail "merger-direct: a merger main was sent a direct handoff"
   [ "$(wakes)" -eq 2 ] || fail "merger-direct: a merger main did not use the parent channel: $(cat "$chan")"
   pass "fm-pr-check delivers a merger handoff straight to the merger's inbox once per head, records a silent ledger line, and wakes the parent only on a failed delivery"
+}
+
+# A project whose ready evidence calls bin/fm-pr-head-evidence.sh is handed to
+# its merger only when the PR's last admission receipt and a review marker
+# both name its live head. A missing receipt, a receipt or marker at a stale
+# head, or an unreadable comment read records a ready_evidence fail, records
+# no pr=, and sends nothing; once the evidence lands at the live head, the
+# next registration hands the PR off.
+test_handoff_refuses_without_exact_head_receipt_and_marker() {
+  local dir chan tasks_path url=https://github.com/o/r/pull/53 head=7777777777777777777777777777777777777777
+  local stale=8888888888888888888888888888888888888888 receipt marker
+  tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
+  tasks_path=$(dirname "$tasks_path")
+  dir=$(merger_direct_case handoff-head-evidence)
+  chan="$dir/parent/state/mate-x.status"
+  mkdir -p "$dir/project" "$dir/home/config/ready-evidence"
+  printf '%s\n' '- project [no-mistakes +yolo merger=slarti ready-evidence=pc-ready] - fixture (added 2026-01-01)' \
+    > "$dir/home/data/projects.md"
+  # shellcheck disable=SC2016 # The command set expands its own arguments.
+  printf '%s\n' '"$FM_BIN/fm-pr-head-evidence.sh" --receipt pc-pre-handoff:v1 admission --marker review-evidence "$1" "$2"' \
+    > "$dir/home/config/ready-evidence/pc-ready"
+  comments() {  # <body>...
+    python3 -c 'import json, sys; print(json.dumps([[{"body": b} for b in sys.argv[1:]]]))' "$@" > "$dir/comments.json"
+  }
+  register() {  # [comments-env]
+    FM_TEST_GH_COMMENTS=${1:-$dir/comments.json} FM_TEST_SEND_LOG="$dir/send.log" FM_TEST_SEND_ENV_LOG="$dir/send-env.log" \
+      FM_TEST_GH_HEAD=$head BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" task-a "$url" >/dev/null 2>"$dir/err"
+  }
+  refused() {  # <what> <expected-reason>
+    register "${3:-}" && fail "head-evidence: $1 was handed off"
+    assert_grep "$2" "$dir/err" "head-evidence: $1 did not name its missing evidence: $(cat "$dir/err")"
+    [ ! -s "$dir/send.log" ] || fail "head-evidence: $1 reached the merger: $(cat "$dir/send.log")"
+    ! grep -qsF 'merge handoff delivered' "$chan" || fail "head-evidence: $1 wrote a delivered line"
+    ! grep -q '^pr=' "$dir/home/state/task-a.meta" || fail "head-evidence: $1 recorded pr="
+    grep -qF "ready_evidence=fail $head $url" "$dir/home/state/task-a.meta" \
+      || fail "head-evidence: $1 did not record a fail at the live head: $(cat "$dir/home/state/task-a.meta")"
+  }
+  receipt="pc-pre-handoff:v1 {\"mode\":\"admission\",\"head\":\"$head\",\"members\":[{\"pr\":1,\"head\":\"x\"}]}"
+  marker="<!-- pc-review-evidence head=$head -->"
+
+  comments 'no evidence yet'
+  refused 'a PR with no receipt or marker' "has no admission receipt (pc-pre-handoff:v1) at head ${head:0:10} (the last one is at none); no review-evidence marker at head ${head:0:10}"
+  comments "pc-pre-handoff:v1 {\"mode\":\"admission\",\"head\":\"$stale\"}" "$marker"
+  refused 'a receipt at a stale head' "(the last one is at ${stale:0:10})"
+  comments "$receipt" "pc-pre-handoff:v1 {\"mode\":\"pile\",\"head\":\"$stale\"}" "<!-- pc-review-evidence head=$stale -->"
+  refused 'a marker at a stale head' "no review-evidence marker at head ${head:0:10}"
+  refused 'an unreadable comment read' 'could not read the comments of' fail
+  assert_no_grep 'admission receipt' "$dir/err" "head-evidence: an unreadable read was reported as missing evidence"
+
+  comments "$receipt" "$marker"
+  register || fail "head-evidence: a PR with both at the live head was refused: $(cat "$dir/err")"
+  grep -qxF "ready_evidence=pass $head $url" "$dir/home/state/task-a.meta" \
+    || fail "head-evidence: the pass was not recorded: $(cat "$dir/home/state/task-a.meta")"
+  [ "$(grep -c '^fm-slarti$' "$dir/send.log" 2>/dev/null || true)" -eq 1 ] \
+    || fail "head-evidence: a PR with both at the live head was not handed off once: $(cat "$dir/send.log" 2>/dev/null)"
+  assert_grep "merge handoff delivered to home slarti inbox: $url" "$chan" "head-evidence: no delivered line was recorded"
+  pass "fm-pr-check hands a PR to its merger only with an admission receipt and review marker at its live head"
 }
 
 # A watcher scan kills each registration at its scan bound. A hung remote
@@ -6418,6 +6536,7 @@ test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_ready_evidence_gates_registration_on_the_forge_head
 test_parked_pr_registration_uses_recorded_ready_evidence
+test_parked_pr_registration_runs_ready_evidence_from_the_done_line
 test_direct_pr_unpushed_commit_refuses_registration
 test_moved_on_worker_registers_against_the_pr_head
 test_moved_on_worker_pr_head_not_on_the_forge_refuses
@@ -6450,6 +6569,7 @@ test_valid_recording_and_merge_derivation
 test_ready_time_is_recorded_once_per_pr
 test_ready_pr_is_handed_to_its_merger_once_per_head
 test_ready_pr_handoff_goes_straight_to_the_merger_inbox
+test_handoff_refuses_without_exact_head_receipt_and_marker
 test_scan_handoff_to_a_hung_merger_falls_back_inside_the_bound
 test_scan_reports_a_failed_handoff_from_a_home_with_no_parent
 test_handed_off_nm_run_is_released_once_at_green

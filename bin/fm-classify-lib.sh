@@ -320,7 +320,8 @@ status_is_terminal_verb() {
 
 # 0 if the given (last) status line matches a captain-relevant verb.
 # Verb-aware by default: terminal verbs always match; nonterminal progress verbs
-# (working, resolved, captain-held) and paused never match from free-text prose;
+# (working, resolved, captain-held) and paused never match from free-text prose,
+# except a paused PR return keyed pr-return-<n>, which the parent must relay;
 # only lines without those leading verbs may still match free-text tokens for
 # legacy bare lines such as "merged" or "PR ready".
 # Regex matching ignores any emission-time tag before the first colon - here and
@@ -333,6 +334,10 @@ status_is_captain_relevant() {
   status_line_verb "$line" verb
   case "$verb" in
     working|resolved|captain-held|"${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}")
+      # A merger's PR return (bin/fm-secondmate-report.sh --pr-return) is a
+      # paused wait on the owner home that the parent must relay, so it surfaces.
+      [ "$verb" = "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" ] \
+        && [[ ${line%%:*} =~ \[key=pr-return-[0-9]+\] ]] && return 0
       return 1
       ;;
   esac
@@ -771,7 +776,11 @@ status_event_recorded() {  # <status-file> <new-status-line>
 # Who WRITES the closing line is owned elsewhere: the answering firstmate closes
 # at answer time through fm-send's --resolve-key (bin/fm-send.sh header), and a
 # worker self-closes only a blocker that cleared without an answer (bin/fm-brief.sh
-# rule 6), so closure never depends on a busy worker's discipline.
+# rule 6), so closure never depends on a busy worker's discipline. The first
+# close of a key is authoritative: a later resolved line for the already closed
+# key (a worker's own "Lee answered") leaves the open set as it is and is read
+# as a note on that key, never as the close or its answerer
+# (status_key_close_record); a later needs-decision or blocked reopens the key.
 #
 # Decision key grammar (backward-compatible with the existing "<verb>: <note>"
 # format): an OPTIONAL "[key=<slug>]" token names the decision. Its documented
@@ -1866,7 +1875,39 @@ EOF
 # whose leading word is followed by neither whitespace, a colon, nor a bracket
 # tag cannot be a transition, because the fold's own declaration guard rejects it.
 status_key_closing_verb() {  # <status-file> <key>
+  local __fm_kc_verb='' __fm_kc_note='' __fm_kc_later=''
+  _fm_key_close_scan "$1" "$2" __fm_kc_verb __fm_kc_note __fm_kc_later
+  printf '%s' "$__fm_kc_verb"
+}
+
+# Who closed <key>, and what later lines tried to close it again. Prints nothing
+# while the key is open or was never closed. Otherwise the first line is
+# "close<TAB><verb><TAB><note>", the close that took the key out of the open set
+# and the only one that may be read as its answer (fm-send --resolve-key writes
+# "answered: by=<answerer>: ..." there). Each further "note<TAB><verb><TAB><note>"
+# row is a later resolved line for the same, already closed key: a worker's own
+# "Lee answered" appended behind firstmate's close. It never replaces the close
+# or its answerer, so a reader takes the attribution from the close row alone.
+# A needs-decision or blocked line that reopens the key starts a new episode, and
+# only the close that ends that episode is reported. Caveat: only a later line
+# whose own decision key is <key> becomes a note row; an unkeyed later resolved
+# line that closes nothing is not attributed to the key.
+status_key_close_record() {  # <status-file> <key>
+  local __fm_kr_verb='' __fm_kr_note='' __fm_kr_later=''
+  _fm_key_close_scan "$1" "$2" __fm_kr_verb __fm_kr_note __fm_kr_later
+  case "$__fm_kr_verb" in needs-decision|blocked|'') return 0 ;; esac
+  printf 'close\t%s\t%s\n' "$__fm_kr_verb" "$__fm_kr_note"
+  [ -z "$__fm_kr_later" ] || printf '%s' "$__fm_kr_later"
+}
+
+# The one scan behind status_key_closing_verb and status_key_close_record.
+# Assigns <verb-var> (the verb that last moved the key), <note-var> (that
+# close's note) and <later-var> ("note<TAB><verb><TAB><note>" rows, one per
+# later resolved line for the already closed key), and prints nothing.
+_fm_key_close_scan() {  # <status-file> <key> <verb-var> <note-var> <later-var>
   local f=$1 want=$2 line resolve held open='' was verb='' kind event candidates
+  local cnote='' later='' lnote lkey
+  printf -v "$3" '%s' ''; printf -v "$4" '%s' ''; printf -v "$5" '%s' ''
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   [ -n "$want" ] || return 0
   kind=$(_fm_status_kind "$f")
@@ -1897,15 +1938,24 @@ status_key_closing_verb() {  # <status-file> <key>
     open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind")
     if [ "$was" = 1 ] && ! _fm_open_set_has "$open" "$want"; then
       verb=$event
+      status_line_note "$line" cnote
+      later=''
+    elif [ "$was" = 0 ] && [ -n "$verb" ] && [ "$event" = "$resolve" ] \
+      && lkey=$(status_line_decision_key "$line") && [ "$lkey" = "$want" ] \
+      && ! _fm_open_set_has "$open" "$want"; then
+      status_line_note "$line" lnote
+      later="${later}note"$'\t'"$event"$'\t'"$lnote"$'\n'
+    elif _fm_open_set_has "$open" "$want"; then
+      verb=''; cnote=''; later=''
     fi
   done <<EOF
 $candidates
 EOF
   if _fm_open_set_has "$open" "$want"; then
-    _fm_open_set_verb "$open" "$want"
+    printf -v "$3" '%s' "$(_fm_open_set_verb "$open" "$want")"
     return 0
   fi
-  printf '%s' "$verb"
+  printf -v "$3" '%s' "$verb"; printf -v "$4" '%s' "$cnote"; printf -v "$5" '%s' "$later"
 }
 
 # The status file inside <state> that is this home's outbound parent channel
@@ -2507,6 +2557,53 @@ _fm_presentation_manifest_preload() {  # <state>
   fi
 }
 
+# Presentation prefix fingerprints. <state>/.status-presentation-prefix holds one
+# "<task>\t<ident>\t<offset>\t<sha256>" row per committed cursor, where the hash
+# covers the (up to) 4096 bytes that end at the cursor. A status file replaced
+# under a new identity keeps its cursor only when it still holds those same
+# bytes at the same offset, the shape of a rewrite that kept the old lines as a
+# prefix; any other replacement resets the cursor to 0, and the drain caps that
+# replay (FM_STATUS_REPLAY_MAX_LINES in bin/fm-wake-drain.sh).
+# _fm_status_prefix_fingerprints reads "<path>\t<offset>\t<ident>" rows on stdin
+# and prints one hash per row, "-" when the bytes cannot be read or the open file
+# is not the device:inode <ident> names.
+_fm_status_prefix_fingerprints() {
+  LC_ALL=C perl -MDigest::SHA=sha256_hex -ne '
+    chomp;
+    my ($path, $offset, $ident) = split /\t/, $_, 3;
+    my $fp = "-";
+    my ($dev, $ino) = (defined $ident && $ident =~ /^(?:strong|weak):(\d+):(\d+)(?::|$)/) ? ($1, $2) : ();
+    my ($fh, @st);
+    if (defined $offset && $offset =~ /^\d+$/ && $offset > 0 && defined $ino
+      && open($fh, "<", $path) && (@st = stat($fh)) && $st[0] == $dev && $st[1] == $ino) {
+      binmode $fh;
+      my $start = $offset > 4096 ? $offset - 4096 : 0;
+      my $want = $offset - $start;
+      if (seek($fh, $start, 0)) {
+        my $got = read($fh, my $buf, $want);
+        $fp = sha256_hex($buf) if defined $got && $got == $want;
+      }
+    }
+    print "$fp\n";
+  '
+}
+
+# 0 when <file>, now under a new identity, still holds the bytes its recorded
+# cursor <offset> under <ident> was committed on.
+_fm_status_prefix_kept() {  # <state> <task> <ident> <offset> <file> <current-ident>
+  local store="$1/.status-presentation-prefix" row_task row_ident row_offset row_fp current
+  [ -f "$store" ] && [ -r "$store" ] && [ ! -L "$store" ] || return 1
+  while IFS=$(printf '\t') read -r row_task row_ident row_offset row_fp; do
+    [ "$row_task" = "$2" ] || continue
+    [ "$row_ident" = "$3" ] && [ "$row_offset" = "$4" ] || return 1
+    case "$row_fp" in ''|-) return 1 ;; esac
+    current=$(printf '%s\t%s\t%s\n' "$5" "$4" "$6" | _fm_status_prefix_fingerprints) || return 1
+    [ "$current" = "$row_fp" ]
+    return
+  done < "$store"
+  return 1
+}
+
 status_presentation_cursor_offset() {  # <status-file>
   local f=$1 state task manifest offset ident cur_ident size legacy row cached=false _FM_PM_ROWS='' _FM_PM_ROW=''
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
@@ -2542,7 +2639,11 @@ status_presentation_cursor_offset() {  # <status-file>
   _fm_status_read_ident_size "$f" || return 1
   cur_ident=$_FM_STAT_IDENTITY size=${_FM_STAT_SIZE//[[:space:]]/}
   case "$size:$offset" in *[!0-9:]*) return 1 ;; esac
-  if [ "$ident" != "$cur_ident" ] || [ "$offset" -gt "$size" ]; then offset=0; fi
+  if [ "$offset" -gt "$size" ]; then
+    offset=0
+  elif [ "$ident" != "$cur_ident" ] && ! { [ "$offset" -gt 0 ] && _fm_status_prefix_kept "$state" "$task" "$ident" "$offset" "$f" "$cur_ident"; }; then
+    offset=0
+  fi
   printf '%s' "$offset"
 }
 
@@ -2953,6 +3054,25 @@ EOF
 $snapshot
 EOF
   mv -f "$tmp" "$state/.status-presentation-cursor" || { rm -f "$tmp"; return 1; }
+  status_record_presentation_prefix "$state" || true
+}
+
+# Record the prefix fingerprint of every committed cursor (see
+# _fm_status_prefix_fingerprints). Best effort: a missing record only means a
+# later rewrite resets that cursor, as it did before the record existed.
+status_record_presentation_prefix() {  # <state>
+  local state=$1 manifest="$1/.status-presentation-cursor" tmp
+  [ -f "$manifest" ] || return 1
+  tmp="$state/.status-presentation-prefix.tmp.$$"
+  if awk -F '\t' -v dir="$state" 'NF >= 3 { print dir "/" $1 ".status\t" $3 "\t" $2 }' "$manifest" \
+    | _fm_status_prefix_fingerprints \
+    | paste "$manifest" - \
+    | awk -F '\t' 'NF >= 5 { print $1 "\t" $2 "\t" $3 "\t" $NF }' > "$tmp"; then
+    mv -f "$tmp" "$state/.status-presentation-prefix" || { rm -f "$tmp"; return 1; }
+  else
+    rm -f "$tmp"
+    return 1
+  fi
 }
 
 scan_open_decisions_snapshot() {  # <state> <task-and-endpoint-snapshot>

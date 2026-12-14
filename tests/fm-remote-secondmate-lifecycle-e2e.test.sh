@@ -47,6 +47,24 @@ case "$hold_out" in
 esac
 pass "a fake-ssh hold whose release never appears fails by name"
 
+# The counted windows below compare ssh_calls before and after a command, so
+# the fake transport must count every call that command makes and none of the
+# background reply source's reads. A wrong host makes each probe exit before
+# it reaches the remote side.
+fake_ssh_probe() { # <remote command name>
+  FM_FAKE_SSH_COUNT="$TMP_ROOT/probe.count" "$FAKEBIN/fake-ssh" -- not-the-remote \
+    fm-remote-entrypoint.sh 1 root home "$(printf '%s\0' "$1" | base64 | tr -d '\n')" \
+    >/dev/null 2>&1
+}
+fake_ssh_probe fm-remote-delta-read.sh
+fake_ssh_probe fm-remote-delta-read.sh
+fake_ssh_probe fm-remote-secondmate-control.sh
+[ "$(wc -l < "$TMP_ROOT/probe.count" | tr -d '[:space:]')" = 1 ] \
+  || fail "the fake ssh counted reply-source reads as calls by the command under test"
+[ "$(wc -l < "$TMP_ROOT/probe.count.reply-source" | tr -d '[:space:]')" = 2 ] \
+  || fail "the fake ssh lost count of the reply source's reads"
+pass "the fake ssh counts the reply source's reads apart from every other call"
+
 printf 'schema=fm-remote-home-provision.v1\nid_b64=%s\ncharter_b64=%s\nproject_count=0\n' \
   "$(printf ios | base64 | tr -d '\n')" \
   "$(printf 'Concurrent provisioning charter.\n' | base64 | tr -d '\n')" \

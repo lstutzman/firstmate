@@ -1617,28 +1617,6 @@ test_ci_slots_never_hold_a_ship_start() {
   pass "open PRs against the CI slots never refuse, queue or warn about a ship start"
 }
 
-test_ci_slots_count_every_pr_when_a_record_is_unreadable() {
-  local case_dir home
-  if [ "$(id -u)" = 0 ]; then
-    pass "an unreadable task record makes the CI-slot count include every ready PR (skipped: root reads files regardless of mode)"
-    return 0
-  fi
-  case_dir=$(make_case slots-unreadable)
-  home="$case_dir/home"
-  declare_slots "$home" "project 3"
-  drain_gh "$case_dir" 0
-  open_prs "$case_dir" 3 0
-  write_ready "$home" held-a "$case_dir/project" 1 5 off
-  write_ready "$home" held-b "$case_dir/project" 2 5 off
-  write_live "$home" other-c "$case_dir/project"
-  # A readable record leaves the two yolo-off PRs out of the CI-slot count.
-  assert_equals "open o/r 1" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" "two yolo-off PRs took CI slots"
-  chmod 000 "$home/state/other-c.meta"
-  assert_equals "open o/r 3" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" "an unreadable record still left held PRs out of the CI-slot count"
-  chmod 600 "$home/state/other-c.meta"
-  pass "when a task record cannot be read every ready PR takes a CI slot rather than guessing which wait"
-}
-
 test_ready_branch_list_shows_parked_branches_only() {
   local case_dir home
   case_dir=$(make_case ready-branch-list)
@@ -1724,10 +1702,10 @@ test_the_capacity_lib_says_so_when_its_dependencies_are_missing() {
   pass "the capacity lib warns on stderr, never silently, when it cannot load what it needs"
 }
 
-test_ci_slots_exclude_captain_held_prs() {
+test_ci_slots_count_ignores_local_hold_records() {
   local case_dir home
   if [ "$HAVE_TASKS_AXI" = 0 ]; then
-    pass "a PR waiting for the captain's merge word takes no CI slot (skipped: tasks-axi is not installed)"
+    pass "a local task record never changes the CI-slot count (skipped: tasks-axi is not installed)"
     return 0
   fi
   case_dir=$(make_case slots-held)
@@ -1735,22 +1713,20 @@ test_ci_slots_exclude_captain_held_prs() {
   declare_slots "$home" "project 3"
   drain_gh "$case_dir" 0
   open_prs "$case_dir" 4 0
-  # No local record owns PR 4: only positive evidence marks a PR as waiting for the captain.
+  # The count comes from GitHub alone (the held label), so a home on another machine that cannot see these records
+  # counts the same PRs (FLEET-634): a yolo-off record or a backlog row held for the captain leaves nothing out.
   write_ready "$home" held-a "$case_dir/project" 1 5
   write_ready "$home" held-b "$case_dir/project" 2 5 off
   write_ready "$home" ready-c "$case_dir/project" 3 5
   assert_equals "open o/r" "$(slots_gate "$case_dir")" "the gate held a PR opening although no open-PR cap exists"
-  assert_equals "open o/r 3" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" \
-    "the PR waiting for the captain took a CI slot"
-  # Hold held-a in its backlog too: two PRs now wait for the captain.
+  assert_equals "open o/r 4" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" \
+    "a yolo-off record left its PR out of the CI-slot count"
   FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' \
     "$ROOT/bin/fm-captain-hold.sh" hold held-a --reason "payments PR waits for the merge word" >/dev/null 2>&1 ||
     fail "the captain hold on held-a could not be recorded"
-  assert_equals "open o/r 2" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" \
-    "a PR held in its backlog took a CI slot"
-  tasks-axi unhold held-a --file "$home/data/backlog.md" >/dev/null
-  assert_equals "open o/r 3" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" "a PR whose captain hold was lifted stayed out of the CI-slot count"
-  pass "a PR whose task waits for the captain's merge word (yolo off, or held in its backlog) takes no CI slot"
+  assert_equals "open o/r 4" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" \
+    "a backlog row held for the captain left its PR out of the CI-slot count"
+  pass "a local task record (yolo off, or held for the captain in its backlog) never changes the CI-slot count"
 }
 
 test_ci_slots_count_a_pr_no_local_record_owns() {
@@ -1766,26 +1742,20 @@ test_ci_slots_count_a_pr_no_local_record_owns() {
   pass "an open PR no local record shows to be waiting for the captain still counts"
 }
 
-test_ci_slots_exclude_a_remote_captain_held_pr() {
+test_ci_slots_count_ignores_remote_hold_rows() {
   local case_dir home
   case_dir=$(make_case slots-remote-held)
   home="$case_dir/home"
   declare_slots "$home" "project 2"
   drain_gh "$case_dir" 0
   open_prs "$case_dir" 4 0
-  assert_equals "open o/r 4" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" "no remote summary: every open PR must count"
-  # PR 1 is a remote ship blocked by an unresolved dependency but not held for the captain: it still
-  # takes a CI slot, as a local blocked PR does.
-  remote_mate_with_summary "$case_dir" \
-    '[{"id":"far-a","kind":"ship","project":"project","yolo":"on","pr":"https://github.com/o/r/pull/1","pr_at":1790000000,"captain_held":false,"blocked":true}]' 60
-  assert_equals "open o/r 4" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" "a blocked remote PR not held for the captain was left out of the count"
-  # PR 1 is a remote ship held for the captain, PR 2 a remote yolo-off ship, PR 3 a remote ready ship.
+  # A remote home's cached summary is seen only on the machine that caches it, so it never changes the count.
   remote_mate_with_summary "$case_dir" \
     '[{"id":"far-a","kind":"ship","project":"project","yolo":"on","pr":"https://github.com/o/r/pull/1","pr_at":1790000000,"captain_held":true,"blocked":false},
-      {"id":"far-b","kind":"ship","project":"project","yolo":"off","pr":"https://github.com/o/r/pull/2","pr_at":1790000000,"captain_held":false,"blocked":false},
-      {"id":"far-c","kind":"ship","project":"project","yolo":"on","pr":"https://github.com/o/r/pull/3","pr_at":1790000000,"captain_held":false,"blocked":false}]' 60
-  assert_equals "open o/r 2" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" "a remote PR waiting for the captain took a CI slot"
-  pass "a remote ship's PR waiting for the captain's merge word uses no CI slot, read from its cached summary"
+      {"id":"far-b","kind":"ship","project":"project","yolo":"off","pr":"https://github.com/o/r/pull/2","pr_at":1790000000,"captain_held":false,"blocked":false}]' 60
+  assert_equals "open o/r 4" "$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" python3 "$ROOT/bin/fm-pr-drain.py" open "$case_dir/project")" \
+    "a remote home's cached hold row left its PR out of the CI-slot count"
+  pass "a remote home's cached summary row never changes the CI-slot count"
 }
 
 # --- branch cap --------------------------------------------------------------
@@ -2240,10 +2210,9 @@ test_pr_drain_cve_needs_the_same_linear_proof_as_security
 test_pr_drain_security_out_of_drain_launches
 test_pr_drain_unknown_or_off_launches
 test_ci_slots_never_hold_a_ship_start
-test_ci_slots_exclude_captain_held_prs
+test_ci_slots_count_ignores_local_hold_records
 test_ci_slots_count_a_pr_no_local_record_owns
-test_ci_slots_count_every_pr_when_a_record_is_unreadable
-test_ci_slots_exclude_a_remote_captain_held_pr
+test_ci_slots_count_ignores_remote_hold_rows
 test_landing_lag_reads_a_remote_homes_ready_pr_from_its_cached_summary
 test_ready_branch_list_shows_parked_branches_only
 test_the_capacity_lib_reads_remote_ships_when_sourced_alone

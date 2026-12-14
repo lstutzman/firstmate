@@ -571,3 +571,118 @@ run_inbox "$home" drain --ack "$first" >/dev/null || fail "drain --ack of a real
 again=$(run_inbox "$home" drain --ack "$first") || fail "re-acking a handled note should succeed"
 assert_contains "$again" "already-acked $first" "a handled note reports already-acked"
 pass "drain --ack refuses joined or unknown ids and acks nothing on refusal"
+
+# --- reply refuses flag-looking bodies: a reply is permanent -----------------
+home=$(make_home reply-flags)
+mkdir -p "$home/state/inbox"
+rid="1700000001-flagzz"
+printf 'id=%s\nat=2026-01-01T00:00:00Z\nsource=text\nannounce_marker=1\n--\nask\n' \
+  "$rid" > "$home/state/inbox/$rid.note"
+
+for flag in --help -h; do
+  set +e
+  out=$(run_inbox "$home" reply "$rid" "$flag" 2>&1)
+  code=$?
+  set -e
+  expect_code 0 "$code" "reply <id> $flag exits 0"
+  assert_contains "$out" "usage: fm-inbox.sh reply" "reply <id> $flag prints usage"
+  assert_absent "$home/state/inbox/.replies/$rid" "reply <id> $flag records nothing"
+done
+
+for args in "--json x" "-x"; do
+  set +e
+  # shellcheck disable=SC2086
+  out=$(run_inbox "$home" reply "$rid" $args 2>&1)
+  code=$?
+  set -e
+  expect_code 1 "$code" "reply <id> $args is refused"
+  assert_contains "$out" "starts with '-'" "the refusal explains the dash"
+  assert_absent "$home/state/inbox/.replies/$rid" "reply <id> $args records nothing"
+done
+
+set +e
+out=$(run_inbox "$home" reply --help 2>&1)
+code=$?
+set -e
+expect_code 0 "$code" "reply --help in the id position exits 0"
+assert_contains "$out" "usage: fm-inbox.sh reply" "reply --help in the id position prints usage"
+
+set +e
+out=$(run_inbox "$home" reply "$rid" -- 2>&1)
+code=$?
+set -e
+expect_code 1 "$code" "reply <id> -- with no text is refused"
+assert_absent "$home/state/inbox/.replies/$rid" "an empty -- reply records nothing"
+
+run_inbox "$home" reply "$rid" -- --help >/dev/null || fail "reply <id> -- --help failed"
+assert_contains "$(cat "$home/state/inbox/.replies/$rid")" "--help" "-- records text that starts with a dash"
+
+rid2="1700000002-flagzz"
+printf 'id=%s\nat=2026-01-01T00:00:00Z\nsource=text\nannounce_marker=1\n--\nask\n' \
+  "$rid2" > "$home/state/inbox/$rid2.note"
+printf 'from stdin\n' | run_inbox "$home" reply "$rid2" - >/dev/null || fail "reply <id> - failed"
+assert_contains "$(cat "$home/state/inbox/.replies/$rid2")" "from stdin" "reply <id> - still reads stdin"
+
+rid3="1700000003-flagzz"
+printf 'id=%s\nat=2026-01-01T00:00:00Z\nsource=text\nannounce_marker=1\n--\nask\n' \
+  "$rid3" > "$home/state/inbox/$rid3.note"
+run_inbox "$home" reply --json "$rid3" plain text >/dev/null || fail "reply --json <id> text failed"
+assert_contains "$(cat "$home/state/inbox/.replies/$rid3")" "plain text" "reply --json <id> text still records"
+pass "reply refuses flag-looking bodies, prints usage, and accepts -- to escape"
+
+# --- reply and note option parsing & help handling -------------------------
+
+home=$(make_home reply-help)
+note_out=$(run_inbox "$home" note "note for reply help") || fail "seed note failed"
+nid=${note_out#queued }
+nid=${nid%%$'\n'*}
+
+# reply -h / --help prints usage and records nothing
+help_reply_code=0
+help_reply=$(run_inbox "$home" reply --help 2>&1) || help_reply_code=$?
+expect_code 0 "$help_reply_code" "reply --help exits 0 with usage"
+assert_contains "$help_reply" "usage: fm-inbox.sh reply" "reply --help outputs usage"
+
+help_reply_id_code=0
+help_reply_id=$(run_inbox "$home" reply "$nid" --help 2>&1) || help_reply_id_code=$?
+expect_code 0 "$help_reply_id_code" "reply <id> --help exits 0 with usage"
+assert_contains "$help_reply_id" "usage: fm-inbox.sh reply" "reply <id> --help outputs usage"
+
+# verify no reply was recorded by the help call
+assert_absent "$home/state/inbox/.replies/$nid" "reply --help must never record a reply"
+
+# reply <id> --unknown is refused as an unknown option
+unknown_reply_code=0
+unknown_reply=$(run_inbox "$home" reply "$nid" --verbose "some text" 2>&1) || unknown_reply_code=$?
+expect_code 1 "$unknown_reply_code" "reply <id> --unknown is refused"
+assert_contains "$unknown_reply" "unknown option for reply" "refusal names unknown option"
+assert_absent "$home/state/inbox/.replies/$nid" "unknown option refusal must never record a reply"
+
+# reply <id> -- --help is accepted as raw body text via -- delimiter
+run_inbox "$home" reply "$nid" -- "--help is the recorded answer" >/dev/null || fail "reply with -- delimiter failed"
+assert_present "$home/state/inbox/.replies/$nid" "reply with -- is recorded"
+reply_body=$(run_inbox "$home" receipts --all-replies | python3 -c 'import json,sys
+print(json.load(sys.stdin)["replies"][0]["body"])')
+assert_equals "--help is the recorded answer" "$reply_body" "reply body with leading dashes is preserved"
+
+for leading_body in --help '--- Answer' -- -; do
+  note_leading=$(run_inbox "$home" note "note for leading delimiter") || fail "seed note failed"
+  nid_leading=${note_leading#queued }
+  nid_leading=${nid_leading%%$'\n'*}
+  run_inbox "$home" reply -- "$nid_leading" "$leading_body" </dev/null >/dev/null \
+    || fail "reply with leading -- failed for $leading_body"
+  recorded_body=$(run_inbox "$home" receipts --all-replies | python3 -c 'import json,sys
+print(next(r["body"] for r in json.load(sys.stdin)["replies"] if r["id"] == sys.argv[1]))' "$nid_leading")
+  assert_equals "$leading_body" "$recorded_body" "leading -- preserves literal reply text"
+done
+
+# stdin reply with leading dashes via -
+note_stdin=$(run_inbox "$home" note "note for stdin reply") || fail "second seed note failed"
+nid_stdin=${note_stdin#queued }
+nid_stdin=${nid_stdin%%$'\n'*}
+printf '%s\n' "--help from stdin" | run_inbox "$home" reply "$nid_stdin" - >/dev/null || fail "reply from stdin failed"
+reply_stdin_body=$(run_inbox "$home" receipts --all-replies | python3 -c 'import json,sys
+print([r for r in json.load(sys.stdin)["replies"] if r["id"] == "'"$nid_stdin"'"][0]["body"])')
+assert_equals "--help from stdin" "$reply_stdin_body" "stdin reply with leading dashes is preserved"
+
+pass "reply option parsing refuses unknown flags and handles --help without recording"

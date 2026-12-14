@@ -703,6 +703,7 @@ That suite drives its Lavish session through a protocol-shaped stub.
 `tests/fm-classify-decision-key.test.sh` pins `status_key_closing_verb` itself.
 It separates a resolution from the durable-transfer close and from a still-open key.
 It reports the last real transition across re-openings and both key positions, and treats a prose mention as no transition.
+The same suite pins `status_key_close_record`: the first close of a key is its record, and a later `resolved` line for the already closed key is a note that never replaces that close or its answerer.
 
 Projection and decision-text rendering regressions live in three suites:
 

@@ -9,7 +9,7 @@ weekly capacity across non-stale Claude readings), silent_minutes
 (60), stale_minutes (120), persist_polls (2), budget_seconds (24), carrying_reset_hours (6),
 carrying_pool_floor (.4), working_ceiling_multiple (6), external_wait_ceiling_hours (24),
 queue_depth (30), queue_age_days (14), done_grace_hours (2), exited_minutes (30), stuck_parked_minutes (30),
-stuck_released_hours (3), and stuck_orphan_hours (24).
+stuck_released_hours (3), and stuck_orphan_hours (24), plus the object top_stream (below).
 cpa-usage-host selects local
 or SSH quota reads, as in dispatch resolution. A missing host uses local CLI.
 Each Claude account's carrying threshold comes from the proxy config's routing.quota-threshold
@@ -65,7 +65,7 @@ on a task with no captain-hold row of the same id, a truncated decision list, an
 invalidity kind, or in-flight work with no open captain decision still alarms. A child ask on a
 task the mate holds for the captain is suppressed for as long as that hold is open, including a
 later, unrelated ask from the same child.
-A blocked line never exempts, except an open merge handoff (`blocked [key=merge-handoff-<n>]` whose text starts `[handoff=<home>] <url> is ready to merge`) and except that a mate's own paused line carrying the same key covers the open blocked decisions under that key (a [handoff= ask or a different key still counts), and only while the pause's until time holds.
+A blocked line never exempts, except an open merge handoff (`blocked [key=merge-handoff-<n>]` whose text starts `[handoff=<home>] <url> is ready to merge`), a latest `blocked [cause=external] [dep=pr/<owner>/<repo>/<n>]` line that is the only open decision, with no child asking, while that PR is open (read once per PR per poll through `gh pr view`, 5 s; merged, closed or unreadable keeps the check), and except that a mate's own paused line carrying the same key covers the open blocked decisions under that key (a [handoff= ask or a different key still counts), and only while the pause's until time holds.
 A secondmate whose own latest line is a needs-decision with no resolved line for its key is parked
 on an answer and is never silent, whatever the key names, unless a child is asking it something.
 A secondmate whose every in-flight item (not waiting on merge) is a non-secondmate child
@@ -123,7 +123,14 @@ bin/fm-pr-drain.py thresholds. Each clone gets an equal share of the budget left
 read failed or found GitHub unreadable is named at the end of the timer's RUN-RESULT summary. check prints one line per change, which reaches main as its check
 wake; timer appends a `working [key=pr-drain-<owner>-<repo>]` line on drain-on and a `resolved`
 line with the same key on drain-off to state/fleet-alarm.status, each asking main to relay the
-change to every home.
+change to every home as a notice with no corr and no reply expected (FLEET-662; the line carries the relay text, with the live
+count and bounds, so a home with no parked ship work for that repository posts nothing).
+/tmp file quota (FLEET-662): when config/tmp-quota-limit holds the machine's per-user /tmp file limit (one positive integer;
+no file, no check), each poll reads `df --output=iused /tmp` (the inode count, one statfs, never a walk of /tmp; GNU df rejects
+`-i` together with `--output`, and a host whose df fails keeps the previous state) and announces only a change: one line when the count reaches 60% of the limit and one
+when it falls back below, so a machine at the limit is reported once per episode. check prints the line, timer appends a
+`working [key=tmp-quota-<host>]` line and a `resolved` line with the same key. Each machine runs its own alarm with its own
+limit file. FM_TMP_DF replaces the df command (tests).
 Herdr mate workspaces (FLEET-325): each poll checks that every fleet machine has a visible Herdr workspace running its
 mate, in one tab: the firstmate instance on this machine, and on every other host in data/secondmates.md a
 secondmate that is not an office (data/offices.md); one such mate per host is enough. Machines and homes come from the registry,
@@ -162,8 +169,8 @@ and never make it into staging."): the alarm lives here because this timer alrea
 no second watcher runs. For a clone the PR drain lists, bin/fm-branch-cap.sh --rows names each parked or in-flight branch and the
 home task that holds it, bin/fm-pr-drain.py branches-ahead lists the remote branches ahead of staging with no open PR (landing/
 vehicles, staging and the default branch left out), and the eligible count comes from the same drain read. Three conditions:
-(a) a repository has a free PR place unused for more than stuck_parked_minutes (30). Free places are the drain threshold
-(half the branch cap) minus the eligible PR count, and none while the drain is on (it lifts only at its lift point). Each place starts aging when a complete poll first sees it free. A Navigator
+(a) a repository has a free PR place unused for more than stuck_parked_minutes (30). Free places are the opener's ceiling
+(the drain threshold, half the branch cap, minus 1) minus the eligible PR count and minus the inflight rows, never below 0, and none while the drain is on (it lifts only at its lift point). Each place starts aging when a complete poll first sees it free. A Navigator
 release between complete polls can account for a newly observed place. A place a release used is free again from the time of
 a later returned or expired record for that branch. It is retired once a branches-ahead read newer than the release no longer
 lists the branch and no home holds it; a place the count still shows free then starts a new clock. Overdue places count only up
@@ -172,7 +179,8 @@ ages from the later of its own start and the first complete poll that saw such a
 repository finding clears when no place is overdue.
 (b) a branch ahead of staging with no open PR has a latest Navigator action of released older than stuck_released_hours (3).
 (c) a branch ahead of staging has no owning home and no open PR for more than stuck_orphan_hours (24), measured from the first
-complete poll that saw it in that state. Screenshot and scratch branches and tasks in the Navigator's exclude.tsv raise no branch finding.
+complete poll that saw it in that state. Screenshot and scratch branches and tasks in the Navigator's exclude.tsv raise no branch finding,
+and a branch whose latest Navigator action is skipped (triaged and kept) raises no orphan finding.
 The home registered as navigator in data/secondmates.md supplies data/parked-release/releases.tsv (override FM_PARKED_RELEASE_RECORD).
 Its fields are epoch, UTC time, task, branch, action (released, returned, opened, expired, or skipped), and detail.
 The sibling exclude.tsv has task and reason. Absent or unreadable files supply no records.
@@ -183,6 +191,22 @@ The timer appends one keyed working line when a finding opens and one resolved l
 through fm-send.sh to each owning home, or to the Navigator for free places and orphans. The status line records each finding,
 including branches held by the home running the timer. The first timer poll also resolves any open legacy stuck-parked keys.
 Check prints new findings. This alarm opens no PRs.
+Top stream (FLEET-697; Lee, main chat, 2026-12-13 about 16:00Z: "the whole idea behind everything we've been doing is to try to
+make sure we have a functional priority system, and it seems that the fleet has been ignoring those efforts."): config/fleet-alarm.json
+may carry one object, top_stream, naming Lee's number-one stream: name (text in the findings), home (its owning home's id in
+data/secondmates.md) and the matcher, id_prefixes (list; a row whose id starts with one belongs) and/or band_pattern (a Python regex
+searched in the row's `band:` body line); at least one matcher is required, unknown keys or a bad regex raise the config alarm.
+Absent, the check is off. It reads the home's summary `stream` rows (bin/fm-fleet-snapshot.sh owns them: every in-flight or queued
+row with its band, startable and live flags), inside the same summary read, so no second watcher runs. Two findings reach main as
+decisions, persist_polls polls each like inventory findings:
+top-stream-empty:<home> - no stream row is live (in flight with a not-done child whose endpoint exists or could not be read) and no stream row is queued
+(a held queued row still counts as queued); top-stream-jumped:<home> - a row outside the stream moved to in flight since the
+previous poll of this channel while a startable stream row (queued, no hold, no unresolved blocker, no hold-until after today)
+was queued in both polls; a row that is a scout or a secondmate, or declares a PR-drain class the start guard exempts
+(TOP_STREAM_EXEMPT_CLASSES, shared with bin/fm-top-stream-guard.py), never counts as a jump. The first poll has no baseline and raises no jump; the jump stays open while that row is in flight and a
+startable stream row waits, then resolves. A free-text `gate:` line is not a hold. A summary without stream rows (older producer),
+with truncated or malformed rows, or a home missing from the registry raises top-stream-read:<home> (tool) and keeps any open
+top-stream finding rather than resolving it.
 Every timer poll also puts each clone's count in the RUN-RESULT summary (`; branch cap <owner/repo> <n>/<cap> (open=.. parked=.. in_flight=..)`, `+` after n when a source was unread), so the cap is visible below it too.
 """
 import csv
@@ -213,7 +237,8 @@ CONFIG = Path(os.environ.get('FM_CONFIG_OVERRIDE', HOME / 'config'))
 ID = 'fleet-alarm'
 # First matching prefix of a current alarm names the cause on the timer's needs-decision line.
 CAUSES = (('quota:', 'decision'), ('pool', 'decision'), ('relogin:', 'credential'), ('silent:', 'external'), ('stale:', 'tool'),
-          ('quota-read', 'tool'), ('mate-read', 'tool'), ('stuck-read', 'tool'), ('herdr-mate-unreachable', 'external'), ('config', 'tool'))
+          ('quota-read', 'tool'), ('mate-read', 'tool'), ('stuck-read', 'tool'), ('herdr-mate-unreachable', 'external'), ('config', 'tool'),
+          ('top-stream-read', 'tool'), ('top-stream-', 'decision'))
 
 
 # A queue finding is worse when its band is higher: each 10 unheld items, or each 7 days of oldest age.
@@ -227,7 +252,7 @@ def cause_of(alarms):
 def is_inventory(key):
     # quota: carrying findings persist too, so the moment an account crosses its threshold
     # (before the proxy has moved traffic) raises nothing.
-    return key == 'mate-read' or key.startswith(('mate-read:', 'quota:', 'herdr-mate', 'stuck-read:'))
+    return key == 'mate-read' or key.startswith(('mate-read:', 'quota:', 'herdr-mate', 'stuck-read:', 'top-stream-'))
 # The branches-ahead list is re-read after this many seconds and trusted for this many when a refresh fails (see collect).
 STUCK_AHEAD_REFRESH, STUCK_AHEAD_MAX_AGE = 600, 3 * 3600
 SERVING_MINUTES = 15
@@ -345,6 +370,102 @@ def proxy_thresholds(text):
     return default / 100, accounts
 
 
+TOP_STREAM_KEYS = {'name', 'home', 'id_prefixes', 'band_pattern'}
+# The one list of what the top stream never holds back (FLEET-706): bin/fm-top-stream-guard.py refuses a fresh ship outside
+# the stream unless it declares one of these PR-drain classes, and the top-stream-jumped finding below ignores a started row
+# that is a scout or a secondmate (the guard never runs for those kinds) or declares one of them.
+TOP_STREAM_EXEMPT_CLASSES = ('security', 'cve', 'restack', 'red-gate-fix', 'returned-pr-fix', 'review', 'lee-explicit',
+                             'production-outage')
+TOP_STREAM_EXEMPT_KINDS = ('scout', 'secondmate')
+
+
+def top_stream_exempt(kind, drain_class):
+    return kind in TOP_STREAM_EXEMPT_KINDS or drain_class in TOP_STREAM_EXEMPT_CLASSES
+
+
+def top_stream_config(supplied):
+    # None (absent) switches the top-stream alarm off. Otherwise name, home and at least one matcher are required.
+    if supplied is None:
+        return None
+    if not isinstance(supplied, dict) or set(supplied) - TOP_STREAM_KEYS:
+        raise ValueError('invalid top_stream configuration')
+    name, home = supplied.get('name'), supplied.get('home')
+    prefixes = supplied.get('id_prefixes', [])
+    pattern = supplied.get('band_pattern')
+    if (not isinstance(name, str) or not 0 < len(name) <= 60 or not isinstance(home, str)
+            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', home)
+            or not isinstance(prefixes, list) or len(prefixes) > 20
+            or any(not isinstance(p, str) or not 0 < len(p) <= 80 for p in prefixes)
+            or (pattern is not None and (not isinstance(pattern, str) or not 0 < len(pattern) <= 200))
+            or not (prefixes or pattern)):
+        raise ValueError('invalid top_stream configuration')
+    try:
+        compiled = re.compile(pattern) if pattern else None
+    except re.error as error:
+        raise ValueError(f'invalid top_stream band_pattern: {error}') from error
+    return {'name': name, 'home': home, 'id_prefixes': tuple(prefixes), 'band': compiled}
+
+
+def top_stream_rows(summary):
+    # The home summary's `stream` surface (bin/fm-fleet-snapshot.sh): every in-flight or queued row, or an error when
+    # the producer predates it or cut it short, so a missing surface is never read as an empty stream.
+    stream = summary.get('stream')
+    if not isinstance(stream, dict) or not isinstance(stream.get('rows'), list) or type(stream.get('truncated')) is not bool:
+        raise ValueError('home summary has no stream rows (its producer predates the top-stream alarm)')
+    if stream['truncated']:
+        raise ValueError('home summary stream rows are truncated')
+    rows = stream['rows']
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get('id'), str) or row.get('state') not in ('in_flight', 'queued')
+                or any(type(row.get(k)) is not bool for k in ('startable', 'live'))
+                or not (row.get('band') is None or isinstance(row['band'], str))
+                or any(not (row.get(k) is None or isinstance(row[k], str)) for k in ('kind', 'drain_class'))):
+            raise ValueError('home summary stream rows are malformed')
+    return rows
+
+
+def top_stream_findings(name, summary, top, seen, now):
+    # Two findings for the configured top stream in its owning home, from the summary's stream rows:
+    # top-stream-empty (no live worker and no queued row) and top-stream-jumped (a row outside the stream moved to in
+    # flight while a startable top row stayed queued). `seen` is this channel's memory for the home: the previous poll's
+    # in-flight ids and startable top ids, and the jumps still open. The first poll has no baseline and raises no jump.
+    findings = {}
+    rows = top_stream_rows(summary)
+
+    def in_stream(row):
+        return (row['id'].startswith(top['id_prefixes'])
+                or (top['band'] is not None and top['band'].search(row.get('band') or '') is not None))
+    mine = [row for row in rows if in_stream(row)]
+    if not any(row['live'] for row in mine) and not any(row['state'] == 'queued' for row in mine):
+        findings['top-stream-empty:' + name] = (
+            f"Top stream {top['name']} has no live worker and no queued row in {name} "
+            f"({sum(row['state'] == 'in_flight' for row in mine)} in-flight rows without a live worker): "
+            'the number-one stream is idle; queue its next rows or start one')
+    # A scout, a secondmate or a row declaring an exempt PR-drain class is not a queue jump (top_stream_exempt); its id
+    # still joins `inflight` below, so a later poll that finds it gone and back counts only a row that is not exempt.
+    others_in = {row['id'] for row in rows if row['state'] == 'in_flight' and not in_stream(row)
+                 and not top_stream_exempt(row.get('kind'), row.get('drain_class'))}
+    waiting_now = {row['id'] for row in mine if row['startable']}
+    previous = seen.get(name)
+    jumped = {}
+    if isinstance(previous, dict):
+        jumped = {k: v for k, v in previous.get('jumped', {}).items() if k in others_in}
+        if set(previous.get('top_queued', [])) & waiting_now:
+            for row_id in sorted(others_in - set(previous.get('inflight', []))):
+                jumped.setdefault(row_id, now)
+    if not waiting_now:
+        jumped = {}
+    seen[name] = {'inflight': sorted(row['id'] for row in rows if row['state'] == 'in_flight'),
+                  'top_queued': sorted(waiting_now), 'jumped': jumped}
+    if jumped:
+        started = ', '.join(sorted(jumped)[:5]) + (f' and {len(jumped) - 5} more' if len(jumped) > 5 else '')
+        waiting = ', '.join(sorted(waiting_now)[:5]) + (f' and {len(waiting_now) - 5} more' if len(waiting_now) > 5 else '')
+        findings['top-stream-jumped:' + name] = (
+            f"Queue jumped in {name}: {started} started while top stream {top['name']} row(s) {waiting} "
+            'wait queued and startable')
+    return findings
+
+
 def settings():
     values = dict(seven_day=.9, pool_remaining=.1, silent_minutes=60,
                   stale_minutes=120, persist_polls=2, budget_seconds=24,
@@ -354,16 +475,20 @@ def settings():
                   done_grace_hours=2, exited_minutes=30, stuck_parked_minutes=30,
                   stuck_released_hours=3, stuck_orphan_hours=24)
     path = CONFIG / 'fleet-alarm.json'
+    top = None
     if path.exists():
         supplied = json.loads(path.read_text())
-        if not isinstance(supplied, dict) or set(supplied) - set(values):
+        if not isinstance(supplied, dict) or set(supplied) - set(values) - {'top_stream'}:
             raise ValueError('unknown fleet-alarm configuration')
+        top = top_stream_config(supplied.pop('top_stream', None))
         values.update(supplied)
     for key, value in values.items():
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError('invalid fleet-alarm configuration')
         if key in ('seven_day', 'pool_remaining', 'carrying_pool_floor') and value > 1:
             raise ValueError('quota thresholds must be fractions')
+    tmp_quota_limit()
+    values['top_stream'] = top
     if values['budget_seconds'] > float(os.environ.get('FM_CHECK_TIMEOUT', 30)) - 5:
         raise ValueError('budget_seconds must fit inside FM_CHECK_TIMEOUT minus 5')
     return values
@@ -505,6 +630,20 @@ def summary_stale(summary, cfg):
             or generated < 0 or max(0, time.time() - generated) >= cfg['stale_minutes'] * 60)
 
 
+def dep_pr_open(dep, read, cache):
+    # True only when gh reads the PR <owner>/<repo>/<number> as OPEN; any failure reads as not open.
+    # One read per PR per poll: the cache holds the verdict, failures included.
+    if dep not in cache:
+        owner, repo, number = dep.split('/')
+        try:
+            state = read(['gh', 'pr', 'view', number, '--repo', f'{owner}/{repo}', '--json', 'state',
+                          '--jq', '.state'], 1, 5).strip()
+        except (ValueError, OSError):
+            state = ''
+        cache[dep] = state == 'OPEN'
+    return cache[dep]
+
+
 def work_counts(summary, counts):
     # [in flight not waiting, active children, open decisions, held work] from the summary's counts.
     if not isinstance(counts, dict):
@@ -522,8 +661,23 @@ def work_counts(summary, counts):
     external = counts.get('external_wait_in_flight', 0)
     if type(external) is not int or external < 0:
         raise ValueError('invalid work counts')
-    work[0] = max(0, work[0] - waiting - external)
+    # An in-flight item in a declared wait whose until time is still ahead is waiting too; the
+    # snapshot counts only waits not yet due and each in-flight item in at most one wait count, so the
+    # waits together never exceed the in-flight items.
+    dated, dated_child = dated_waits(counts)
+    if waiting + external + dated > work[0] or dated_child > dated:
+        raise ValueError('invalid work counts')
+    work[0] = max(0, work[0] - waiting - external - dated)
     return work
+
+
+def dated_waits(counts):
+    # [in-flight items in a dated wait, the paused-child subset] from the summary's counts; an
+    # older summary without the fields has none.
+    dated = [counts.get('dated_wait_in_flight', 0), counts.get('dated_wait_child_holds', 0)]
+    if any(type(n) is not int or n < 0 for n in dated):
+        raise ValueError('invalid work counts')
+    return dated
 
 
 def idle_summary(summary):
@@ -545,12 +699,33 @@ def held_work(summary, counts):
     # An older summary without it falls back: rows the summary truncated cannot be classified, so they count.
     child = counts.get('child_holds')
     if type(child) is int and 0 <= child <= counts['holds']:
-        return child
+        return max(0, child - dated_waits(counts)[1])
     rows = summary.get('holds', [])
     if not isinstance(rows, list):
         return counts['holds']
     backlog = sum(1 for row in rows if isinstance(row, dict) and row.get('source') == 'backlog')
     return max(0, counts['holds'] - backlog)
+
+
+LIVE_ROWS = ('holds', 'queued', 'endpoints', 'active_children', 'waiting_on_merge')
+
+
+def held_asks_only(summary, asks, open_count):
+    # True when every open decision in the mate's status log is its own needs-decision for a captain hold
+    # (captain-hold-<id>-<n>) whose id the summary still holds as a queued or held backlog row, lists as landed,
+    # or no longer lists in any live row (holds, queued, endpoints, active_children, waiting_on_merge): a hold
+    # released and closed with no resolved line stays open in the log (FLEET-659). The live rows are capped, so
+    # absence proves the item settled only when every live list is as long as its untruncated counts value; a
+    # missing or non-integer count, or a shorter list, proves nothing. The capped landed list is extra evidence only.
+    counts = summary.get('counts') or {}
+    lists = {key: summary.get(key, []) for key in LIVE_ROWS}
+    complete = all(isinstance(rows, list) and type(counts.get(key)) is int and len(rows) == counts[key]
+                   for key, rows in lists.items())
+    live = {row.get('id') for rows in lists.values() if isinstance(rows, list) for row in rows if isinstance(row, dict)}
+    held = {row.get('id') for key in ('holds', 'queued', 'landed') for row in (summary.get(key) or []) if isinstance(row, dict)}
+    ids = [match[1] for key in asks if (match := re.fullmatch(r'captain-hold-(.+)-[0-9]+', key))]
+    return (bool(asks) and len(ids) == len(asks) == open_count
+            and all(i in held or (complete and i not in live) for i in ids))
 
 
 def working_on_task(summary, counts, open_decisions, last_verb, paused_until, age, cfg, cause, plain_asks, covered_blocked='0'):
@@ -598,11 +773,18 @@ def queue_findings(name, counts, cfg):
     return findings
 
 
-def mate_findings(read, cfg, not_collected, malformed_seen):
+def mate_findings(read, cfg, not_collected, malformed_seen, top_seen=None):
     findings = {}
     first_seen = {}
+    top = cfg.get('top_stream')
+    top_seen = {} if top_seen is None else top_seen
+    for stale in [home for home in top_seen if not top or home != top['home']]:
+        del top_seen[stale]
     registry = Path(os.environ.get('FM_DATA_OVERRIDE', HOME / 'data')) / 'secondmates.md'
     if not registry.exists():
+        if top:
+            findings['top-stream-read:' + top['home']] = (
+                f"Top stream {top['name']} cannot be checked: no secondmate registry lists its home {top['home']}")
         return findings
     if registry.is_symlink() or not registry.is_file() or registry.stat().st_size > 65536:
         raise ValueError('unsafe or oversized secondmate registry')
@@ -721,7 +903,12 @@ while IFS= read -r line || [ -n "$line" ]; do
       if [ "$verb" = paused ] && [ -n "$until" ] && key=$(_fm_decision_key "$line" "") && [ -n "$key" ]; then
         covered=$(printf '%s\n' "$folded" | LC_ALL=C awk -F '\t' -v k="$key" '$1 == k && $2 == "blocked" && $3 !~ /^\[handoff=/' | LC_ALL=C wc -l | tr -d ' ')
       fi
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain" "$covered" "$bad_start" "$bad_at" "$bad_activity" "$bad_ref"
+      # A latest blocked [cause=external] line tagged [dep=pr/<owner>/<repo>/<n>] declares a wait on that PR.
+      dep_pr=
+      if [ "$raw_verb" = blocked ] && [ "$cause" = external ] && dep=$(status_line_dep "$line") && status_dep_pr_url "$dep" >/dev/null; then
+        dep_pr=${dep#pr/}
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$SECONDMATE_REGISTRY_HOST" "$SECONDMATE_REGISTRY_HOME" "$age" "$open" "$verb" "$until" "$asks" "$cause" "$state_age" "$latest_ask" "$plain" "$covered" "$bad_start" "$bad_at" "$bad_activity" "$bad_ref" "$dep_pr"
       ;;
   esac
 done < "$2"
@@ -742,6 +929,7 @@ done < "$2"
     with ThreadPoolExecutor(max_workers=max(1, min(len(remote_names), 8))) as pool:
         prefetched = dict(zip(remote_names, pool.map(fetch, remote_names)))
     refresh_left = [REFRESH_BUDGET_SECONDS]
+    dep_pr_state = {}
 
     def refresh_idle_home(argv):
         seconds = min(REFRESH_SECONDS, refresh_left[0])
@@ -755,7 +943,7 @@ done < "$2"
         refresh_left[0] -= time.monotonic() - started
     for index, row in enumerate(routes):
         (name, host, home, age, open_decisions, last_verb, paused_until, asks, cause,
-         state_age, latest_ask, plain_asks, covered_blocked, bad_start, bad_at, bad_activity, bad_ref) = row
+         state_age, latest_ask, plain_asks, covered_blocked, bad_start, bad_at, bad_activity, bad_ref, dep_pr) = row
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name) or name in seen or not Path(home).is_absolute():
             raise ValueError('invalid or duplicate secondmate route')
         seen.add(name)
@@ -829,12 +1017,25 @@ done < "$2"
             # The fallback is usable; later local metadata errors must still alert.
             remote_unavailable = False
             findings.update(queue_findings(name, counts, cfg))
+            if top and name == top['home']:
+                try:
+                    findings.update(top_stream_findings(name, summary, top, top_seen, now))
+                except ValueError as error:
+                    findings['top-stream-read:' + name] = f"Top stream {top['name']} cannot be checked in {name}: {error}"
             # A blocked line covered by the mate's own dated pause is not an open decision while that
             # pause holds (same window as working_on_task), so a mate with no work can still skip.
             pause_holds = (last_verb == 'paused' and bool(paused_until)
                            and time.time() <= int(paused_until) + cfg['silent_minutes'] * 60)
             effective_open = int(open_decisions) - (int(covered_blocked) if pause_holds else 0)
             if not any(work) and effective_open == 0:
+                continue
+            # No work in flight, no active, parked or paused child, and the summary counts no open decision: the
+            # mate holds only queued backlog items. A needs-decision its status log still folds as open is then
+            # the captain hold the mate re-held or settled (captain-hold-<id>-<n>, id still held, landed or in no
+            # live row of the summary; see held_asks_only), not work that went quiet. Any other open line, or a
+            # child asking the mate, still counts.
+            if (not any(work) and counts.get('decisions_open') == 0 and not child_asking(summary, counts)
+                    and held_asks_only(summary, asks.split(), effective_open)):
                 continue
             if waiting_on_captain(summary, counts):
                 continue
@@ -847,6 +1048,12 @@ done < "$2"
             if latest_ask == '1' and not child_asking(summary, counts):
                 continue
             if working_on_task(summary, counts, open_decisions, last_verb, paused_until, state_age, cfg, cause, plain_asks, covered_blocked):
+                continue
+            # A blocked [cause=external] line waiting on an open PR is a declared wait, not silence, when it
+            # is the mate's only open decision and no child is asking it. A PR that is merged, closed or
+            # unreadable leaves the ordinary check in force.
+            if (dep_pr and open_decisions == '1' and not child_asking(summary, counts)
+                    and dep_pr_open(dep_pr, read, dep_pr_state)):
                 continue
             ages = [] if age == 'null' else [float(age)]
             if bad_activity:
@@ -872,6 +1079,9 @@ done < "$2"
                 findings['mate-read:' + name] = f'Secondmate work inventory unavailable: {name}: {error}'
     malformed_seen.clear()
     malformed_seen.update(first_seen)
+    if top and top['home'] not in seen:
+        findings['top-stream-read:' + top['home']] = (
+            f"Top stream {top['name']} cannot be checked: no secondmate registry lists its home {top['home']}")
     return findings
 
 
@@ -937,6 +1147,30 @@ def orphan_scan(hours):
              if row[3] >= hours * 3600 and is_build_or_test(row[5])
              and (row[1] == 1 or (row[2] is not None and row[2] > 1 and row[2] not in alive))]
     return len(found), sum(row[4] for row in found), max((row[3] for row in found), default=0)
+
+
+def tmp_files_used():
+    """Entries in use on /tmp (inodes, from one statfs); None when df cannot say."""
+    try:
+        result = subprocess.run([os.environ.get('FM_TMP_DF', 'df'), '--output=iused', '/tmp'],
+                                capture_output=True, text=True, check=False, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = result.stdout.split()
+    if result.returncode != 0 or len(rows) != 2 or rows[0].lower() != 'iused' or not rows[1].isdigit():
+        return None
+    return int(rows[1])
+
+
+def tmp_quota_limit():
+    """The per-user /tmp file limit from config/tmp-quota-limit, or None when this machine has no such file."""
+    path = CONFIG / 'tmp-quota-limit'
+    if not path.exists():
+        return None
+    text = path.read_text().strip()
+    if not text.isdigit() or int(text) <= 0:
+        raise ValueError('invalid tmp-quota-limit configuration')
+    return int(text)
 
 
 def duration(seconds):
@@ -1283,6 +1517,11 @@ def retired_parked_keys(path):
     return sorted(open_keys)
 
 
+# The Navigator's opener (pc-parked-release.py OPEN_CEILING = LIMIT - 1) stops non-exempt opens one below the drain threshold,
+# so no place is free at threshold - 1 eligible PRs. Kept here as a copy; do not import the Navigator's private tooling.
+OPEN_CEILING_BELOW_DRAIN = 1
+
+
 def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
     """Advance branch findings from a complete poll and return (key, opens, text, target) changes."""
     repo, threshold, count, rows, partial, ahead = (obs[k] for k in ('repo', 'threshold', 'count', 'rows', 'partial', 'ahead'))
@@ -1304,7 +1543,9 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
     for key in [key for key in fired if key.startswith('stuck-parked:')]:
         del fired[key]
     # While the drain is on (it lifts only at its lift point) no PR place is free, whatever the count.
-    waits = unused_places(state, 0 if obs.get('drain') == 'on' else max(0, threshold - count), entries, now, latest,
+    inflight = sum(1 for part, _, _ in rows if part == 'inflight')
+    waits = unused_places(state, 0 if obs.get('drain') == 'on' else max(0, threshold - OPEN_CEILING_BELOW_DRAIN - count - inflight),
+                          entries, now, latest,
                           lambda at, branch: branch not in ahead and branch not in owned and obs['ahead_at'] > at)
     if releasable:
         state.setdefault('releasable_since', now)
@@ -1352,7 +1593,9 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
                 f"for {duration(now - at)} since release (over {cfg['stuck_released_hours']:g} hours)")
         changes.append((key, True, text, target))
 
-    orphans = {branch: n for branch, n in candidates.items() if branch not in owned}
+    # A branch whose latest Navigator action is skipped was triaged and kept: handled, not an orphan.
+    orphans = {branch: n for branch, n in candidates.items()
+               if branch not in owned and (branch not in latest or latest[branch][2] != 'skipped')}
     orphan_first = state.setdefault('orphan_first', {})
     for branch in orphans:
         orphan_first.setdefault(branch, now)
@@ -1373,7 +1616,7 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
     return changes
 
 
-def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
+def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None, top_seen=None):
     findings = {}
     not_collected = {}
     eased = set()
@@ -1494,7 +1737,7 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None):
     except (ValueError, KeyError, OSError) as error:
         findings['quota-read'] = f'Claude quota unavailable; reading may be stale: {type(error).__name__}: {error}'
     try:
-        findings.update(mate_findings(read, cfg, not_collected, {} if malformed_seen is None else malformed_seen))
+        findings.update(mate_findings(read, cfg, not_collected, {} if malformed_seen is None else malformed_seen, top_seen))
     except (ValueError, KeyError, TypeError, OSError) as error:
         findings['mate-read'] = f'Secondmate work inventory unavailable: {type(error).__name__}: {error}'
     findings.update(herdr_findings(herdr))
@@ -1630,12 +1873,13 @@ def check(channel):
         record = STATE / '.fleet-alarm.json'
         stored = json.loads(record.read_text()) if record.exists() else {}
         malformed_seen = dict(stored.get('malformed_seen', {}))
+        top_seen = dict(stored.get('top_seen', {}).get(channel, {}))
         old = stored.get('conditions', {})
         timer_open = stored.get('timer_open', False)
         try:
             cfg = settings()
             ahead_cache = dict(stored.get('stuck_ahead', {}))
-            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches, stuck, stuck_unread, home_ids, default_release_repo), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')}, ahead_cache, malformed_seen)
+            raw, quota_info, not_collected, eased, (drain, drain_unread, slots, branches, stuck, stuck_unread, home_ids, default_release_repo), orphans, strays = collect(cfg, {key[8:] for key in old if key.startswith('relogin:')}, ahead_cache, malformed_seen, top_seen)
         except (ValueError, OSError) as error:
             drain, drain_unread, slots, branches, stuck, stuck_unread, home_ids, default_release_repo, orphans, strays = {}, [], {}, {}, {}, [], {}, None, None, ([], None)
             ahead_cache = dict(stored.get('stuck_ahead', {}))
@@ -1668,6 +1912,10 @@ def check(channel):
                          or ('quota-read' in raw and key.startswith(('quota:', 'stale:', 'relogin:', 'pool', 'ignored:')))
                          or ('mate-read' in raw and key.startswith(('silent:', 'mate-read:', 'malformed-status:')))
                          or (key.startswith('silent:') and 'mate-read:' + key[7:] in raw)
+                         or (key.startswith('top-stream-') and not key.startswith('top-stream-read:')
+                             and ('mate-read' in raw or 'mate-read:' + key.split(':', 1)[1] in raw
+                                  or 'top-stream-read:' + key.split(':', 1)[1] in raw
+                                  or key.split(':', 1)[1] in not_collected))
                          or (key.startswith(('silent:', 'mate-read:'))
                              and key.split(':', 1)[1] in not_collected))}
         alarms = [key for key in current if not key.startswith('ignored:') and key not in quiet]
@@ -1734,6 +1982,17 @@ def check(channel):
         announced = dict(stored.get('drain', {}).get(channel, {}))
         changes = []
         bounds = None
+        # The highest count seen while the drain is on, shared by every channel, so an ON notice that a later poll sends
+        # names the count that turned the drain on, not only the lower count it is sent at.
+        peaks = {repo: peak for repo, peak in stored.get('drain_peak', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
+        # The alarm's own first on observation of each repo and the count it read then, kept while the drain stays on
+        # (the latch may have set it earlier).
+        first_on = {repo: seen for repo, seen in stored.get('drain_first_on', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
+        for repo, (side, count, why) in drain.items():
+            if side == 'on':
+                first_on.setdefault(repo, [int(now), int(count) if count.isdigit() and not why else 0])
+            if side == 'on' and count.isdigit():
+                peaks[repo] = max(peaks.get(repo, 0), int(count))
         for repo, (side, count, why) in sorted(drain.items()):
             if side == announced.get(repo, 'off'):
                 continue
@@ -1746,14 +2005,34 @@ def check(channel):
                 except (ValueError, OSError, subprocess.SubprocessError):
                     bounds = ()
             start, lift = (f'{bounds[0]} or more', f'{bounds[1]} or fewer') if bounds else ('the start point', 'the lift point')
-            changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}: {repo} has {count} eligible open PRs '
+            if side != 'on' or not count.isdigit():
+                tripped = f'has {count} eligible open PRs'
+            elif bounds and not why and peaks.get(repo, 0) < int(bounds[0]):
+                tripped = f'reached {bounds[0]} or more eligible open PRs ({count} now)'
+            elif peaks.get(repo, 0) > int(count):
+                tripped = f'reached {peaks[repo]} eligible open PRs ({count} now)'
+            else:
+                tripped = f'has {count} eligible open PRs'
+            # 'since' only when this alarm's first on read was already at the start point; otherwise the latch may have set it earlier.
+            first_at, first_count = first_on.get(repo, [int(now), 0])
+            at = time.strftime('%H:%MZ', time.gmtime(first_at))
+            crossed = bool(bounds) and first_count >= int(bounds[0])
+            when = f'since {at}' if crossed else f'seen ON at {at}'
+            if side == 'on':
+                relay = (f'PR drain ON, {when}: {repo} {tripped}; the latch holds it on until the count is {lift}. '
+                         f'Only exempt work and PR landing run there until then. '
+                         f'No reply needed; homes with parked {repo} branches act on it.')
+            else:
+                relay = (f'PR drain OFF: {repo} has {count} eligible open PRs. Ordinary ship work may resume there. '
+                         'No reply needed.')
+            changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}{f", {when}" if side == "on" else ""}: {repo} {tripped if side == "on" else f"has {count} eligible open PRs"} '
                             + (f'(on at {start}{"; " + why[1:-1] if why.startswith("(") else ""}); only exempt work and PR '
                                f'landing may run there until it is {lift}'
                                if side == 'on' else '(switched off by config/pr-drain-off)' if why == '(drain off by config/pr-drain-off)'
                                else '(no longer in config/pr-drain-projects)' if why.startswith('(not in config/pr-drain-projects')
                                else f'({lift})')
                             + ('' if side == 'on' else '; ordinary ship work may resume there')
-                            + f'; relay drain-{side} to every home'))
+                            + f'; main: relay drain-{side} to every home as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "{relay}"'))
         # CI slots: announce only a change between over (open PRs P above the slots S) and within.
         slots_announced = dict(stored.get('ci_slots', {}).get(channel, {}))
         for repo, (open_prs, declared) in sorted(slots.items()):
@@ -1795,6 +2074,19 @@ def check(channel):
             for key in [k for k in stray_reported if k not in found and k.split(':')[1] in stray_hosts]:
                 del stray_reported[key]
                 stray_changes.append((key, False, f'Finished Herdr workspace cleared: {key.replace(":", " ")}', None))
+        tmp_side = stored.get('tmp_quota', {}).get(channel, 'under')
+        limit = None if 'config' in raw else tmp_quota_limit()
+        used = tmp_files_used() if limit else None
+        if used is not None:
+            side = 'over' if used * 100 >= limit * 60 else 'under'
+            if side != tmp_side:
+                tmp_side = side
+                node = os.uname().nodename.split('.')[0]
+                share = f'{used} files, {used * 100 // limit}% of the {limit}-file per-user limit (alarm at 60%)'
+                changes.append((f'tmp-quota-{node}', side == 'over',
+                                f'/tmp file quota on {node}: {share}; at 100% every job that writes to /tmp fails with EDQUOT. '
+                                'Trash the stale sources under the clean-up rules and tell main' if side == 'over' else
+                                f'/tmp file quota on {node} back under 60%: {share}'))
         announced_orphans = stored.get('orphans', {}).get(channel, 0)
         if orphans is not None:
             host = os.uname().nodename.split('.')[0]
@@ -1892,14 +2184,18 @@ def check(channel):
                        'wait': wait_record, 'not_collected': not_collected, 'eased': sorted(eased | {key for key in stored.get('eased', []) if key not in current and key in preserved}),
                        'suspect': {**stored.get('suspect', {}), channel: suspect},
                        'drain': {**stored.get('drain', {}), channel: announced},
+                       'drain_peak': peaks,
+                       'drain_first_on': first_on,
                        'ci_slots': {**stored.get('ci_slots', {}), channel: slots_announced},
                        'branch_cap': {**stored.get('branch_cap', {}), channel: branches_announced},
                        'stuck': {**stored.get('stuck', {}), channel: stuck_state}, 'stuck_ahead': ahead_cache,
                        'stuck_parked_retired': parked_keys_retired,
                        'malformed_seen': malformed_seen,
+                       'top_seen': {**stored.get('top_seen', {}), channel: top_seen},
                        'queue': {**stored.get('queue', {}), channel: queue_reported},
                        'stray_first': stray_first, 'stray_seen': {**stored.get('stray_seen', {}), channel: stray_seen},
                        'stray': {**stored.get('stray', {}), channel: stray_reported},
+                       'tmp_quota': {**stored.get('tmp_quota', {}), channel: tmp_side},
                        'orphans': {**stored.get('orphans', {}), channel: announced_orphans}}, file)
             temporary = file.name
         os.replace(temporary, record)

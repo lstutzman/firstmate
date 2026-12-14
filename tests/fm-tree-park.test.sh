@@ -70,6 +70,7 @@ case "${2:-}" in
     printf 'relaunch worktree=%s head=%s branch=%s\n' "$wt" "$(git -C "$wt" rev-parse HEAD)" \
       "$(git -C "$wt" symbolic-ref --quiet --short HEAD)" >> "$FM_TEST_LAB/control.log"
     [ "${3:-}" != --note-file ] || cp "$4" "$FM_TEST_LAB/relaunch-note"
+    grep '^base_branch=' "$FM_TEST_LAB/home/state/$1.meta" | tail -1 > "$FM_TEST_LAB/relaunch-base"
     exit "${FM_TEST_CONTROL_RELAUNCH_RC:-0}"
     ;;
 esac
@@ -269,6 +270,7 @@ test_sweep_reports_a_failure_after_the_agent_stopped_once() {
   case "$out" in *"treehouse return failed"*) fail "sweep-report: the failure was reported twice: $out" ;; esac
   [ "$(meta_value "$dir" worktree)" = "$dir/pool/1/project" ] || fail "sweep-report: a failed return dropped the copy from the record"
   grep -q "^relaunch " "$dir/control.log" || fail "sweep-report: the agent stopped for a return that failed was not relaunched: $(cat "$dir/control.log")"
+  grep -q "^$ID relaunch --note-file .* --reason park-restore$" "$dir/control.log" || fail "sweep-report: the restoring relaunch did not name its reason: $(cat "$dir/control.log")"
   pass "a park that fails after it stopped the agent is reported once and keeps the record naming its copy"
 }
 
@@ -475,6 +477,7 @@ test_steer_unparks_on_the_recorded_head() {
   [ "$(git -C "$new" symbolic-ref --quiet --short HEAD)" = "$BRANCH" ] || fail "unpark: the fresh copy is not on the PR branch"
   grep -qx "relaunch worktree=$new head=$head branch=$BRANCH" "$dir/control.log" \
     || fail "unpark: the worker was not relaunched in the fresh copy at the head: $(cat "$dir/control.log")"
+  grep -q "^$ID relaunch --note-file .* --reason unpark$" "$dir/control.log" || fail "unpark: the relaunch did not name its reason: $(cat "$dir/control.log")"
   assert_grep "$head" "$dir/relaunch-note" "unpark: the relaunch note does not name the head"
   FM_HOME="$dir/home" fm_treehouse_slot_owner_state "$new" "$ID"
   [ "$FM_TREEHOUSE_SLOT_OWNER" = mine ] || fail "unpark: the fresh slot was not claimed for the task"
@@ -482,6 +485,21 @@ test_steer_unparks_on_the_recorded_head() {
   ls "$dir/home/state/$ID.inbox/"*.msg >/dev/null 2>&1 || fail "unpark: the steer was not recorded after the relaunch"
   grep -rqF 'restack onto main' "$dir/home/state/$ID.inbox" || fail "unpark: the recorded steer lost its text"
   pass "a steer to a parked task leases a fresh copy at the recorded PR head, relaunches the worker there, then records the steer"
+}
+
+test_steer_with_base_branch_relaunches_on_the_new_base() {
+  local dir out
+  dir=$(make_lab unpark-base)
+  park "$dir" >/dev/null 2>"$dir/err" || fail "unpark-base: setup park failed: $(cat "$dir/err")"
+  out=$(lab_env "$dir" "$dir/root/bin/fm-send.sh" "$ID" --base-branch main "stack on main now" 2>&1) \
+    || fail "unpark-base: the steer with --base-branch to a parked task failed: $out"
+  grep -q "^$ID relaunch --note-file .* --reason unpark$" "$dir/control.log" \
+    || fail "unpark-base: the parked task was not relaunched: $(cat "$dir/control.log")"
+  [ "$(cat "$dir/relaunch-base")" = base_branch=main ] \
+    || fail "unpark-base: the relaunch read a stale base: '$(cat "$dir/relaunch-base")'"
+  [ "$(meta_value "$dir" pr)" = "$URL" ] || fail "unpark-base: the PR record was lost"
+  grep -rqF 'stack on main now' "$dir/home/state/$ID.inbox" || fail "unpark-base: the steer was not recorded"
+  pass "a steer with --base-branch to a parked task records the new base before the unpark relaunch reads it"
 }
 
 # push_moved_head <dir>: the merger home restacks the PR branch while the task
@@ -1150,7 +1168,7 @@ test_steer_relaunches_a_stopped_worker_in_its_copy() {
   stop_task "$dir" >/dev/null 2>"$dir/err" || fail "stop-steer: setup stop failed: $(cat "$dir/err")"
   out=$(lab_env "$dir" "$dir/root/bin/fm-send.sh" "$ID" "admission passed, hand it off" 2>&1) \
     || fail "stop-steer: the steer to a stopped task failed: $out"
-  grep -q "^$ID relaunch --note-file" "$dir/control.log" || fail "stop-steer: the worker was not relaunched: $(cat "$dir/control.log")"
+  grep -q "^$ID relaunch --note-file .* --reason idle-stop$" "$dir/control.log" || fail "stop-steer: the worker was not relaunched with its reason: $(cat "$dir/control.log")"
   grep -q "^relaunch worktree=$dir/pool/1/project " "$dir/control.log" || fail "stop-steer: the worker was not relaunched in its own copy"
   [ ! -e "$dir/home/state/$ID.idle-stop" ] || fail "stop-steer: the stop record survived the relaunch"
   ! grep -q '^get' "$dir/treehouse.log" || fail "stop-steer: a fresh copy was leased for a task that kept its own"
@@ -1296,6 +1314,7 @@ fm_test_run \
   test_codex_task_parks_only_once_its_rollout_proves_it_settled \
   test_transient_refusals_are_retried_on_a_later_sweep \
   test_steer_unparks_on_the_recorded_head \
+  test_steer_with_base_branch_relaunches_on_the_new_base \
   test_steer_follows_a_moved_pr_head \
   test_refused_unpark_stays_parked_and_sends_nothing \
   test_failed_rollback_names_the_copy_it_still_holds \

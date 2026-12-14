@@ -48,7 +48,9 @@
 # so a reused task id starts at byte 0 of its fresh log.
 # relaunched records the same members as dispatched, for the harness, model and
 # effort a replacement agent launched with, and leaves the status offset alone
-# because the task's status log continues.
+# because the task's status log continues. Its text is the one-word relaunch
+# reason in FM_RELAUNCH_REASON, which bin/fm-control.sh relaunch sets on its
+# bin/fm-spawn.sh --relaunch call; an unset or malformed value records "other".
 # dispatched also records the effort the worker launched with ("default" when
 # none was given) and skills_commit, the skills the session loads, read from
 # FM_SKILLS_DIR (default $HOME/.agents/skills; set but empty means not
@@ -59,7 +61,8 @@
 # Every write holds state/.fleet-ledger.lock.
 #
 # Environment: FM_HOME, FM_STATE_OVERRIDE, and FM_CONFIG_OVERRIDE resolve the
-# home exactly as the other bin/ scripts do.
+# home exactly as the other bin/ scripts do. FM_RELAUNCH_REASON is read by
+# relaunched only.
 #
 # Exit status: 0 on success or when off, 2 on a usage error, 1 when a record
 # could not be written. Producers ignore a failure so it never changes theirs.
@@ -271,10 +274,13 @@ case "$cmd" in
       --arg effort "${7:-default}" --arg skills "${SKILLS_COMMIT:-unknown}" || rc=1
     ;;
   relaunched)
+    reason=${FM_RELAUNCH_REASON:-}
+    case "$reason" in [a-z]*) case "$reason" in *[!a-z-]*) reason=other ;; esac ;; *) reason=other ;; esac
+    [ "${#reason}" -le 32 ] || reason=other
     append task.relaunched "$2" \
-      '{kind: ($kind | n), project: ($project | n), harness: ($harness | n), model: ($model | n), effort: ($effort | n), skills_commit: ($skills | n)}' \
+      '{kind: ($kind | n), project: ($project | n), harness: ($harness | n), model: ($model | n), effort: ($effort | n), skills_commit: ($skills | n), text: $reason}' \
       --arg kind "$3" --arg project "$4" --arg harness "$5" --arg model "$6" \
-      --arg effort "${7:-default}" --arg skills "${SKILLS_COMMIT:-unknown}" || rc=1
+      --arg effort "${7:-default}" --arg skills "${SKILLS_COMMIT:-unknown}" --arg reason "$reason" || rc=1
     ;;
   pr_ready)
     capture_task "$2" || rc=1

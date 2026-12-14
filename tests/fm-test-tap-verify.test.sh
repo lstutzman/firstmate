@@ -143,6 +143,44 @@ EOF
   pass "a test function that exits 0 before later tests fail completeness"
 }
 
+test_fm_test_run_calls_the_after_case_hook_after_every_case() {
+  local suite out rc=0
+  suite="$TMP_ROOT/lib-after.sh"
+  cat > "$suite" <<EOF
+#!/usr/bin/env bash
+set -u
+# shellcheck disable=SC1091
+. "$ROOT/tests/lib.sh"
+test_alpha() { pass "alpha"; }
+test_beta() { pass "beta"; }
+fm_test_after_case() { printf 'after\n'; }
+fm_test_run test_alpha test_beta
+EOF
+  out=$(bash "$suite" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a suite with an after-case hook must pass, got exit $rc: $out"
+  [ "$out" = $'1..2\nok - alpha\nafter\nok - beta\nafter\nFM_TEST_COMPLETE' ] \
+    || fail "fm_test_run must call fm_test_after_case once after every case, last included: $out"
+
+  suite="$TMP_ROOT/lib-after-fail.sh"
+  cat > "$suite" <<EOF
+#!/usr/bin/env bash
+set -u
+# shellcheck disable=SC1091
+. "$ROOT/tests/lib.sh"
+test_alpha() { pass "alpha"; }
+test_beta() { pass "beta"; }
+fm_test_after_case() { fail "teardown: alpha left a process running"; }
+fm_test_run test_alpha test_beta
+EOF
+  rc=0
+  out=$(run_verify "$suite") || rc=$?
+  [ "$rc" -ne 0 ] || fail "an after-case hook that fails must fail the suite: $out"
+  assert_contains "$out" "not ok - teardown: alpha left a process running" \
+    "the failing hook's reason must reach the output: $out"
+  assert_not_contains "$out" "ok - beta" "a failing after-case hook must stop the run before the next case: $out"
+  pass "fm_test_run calls fm_test_after_case after every case, and its failure fails the suite"
+}
+
 test_failure_prints_error_annotation() {
   local suite out rc=0
   suite="$TMP_ROOT/gha.sh"
@@ -162,4 +200,5 @@ test_nonzero_exit_fails
 test_ok_count_mismatch_fails
 test_fm_test_run_declares_plan_from_names
 test_fm_test_run_early_function_exit_fails
+test_fm_test_run_calls_the_after_case_hook_after_every_case
 test_failure_prints_error_annotation

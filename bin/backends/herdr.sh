@@ -4034,7 +4034,10 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
         printf 'unknown'
         return 0
       fi
-      if [ "$verdict" = pending ] && [ "$raw_status" != working ] \
+      # The footer turning busy across our Enter is the delivery proof, so it
+      # applies to any non-empty composer read, including a fully dim cursor
+      # row that strips to nothing and reads unknown.
+      if { [ "$verdict" = pending ] || [ "$verdict" = unknown ]; } && [ "$raw_status" != working ] \
         && [ "$footer_baseline" = idle ] \
         && [ "$(fm_backend_herdr_rendered_busy_state "$target" "$busy_harness")" = busy ]; then
         verdict=busy

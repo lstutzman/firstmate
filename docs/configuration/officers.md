@@ -206,6 +206,14 @@ It is a role of its own rather than part of the friction officer because it read
 `bin/fm-officer-page-check.py`'s header owns the checks and the table of pages with their normal gaps.
 It only reads: one `GET` per page through `curl`, the status logs of every home it reads (see below), and `gh-axi api GET` for the state of a PR a card names.
 Its only writes are the Linear filing and the closing of its own settled or unrecurred items, described under [Page-check officer and Linear](#page-check-officer-and-linear), and only with `writes: linear`.
+On the first run of each ISO week it also writes one weekly page of Lee's rules (colour and evidence per rule, plus each home's top-stream override count) into its lane directory.
+A rule newly red that week is work for its owner home, not a question for Lee: the officer adds one start request for it to the digest's `start_requests`, addressed to the `start-home` office whose role or home name is the rule's owner, else to this home with an `unrouted` reason (this home passes it on), and the page lists it under "Work started".
+The request id depends on the ISO week, the target home and the rule, so a rerun or a restart repeats the same request and the inbox never makes a second note; later runs of the week send it again so an office that reads only the newest digest finds it.
+It needs `--fm-home` but no `writes: linear` and no Linear item.
+Only a register row that says so is put to Lee: a Lee rule's seed entry in `docs/officers/lee-rules.json` may carry `lee_review`, either `may-retire` or `conflicts-with-written-rule`, with a one-line `lee_review_note` naming the retirement case or the written rule (`bin/fm-commitment.sh seed` refuses any other value and a flag with no note; the page never infers a flag from a row's words).
+A flagged rule that turns red starts nothing; all of a week's flagged rules are one keyed Captain's Log ask, `rule-report-<ISO week>`, with a numbered question for each (the note, the options and a recommendation), worded so that yes accepts every recommendation.
+A home with more than two top-stream overrides in the week is one keyed ask, `override-report-<home>-<ISO week>`.
+The script header's "Weekly report" owns the rules.
 
 Its findings are one of six kinds, each naming the page and the object so firstmate can route the fix:
 
@@ -215,7 +223,7 @@ Its findings are one of six kinds, each naming the page and the object so firstm
 | `stale-card` | A shown card that is past its snooze date, unanswered for `stale-days` (never a Later-band card, which cl-keeper parked on purpose), already answered, naming a closed PR or a merged PR that the card's ask is about, or settled by a later `resolved` status line; a card that names a merged PR but asks for something else (a Linear status, a production or activation action), or whose captain has not answered, is not stale (the script header owns both exceptions) | cl-keeper closes or corrects it |
 | `shown-after-done` | A card shown although its record is settled: a status line resolved by a captain answer before the card was raised again (a routing resolve does not count), or the app's own card record for the Bosun source is closed | cl-keeper closes it; the source that re-raised it is fixed |
 | `page-old` | A page older than its normal gap (Bosun's results: 26 hours), never published, unreachable or unreadable (including JSON of an unexpected shape), a live Runs job whose health is failing, or a live Runs job whose latest finished run has no summary (a run still in progress is not itself judged, and a never-run job is not flagged) | the page's owner fixes the feed |
-| `commitment-unproven` | A row in a home's standing-commitments register whose enforcement point is missing, is `memory` or `none`, or whose verification finds nothing (high; the evidence says which part failed) | the owner home enforces or retires the commitment |
+| `commitment-unproven` | A row in a home's standing-commitments register that the register rates red: an enforcement point that is missing, or is `memory` or `none` with no outcome check, a verification that finds nothing, or a failing outcome check (high; the evidence says which part failed) | the owner home enforces or retires the commitment |
 | `commitment-unrecorded` | A status line from the last 48 hours that says "from now on", "every time" or "standing" about its own behaviour and carries no `[commitment=<id>]` mark naming a recorded row (medium) | the owner home records the commitment, or retires it |
 
 Standing rules are lines in the `rules` file of the form `- standing-rule <id> /<regex>/ - <rule text>`; the case-insensitive regex is matched against a card's words, and every other line of the file is ignored.
@@ -224,9 +232,9 @@ A rules file with no such line is a coverage note in the digest, because the `st
 
 The two commitment kinds read each local `--home`'s `data/standing-commitments.json`, which `bin/fm-commitment.sh` writes; its header owns the row fields and the enforcement and verification specs.
 The homes are this home, each local second mate home, and each remote-form home whose directory exists on this machine, read in place; a remote-form home that is not on this machine is named in the coverage notes as on another host, and its register and status logs are not read.
-The officer only evaluates typed specs (a file, a log line or a status line); it never runs a command from a row.
-The digest ends with a "Standing commitments" section that lists every unretired row, green or red, with the reason, so the digest shows the whole register and not only new findings.
-An unreadable register is a coverage note and counts for no auto-close, and while any register is unread a status line with a `[commitment=<id>]` mark is not flagged `commitment-unrecorded`; neither kind ever starts work.
+The officer only evaluates typed specs (a file, a log line, a status line, or a read-only GitHub, Linear, git or backlog count); it never runs a command from a row.
+The digest ends with a "Standing commitments" section that lists every unretired row, green, amber or red, with the reason and, for a rule of Lee's, each check's query, result and link, so the digest shows the whole register and not only new findings.
+An unreadable register is a coverage note and counts for no auto-close; an unread outcome check is a coverage note naming its row and check, and that row's own item does not count the check toward an auto-close while every other item still does; and while any register is unread a status line with a `[commitment=<id>]` mark is not flagged `commitment-unrecorded`; neither kind ever starts work.
 
 The run keeps `state.json` in its lane, when each finding was last reported.
 Its digest line counts only findings not reported in the last `remind-hours`, so an unchanged page set is silent every slot while a finding nobody fixed returns daily.
@@ -236,14 +244,14 @@ An unreachable app is a finding, not a failed run.
 ### Page-check officer and Linear
 
 With `writes: linear` the page-check officer follows the shared [officer contract](../officers/contract.md) with its rubric [`docs/officers/page-check-rubric.md`](../officers/page-check-rubric.md), which owns what counts as work, how a finding is scored and what starts.
-Every open finding is filed once in team FLEET, with the label Bug, as a line on its page's [bundle](../officers/contract.md#bundles), grouped by route; a finding seen on a later day raises its own found count, which is the priority lever.
+Every open finding except the failing `nightly-e2e` job's (the [rubric](../officers/page-check-rubric.md) owns that exception) is filed once in team FLEET, with the label Bug, as a line on its page's [bundle](../officers/contract.md#bundles), grouped by route; a finding seen on a later day raises its own found count, which is the priority lever.
 The shared [filing rules](../officers/contract.md#file) own duplicates, recurrences and the call budget, and the item names a card by its id and never carries the card's words.
 A `page-old` or `shown-after-done` finding whose item exists is handed to the Quartermaster as a start request; that routing needs `start-home: quartermaster` on the registry line, as in the example above, and without it the request goes to the home running the officer.
 A `standing-rule`, `stale-card`, `commitment-unproven` or `commitment-unrecorded` finding is filed so its card or commitment is cleared and never starts a fix.
 The reserved-class check judges what the started fix would change, so it reads the finding's own kind, page, evidence and route, and the object id only when the object is the fix target (a page or a Runs job), never a card's id or question; a finding whose fix is in a reserved class is held as one keyed `needs-decision` line in the digest.
 A `page-old` or `shown-after-done` finding is a bug, so its bad pattern (the kind and the page or Runs job, with the route as the safe form, and no timestamps or card id) is remembered once and handed on in the digest's `patterns` and one batched pattern-memory start request (not for a failing job, route "page owner: fix the job": a stale run, not a code pattern).
 The officer also closes a single item it filed itself once its card settles or its finding has not recurred for two checks; [the rubric](../officers/page-check-rubric.md#closing-its-own-items) owns the conditions.
-Without `writes: linear` nothing is filed, closed or started.
+Without `writes: linear` nothing is filed, closed or started, except the weekly report's start requests for newly red rules (see [Page-check officer](#page-check-officer)).
 Whatever `writes` says, a daily read-only sample reports FLEET and PC items created in the last 24 hours that lack a priority, an estimate or a code location (`linear-new-item-incomplete`, [rubric](../officers/page-check-rubric.md)).
 `bin/fm-officer-page-check.py`'s header owns the filing and the start requests.
 

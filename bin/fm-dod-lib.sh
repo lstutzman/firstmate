@@ -22,6 +22,9 @@
 # with the pull request, and local-only lands by fast-forwarding that branch in
 # the project's local copy (bin/fm-merge-local.sh), never the branch the clone's
 # origin/HEAD record names. fm_base_branch_valid refuses it only on a forge.
+# The optional ninth argument is the parent branch of a stacked task
+# (bin/fm-brief.sh --stacked-on): it must equal the base branch, refuses
+# local-only and any forge, and adds fm_stack_note's paragraph to a PR-based block.
 # The optional seventh argument is the task's PR-text posture, auto|manual,
 # defaulting to auto: `manual` is bin/fm-brief.sh --pr manual, the registry's
 # `pr=manual` token (bin/fm-project-mode.sh owns what the binding means). It
@@ -84,7 +87,9 @@
 # passing ready evidence. Its command set is this home's
 # config/ready-evidence/<n>, run from the project clone as
 # `bash -e -o pipefail <file> <url> <head>`, so every command in it must
-# succeed, within FM_READY_EVIDENCE_TIMEOUT seconds (default 30). Only
+# succeed, within FM_READY_EVIDENCE_TIMEOUT seconds (default 30), with FM_BIN
+# set to this home's bin directory so it can call a tracked helper such as
+# bin/fm-pr-head-evidence.sh. Only
 # registration runs it - bin/fm-pr-check.sh and bin/fm-review-check.sh through
 # fm_dod_ready_evidence_register - and records the verdict in the task's meta
 # as one ready_evidence= line bound to that URL and head. Every other gate read
@@ -338,6 +343,39 @@ fm_brief_base_branches() {  # <brief>
 
 fm_ui_hill_climb_rule() {  # <rule-number>
   printf '%s\n' "$1. When your task changes how a page, screen or component looks, use the \`ui-hill-climb\` skill and put its score table and before/after images in the PR."
+}
+
+# A stacked task builds on an unmerged PR: its base branch is that PR's head
+# branch, so its worktree starts there and its own PR opens against it.
+# bin/fm-brief.sh --stacked-on records it as a "Stacked on: <branch>" line right
+# after the "Base branch:" line and passes it here; the base branch machinery
+# above (bin/fm-spawn.sh --base-branch, base_branch= in task meta) is the only
+# mechanism, so a stacked task needs no flag of its own at spawn. It needs a PR
+# to stack, so local-only refuses it, and it must name the base branch itself.
+fm_stack_valid() {  # <stacked-on> <base> <mode> <forge> <caller>
+  local stack=$1 base=$2 mode=$3 forge=$4 caller=$5
+  [ -n "$stack" ] || return 0
+  if [ "$stack" != "$base" ]; then
+    echo "error: $caller: a stacked task's base branch must be its parent branch '$stack' (got '${base:-none}')" >&2
+    return 1
+  fi
+  if [ "$mode" = local-only ] || [ "$forge" != none ]; then
+    echo "error: $caller: a stacked task needs a pull request on a plain GitHub-style remote (mode=$mode forge=$forge)" >&2
+    return 1
+  fi
+}
+
+# The worker-facing text of a stacked task, one paragraph that ends in a newline.
+fm_stack_note() {  # <mode> <stacked-on> <branch>
+  local mode=$1 stack=$2 branch=$3 stack_q branch_q republish
+  printf -v stack_q '%q' "$stack"
+  printf -v branch_q '%q' "$branch"
+  if [ "$mode" = no-mistakes ]; then
+    republish="start a new \`no-mistakes axi run\` with the same \`--base-branch $stack_q\`, which republishes the rebased branch"
+  else
+    republish="republish with a lease pinned to your last pushed head: \`git push --force-with-lease=$branch_q:<last pushed sha> origin $branch_q\`"
+  fi
+  printf '%s\n' "This task is a stacked PR: it builds on the unmerged PR whose head branch is \`$stack\`, so your PR's base is \`$stack\`. Put \`Stacked on: <parent PR URL>\` in the PR body. Whenever firstmate tells you the parent changed, and before you report done, run \`git fetch origin $stack_q\`; if it moved, restack with \`git rebase --onto origin/$stack_q <old parent head> $branch_q\`, then $republish. Never force-push \`$stack\`, the parent's base or another session's branch. When the parent merges and its head branch is deleted, GitHub retargets your PR to the parent's base; rebase onto that base and republish against it. If your PR is still based on a merged or deleted parent branch, retarget it with \`gh pr edit <your PR number> --base <parent's base>\` and recheck it before you report it ready. Never ask for a merge while your PR's base is a merged parent's branch."
 }
 
 fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>] [<base>]
@@ -702,8 +740,9 @@ EOF
 # The CI slots check a ship worker runs just before it opens a new pull request,
 # for a project that declares CI slots (config/ci-slots), a task with a no-PR order
 # or a project with a PR freeze (config/pr-freeze); bin/fm-brief.sh decides when a
-# brief carries it. No cap on open PRs exists; `gate` holds only for a task no-PR
-# order or a freeze (bin/fm-pr-drain.py owns both), and receives the task id.
+# brief carries it. No cap on open PRs exists; `gate` holds for a task no-PR
+# order, a freeze or a PR drain that is on and does not exempt the task's class (bin/fm-pr-drain.py owns all three),
+# and receives the task id.
 # A non-empty <no-pr> marks a task with a no-PR order, which is never released.
 fm_ci_slots_gate_rule() {  # <fm-root> <branch> <project-name> <task-id> [<no-pr>]
   local root=$1 branch=$2 name=$3 task=${4:-} no_pr=${5:-} root_q branch_q name_q task_q
@@ -720,15 +759,15 @@ EOF
   fi
   cat <<EOF
 CI slots check: just before you open a new pull request (in no-mistakes mode, before you run /no-mistakes, which opens one), run \`python3 $root_q gate . $name_q${task:+ $task_q}\` from your worktree.
-It measures no CI slots and no cap on open PRs exists; it prints \`hold <reason>\` for a no-PR order on this task or a project PR freeze, and \`unknown <repo> <why>\` when a freeze cannot be read. If it prints \`hold\` or \`unknown\`, that overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (CI slots)\` and stop; firstmate opens the pull request once \`gate\` prints \`open\`.
+It measures no CI slots and no cap on open PRs exists; it prints \`hold <reason>\` for a no-PR order on this task, a project PR freeze or a PR drain that is on (the drain-exempt classes open), and \`unknown <repo> <why>\` when a freeze cannot be read. If it prints \`hold\` or \`unknown\`, that overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (CI slots)\` and stop; firstmate opens the pull request once \`gate\` prints \`open\`.
 When it prints \`open\` or \`none\`, open the pull request as the Definition of done says.
 If your branch already has an open pull request, skip this check and finish through the Definition of done, /no-mistakes included.
 EOF
 }
 
-fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>]
-  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-}
-  local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
+fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>] [<stacked-on>]
+  local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-} stack=${9:-}
+  local branch=${3:-fm/$id} stack_note='' pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   local lo_track='Keep your branch a clean fast-forward onto the current default branch - if `main` has advanced, rebase onto it so the eventual merge stays a fast-forward.'
   # shellcheck disable=SC2016
@@ -737,6 +776,7 @@ fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<p
   fm_base_branch_valid "$base" "$mode" "$forge" fm_dod_block || return 1
   fm_pr_text_valid "$pr" "$mode" "$forge" fm_dod_block || return 1
   fm_closes_valid "$closes" "$mode" "$forge" fm_dod_block || return 1
+  fm_stack_valid "$stack" "$base" "$mode" "$forge" fm_dod_block || return 1
   if [ -n "$closes" ]; then
     contract_closes=" closes=$closes"
     nm_closes="This task closes issue #$closes: pass \`--closes $closes\` on every \`no-mistakes axi run\` that starts a run, including a new run after a failed or cancelled one, because a run started without it drops the closing reference from the PR body.
@@ -765,6 +805,7 @@ fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<p
     nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto, opens its PR against, and watches CI for that branch.
 "
   fi
+  [ -z "$stack" ] || stack_note="$(fm_stack_note "$mode" "$stack" "$branch")"$'\n'
   case "$mode:$forge" in
     direct-PR:gerrit)
       fm_dod_ship_header "direct-PR forge=gerrit shape=squash$contract_consent" "$branch"
@@ -845,7 +886,7 @@ EOF
 This task ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 The task is complete only when committed on your branch.
 When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
-Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
+${stack_note}Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
@@ -870,7 +911,7 @@ EOF
       if [ "$pr" = manual ]; then
         [ -z "$nm_base" ] || nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto that branch, and open the PR against it with \`--base $base_q\`.
 "
-        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$nm_closes_manual" "$pr_base"
+        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$stack_note$nm_closes_manual" "$pr_base"
         return
       fi
       fm_dod_ship_header "no-mistakes$contract_forge$contract_consent$contract_closes" "$branch"
@@ -879,7 +920,7 @@ The task is complete only when committed on your branch.
 When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
-${nm_base}${nm_closes}
+${nm_base}${stack_note}${nm_closes}
 EOF
       fm_nm_driving_block "$forge"
       cat <<EOF
@@ -1381,7 +1422,8 @@ fm_dod_ready_evidence_binding() {  # <project>
 }
 
 # Runs command set <name> for <url> at <head>: 0 and no output when it passes,
-# 1 with a one-line reason otherwise. Only fm_dod_ready_evidence_register calls it.
+# 1 with a one-line reason otherwise. fm_dod_ready_evidence_register calls it,
+# and so does bin/fm-pr-merge.sh before it prints a merger handoff.
 fm_dod_ready_evidence_run() {  # <name> <project> <url> <head>
   local name=$1 project=$2 url=$3 head=$4 file out rc secs=${FM_READY_EVIDENCE_TIMEOUT:-30} lib_dir
   lib_dir=$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)
@@ -1394,7 +1436,7 @@ fm_dod_ready_evidence_run() {  # <name> <project> <url> <head>
     printf '%s\n' "ready evidence $name cannot run: the project clone ${project:-(none)} is missing"
     return 1
   fi
-  out=$(cd "$project" && fm_run_timed "$secs" bash -e -o pipefail "$file" "$url" "$head" 2>&1 </dev/null) && return 0
+  out=$(cd "$project" && fm_run_timed "$secs" env FM_BIN="$lib_dir" bash -e -o pipefail "$file" "$url" "$head" 2>&1 </dev/null) && return 0
   rc=$?
   fm_timed_out "$rc" && out="timed out after ${secs}s"
   out=$(printf '%s' "$out" | tr '\r\n\t' '   ' | cut -c1-500)

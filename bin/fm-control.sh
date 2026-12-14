@@ -6,6 +6,7 @@
 #        fm-control.sh <task-id> exit [--stop-background]
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
+#                                         [--reason <word>]
 #                                         (--note <text> | --note-file <path>)
 #        fm-control.sh <task-id> submit-pending
 #        fm-control.sh <task-id> clear-pending
@@ -31,6 +32,12 @@
 #              state is never rewritten as proof of the action. Devin
 #              cancellation invalidates it to unknown because its native hooks
 #              emit no cancellation close; this is not a success claim.
+#              abacusai emits no hook on an interrupt either, so after its
+#              Escape the control plane reads the screen through the
+#              version-pinned check in bin/fm-abacusai-lib.sh and closes the
+#              record idle (source abacusai-screen) only when that reading
+#              proves no turn is running on the recorded verified version;
+#              otherwise it invalidates the record to unknown, as for Devin.
 #              An adapter whose repeated interrupt key does something else on
 #              an idle agent (Devin's revert picker) sends its later presses
 #              only after the first press rendered a running turn, and
@@ -118,6 +125,16 @@
 #              inherits the local copy but none of the conversation; a
 #              secondmate reconciles its own home's records at startup, so its
 #              standing charter is never rewritten.
+#              --reason names why, in one lowercase word of letters and
+#              dashes (at most 32), for the task.relaunched record in the fleet
+#              ledger (docs/fleet-ledger.md); it defaults to "control". Callers
+#              that relaunch on their own pass theirs: idle-stop and unpark
+#              and park-restore (bin/fm-tree-park.sh), review-park
+#              (bin/fm-park.sh), approval-failover (bin/fm-approval-failover.sh),
+#              secondmate-restart (bin/fm-secondmate-restart.sh); an operator
+#              may pass stuck, crash, or quota. It reaches the ledger as
+#              FM_RELAUNCH_REASON on the bin/fm-spawn.sh call only, so a value
+#              inherited from the caller's environment never overrides it.
 #              Records a durable checkpoint and that note, exits the old agent,
 #              then delegates the launch to its single owner,
 #              bin/fm-spawn.sh --relaunch. A failure before publication keeps
@@ -274,6 +291,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 # shellcheck source=bin/fm-operational-input.sh
 . "$SCRIPT_DIR/fm-operational-input.sh"
+# shellcheck source=bin/fm-abacusai-lib.sh
+. "$SCRIPT_DIR/fm-abacusai-lib.sh"
 # shellcheck source=bin/fm-brief-include-lib.sh
 . "$SCRIPT_DIR/fm-brief-include-lib.sh"
 
@@ -346,6 +365,8 @@ EFFORT_SET=0
 ACCOUNT_SET=0
 NOTE=
 NOTE_SET=0
+REASON=control
+REASON_SET=0
 STOP_BACKGROUND=0
 control_want_value=
 for control_arg in "$@"; do
@@ -358,6 +379,7 @@ for control_arg in "$@"; do
       model) NEW_MODEL=$control_arg; MODEL_SET=1 ;;
       effort) NEW_EFFORT=$control_arg; EFFORT_SET=1 ;;
       account) NEW_ACCOUNT=$control_arg; ACCOUNT_SET=1 ;;
+      reason) REASON=$control_arg; REASON_SET=1 ;;
       note) NOTE=$control_arg; NOTE_SET=1 ;;
       note_file)
         [ -f "$control_arg" ] || die "--note-file '$control_arg' is not a readable file"
@@ -377,6 +399,8 @@ for control_arg in "$@"; do
     --effort=*) NEW_EFFORT=${control_arg#--effort=}; EFFORT_SET=1 ;;
     --account) control_want_value=account ;;
     --account=*) NEW_ACCOUNT=${control_arg#--account=}; ACCOUNT_SET=1 ;;
+    --reason) control_want_value=reason ;;
+    --reason=*) REASON=${control_arg#--reason=}; REASON_SET=1 ;;
     --stop-background) STOP_BACKGROUND=1 ;;
     --note) control_want_value=note ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
@@ -395,9 +419,14 @@ if [ -n "$control_want_value" ]; then
 fi
 
 if [ "$VERB" != relaunch ]; then
-  [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$NOTE_SET" = 0 ] \
-    || die "--harness, --model, --effort, --account, and --note apply to 'relaunch' only"
+  [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$REASON_SET" = 0 ] && [ "$NOTE_SET" = 0 ] \
+    || die "--harness, --model, --effort, --account, --reason, and --note apply to 'relaunch' only"
 fi
+case "$REASON" in
+  [a-z]*) case "$REASON" in *[!a-z-]*) die "--reason must be one lowercase word of letters and dashes" ;; esac ;;
+  *) die "--reason must be one lowercase word of letters and dashes" ;;
+esac
+[ "${#REASON}" -le 32 ] || die "--reason must be at most 32 characters"
 [ "$ACCOUNT_SET" = 0 ] || [ -n "$NEW_ACCOUNT" ] || die "--account requires a non-empty value"
 if [ "$VERB" != exit ] && [ "$STOP_BACKGROUND" = 1 ]; then
   die "--stop-background applies to 'exit' only"
@@ -486,7 +515,7 @@ HARNESS=$(fm_control_harness_family "$RECORDED_HARNESS") \
   || die "task $ID records harness '${RECORDED_HARNESS:-none}', which has no verified control mechanics; fm-control refuses to guess an interrupt key or exit command"
 fm_control_harness_supported "$HARNESS" \
   || die "task $ID records harness '${RECORDED_HARNESS:-none}', which has no verified control mechanics; fm-control refuses to guess an interrupt key or exit command"
-# The recorded harness scopes the kiro-only composer rules for every composer
+# The recorded harness scopes the harness-only composer rules for every composer
 # read this control action makes (fm_composer_kiro_scope in bin/fm-composer-lib.sh).
 # shellcheck disable=SC2034
 FM_COMPOSER_HARNESS=$HARNESS
@@ -683,6 +712,71 @@ interrupt_cancel_claim() {
   printf 'unconfirmed'
 }
 
+# settle_abacusai_interrupt <gen> <seq> <prior-state>: after an abacusai
+# interrupt, which fires no hook, settle the busy record from the screen. Only
+# on the recorded verified version (abacusai_version= in the task record) is
+# the reading trusted: the viewport is polled for up to SETTLE_WAIT until
+# fm_abacusai_interrupt_screen_verdict reads idle, which closes the record
+# idle. Any other outcome, or an unverified version, invalidates the record to
+# unknown, except that a record already idle before the Escape (<prior-state>,
+# closed by the agent's own Stop) is kept unless the screen shows a running
+# turn or a prompt. The write carries --if-seq <seq>, so a hook that advanced
+# the record after the Escape, even between this read and the write, keeps
+# its newer event. When that newer event is busy and the screen had read idle,
+# the close is retried once: the fresh seq is read first, the screen is read
+# again against it, and idle is written with --if-seq <fresh seq> only when
+# that second read is still idle, so a turn that started (a queued prompt's
+# UserPromptSubmit, or a PostToolUse from work that kept running) keeps its
+# busy record, and so does any event that lands after the fresh seq. A newer
+# non-busy event always wins. Prints the outcome: idle, working,
+# prompt, unknown, unverified-version, or superseded, with ` record=kept` when
+# nothing was written for an already-idle record.
+settle_abacusai_interrupt() {  # <gen> <seq> <prior-state>
+  local gen=$1 seq=$2 prior=${3:-} version verdict=unknown elapsed=0 screen state=unknown rc=0 rec
+  local -a if_seq=()
+  # shellcheck source=bin/fm-composer-lib.sh
+  declare -F fm_busy_lines_match >/dev/null 2>&1 || . "$SCRIPT_DIR/fm-composer-lib.sh"
+  version=$(fm_meta_get "$META" abacusai_version)
+  if [ "$version" != "$FM_ABACUSAI_SCREEN_VERSION" ]; then
+    verdict=unverified-version
+  else
+    while :; do
+      screen=$(fm_backend_visible_capture "$BACKEND" "$T" "$LABEL" 2>/dev/null) || screen=
+      verdict=$(fm_abacusai_interrupt_screen_verdict "$screen")
+      [ "$verdict" != idle ] || break
+      awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' || break
+      sleep "$POLL"
+      elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+    done
+  fi
+  [ "$verdict" != idle ] || state=idle
+  if [ "$prior" = idle ] && [ "$verdict" != working ] && [ "$verdict" != prompt ]; then
+    printf '%s record=kept' "$verdict"
+    return 0
+  fi
+  case "$seq" in ''|*[!0-9]*) ;; *) if_seq=(--if-seq "$seq") ;; esac
+  "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" "$state" \
+    --gen "$gen" --source abacusai-screen --event interrupt ${if_seq[@]+"${if_seq[@]}"} >/dev/null 2>&1 || rc=$?
+  if [ "$rc" = 3 ] && [ "$state" = idle ]; then
+    rec=$(fm_busy_record_read "$STATE" "$ID" 2>/dev/null) || rec=
+    case "$rec" in
+      'busy '*)
+        screen=$(fm_backend_visible_capture "$BACKEND" "$T" "$LABEL" 2>/dev/null) || screen=
+        if [ "$(fm_abacusai_interrupt_screen_verdict "$screen")" = idle ]; then
+          rc=0
+          "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" idle \
+            --gen "$gen" --source abacusai-screen --event interrupt --if-seq "${rec##* }" >/dev/null 2>&1 || rc=$?
+        fi
+        ;;
+    esac
+  fi
+  if [ "$rc" = 3 ]; then
+    printf 'superseded'
+    return 0
+  fi
+  printf '%s' "$verdict"
+}
+
 # deliver_interrupt: deliver and observe the strongest adapter-owned
 # cancellation claim available after delivery. `not-running` means an armed
 # adapter's first press rendered no running turn, so nothing was cancelled; a
@@ -694,7 +788,7 @@ interrupt_cancel_claim() {
 # claim, and the busy close written here because a cancelled turn emits no
 # stop hook (verified live).
 deliver_interrupt() {
-  local cancel devin_gen='' port cred token
+  local cancel devin_gen='' abacusai_gen='' abacusai_seq='' abacusai_prior='' rec port cred token
   if [ "$(fm_control_interrupt_transport "$HARNESS")" = rest ]; then
     port=$(fm_meta_get "$META" polytoken_port)
     cred=$(fm_meta_get "$META" polytoken_credential)
@@ -719,6 +813,13 @@ deliver_interrupt() {
   if [ "$HARNESS" = devin ]; then
     devin_gen=$(fm_busy_current_gen "$STATE" "$ID" 2>/dev/null || true)
   fi
+  # abacusai fires no hook for an interrupt (settle_abacusai_interrupt).
+  if [ "$HARNESS" = abacusai ]; then
+    abacusai_gen=$(fm_busy_current_gen "$STATE" "$ID" 2>/dev/null || true)
+    rec=$(fm_busy_record_read "$STATE" "$ID" 2>/dev/null) || rec=
+    abacusai_seq=${rec##* }
+    abacusai_prior=${rec%% *}
+  fi
   # T3 Code has no keys: its native interrupt confirms the run's end itself.
   if [ "$BACKEND" = t3code ]; then
     cancel=$(fm_backend_t3code_native_interrupt "$T") \
@@ -735,6 +836,9 @@ deliver_interrupt() {
     if [ "$HARNESS" = devin ] && [ -n "$devin_gen" ]; then
       "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" unknown \
         --gen "$devin_gen" --source fm-interrupt --event interrupt >/dev/null 2>&1 || true
+    fi
+    if [ "$HARNESS" = abacusai ] && [ -n "$abacusai_gen" ]; then
+      cancel="$cancel screen=$(settle_abacusai_interrupt "$abacusai_gen" "$abacusai_seq" "$abacusai_prior")"
     fi
   fi
   [ "$INTERRUPT_HAZARD" = none ] || cancel="$cancel revert-picker=$INTERRUPT_HAZARD"
@@ -1408,7 +1512,7 @@ do_relaunch() {
   [ "$TARGET_MODEL" = default ] || spawn_args+=(--model "$TARGET_MODEL")
   [ "$TARGET_EFFORT" = default ] || spawn_args+=(--effort "$TARGET_EFFORT")
   [ -z "$TARGET_ACCOUNT" ] || spawn_args+=(--account "$TARGET_ACCOUNT")
-  if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" \
+  if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_RELAUNCH_REASON="$REASON" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
     RELAUNCH_META_PUBLISHED=1
     # $T was resolved from the record before the launch. When the recorded

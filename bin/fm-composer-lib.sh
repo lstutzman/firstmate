@@ -252,7 +252,10 @@ fm_composer_normalize_trim_var() {  # <varname>
 # idle row, FM_COMPOSER_HINTED_IDLE_RE_DEFAULT). A caller that knows its target's
 # recorded harness sets it for its reads (bin/fm-send.sh, bin/fm-control.sh, the
 # watcher's and process-event re-rings); an unset or other value leaves every
-# read exactly as it was before kiro existed.
+# read exactly as it was before kiro existed. The same variable set to abacusai
+# turns on the abacusai-only rules: its titled top rule
+# (_fm_composer_titled_rule_row) and its busy rows for a tmux submit
+# (fm_tmux_submit_busy_harness in bin/fm-tmux-lib.sh).
 fm_composer_kiro_scope() {
   [ "${FM_COMPOSER_HARNESS:-}" = kiro ]
 }
@@ -317,6 +320,10 @@ fm_composer_kiro_scope() {
 # index is kept untested rather than converted, and indices 0-15 stay untested
 # because every terminal theme remaps them. The base 30-37 / 90-97 foregrounds
 # still just end a dark run.
+# A reverse-video (SGR 7) run directly followed by de-emphasised text is dropped
+# too: it is the cursor cell Claude draws over the first character of its grey
+# suggestion. Reverse text with no ghost after it (a cursor at the end of typed
+# input) is kept.
 # The dim/faint and dark-foreground states are tracked together as "de-emphasis";
 # codes are processed left to right within a sequence, so "ESC[0;2m" reads as dim.
 # LC_ALL=C makes awk walk bytes, so multibyte glyphs (e.g. ❯) and de-emphasised
@@ -398,7 +405,7 @@ fm_composer_strip_ghost() {
       return ((299*r + 587*g + 114*b) / 1000 < ceiling_for(r, g, b)) ? 1 : 0
     }
     {
-      line = $0; out = ""; dim = 0; darkfg = 0; n = length(line); i = 1
+      line = $0; out = ""; dim = 0; darkfg = 0; rev = 0; held = ""; n = length(line); i = 1
       while (i <= n) {
         c = substr(line, i, 1)
         if (c == "\033") {            # ESC: consume a CSI ... final-byte sequence
@@ -421,7 +428,9 @@ fm_composer_strip_ghost() {
                 } else if (code == "48" || code == "58") {
                   p = skip_color_payload(a, p, k)
                 } else if (code == "2") dim = 1
-                else if (code == "0") { dim = 0; darkfg = 0 }
+                else if (code == "7") rev = 1
+                else if (code == "27") rev = 0
+                else if (code == "0") { dim = 0; darkfg = 0; rev = 0 }
                 else if (code == "22") dim = 0
                 else if (code == "39") darkfg = 0
                 else if (code + 0 >= 30 && code + 0 <= 37) darkfg = 0
@@ -432,10 +441,15 @@ fm_composer_strip_ghost() {
           }
           i = i + 1; continue          # lone/other ESC: drop the ESC byte only
         }
-        if (dim == 0 && darkfg == 0) out = out c   # keep only non-de-emphasised bytes
+        # A reverse-video run is the terminal cursor cell. Claude draws it on the
+        # first character of its suggestion, so a run directly followed by
+        # de-emphasised text is part of that suggestion, not typed input.
+        if (dim != 0 || darkfg != 0) held = ""
+        else if (rev) held = held c
+        else { out = out held c; held = "" }
         i++
       }
-      print out
+      print out held
     }
   '
 }
@@ -460,6 +474,7 @@ fm_composer_strip_ghost() {
 # devin: "esc twice to interrupt" and its "❭ Guide Devin while it works" working composer;
 # cortex: "(esc to interrupt)" on its spinner row and "Type to queue message..." in its working composer;
 # commandcode: "esc to interrupt" beside a bullet-framed elapsed cell.
+# abacusai: "(esc/ctrl+c to interrupt)" on its spinner row and "enter to queue · ctrl+x ctrl+s to steer" in its working composer.
 # kiro: "Kiro is working".
 # Claude's current spinner has a rotating glyph and word, but every active-turn
 # line has an ellipsis followed by a parenthesized elapsed duration. Keep this
@@ -500,6 +515,16 @@ FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT='esc twice to interrupt|^[[:space:]]*❭ Gu
 # composer reads `Type to queue message...`, with a `Type to queue next message`
 # footer. Independent delivery signals, never semantic worker-state evidence.
 FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT='\(esc to interrupt\)|Type to queue message\.\.\.|Type to queue next message'
+# Abacus AI CLI 2.10.23: the spinner row ends `(esc/ctrl+c to interrupt)` and
+# the working composer row reads `❯ enter to queue · ctrl+x ctrl+s to steer`
+# on tmux and `❯ enter to queue · ctrl+enter to steer` on Herdr, which offers
+# the ctrl+enter chord (docs/verification/abacusai.md). Each is anchored to
+# its own row, so echoed text quoting either string elsewhere does not match.
+# Independent delivery signals. bin/fm-abacusai-lib.sh's version-pinned
+# interrupt check reads these same two signals through fm_busy_lines_match.
+# They are not part of the harness-less union above: a tmux submit to an
+# abacusai pane names the harness instead (fm_tmux_submit_busy_harness).
+FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT='\(esc/ctrl\+c to interrupt\)[[:space:]]*$|^[[:space:]]*❯[[:space:]]+enter to queue · (ctrl\+x ctrl\+s|ctrl\+enter) to steer[[:space:]]*$'
 # Command Code 1.74.1 renders one status row while a turn runs, for example
 # ` ○ Contemplificating…  esc to interrupt • 2s • ↓ 41`: the `esc to interrupt`
 # token and the bullet-framed elapsed cell are independent delivery signals, and
@@ -578,6 +603,7 @@ fm_busy_lines_match() {  # [harness]
       claude) regex=$FM_DELIVERY_CLAUDE_BUSY_REGEX_DEFAULT ;;
       devin) regex=$FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT ;;
       cortex) regex=$FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT ;;
+      abacusai) regex=$FM_DELIVERY_ABACUSAI_BUSY_REGEX_DEFAULT ;;
       hermes) regex='^[[:space:]]*─.*·[[:space:]]*[0-9]+([.][0-9]+)?s[[:space:]]*│|^[[:space:]]*([a-z0-9][a-z0-9_-]*[[:space:]]+)?❯[[:space:]]+Ctrl[+]C to interrupt…' ;;
       commandcode) regex=$FM_DELIVERY_COMMANDCODE_BUSY_REGEX_DEFAULT ;;
       codex) regex=$FM_DELIVERY_CODEX_BUSY_REGEX_DEFAULT ;;
@@ -895,10 +921,10 @@ fm_composer_classify_content() {  # <bordered> <content> [idle_re] [idle_case] [
   # emptying it, because a terminal draws the cell under its cursor in reverse
   # video (SGR 7) - neither dim/faint nor a dark foreground, so that one
   # character survives a stripper built for the other two. cursor-agent renders
-  # exactly this shape: a dim `Plan, search, build anything` whose first
-  # character is reverse-video, leaving a lone `P` (verified live on
-  # cursor-agent 2026.08.11-e8db854). Judging that remnant on its own reads
-  # `pending` on a genuinely idle pane.
+  # this shape: a dim `Plan, search, build anything` with the cursor cell in
+  # reverse video. A cursor cell directly before dim text is stripped with it,
+  # but one on the last character survives as a lone `g`. Judging that remnant
+  # on its own reads `pending` on a genuinely idle pane.
   # The plain row is the styling-independent signal, so consult it here. This
   # stays safe in the false-EMPTY direction because it demands the remnant be a
   # PROPER, strictly shorter substring of a plain row that matches a full
@@ -984,11 +1010,29 @@ _fm_composer_pi_separator_row() {  # <trimmed-row>
 # (issue #1988). Title text is ASCII-printable only, the same boundary
 # _fm_composer_titled_bottom_ok holds; any other glyph leaves residue, and the
 # verdict stays `unknown`, the safe direction.
+#
+# One non-ASCII title shape is known: the Abacus AI CLI 2.10.23 status line is
+# its composer's top rule, `──── <model> • <cwd>`, where a long cwd is cut
+# short with `…` (verified on Herdr, which has no cursor row to anchor the
+# composer instead). Only when the caller names the pane's harness as abacusai
+# (FM_COMPOSER_HARNESS, see fm_composer_kiro_scope) does a title holding
+# exactly one ` • ` map that bullet and any `…` to single ASCII columns; every
+# other harness, a read with no harness named, and every other glyph still
+# leave residue.
 _fm_composer_titled_rule_row() {  # <trimmed-row> <plain-rule-spaces>
-  local row=$1 expected=$2 spaces
+  local row=$1 expected=$2 spaces title=
   case "$row" in
     ────────*) ;;
     *) return 1 ;;
+  esac
+  [ "${FM_COMPOSER_HARNESS:-}" != abacusai ] || title=${row##*─}
+  case "$title" in
+    ' '[!' ']*' • '[!' ']*)
+      if [ "${title#*•}" = "${title##*•}" ]; then
+        row=${row/ • / . }
+        row=${row//…/.}
+      fi
+      ;;
   esac
   spaces=${row//─/ }
   spaces=$(printf '%s' "$spaces" | LC_ALL=C sed 's/[!-~]/ /g')
@@ -2270,7 +2314,7 @@ _fm_composer_claude_limit_dialog() {  # <plain-screen> -> dialog name
     /[^ \t\r]/ { n++ }
     /^[ \t]*What do you want to do\?[ \t\r]*$/ { q = n }
     /^[^0-9]*[0-9]+\.[ \t]+Stop( and wait for limit to reset)?[ \t\r]*$/ { o = n }
-    /^[ \t]*Enter to confirm[^[:alnum:]]+Esc to cancel[ \t\r]*$/ { f = n }
+    /^[ \t]*[Ee]nter to confirm[^[:alnum:]]+[Ee]sc to cancel[ \t\r]*$/ { f = n }
     END {
       if (q && o && f && q < o && o < f && n - f <= 2) printf "%s", "'"$FM_COMPOSER_CLAUDE_LIMIT_DIALOG_NAME"'"
       else exit 1
@@ -2281,6 +2325,7 @@ _fm_composer_claude_limit_dialog() {  # <plain-screen> -> dialog name
 _fm_composer_plain_blocking_dialog_codes() {  # <plain-screen> -> dialog name
   printf '%s\n' "$1" | LC_ALL=C awk '
     # Claude Code 2.1.289: /exit while a background shell is still running.
+    # 2.1.341 draws the footer in lower case; the footer test below takes both.
     /^[ \t]*Background work is running[ \t\r]*$/ { claude_heading = 1 }
     claude_heading && /^[ \t]*❯ 1\. Exit and stop tasks[ \t\r]*$/ { claude_selected = 1 }
 
@@ -2309,7 +2354,7 @@ _fm_composer_plain_blocking_dialog_codes() {  # <plain-screen> -> dialog name
 
     /[^ \t\r]/ { last = $0 }
     END {
-      if (claude_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/)
+      if (claude_selected && last ~ /^[ \t]*[Ee]nter to confirm · [Ee]sc to cancel[ \t\r]*$/)
         printf "%s", "Claude background-task exit picker"
       else if (picker == 5 && last ~ /^[ \t]*(enter confirm · esc skip|Press enter to confirm or esc to go back)[ \t\r]*$/)
         printf "%s", "Codex hook review picker"

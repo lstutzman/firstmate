@@ -1097,7 +1097,7 @@ The same menu code builds the dialog titled `What do you want to do?`, formats t
 Not checked, so not claimed:
 
 - The rendered pane of this dialog on 2.1.319, including whether a status line is drawn under the `Enter to confirm · Esc to cancel` row (the signature admits up to two such rows) and which of the stop labels a given launch shows.
-- The prompt's footer text, which is taken from the fork's capture below and from the other picker recorded in `fm_composer_blocking_dialog`.
+- The prompt's footer text, which is taken from the fork's capture below and from the other picker recorded in `fm_composer_blocking_dialog`. The signature also takes a lower-case `enter`/`esc` footer because Claude Code 2.1.341 lower-cased that exit picker's footer; no 2.1.341 capture of this prompt exists.
 - That Escape leaves the composer empty: the cancel handler can prefill a continue draft when the build's own automatic continue is armed, which would make `fm-send` skip its ring until the draft is cleared.
 - A full recovery against a live stalled crew.
 

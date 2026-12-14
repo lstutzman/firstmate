@@ -3697,7 +3697,7 @@ fm_wake_latest_event() {  # <validated-status-path> <tail-byte-cap>
 # raw queue consumption and released the append lock.
 fm_wake_print_annotations() {  # <deduped-raw-rows> [<presentation-snapshot>]
   local rows=$1 snapshot=${2:-} manifest status_key mode path prefix line task endpoint
-  local snapshot_task snapshot_endpoint _snapshot_ident offset last_event event_line
+  local snapshot_task snapshot_endpoint _snapshot_ident offset last_event event_line replay_max replay_total replay_skip
   local wake_t='' wake_key=''
   local LC_ALL=C
 
@@ -3771,8 +3771,22 @@ EOF
       continue
     fi
     last_event=$FM_WAKE_EVENT_LINE
+    # A replay longer than FM_STATUS_REPLAY_MAX_LINES (default 200), such as a
+    # whole log after its cursor reset, keeps only its newest lines behind one
+    # annotation naming the skipped count and the file; that line is no status
+    # event, so bin/fm-wake-summary.sh never folds the row it belongs to.
+    replay_max=${FM_STATUS_REPLAY_MAX_LINES:-200}
+    case "$replay_max" in ''|*[!0-9]*|0) replay_max=200 ;; esac
+    replay_total=$(printf '%s\n' "$FM_WAKE_UNREAD_LINES" | grep -c . || true)
+    replay_skip=0
+    if [ "$replay_total" -gt "$replay_max" ]; then
+      replay_skip=$((replay_total - replay_max))
+      printf 'wake annotation: unread wake-EVENT since last drain, not current state: %s: [%d older unread lines skipped from %s; open decisions among them are listed under OPEN DECISIONS]\n' \
+        "$status_key" "$replay_skip" "$path" || return 1
+    fi
     while IFS= read -r event_line || [ -n "$event_line" ]; do
       [ -n "$event_line" ] || continue
+      if [ "$replay_skip" -gt 0 ]; then replay_skip=$((replay_skip - 1)); continue; fi
       # Builtin substitution, not a printf|tr pipeline: a fork per unread line
       # cost about 19s per queued wake on a 10,000-line status log (FLEET-432).
       event_line=${event_line//$'\t'/ }

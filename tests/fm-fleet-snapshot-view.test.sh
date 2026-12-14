@@ -1559,6 +1559,75 @@ EOF
   pass "home-summary counts held in-flight external waits"
 }
 
+# FLEET: an in-flight item that waits until a future time (a held backlog item with hold-until
+# ahead, or a child whose own latest line is paused with an until time ahead) is counted in
+# counts.dated_wait_in_flight, and a paused child also in counts.dated_wait_child_holds, so the
+# silent-mate alarm does not read the wait as silent work. A past or absent time is not a wait.
+test_home_summary_dated_wait_in_flight_is_counted() {
+  local home fakebin out
+  home=$(make_home summary-dated-wait)
+  fakebin=$(make_fakebin "$home")
+  write_dated_backlog() {
+    cat > "$home/data/backlog.md" <<EOF
+## In flight
+- [ ] dated-item - Dated item (repo: alpha) (kind: ship) (since 2026-07-11)$1
+
+## Queued
+
+## Done
+EOF
+  }
+  assert_dated() {
+    out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_NOW=2026-12-11T14:00:00Z "$SNAPSHOT" --secondmate-home-summary)
+    printf '%s' "$out" | jq -e "$1" >/dev/null || fail "$2: $out"
+  }
+  write_dated_backlog " (hold: audit waits for the copy) (hold-kind: time) (hold-until: 2026-12-18)"
+  assert_dated '.counts.in_flight == 1 and .counts.dated_wait_in_flight == 1 and .counts.dated_wait_child_holds == 0' \
+    "a held item with hold-until ahead is a dated wait"
+  write_dated_backlog " (hold: audit waits for the copy) (hold-kind: time) (hold-until: 2026-12-10)"
+  assert_dated '.counts.in_flight == 1 and .counts.dated_wait_in_flight == 0' "a past hold-until is not a wait"
+  write_dated_backlog " (hold: audit waits for the copy) (hold-kind: time)"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a held item with no hold-until is not a dated wait"
+  write_dated_backlog " (hold: choose a route) (hold-kind: captain) (hold-until: 2026-12-18)"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a captain hold is not a dated wait"
+  write_dated_backlog " (hold: waits on the vendor) (hold-kind: external) (hold-until: 2026-12-18)"
+  assert_dated '.counts.in_flight == 1 and .counts.external_wait_in_flight == 1 and .counts.dated_wait_in_flight == 0' \
+    "an external hold with hold-until ahead is counted once, as an external wait"
+  write_dated_backlog ""
+  mkdir -p "$home/projects/dated"
+  fm_write_meta "$home/state/dated-item.meta" \
+    "window=firstmate:fm-dated-item" "worktree=$home/projects/dated" \
+    "project=alpha" "harness=claude" "kind=ship" "mode=no-mistakes"
+  record_claude_idle "$home/state" dated-item
+  printf 'paused [at=1000]: waiting on the copy; until 2026-12-18T00:00Z\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.in_flight == 1 and .counts.child_holds == 1 and .counts.dated_wait_in_flight == 1
+    and .counts.dated_wait_child_holds == 1' "a child paused with an until time ahead is a dated wait"
+  printf 'paused [at=1000]: waiting on the copy; until 2026-12-10T00:00Z\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.child_holds == 1 and .counts.dated_wait_in_flight == 0 and .counts.dated_wait_child_holds == 0' \
+    "a child paused with a past until time is not a wait"
+  printf 'paused [until=2026-12-18T00:00Z] [at=1000]: waiting on the copy\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 1 and .counts.dated_wait_child_holds == 1' \
+    "a child paused with an until tag ahead is a dated wait"
+  printf 'paused [until=2026-12-10T00:00Z] [at=1000]: waiting on the copy\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a child paused with a past until tag is not a wait"
+  printf 'paused [at=1000]: waiting on the copy; see [until=2026-12-18T00:00Z]\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 0' "an until tag after the first colon is not a dated wait"
+  printf 'paused [at=1000]: waiting on the copy\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a child paused with no until time is not a dated wait"
+  printf 'working [at=1000]: building; until 2026-12-18T00:00Z\n' > "$home/state/dated-item.status"
+  assert_dated '.counts.dated_wait_in_flight == 0' "a working child is not a dated wait"
+  write_dated_backlog " (hold: audit waits for the copy) (hold-kind: time) (hold-until: 2026-12-18)"
+  fm_write_meta "$home/state/dated-item.meta" \
+    "window=firstmate:fm-dated-item" "worktree=$home/projects/dated" \
+    "project=alpha" "harness=claude" "kind=ship" "mode=no-mistakes" "ready_branch=fm/dated-item"
+  printf 'done [at=1000]: branch fm/dated-item pushed, no PR\n' > "$home/state/dated-item.status"
+  assert_dated '.valid == true and .counts.in_flight == 1 and .counts.waiting_on_merge == 1
+    and .counts.dated_wait_in_flight == 0' \
+    "a held item with hold-until ahead whose child waits on merge is counted once, as waiting on merge"
+  unset -f write_dated_backlog assert_dated
+  pass "home-summary counts dated in-flight waits"
+}
+
 # The holds array is capped (FM_SNAPSHOT_SECONDMATE_QUEUED) while counts.holds is not, so
 # counts.child_holds carries the untruncated child-state hold count the alarm reads.
 test_home_summary_child_holds_count_survives_truncation() {
@@ -1622,6 +1691,78 @@ test_home_summary_queue_counts_survive_truncation() {
   printf '%s' "$out" | jq -e '.counts.queued_unheld == 1 and .counts.queued_oldest_since == null' >/dev/null \
     || fail "an undated queue has no oldest date: $out"
   pass "home-summary counts unheld queued rows and their oldest filing date past the cap"
+}
+
+# The stream surface lists every in-flight and queued row (not the capped queued array) with its `band:` line, and
+# marks which queued rows could start now: no hold, no unresolved blocker, no hold-until after today.
+test_home_summary_stream_rows() {
+  local home fakebin out
+  home=$(make_home summary-stream-rows)
+  fakebin=$(make_fakebin "$home")
+  {
+    printf '## In flight\n'
+    printf -- '- [ ] top-live - Top live (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine, number one\n'
+    printf -- '- [ ] top-finished - Top finished (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] top-gone - Top gone (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] top-remote - Top remote (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] top-orphan - Top orphan (repo: alpha) (kind: ship) (since 2026-12-01)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] other-scout - Other scout (repo: alpha) (kind: scout) (since 2026-12-01)\n'
+    printf -- '- [ ] other-sec - Other security (repo: alpha) (kind: ship) (since 2026-12-01)\n'
+    printf '\n## Queued\n'
+    printf -- '- [ ] top-ready - Top ready (repo: alpha) (kind: ship) (since 2026-12-02)\n  source: lee\n  band: 0: Wolverine, number one\n'
+    printf -- '- [ ] top-held - Top held (repo: alpha) (kind: ship) (since 2026-12-02) (hold: waits on PC-1) (hold-kind: external)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] top-dated - Top dated (repo: alpha) (kind: ship) (since 2026-12-02) (hold-until: 2999-01-01)\n  band: 0: Wolverine\n'
+    printf -- '- [ ] top-blocked - Top blocked (repo: alpha) (kind: ship) (since 2026-12-02) blocked-by: top-live - waits\n  band: 0: Wolverine\n'
+    printf -- '- [ ] other-1 - Other (repo: alpha) (kind: ship) (since 2026-12-03)\n'
+    printf '\n## Done\n'
+  } > "$home/data/backlog.md"
+  fm_write_meta "$home/state/top-live.meta" "window=firstmate:fm-top-live" "project=alpha" "harness=claude" "kind=ship"
+  record_claude_idle "$home/state" top-live
+  mkdir -p "$home/projects/top-finished"
+  fm_write_meta "$home/state/top-finished.meta" "window=firstmate:fm-top-finished" "worktree=$home/projects/top-finished" \
+    "project=alpha" "harness=claude" "kind=ship"
+  record_claude_idle "$home/state" top-finished
+  printf 'done [at=%s]: finished\n' "$(( $(date +%s) - 5000 ))" > "$home/state/top-finished.status"
+  fm_write_meta "$home/state/top-gone.meta" "window=firstmate:fm-top-gone" "project=alpha" "harness=claude" "kind=ship"
+  fm_write_meta "$home/state/other-scout.meta" "window=firstmate:fm-other-scout" "project=alpha" "harness=claude" "kind=scout"
+  fm_write_meta "$home/state/other-sec.meta" "window=firstmate:fm-other-sec" "project=alpha" "harness=claude" "kind=ship"
+  mkdir -p "$home/data/other-sec"
+  printf '# Setup\nPR drain: security\n' > "$home/data/other-sec/brief.md"
+  fm_write_meta "$home/state/top-remote.meta" "remote_host=fixture.invalid" "remote_backend=tmux" "project=alpha" "harness=claude" "kind=ship"
+  cat > "$fakebin/tmux-real" < "$fakebin/tmux"
+  # shellcheck disable=SC2016 # The wrapper's own arguments expand when it runs.
+  printf '#!/usr/bin/env bash\n[ "${1:-}" = list-windows ] && { "%s/tmux-real" "$@" | grep -v fm-top-gone; exit 0; }\nexec "%s/tmux-real" "$@"\n' \
+    "$fakebin" "$fakebin" > "$fakebin/tmux"
+  chmod +x "$fakebin/tmux-real"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_SNAPSHOT_SECONDMATE_QUEUED=1 "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '(.stream.rows | map({(.id): .}) | add) as $r
+    | .stream.total == 12 and .stream.truncated == false and (.queued | length) == 1
+    and $r["other-scout"].kind == "scout" and $r["other-scout"].drain_class == null
+    and $r["other-sec"].kind == "ship" and $r["other-sec"].drain_class == "security" and $r["top-live"].drain_class == null
+    and $r["top-live"].state == "in_flight" and $r["top-live"].band == "0: Wolverine, number one" and $r["top-live"].live == true
+    and $r["top-finished"].live == false and $r["top-gone"].live == false and $r["top-orphan"].live == false
+    and $r["top-remote"].live == true
+    and $r["top-ready"].startable == true and $r["top-ready"].band == "0: Wolverine, number one"
+    and $r["top-held"].startable == false and $r["top-dated"].startable == false and $r["top-blocked"].startable == false
+    and $r["other-1"].startable == true and $r["other-1"].band == null' >/dev/null \
+    || fail "stream rows must list every row with band and startable, past the queued cap: $out"
+  pass "home-summary stream rows carry band, startable and live for every in-flight or queued row"
+}
+
+# Past 400 stream rows the surface keeps the first 400 and says it is truncated, so the alarm never reads a cut list as whole.
+test_home_summary_stream_rows_truncate() {
+  local home fakebin out i
+  home=$(make_home summary-stream-truncate)
+  fakebin=$(make_fakebin "$home")
+  {
+    printf '## In flight\n\n## Queued\n'
+    for i in $(seq 1 401); do printf -- '- [ ] row-%s - Row (repo: alpha) (kind: ship) (since 2026-12-02)\n' "$i"; done
+    printf '\n## Done\n'
+  } > "$home/data/backlog.md"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '.stream.total == 401 and .stream.truncated == true and (.stream.rows | length) == 400' >/dev/null \
+    || fail "a stream past 400 rows must be cut at 400 and marked truncated: $(printf '%s' "$out" | jq -c .stream.total)"
+  pass "home-summary stream rows truncate at 400 and say so"
 }
 
 # A no-mistakes done: written while the daemon still reports the branch's run
@@ -1881,8 +2022,11 @@ fm_test_run \
   test_home_summary_ready_branch_waiting_is_declared_wait \
   test_home_summary_external_hold_done_is_declared_wait \
   test_home_summary_external_wait_in_flight_is_counted \
+  test_home_summary_dated_wait_in_flight_is_counted \
   test_home_summary_child_holds_count_survives_truncation \
   test_home_summary_queue_counts_survive_truncation \
+  test_home_summary_stream_rows \
+  test_home_summary_stream_rows_truncate \
   test_home_summary_pipeline_handoff_done_is_live_work \
   test_home_summary_active_run_makes_done_or_failed_not_terminal \
   test_home_summary_ready_for_no_mistakes_done_is_not_terminal \

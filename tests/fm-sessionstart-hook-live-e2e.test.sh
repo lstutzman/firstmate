@@ -124,6 +124,7 @@ make_lab() {  # <harness> -> echoes lab dir
   ln -sf "$ROOT/bin/fm-wake-lib.sh" "$lab/bin/fm-wake-lib.sh"
   ln -sf "$ROOT/bin/fm-session-lock-lib.sh" "$lab/bin/fm-session-lock-lib.sh"
   ln -sf "$ROOT/bin/fm-omp-process-lib.sh" "$lab/bin/fm-omp-process-lib.sh"
+  ln -sf "$ROOT/bin/fm-agy-process-lib.sh" "$lab/bin/fm-agy-process-lib.sh"
   cat > "$lab/bin/fm-bootstrap.sh" <<'SH'
 #!/usr/bin/env bash
 # Outlives the hook on purpose: the marker can only appear if the worker was
@@ -345,6 +346,10 @@ probe_pi_sessionstart_prerequisite() {
   config="$lab/config"
   sessions="$lab/sessions"
   mkdir -p "$project/.pi/extensions/lib" "$project/bin" "$home/state" "$config" "$sessions"
+  # Pi 1.9.1 plays a one-time fullscreen Radius intro that takes the keyboard
+  # until Escape, unless the agent directory has already recorded it as shown;
+  # typing /new into it opens the Radius login instead. Seed that steady state.
+  printf '{"radiusIntroShown":true}\n' > "$config/settings.json"
   git init -q -b main "$project"
   git -C "$project" config user.email fmtest@example.invalid
   git -C "$project" config user.name fmtest

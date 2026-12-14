@@ -178,7 +178,9 @@ test_timing_log_names_each_queued_wake_and_phase() {
 # forked a printf|tr pipeline. Three queued wakes over 4,000 unread lines each
 # took about 23s that way; without per-line forks they take well under a second,
 # so a generous 8s CPU bound rejects the per-line forks. Annotation text must keep
-# its contract: a tab or CR inside a status line is shown as a space.
+# its contract: a tab or CR inside a status line is shown as a space. The
+# replay cap is raised above these 4,001-line logs so every line is still
+# annotated and the per-line cost stays measured.
 test_long_unread_status_logs_annotate_within_the_bound() {
   local dir state out i j cpu bound=${FM_DRAIN_ANNOTATION_CPU_BOUND:-8}
   dir=$(make_case long-unread)
@@ -194,7 +196,7 @@ test_long_unread_status_logs_annotate_within_the_bound() {
   done
 
   local TIMEFORMAT='%U %S'
-  cpu=$( { time FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2>/dev/null; } 2>&1 ) \
+  cpu=$( { time FM_STATUS_REPLAY_MAX_LINES=5000 FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" 2>/dev/null; } 2>&1 ) \
     || fail "plain drain failed on long unread status logs"
   cpu=$(printf '%s\n' "$cpu" | awk '{ printf "%d", $1 + $2 }')
   [ "$(grep -c '^wake annotation: .*: t[123]\.status: working: routine filler line' "$out")" = 12000 ] \

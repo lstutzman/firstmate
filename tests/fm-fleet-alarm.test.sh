@@ -4,6 +4,8 @@
 set -eu
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+assert_match() { printf '%s' "$1" | grep -Eq -- "$2" || fail "${3:-no match}: wanted /$2/ in: $1"; }
 TMP_ROOT=$(fm_test_tmproot fm-fleet-alarm)
 HOME_FIX="$TMP_ROOT/home"
 # HOME points at a fixture so the alarm reads a synthetic proxy config, never the real one.
@@ -355,6 +357,48 @@ assert_contains "$(run_alarm check)" 'holding work silent' 'in-flight work with 
 mate 0 0 0
 run_alarm check >/dev/null
 pass 'a declared external wait is not silent held work'
+
+# A home whose every in-flight item is a declared wait with its until time still ahead is waiting, not
+# silent (the librarian shape: two items held until future dates, the mate quiet far past the window).
+# The snapshot counts only waits whose time is ahead, so a past until time leaves the counts out and the
+# finding fires as before; a wait beside other in-flight work, or an older summary, still alarms.
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(in_flight=2, holds=0, dated_wait_in_flight=2, dated_wait_child_holds=0)"
+out=$(run_alarm check)
+[ -z "$out" ] || fail "in-flight items all in a dated wait must not alarm: $out"
+edit_mate_summary "value['counts'].update(in_flight=2, holds=0, dated_wait_in_flight=0, dated_wait_child_holds=0)"
+assert_contains "$(run_alarm check)" 'holding work silent' 'dated waits whose time has passed still alarm'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(in_flight=3, holds=0, dated_wait_in_flight=2, dated_wait_child_holds=0)"
+assert_contains "$(run_alarm check)" 'holding work silent' 'other in-flight work beside dated waits still alarms'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(in_flight=2, holds=0, dated_wait_in_flight=2, dated_wait_child_holds=0, active_children=1)"
+assert_contains "$(run_alarm check)" 'holding work silent' 'a working child beside dated waits still alarms'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(active_children=0, in_flight=1, holds=1, child_holds=1, dated_wait_in_flight=1, dated_wait_child_holds=1)"
+out=$(run_alarm check)
+[ -z "$out" ] || fail "a child paused until a future time must not alarm: $out"
+edit_mate_summary "value['counts'].update(dated_wait_in_flight=1, dated_wait_child_holds=0)"
+assert_contains "$(run_alarm check)" 'holding work silent' 'a paused child with no dated wait still alarms'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(in_flight=1, holds=1, child_holds=1, dated_wait_in_flight=2, dated_wait_child_holds=1)"
+assert_contains "$(run_alarm check)" 'invalid work counts' 'dated waits above the in-flight count are invalid, not hidden'
+mate 0 0 0
+run_alarm check >/dev/null
+mate 0 0 9000
+edit_mate_summary "value['counts'].update(in_flight=2, holds=0, waiting_on_merge=1, external_wait_in_flight=1, dated_wait_in_flight=1, dated_wait_child_holds=0)"
+assert_contains "$(run_alarm check)" 'invalid work counts' 'wait counts that together exceed the in-flight count are invalid, not hidden'
+mate 0 0 0
+run_alarm check >/dev/null
+pass 'a dated declared wait is not silent held work'
 
 # An offline laptop has no collected inventory, rather than a broken document.
 printf -- '- gilligan - laptop (host: macbook.invalid; root: /remote/code; home: /remote/gilligan; scope: test; projects: alpha; added 2026-10-26)\n' \
@@ -1139,6 +1183,61 @@ no_work_covered rosetta-step -7200
 assert_contains "$(run_alarm check)" 'holding work silent' 'a no-work mate whose same-key pause is past its until plus the window alarms'
 no_work_covered other-step 3000
 assert_contains "$(run_alarm check)" 'holding work silent' 'a no-work mate with a blocked line under a different key alarms'
+# FLEET-652: work declared by a blocked [cause=external] [dep=pr/...] line is waiting while that PR is open. gh is a fixture.
+mkdir -p "$TMP_ROOT/dep-bin"
+cat > "$TMP_ROOT/dep-bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/state/gh-calls"
+[ ! -f "$FM_HOME/gh-fail" ] || exit 1
+cat "$FM_HOME/gh-state"
+SH
+chmod +x "$TMP_ROOT/dep-bin/gh"
+run_dep() { PATH="$TMP_ROOT/dep-bin:$PATH" run_alarm check; }
+dep_blocked() { # status line tags, gh state
+  mate 0 0 0
+  run_alarm check >/dev/null
+  mate 1 0 7200
+  printf 'blocked [at=%s] %s: waiting on review\n' "$((now - 7200))" "$1" > "$HOME_FIX/state/mate.status"
+  printf '%s\n' "$2" > "$HOME_FIX/gh-state"
+  rm -f "$HOME_FIX/gh-fail" "$HOME_FIX/state/gh-calls"
+}
+dep_blocked '[cause=external] [dep=pr/o/r/109]' CLOSED
+assert_contains "$(run_dep)" 'holding work silent' 'a blocked external line on a closed PR still alarms'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' MERGED
+assert_contains "$(run_dep)" 'holding work silent' 'a blocked external line on a merged PR still alarms'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+touch "$HOME_FIX/gh-fail"
+assert_contains "$(run_dep)" 'holding work silent' 'an unreadable PR state keeps the ordinary check'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+[ -z "$(run_dep)" ] || fail 'a blocked external line on an open PR is waiting, not silent'
+assert_contains "$(cat "$HOME_FIX/state/gh-calls")" 'pr view 109 --repo o/r' 'the PR is read through gh'
+[ "$(wc -l < "$HOME_FIX/state/gh-calls")" = 1 ] || fail 'one gh read per PR per poll'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+mkdir -p "$TMP_ROOT/mate2/state"
+python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); v["home"]=sys.argv[3]; json.dump(v, open(sys.argv[2], "w"))' \
+  "$TMP_ROOT/mate/state/home-summary.json" "$TMP_ROOT/mate2/state/home-summary.json" "$TMP_ROOT/mate2"
+cp "$HOME_FIX/state/mate.status" "$HOME_FIX/state/mate2.status"
+cp "$HOME_FIX/state/mate.meta" "$HOME_FIX/state/mate2.meta"
+printf -- '- mate2 - test domain (home: %s; scope: test; projects: alpha; added 2026-10-26)\n' "$TMP_ROOT/mate2" >> "$HOME_FIX/data/secondmates.md"
+[ -z "$(run_dep)" ] || fail 'two mates blocked on the same open PR are waiting, not silent'
+[ "$(wc -l < "$HOME_FIX/state/gh-calls")" = 1 ] || fail 'two mates on the same PR share one gh read per poll'
+rm -f "$HOME_FIX/state/mate2.status" "$HOME_FIX/state/mate2.meta"
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+edit_mate_summary "value['counts']['decisions_open']=1; value['decisions_open']=[dict(id='ask',key='ask',verb='needs-decision',source='status')]"
+assert_contains "$(run_dep)" 'holding work silent' 'a child asking the mate beside an open-PR wait still alarms'
+dep_blocked '[cause=external] [dep=pr/o/r/109]' OPEN
+{
+  printf 'blocked [at=%s] [key=other-step]: a different blocked step\n' "$((now - 9000))"
+  printf 'blocked [at=%s] [cause=external] [dep=pr/o/r/109]: waiting on review\n' "$((now - 7200))"
+} > "$HOME_FIX/state/mate.status"
+assert_contains "$(run_dep)" 'holding work silent' 'another open blocked line beside an open-PR wait still alarms'
+dep_blocked '[cause=external]' OPEN
+assert_contains "$(run_dep)" 'holding work silent' 'a blocked external line with no dep tag still alarms'
+dep_blocked '[cause=tool] [dep=pr/o/r/109]' OPEN
+assert_contains "$(run_dep)" 'holding work silent' 'a blocked line that is not cause=external still alarms'
+dep_blocked '[cause=external] [dep=task/abc]' OPEN
+assert_contains "$(run_dep)" 'holding work silent' 'a non-PR dep still alarms'
+rm -f "$HOME_FIX/gh-fail" "$HOME_FIX/gh-state"
 mate 0 0 0
 run_alarm check >/dev/null
 now=$(date +%s)
@@ -2282,6 +2381,118 @@ tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\
   || fail 'the expired wait must resolve when the secondmate speaks again'
 pass 'an external wait past its recheck time reaches the captain once and resolves on recovery'
 
+# FLEET-653: a mate that holds only queued backlog items (nothing in flight, no child) is not silent work, even
+# when its status log still folds an older captain-hold needs-decision as open and its latest line is done. A
+# silent key stored by an earlier poll then clears, and a genuinely silent mate still re-emits as expired.
+librarian_mate() {
+  local in_flight=$1 pause=${2:-1} ask=${3:-captain-hold-lib-a-1} blocked=${4:-0} landed=${5:-} truncated=${6:-0} merging=${7:-}
+  printf -- '- mate - test domain (home: %s; scope: test; projects: alpha; added 2026-10-26)\n' "$TMP_ROOT/mate" > "$HOME_FIX/data/secondmates.md"
+  python3 - "$HOME_FIX" "$TMP_ROOT/mate" "$in_flight" "$pause" "$ask" "$blocked" "$landed" "$truncated" "$merging" <<'PY_LIBRARIAN'
+from pathlib import Path
+import json,sys,time
+home,mate=map(Path,sys.argv[1:3])
+in_flight=int(sys.argv[3])
+pause=sys.argv[4]=='1'
+ask=sys.argv[5]
+blocked=sys.argv[6]=='1'
+landed=[dict(id=i,kind='docs',completion=dict(date='2026-12-04',verb='done')) for i in sys.argv[7].split()]
+truncated=sys.argv[8]=='1'
+merging=[dict(id=i,pr=None) for i in sys.argv[9].split()]
+now=int(time.time())
+counts=dict(in_flight=in_flight+len(merging),held_in_flight=0,active_children=0,decisions_open=0,holds=2,child_holds=0,
+            waiting_on_merge=len(merging),external_wait_in_flight=0,dated_wait_in_flight=0,dated_wait_child_holds=0,
+            queued=1 if truncated else 0,queued_unheld=0,landed=9,endpoints=0)
+rows=[dict(id=i,source='backlog') for i in ('lib-a','lib-b')]
+summary=dict(schema='fm-secondmate-home-summary.v1',hold_classifier_schema='fm-captain-hold-buckets.v1',home=str(mate),
+             generated_epoch=now,valid=True,invalidity=dict(kind=None,ids=[]),counts=counts,holds=rows,queued=[],landed=landed,decisions_open=[],active_children=[],
+             endpoints=[],waiting_on_merge=merging)
+(mate/'state/home-summary.json').write_text(json.dumps(summary))
+old=now-10800
+lines=[f'needs-decision [key={ask}] [cause=decision] [at={old}]: captain hold lib-a: standing order, re-held',
+       f'paused [key=lib-a] [at={old + 60}] [cause=external]: waiting on the Navigator; until {time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(now + 604800))}',
+       f'done [corr=0123456789abcdef] [at={old + 120}]: nothing in flight']
+if not pause:
+    del lines[1]
+if blocked:
+    lines.insert(1, f'blocked [key=lib-c] [cause=decision] [at={old + 30}]: needs the captain on lib-c')
+(home/'state/mate.status').write_text('\n'.join(lines) + '\n')
+(home/'state/mate.meta').write_text('spawn_gen=\n')
+PY_LIBRARIAN
+}
+backdate_wait() {
+  python3 - "$HOME_FIX/state/.fleet-alarm.json" <<'PY_BACKDATE_LIB'
+import json, sys, time
+path = sys.argv[1]
+record = json.load(open(path))
+record['wait'] = {'since': time.time() - 7200, 'until': time.time() - 60}
+json.dump(record, open(path, 'w'))
+PY_BACKDATE_LIB
+}
+quota 0.2
+mate 0 0 0
+run_alarm timer
+librarian_mate 1 0
+run_alarm timer
+backdate_wait
+run_alarm timer
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^needs-decision .*\[key=fleet-alarm\]: .*down since' \
+  || fail "a genuinely silent mate must still re-emit as expired: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
+jq -e '.conditions | has("silent:mate")' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null || fail 'the silent mate stays recorded'
+librarian_mate 0
+assert_not_contains "$(run_alarm check)" 'holding work silent' 'queued held items only, behind an older open captain hold, are not silent work'
+run_alarm timer
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=fleet-alarm\]: ' \
+  || fail "a silent key stored by an earlier poll must clear, not re-emit: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
+jq -e '.wait == null and (.conditions | has("silent:mate") | not)' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null \
+  || fail "the stored wait record and silent key must be cleared: $(jq -c '{wait, conditions}' "$HOME_FIX/state/.fleet-alarm.json")"
+before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
+run_alarm timer
+[ "$(wc -l < "$HOME_FIX/state/fleet-alarm.status")" -eq "$before" ] || fail 'a cleared wait writes nothing further'
+mate 0 0 0
+run_alarm timer
+pass 'a mate holding only queued items raises no silent finding and clears a stored silent wait; a silent mate still expires'
+
+# Only the mate's own re-held captain hold on an id it still holds is skipped; any other open line still counts.
+librarian_mate 0 0 needs-captain-lib-a
+assert_contains "$(run_alarm check)" 'holding work silent' 'an open needs-decision with another key is still silent work'
+mate 0 0 0
+run_alarm check >/dev/null
+librarian_mate 0 0 captain-hold-lib-a-1 1
+assert_contains "$(run_alarm check)" 'holding work silent' 'an open blocked line beside the captain hold is still silent work'
+mate 0 0 0
+run_alarm timer
+pass 'a mate with no work and any open line other than a re-held captain hold is still silent'
+
+# FLEET-659: librarian's real log (its status log, copied 2026-12-11T18:29Z) still folded the captain-hold ask for
+# lib-no-tmp-trash-order as open after the item was released and closed on 2026-12-04, with no resolved line. The summary
+# lists that id in no live row (lib-gone stands for it here), and its capped landed list may not list it either. With
+# every live list complete, such a mate holds only queued items and is not silent.
+librarian_mate 0 0 captain-hold-lib-gone-1
+assert_not_contains "$(run_alarm check)" 'holding work silent' 'a captain hold on an id in no live row, lists complete, is not silent work'
+mate 0 0 0
+run_alarm check >/dev/null
+librarian_mate 0 0 captain-hold-lib-gone-1 0 lib-gone 1
+assert_not_contains "$(run_alarm check)" 'holding work silent' 'a captain hold on an id the summary lists as landed is not silent work'
+mate 0 0 0
+run_alarm check >/dev/null
+librarian_mate 0 0 captain-hold-lib-a-1 0 '' 1
+assert_not_contains "$(run_alarm check)" 'holding work silent' 'a captain hold on an id still held is not silent work, even with truncated lists'
+mate 0 0 0
+run_alarm check >/dev/null
+librarian_mate 0 0 captain-hold-lib-gone-1 0 lib-other 1
+assert_contains "$(run_alarm check)" 'holding work silent' 'an id absent from a truncated list is still silent work'
+mate 0 0 0
+run_alarm check >/dev/null
+librarian_mate 0 0 captain-hold-lib-gone-1 0 '' 0 lib-gone
+assert_contains "$(run_alarm check)" 'holding work silent' 'a captain hold on an id still waiting on merge is still silent work'
+mate 0 0 0
+run_alarm check >/dev/null
+librarian_mate 1 0 captain-hold-lib-gone-1
+assert_contains "$(run_alarm check)" 'holding work silent' 'a mate with work in flight behind a settled captain hold is still silent'
+mate 0 0 0
+run_alarm timer
+pass 'a settled captain hold is skipped only for a mate with no work, only with complete lists, and only for that id'
+
 # A silent mate whose home then goes unreachable still reaches the captain at the recheck time.
 mate 1 0 3601
 run_alarm timer
@@ -2353,7 +2564,7 @@ drain() { printf '%s\n' "$1" > "$HOME_FIX/drain-state"; }
 drain 'off o/r 3'
 [ -z "$(run_alarm check)" ] || fail 'a repository out of drain must be silent'
 drain 'on o/r 8'
-assert_contains "$(run_alarm check)" 'PR drain on: o/r has 8 eligible open PRs (on at 8 or more); only exempt work and PR landing may run there until it is 6 or fewer' \
+assert_match "$(run_alarm check)" 'PR drain on, since [0-9][0-9]:[0-9][0-9]Z: o/r has 8 eligible open PRs \(on at 8 or more\); only exempt work and PR landing may run there until it is 6 or fewer' \
   'reaching 8 eligible open PRs must announce drain-on with both bounds'
 for state in 'on o/r 19' 'on o/r 1' 'unknown o/r GitHub unreadable: HTTP 502'; do
   drain "$state"
@@ -2393,7 +2604,7 @@ run_alarm timer >/dev/null
 lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status")
 [ "$(printf '%s\n' "$lines" | wc -l)" -eq 1 ] || fail "the timer must write one drain-on line: $lines"
 case "$lines" in
-  'working [at='*'] [key=pr-drain-o-r]: PR drain on: o/r has 25 eligible open PRs'*'relay drain-on to every home') ;;
+  'working [at='*'] [key=pr-drain-o-r]: PR drain on, '*': o/r has 25 eligible open PRs'*'main: relay drain-on to every home as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "PR drain ON, '*': o/r has 25 eligible open PRs; the latch holds it on until the count is 6 or fewer. Only exempt work and PR landing run there until then. No reply needed; homes with parked o/r branches act on it."') ;;
   *) fail "the drain-on line must be keyed and name the repository and count: $lines" ;;
 esac
 drain 'off o/r 0'
@@ -2401,6 +2612,120 @@ run_alarm timer >/dev/null
 tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=pr-drain-o-r\]: PR drain off: o/r has 0 eligible open PRs' \
   || fail 'the timer must resolve the drain key with one drain-off line'
 pass 'timer writes one keyed line per drain transition, independent of the check channel'
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "PR drain OFF: o/r has 0 eligible open PRs. Ordinary ship work may resume there. No reply needed."' \
+  'the drain-off line must carry the no-reply relay text'
+pass 'drain lines ask main for a relay notice with no corr and no reply expected'
+
+# The drain-on notice names the count that turned the drain on: the timer sees 8, then the check channel announces at 7.
+drain 'off o/r 0'
+run_alarm timer >/dev/null
+run_alarm check >/dev/null
+drain 'on o/r 8'
+run_alarm timer >/dev/null
+drain 'on o/r 7'
+out=$(run_alarm check)
+assert_match "$out" 'PR drain on, since [0-9][0-9]:[0-9][0-9]Z: o/r reached 8 eligible open PRs \(7 now\) \(on at 8 or more\)' \
+  'a drain-on notice sent after the count fell must name the count that tripped it'
+assert_match "$out" 'PR drain ON, since [0-9][0-9]:[0-9][0-9]Z: o/r reached 8 eligible open PRs \(7 now\); the latch holds it on until the count is 6 or fewer\. Only exempt work' \
+  'the drain-on relay text must name the tripping count'
+drain 'off o/r 6'
+run_alarm timer >/dev/null
+out=$(run_alarm check)
+assert_contains "$out" 'PR drain off: o/r has 6 eligible open PRs (6 or fewer)' 'the drain-off text is unchanged'
+pass 'the drain-on notice names the tripping count when it differs from the count now'
+
+# Another reader latched the drain on at 8 between polls; the alarm's first on read is 7, so it names the start point.
+drain 'on o/r 7'
+out=$(run_alarm check)
+assert_match "$out" 'PR drain on, seen ON at [0-9][0-9]:[0-9][0-9]Z: o/r reached 8 or more eligible open PRs \(7 now\) \(on at 8 or more\)' \
+  'a drain-on notice the alarm never saw the peak for must name the start point it crossed'
+assert_match "$out" 'PR drain ON, seen ON at [0-9][0-9]:[0-9][0-9]Z: o/r reached 8 or more eligible open PRs \(7 now\); the latch holds it on until the count is 6 or fewer\. Only exempt work' \
+  'the drain-on relay text must name the start point it crossed'
+drain 'off o/r 6'
+run_alarm timer >/dev/null
+run_alarm check >/dev/null
+pass 'the drain-on notice names the start point when the alarm never saw the tripping count'
+
+# The ON time is the alarm's persisted first on read, not the time a later poll sends the notice: seed it at 01:00Z.
+seed_first_on() {
+  jq --argjson seen "$1" '.drain_first_on["o/r"] = $seen' "$HOME_FIX/state/.fleet-alarm.json" > "$TMP_ROOT/alarm-seed.json"
+  mv "$TMP_ROOT/alarm-seed.json" "$HOME_FIX/state/.fleet-alarm.json"
+}
+drain 'on o/r 8'
+run_alarm timer >/dev/null
+seed_first_on '[3600, 8]'
+drain 'on o/r 7'
+out=$(run_alarm check)
+assert_contains "$out" 'PR drain on, since 01:00Z: o/r reached 8 eligible open PRs (7 now)' \
+  'a later channel must print the first on time the alarm persisted'
+drain 'off o/r 6'
+run_alarm timer >/dev/null
+run_alarm check >/dev/null
+pass 'the drain-on notice prints the persisted first on time'
+
+# The timer first sees the drain on at 7 (latched by another reader); the count then rises to 9 before the check channel
+# announces. The alarm never saw the crossing, so the notice must say 'seen ON at', not 'since'.
+drain 'on o/r 7'
+run_alarm timer >/dev/null
+seed_first_on '[3600, 7]'
+drain 'on o/r 9'
+run_alarm timer >/dev/null
+out=$(run_alarm check)
+assert_contains "$out" 'PR drain on, seen ON at 01:00Z: o/r has 9 eligible open PRs' \
+  'a peak seen after the first on read must not turn seen ON into since'
+case "$out" in *'since 01:00Z'*) fail "a later peak must not claim the alarm saw the crossing: $out" ;; esac
+drain 'off o/r 6'
+run_alarm timer >/dev/null
+run_alarm check >/dev/null
+pass 'since is chosen from the first on read, not a later peak'
+
+# FLEET-662: per-machine /tmp file quota, read with df -i (stubbed), announced as a change only.
+drain 'off o/r 0'
+cat > "$BIN_FIX/df-fixture" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = '--output=iused /tmp' ] || exit 2
+[ ! -f "$FM_HOME/df-fail" ] || exit 1
+printf 'IUsed\n%s\n' "$(cat "$FM_HOME/df-used")"
+SH
+chmod +x "$BIN_FIX/df-fixture"
+tmpdf() { printf '%s\n' "$1" > "$HOME_FIX/df-used"; }
+tmp_alarm() { FM_TMP_DF="$BIN_FIX/df-fixture" run_alarm "$@"; }
+tmpdf 700000
+[ -z "$(tmp_alarm check)" ] || fail 'without config/tmp-quota-limit the /tmp quota check must be off'
+printf '%s\n' 800000 > "$HOME_FIX/config/tmp-quota-limit"
+tmpdf 479999
+[ -z "$(tmp_alarm check)" ] || fail 'just under 60% of the /tmp limit must be quiet'
+tmpdf 480000
+out=$(tmp_alarm check)
+assert_contains "$out" '/tmp file quota on' 'reaching 60% of the /tmp limit must announce'
+assert_contains "$out" '480000 files, 60% of the 800000-file per-user limit' 'the notice must name the count and limit'
+tmpdf 800000
+[ -z "$(tmp_alarm check)" ] || fail 'a machine at the limit must not be re-announced every poll'
+touch "$HOME_FIX/df-fail"
+[ -z "$(tmp_alarm check)" ] || fail 'an unreadable df must stay quiet'
+tmpdf 100
+[ -z "$(tmp_alarm check)" ] || fail 'an unreadable df must keep the previous state, not report a fall'
+rm "$HOME_FIX/df-fail"
+out=$(tmp_alarm check)
+assert_contains "$out" 'back under 60%' 'falling back below 60% must announce once'
+tmpdf 90
+[ -z "$(tmp_alarm check)" ] || fail 'a second poll under 60% must be quiet'
+pass 'the /tmp quota check announces crossing 60% and falling back once each, and an unreadable df keeps the state'
+before=$(wc -l < "$HOME_FIX/state/fleet-alarm.status")
+tmpdf 700000
+tmp_alarm timer >/dev/null
+tmp_alarm timer >/dev/null
+lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status")
+[ "$(printf '%s\n' "$lines" | wc -l)" -eq 1 ] || fail "the timer must write one /tmp quota line: $lines"
+case "$lines" in 'working [at='*'] [key=tmp-quota-'*']: /tmp file quota on '*) ;; *) fail "the /tmp quota line must be keyed: $lines" ;; esac
+tmpdf 10
+tmp_alarm timer >/dev/null
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=tmp-quota-.*back under 60%' \
+  || fail 'the timer must resolve the /tmp quota key once use falls back'
+printf '%s\n' abc > "$HOME_FIX/config/tmp-quota-limit"
+assert_contains "$(tmp_alarm check)" 'invalid tmp-quota-limit' 'a malformed limit file must raise the config alarm'
+rm -f "$HOME_FIX/config/tmp-quota-limit"
+pass 'the timer writes one keyed /tmp quota line per transition and a bad limit file is reported'
 
 # FLEET-570: the real bin/fm-pr-drain.py behind the alarm, with a fake gh. A 6, 7, 8, 7, 7, 6, 7 run of eligible counts
 # switches the drain once each way, so the timer writes exactly one working line and one resolved line.
@@ -2408,6 +2733,18 @@ cp "$ROOT/bin/fm-pr-drain.py" "$BIN_FIX/fm-pr-drain.py"
 mkdir -p "$TMP_ROOT/hyst-bin"
 cat > "$TMP_ROOT/hyst-bin/gh" <<'SH'
 #!/usr/bin/env bash
+# The drain record, the label fm-pr-drain that GitHub holds: written by `label create`, read by `api repos/o/h/labels/...`.
+label="$(dirname "$FAKE_HYST_COUNT")/hyst-label.json"
+case "$1 $2" in
+  'label create')
+    shift 3
+    while [ $# -gt 0 ]; do [ "$1" != --description ] || printf '{"description": "%s"}\n' "$2" > "$label"; shift; done
+    exit 0 ;;
+  'api repos/'*)
+    [ -e "$label" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+    cat "$label"
+    exit 0 ;;
+esac
 python3 -I -c 'import json, sys
 print(json.dumps([{"number": n, "isDraft": False, "url": f"https://github.com/o/h/pull/{n}", "headRefName": f"fm/b{n}"}
                   for n in range(1, int(sys.argv[1]) + 1)]))' "$(cat "$FAKE_HYST_COUNT")"
@@ -2430,7 +2767,7 @@ lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status" | grep '
 [ "$(printf '%s\n' "$lines" | grep -c '^working ')" -eq 1 ] || fail "6, 7, 8, 7, 7, 6, 7 must write one drain-on line: $lines"
 [ "$(printf '%s\n' "$lines" | grep -c '^resolved ')" -eq 1 ] || fail "6, 7, 8, 7, 7, 6, 7 must write one drain-off line: $lines"
 case "$lines" in
-  *'working '*'PR drain on: o/h has 8 eligible open PRs (on at 8 or more)'*'until it is 6 or fewer'*'resolved '*'PR drain off: o/h has 6 eligible open PRs (6 or fewer)'*) ;;
+  *'working '*'PR drain on, since '*'Z: o/h has 8 eligible open PRs (on at 8 or more)'*'until it is 6 or fewer'*'resolved '*'PR drain off: o/h has 6 eligible open PRs (6 or fewer)'*) ;;
   *) fail "the drain lines must switch on at 8 and off at 6: $lines" ;;
 esac
 mv "$HOME_FIX/projects/h" "$TMP_ROOT/projects-h-done"
@@ -2450,7 +2787,7 @@ print('on o/b 22' if name == 'b' else 'unknown o/c open count stayed between 1 a
 PY
 printf '%s\n' '{"budget_seconds":4,"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
 out=$(run_alarm timer)
-tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^working \[at=[0-9]*\] \[key=pr-drain-o-b\]: PR drain on: o/b has 22 eligible open PRs' \
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^working \[at=[0-9]*\] \[key=pr-drain-o-b\]: PR drain on, seen ON at [0-9:]*Z: o/b has 22 eligible open PRs' \
   || fail "a hung drain read on one clone starved the next clone: $(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")"
 printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | (length <= 200) and test("; Serving Claude accounts ") and endswith("; PR drain unread: a")' >/dev/null \
   || fail "the run result must keep the quota and end by naming only the clone whose drain read timed out: $out"
@@ -2726,6 +3063,27 @@ stuck_count 8
 stuck_tick 1
 pass 'no PR place is free while the drain is on, whatever the count'
 
+# FLEET-681: the opener holds at threshold - 1 (pc-parked-release.py OPEN_CEILING), so 7 eligible at threshold 8 leaves no free
+# place, and an inflight row fills one: 6 eligible plus one inflight row is also full. A releasable parked branch waits throughout.
+stuck_rows 'row parked fm/waiting task-waiting on slarti'
+before=$(stuck_events working "$free_key")
+stuck_count 7
+stuck_tick 1
+stuck_tick 3600
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail '7 eligible at threshold 8 must raise no free-place finding'
+stuck_count 6
+stuck_rows 'row parked fm/waiting task-waiting on slarti' 'row inflight fm/busy task-busy on slarti'
+stuck_tick 1
+stuck_tick 3600
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail 'an inflight row must fill a free place'
+stuck_rows 'row parked fm/waiting task-waiting on slarti'
+stuck_tick 1
+stuck_tick 1860
+[ "$(stuck_events working "$free_key")" -eq "$((before + 1))" ] || fail '6 eligible with no inflight row must still leave one overdue place'
+stuck_count 8
+stuck_tick 1
+pass 'free places use the opener ceiling (threshold - 1) and inflight rows fill places'
+
 # Free places with no parked branch left to release stay quiet: only excluded or in-flight work, then an empty queue.
 stuck_rows 'row parked fm/excluded-parked pc-6360-osm-credit on slarti' 'row inflight fm/busy task-busy on slarti'
 printf 'pc-6360-osm-credit\tsuperseded by the spec-locator fix\n' > "$TMP_ROOT/exclude.tsv"
@@ -2751,12 +3109,12 @@ stuck_count 8
 stuck_tick 1
 pass 'free places count as overdue only up to the parked branches that can still be released'
 
-# A release that returns frees its place again from the return, with the eligible count unchanged.
+# A release that returns frees its place again from the return, with the eligible count unchanged (6 against the opener ceiling of 7).
 # fm/next is parked locally, so no branch list names it.
 stuck_rows 'row parked fm/back task-back on slarti' 'row parked fm/next task-next on slarti'
 stuck_ahead 'ahead o/r 1' 'branch fm/back 1'
 before=$(stuck_events working "$free_key")
-stuck_count 7
+stuck_count 6
 stuck_tick 1
 stuck_record "$((at + 60))" task-back fm/back released
 stuck_tick 120
@@ -2771,7 +3129,7 @@ stuck_record "$at" task-next fm/next released
 stuck_tick 1
 [ "$(stuck_events resolved "$free_key")" -eq "$((before + 1))" ] || fail 'a new release must use the returned place'
 
-# fm/next opens its PR while another PR merges, so the count stays 7. The cached branch list was read
+# fm/next opens its PR while another PR merges, so the count stays 6. The cached branch list was read
 # before the release, so its absence proves nothing until the next read retires the used place.
 stuck_rows 'row parked fm/back task-back on slarti'
 stuck_tick 2
@@ -2868,6 +3226,20 @@ stuck_ahead 'ahead o/r 1' 'branch fm/owned 4'
 stuck_tick 1
 [ "$(stuck_events resolved "$orphan_key")" -eq 1 ] || fail 'the orphan finding must clear when the branch is no longer ahead'
 pass 'the 24-hour orphan alarm keeps its clock, ownership check, and clear behavior'
+
+# A branch whose latest Navigator action is skipped (triaged and kept) is handled: no orphan finding.
+# A later returned row supersedes the skip, so that branch alarms again.
+stuck_rows 'row inflight fm/owned task-o in home-y'
+stuck_ahead 'ahead o/r 3' 'branch fm/triaged 2' 'branch fm/unskipped 2' 'branch fm/owned 4'
+stuck_record "$((at - 100))" pc-7361-alert-queue-red fm/triaged skipped 'class 2 (superseded, kept)'
+stuck_record "$((at - 100))" pc-7361-alert-queue-red fm/unskipped skipped 'class 2 (superseded, kept)'
+stuck_record "$((at - 50))" pc-7361-alert-queue-red fm/unskipped returned
+stuck_tick 1
+stuck_tick $((25 * 3600))
+stuck_tick 1
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-triaged\]')" -eq 0 ] || fail 'an orphan whose latest Navigator action is skipped must never fire'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-unskipped\]')" -eq 1 ] || fail 'a returned row after the skip must let the orphan alarm fire'
+pass 'a skipped Navigator row handles an orphan branch until a later row supersedes it'
 
 # Failed and partial reads preserve the previous findings and clocks.
 read_failures() { grep -c 'Stuck-branch reader failed' "$status" || true; }
@@ -3378,3 +3750,182 @@ run_alarm check >/dev/null; age_exit 600
 assert_not_contains "$(run_alarm check)" 'Finished Herdr workspace' 'a host with no children list is not judged'
 pass 'a remote reader without child ownership raises no unowned report'
 herdr_reset; rm -f "$HOME_FIX/send-calls" "$BIN_FIX/fm-send.sh"
+
+# Top stream (FLEET-697): the configured number-one stream must have a live worker or a queued row in its owning
+# home, and a row outside it must not start while a startable top row waits. Rows come from the home summary's
+# stream surface; config absent means off.
+TOP_CFG='{"persist_polls":1,"top_stream":{"name":"Wolverine","home":"mate","id_prefixes":["wolv-"],"band_pattern":"(?i)wolverine"}}'
+rm -f "$HOME_FIX/state/.fleet-alarm.json" "$HOME_FIX/state/fleet-alarm.status" "$HOME_FIX/send-calls"
+mate 0 0 9000
+set_stream() { # rows as "id:state:band:startable:live[:kind[:drain_class]]" words, band "-" for none, "_" a space, "~" a colon
+  python3 - "$TMP_ROOT/mate/state/home-summary.json" "$@" <<'PY_STREAM'
+from pathlib import Path
+import json,sys
+path=Path(sys.argv[1])
+value=json.loads(path.read_text())
+rows=[]
+for word in sys.argv[2:]:
+    ident,state,band,startable,live,*extra=word.split(':')
+    kind=extra[0] if extra else 'ship'
+    drain=extra[1] if len(extra)>1 else None
+    rows.append(dict(id=ident,state=state,band=None if band=='-' else band.replace('_',' ').replace('~',':'),startable=startable=='1',live=live=='1',kind=kind,drain_class=drain))
+value['stream']=dict(total=len(rows),truncated=False,rows=rows)
+path.write_text(json.dumps(value))
+PY_STREAM
+}
+reset_top() { rm -f "$HOME_FIX/state/.fleet-alarm.json"; }
+# Config absent: even an idle top stream raises nothing.
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+set_stream other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'without top_stream configured the alarm is off'
+printf '%s\n' "$TOP_CFG" > "$HOME_FIX/config/fleet-alarm.json"
+# Healthy: a live top worker, then a queued startable top row with other work already running.
+set_stream wolv-1:in_flight:-:0:1 other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a live top worker is healthy'
+set_stream wolv-2:queued:-:1:0 other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a queued top row with no non-top start is healthy'
+[ -z "$(run_alarm check)" ] || fail 'a queued top row stays healthy on a later poll'
+pass 'top stream: config absent, a live top worker and a waiting top row raise nothing'
+# Empty: only non-top rows, then a top row that is in flight with no live endpoint.
+reset_top
+set_stream other-1:in_flight:-:0:1 other-2:queued:-:1:0
+out=$(run_alarm check)
+assert_contains "$out" 'Top stream Wolverine has no live worker and no queued row in mate' 'an empty top stream alarms'
+set_stream wolv-1:in_flight:-:0:0 other-1:in_flight:-:0:1
+reset_top
+assert_contains "$(run_alarm check)" 'no live worker and no queued row' 'a top row in flight with no live endpoint is not a live worker'
+# The band matcher recognises a row whose id has no prefix; a held top row still counts as queued.
+reset_top
+set_stream plain-1:queued:0_Wolverine,_number_one:0:0
+[ -z "$(run_alarm check)" ] || fail 'a held top row matched by band still counts as a queued row'
+set_stream plain-1:in_flight:0_Wolverine:0:1
+reset_top
+[ -z "$(run_alarm check)" ] || fail 'a live top worker matched by band is healthy'
+pass 'top stream: empty fires, matching is by id prefix or band, held rows count as queued'
+# Persistence and resolve: with persist_polls 2 one missing poll raises nothing; a cleared condition rearms.
+printf '%s\n' '{"persist_polls":2,"top_stream":{"name":"Wolverine","home":"mate","id_prefixes":["wolv-"]}}' > "$HOME_FIX/config/fleet-alarm.json"
+reset_top
+set_stream other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'one poll of an empty top stream raises nothing'
+set_stream wolv-1:queued:-:1:0
+[ -z "$(run_alarm check)" ] || fail 'a stream that recovers between polls raises nothing'
+set_stream other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'the persistence count restarts after a recovery'
+assert_contains "$(run_alarm check)" 'no live worker and no queued row' 'an empty stream seen on two polls alarms'
+printf '%s\n' "$TOP_CFG" > "$HOME_FIX/config/fleet-alarm.json"
+: > "$HOME_FIX/state/fleet-alarm.status"
+run_alarm timer >/dev/null
+assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" 'needs-decision' 'the empty stream reaches main on the status channel'
+assert_contains "$(cat "$HOME_FIX/state/fleet-alarm.status")" '[cause=decision]' 'the empty-stream finding is a decision for main'
+set_stream wolv-1:in_flight:-:0:1
+run_alarm timer >/dev/null
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'resolved' 'a cleared empty stream resolves'
+pass 'top stream: persists across polls, reaches main and resolves when cleared'
+# Jumped: the first poll is a baseline only; a non-top row that enters in flight while a startable top row stays queued alarms.
+reset_top
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'the first poll has no baseline and raises no jump'
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 other-2:in_flight:-:0:1
+out=$(run_alarm check)
+assert_contains "$out" 'Queue jumped in mate: other-2 started while top stream Wolverine row(s) wolv-1 wait queued and startable' 'a non-top start past a waiting top row alarms'
+assert_not_contains "$out" 'other-1' 'a row already in flight before is not a jump'
+# Held, blocked or dated top rows are not startable, so a non-top start passes them quietly.
+reset_top
+set_stream wolv-1:queued:-:0:0 other-1:in_flight:-:0:1
+run_alarm check >/dev/null
+set_stream wolv-1:queued:-:0:0 other-1:in_flight:-:0:1 other-2:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a top row that is not startable does not make a non-top start a jump'
+# A top row that starts in the same poll as the non-top row was not left waiting.
+reset_top
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+run_alarm check >/dev/null
+set_stream wolv-1:in_flight:-:0:1 other-1:in_flight:-:0:1 other-2:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a top row that started with the other row is not left waiting'
+# The jump stays open while its row runs and the top row waits, then resolves; a fresh jump alarms again.
+reset_top
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+run_alarm check >/dev/null
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 other-2:in_flight:-:0:1
+run_alarm check >/dev/null
+[ -z "$(run_alarm check)" ] || fail 'an open jump alarms once on the check channel'
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'the jump clears when its row leaves flight'
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 other-3:in_flight:-:0:1
+assert_contains "$(run_alarm check)" 'other-3 started while top stream Wolverine' 'a new jump after a clear alarms again'
+pass 'top stream: a jump needs a startable top row left waiting, alarms once and rearms'
+# Exempt starts (FLEET-706): a scout, a secondmate or a ship declaring a class the start guard exempts is not a jump; a
+# ship with no class, or with a class the guard does not exempt, still is.
+for exempt in scout secondmate ship:security ship:cve ship:restack ship:red-gate-fix ship:returned-pr-fix ship:review ship:lee-explicit ship:production-outage; do
+  reset_top
+  set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+  run_alarm check >/dev/null
+  set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 "other-2:in_flight:-:0:1:$exempt"
+  out=$(run_alarm check)
+  [ -z "$out" ] || fail "an exempt start ($exempt) must raise no jump: $out"
+done
+for plain in ship:sdlc-fix ship:brittle-test ship:gate-speed ship ship:not-a-class; do
+  reset_top
+  set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+  run_alarm check >/dev/null
+  set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 "other-2:in_flight:-:0:1:$plain"
+  assert_contains "$(run_alarm check)" 'other-2 started while top stream Wolverine' "a non-exempt start ($plain) is still a jump"
+done
+# An exempt row beside a non-exempt one: only the non-exempt row is named.
+reset_top
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1
+run_alarm check >/dev/null
+set_stream wolv-1:queued:-:1:0 other-1:in_flight:-:0:1 other-2:in_flight:-:0:1:scout other-3:in_flight:-:0:1:ship
+out=$(run_alarm check)
+assert_contains "$out" 'other-3 started while' 'the non-exempt start is named'
+assert_not_contains "$out" 'other-2' 'the scout start is not named'
+pass 'top stream: scouts, secondmates and exempt PR-drain classes never count as a jump'
+# Membership (FLEET-706): the documented band_pattern's lookbehinds exclude "behind", "after" and "above Wolverine",
+# so a stream parked next to the top stream is not a member, while every real Wolverine band still is.
+printf '%s\n' '{"persist_polls":1,"top_stream":{"name":"Wolverine","home":"mate","id_prefixes":["wolv-"],"band_pattern":"(?i)(?<!behind )(?<!after )(?<!above )(?<!ahead of )(?<!before )wolverine"}}' > "$HOME_FIX/config/fleet-alarm.json"
+for band in '0_(Lee_stream,_behind_Wolverine)' "0_(Lee's_stream,_One_Ring_after_Wolverine)" '1_(above_Wolverine)'; do
+  reset_top
+  set_stream "behind-1:queued:$band:1:0" other-1:in_flight:-:0:1
+  assert_contains "$(run_alarm check)" 'no live worker and no queued row' "a band '$band' is not top-stream membership"
+done
+for band in "0~_Wolverine,_Lee's_number_one" '0_(Wolverine)' "0_(Lee's_pushed_ask,_stream_1_Wolverine)"; do
+  reset_top
+  set_stream "member-1:queued:$band:1:0" other-1:in_flight:-:0:1
+  [ -z "$(run_alarm check)" ] || fail "a band '$band' must stay top-stream membership"
+done
+reset_top
+set_stream 'wolv-9:queued:0_(Lee_stream,_behind_Wolverine):1:0'
+[ -z "$(run_alarm check)" ] || fail 'a wolv- id is a member whatever its band says'
+printf '%s\n' "$TOP_CFG" > "$HOME_FIX/config/fleet-alarm.json"
+pass 'top stream: the documented band_pattern keeps "behind", "after" and "above Wolverine" rows out of the stream'
+# Unreadable input never reads as empty: a summary without stream rows, or cut short, is a read finding that
+# keeps an open empty finding rather than resolving it.
+reset_top
+set_stream other-1:in_flight:-:0:1
+assert_contains "$(run_alarm check)" 'no live worker and no queued row' 'empty fixture alarms before the producer regresses'
+python3 - "$TMP_ROOT/mate/state/home-summary.json" <<'PY_OLD'
+from pathlib import Path
+import json,sys
+path=Path(sys.argv[1]); value=json.loads(path.read_text()); value.pop('stream'); path.write_text(json.dumps(value))
+PY_OLD
+out=$(run_alarm check)
+assert_contains "$out" 'Top stream Wolverine cannot be checked in mate' 'a summary without stream rows is a read finding'
+assert_not_contains "$out" 'no live worker' 'an unreadable stream is never called empty'
+set_stream wolv-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a readable healthy summary clears the read finding'
+python3 - "$TMP_ROOT/mate/state/home-summary.json" <<'PY_CUT'
+from pathlib import Path
+import json,sys
+path=Path(sys.argv[1]); value=json.loads(path.read_text()); value['stream']['truncated']=True; path.write_text(json.dumps(value))
+PY_CUT
+assert_contains "$(run_alarm check)" 'stream rows are truncated' 'truncated stream rows are a read finding'
+set_stream wolv-1:in_flight:-:0:1
+[ -z "$(run_alarm check)" ] || fail 'a readable healthy summary clears the read finding'
+printf '%s\n' '{"persist_polls":1,"top_stream":{"name":"Wolverine","home":"nowhere","id_prefixes":["wolv-"]}}' > "$HOME_FIX/config/fleet-alarm.json"
+assert_contains "$(run_alarm check)" 'Top stream Wolverine cannot be checked: no secondmate registry lists its home nowhere' 'a top home that is not registered is a read finding'
+for bad in '{"name":"W","home":"mate"}' '{"name":"W","home":"mate","id_prefixes":["a"],"extra":1}' '{"name":"W","home":"mate","band_pattern":"("}'; do
+  reset_top
+  printf '{"persist_polls":1,"top_stream":%s}\n' "$bad" > "$HOME_FIX/config/fleet-alarm.json"
+  assert_contains "$(run_alarm check)" 'Fleet alarm configuration invalid' "an invalid top_stream is a configuration alarm: $bad"
+done
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+pass 'top stream: unreadable or truncated rows and bad configuration are findings, never an empty stream'

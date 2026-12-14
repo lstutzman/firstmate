@@ -1963,7 +1963,7 @@ parked_gate_tick() {
     task=${meta##*/}
     task=${task%.meta}
     if ! gate=$(crew_parked_human_gate "$task" "$remaining"); then
-      if [ "$remaining" -lt 5 ] && [ "$SECONDS" -ge "$deadline" ]; then
+      if [ "$offset" -gt 0 ] && [ "$SECONDS" -ge "$deadline" ]; then
         PARKED_GATE_NEXT=$index
       fi
       continue
@@ -4715,7 +4715,7 @@ external_wait_tick() {
   local interval found reason
   if [ -f "$STATE/.external-wait-recheck.out" ]; then
     found=$(awk '
-      / verdict=(cleared|overdue) / && / new=1( |$)/ {
+      / verdict=(cleared|overdue|returned|stalled) / && / new=1( |$)/ {
         v = $0; sub(/.* verdict=/, "", v); sub(/ .*/, "", v)
         for (i = 1; i <= NF; i++) if ($i ~ /^(file|dep)=/) w = w (w ? " " : "") $i
         printf "%s%s: %s", (n++ ? "; " : ""), v, w; w = ""

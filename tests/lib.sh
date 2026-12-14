@@ -53,6 +53,17 @@ export FM_GATE_REFUSE_BYPASS=1
 # leaked harness pin alone stays inert outside a suite.
 export FM_TEST_SEAM=1
 
+# Most suites hold a task with a short fixture reason; bin/fm-captain-hold.sh
+# skips its options-and-recommendation check for them under the seam above.
+# tests/fm-captain-hold-lifecycle.test.sh and tests/fm-pr-merge.test.sh unset it
+# for the cases that pin the check.
+export FM_TEST_HOLD_SHAPE=off
+
+# Every suite that spawns a ship would be refused for want of a batch-overlap review verdict
+# (bin/fm-batch-overlap.sh); the seam above switches the check off. tests/fm-batch-overlap.test.sh
+# unsets it to drive the real refusal.
+export FM_TEST_BATCH_OVERLAP=off
+
 # Launch-wiring suites spawn ship tasks on every adapter; the production table
 # (bin/fm-harness-safety-lib.sh) refuses a ship on a harness with no wired safety
 # hooks, so the suite applies a permissive table. tests/fm-spawn-harness-safety.test.sh
@@ -159,6 +170,8 @@ pass() {
 # separately maintained numeral. The names given are the names run.
 # bin/fm-test-tap-verify.sh is the completeness checker the stock macOS Bash
 # job uses against that plan and marker.
+# A suite whose cases start processes that must not outlive the case defines
+# fm_test_after_case; fm_test_run calls it after every case.
 fm_test_run() {
   local name kind
   [ "$#" -gt 0 ] || fail "fm_test_run: no tests registered"
@@ -169,6 +182,9 @@ fm_test_run() {
     kind=$(type -t "$name" 2>/dev/null || true)
     [ "$kind" = function ] || fail "fm_test_run: $name is not a function"
     "$name"
+    if declare -F fm_test_after_case >/dev/null; then
+      fm_test_after_case
+    fi
   done
   printf 'FM_TEST_COMPLETE\n'
 }
@@ -495,11 +511,6 @@ export FM_SCRATCH_ROOT
 # target never block each other or a live ring on this machine.
 FM_TASK_INBOX_RING_LOCK_DIR=$(fm_test_tmproot fm-ring-locks) || return 1
 export FM_TASK_INBOX_RING_LOCK_DIR
-
-# Keep every suite's PR-drain record (bin/fm-pr-drain.py, shared by every home on
-# the machine) off the operator's real ~/.local/state/fm-pr-drain.
-FM_PR_DRAIN_STATE_DIR=$(fm_test_tmproot fm-pr-drain-state) || return 1
-export FM_PR_DRAIN_STATE_DIR
 
 TREEHOUSE_ROOT=$(fm_test_tmproot fm-treehouse-pool)
 export TREEHOUSE_ROOT

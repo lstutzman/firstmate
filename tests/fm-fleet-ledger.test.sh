@@ -380,6 +380,27 @@ EOF2
   pass "relaunched records harness, model and effort, keeps the status offset, and leaves dispatch counts alone"
 }
 
+test_relaunched_records_its_reason() {
+  local dispatched_before
+  make_case relaunch-reason on
+  in_home env -u FM_RELAUNCH_REASON FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" dispatched t1 ship sample claude "" high || fail "dispatched record failed"
+  dispatched_before=$(ledger_rows 'select(.event == "task.dispatched") | del(.ts)')
+  in_home env FM_RELAUNCH_REASON=idle-stop FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" dispatched t2 ship sample claude "" high || fail "dispatched record with a reason set failed"
+  assert_equals "$dispatched_before" "$(ledger_rows 'select(.event == "task.dispatched" and .task == "t1") | del(.ts)')" "the first dispatched record is unchanged"
+  assert_equals 'false' "$(ledger_rows 'select(.event == "task.dispatched" and .task == "t2") | has("text")')" "dispatched ignores FM_RELAUNCH_REASON"
+  # Unset (missing data) first, then a valid reason: the unset case must say
+  # "other", never an empty or absent text that reads as no relaunch cause.
+  in_home env -u FM_RELAUNCH_REASON FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" relaunched t1 ship sample codex gpt-5 || fail "relaunched without a reason failed"
+  in_home env FM_RELAUNCH_REASON=idle-stop FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" relaunched t1 ship sample codex gpt-5 || fail "relaunched with a reason failed"
+  in_home env FM_RELAUNCH_REASON="" FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" relaunched t1 ship sample codex gpt-5 || fail "relaunched with an empty reason failed"
+  in_home env FM_RELAUNCH_REASON='crash; rm -rf' FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" relaunched t1 ship sample codex gpt-5 || fail "relaunched with a malformed reason must still record"
+  in_home env FM_RELAUNCH_REASON=Quota FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" relaunched t1 ship sample codex gpt-5 || fail "relaunched with an uppercase reason must still record"
+  in_home env FM_RELAUNCH_REASON=abcdefghijabcdefghijabcdefghijabc FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" relaunched t1 ship sample codex gpt-5 || fail "relaunched with an overlong reason must still record"
+  assert_equals "$(printf '%s\n' '"other"' '"idle-stop"' '"other"' '"other"' '"other"' '"other"')" \
+    "$(ledger_rows 'select(.event == "task.relaunched") | .text')" "each relaunch records its reason, or other"
+  pass "relaunched records FM_RELAUNCH_REASON in text, other when unset or malformed, and dispatched is unchanged"
+}
+
 test_spawn_records_the_requested_effort() {
   local out
   make_case spawn-effort on
@@ -392,6 +413,7 @@ test_spawn_records_the_requested_effort() {
 test_flag_on_records_the_task_lifecycle
 test_spawn_records_the_requested_effort
 test_relaunched_records_the_launch_without_a_dispatch
+test_relaunched_records_its_reason
 test_dispatched_records_effort_and_skills_commit
 test_dispatched_records_unknown_skills_when_unreadable
 test_flag_on_records_a_pr_merge_once

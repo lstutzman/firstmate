@@ -29,6 +29,11 @@ TMP_ROOT=$(fm_test_tmproot fm-calm-queue-retention)
 PROJECT="$TMP_ROOT/project"
 PROBE_OUT="$TMP_ROOT/session-members.json"
 mkdir -p "$PROJECT/.pi/extensions/lib" "$TMP_ROOT/home/config" "$TMP_ROOT/agent" "$TMP_ROOT/sessions"
+# Pi 1.9.1 plays a one-time fullscreen Radius intro that takes the keyboard
+# until Escape, unless the agent directory has already recorded it as shown;
+# typing the probe command into it opens the Radius login instead. Seed that
+# steady state so the command reaches the composer.
+printf '{"radiusIntroShown":true}\n' > "$TMP_ROOT/agent/settings.json"
 
 cleanup() {
   tmux -L "$SOCKET" kill-server 2>/dev/null || true

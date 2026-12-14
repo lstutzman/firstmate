@@ -1047,6 +1047,7 @@ test_idle_maintenance_in_flight_lane_suppresses_its_kind() {
 test_idle_maintenance_one_request_per_kind_per_episode() {
   local w
   w=$(idle_world episode)
+  printf 'bosun 0\n' > "$w/navigator/config/idle-maintenance-interval"
   drain_on "$w"
   idle_check "$w" >/dev/null
   assert_equals 3 "$(idle_requests "$w" | wc -l | tr -d ' ')" "first check enqueues three"
@@ -1062,6 +1063,60 @@ test_idle_maintenance_one_request_per_kind_per_episode() {
   idle_check "$w" $((SRC_NOW + 7200)) >/dev/null
   assert_equals 6 "$(idle_requests "$w" | wc -l | tr -d ' ')" "a new episode (drain off, then on) enqueues again"
   pass 'at most one request per kind per idle episode'
+}
+
+# idle_second_episode <world> <epoch>: ends the first episode (drain off), handles its notes, and opens a second at <epoch>.
+idle_second_episode() {
+  mkdir -p "$1/navigator/state/inbox/handled"
+  mv "$1"/navigator/state/inbox/*.note "$1/navigator/state/inbox/handled/" 2>/dev/null || true
+  drain_off "$1"
+  idle_check "$1" $(($2 - 900)) >/dev/null
+  drain_on "$1"
+  idle_check "$1" "$2" >/dev/null
+}
+
+test_idle_maintenance_bosun_minimum_interval_holds_back_a_second_episode() {
+  local w log
+  w=$(idle_world interval)
+  drain_on "$w"
+  idle_check "$w" >/dev/null
+  assert_equals 3 "$(idle_requests "$w" | wc -l | tr -d ' ')" "the first episode enqueues three"
+  idle_second_episode "$w" $((SRC_NOW + 7200))
+  assert_equals "$(printf 'bosun\nlinear\nlinear\nsdlc\nsdlc')" "$(idle_requests "$w")" "a second episode within 12 h sends linear and sdlc but no bosun"
+  log=$(cat "$w/navigator/data/office/idle-maintenance.log")
+  assert_contains "$log" "skipped bosun: last start 2026-11-03T" "the skip names the last start"
+  assert_contains "$log" ", minimum interval 12 h" "the skip names the interval"
+  idle_check "$w" $((SRC_NOW + 8100)) >/dev/null
+  assert_equals 1 "$(grep -c 'skipped bosun: last start' "$w/navigator/data/office/idle-maintenance.log")" "the skip logs once per held span"
+  idle_check "$w" $((SRC_NOW + 12 * 3600)) >/dev/null
+  assert_equals 2 "$(idle_requests "$w" | grep -c bosun)" "bosun sends within the same episode once its interval has passed"
+  pass 'a second episode within the bosun minimum interval sends no bosun request but still sends linear and sdlc'
+}
+
+test_idle_maintenance_bosun_sends_again_after_the_minimum_interval() {
+  local w
+  w=$(idle_world intervalafter)
+  drain_on "$w"
+  idle_check "$w" >/dev/null
+  idle_second_episode "$w" $((SRC_NOW + 12 * 3600))
+  assert_equals 2 "$(idle_requests "$w" | grep -c bosun)" "a second episode 12 h after the last start sends bosun again"
+  pass 'a second episode after the bosun minimum interval sends bosun'
+}
+
+test_idle_maintenance_interval_config_overrides_and_a_stale_record_is_not_authoritative() {
+  local w
+  w=$(idle_world intervalcfg)
+  printf '# comment\nbosun 1\nlinear 6\n' > "$w/navigator/config/idle-maintenance-interval"
+  drain_on "$w"
+  idle_check "$w" >/dev/null
+  idle_second_episode "$w" $((SRC_NOW + 7200))
+  assert_equals 2 "$(idle_requests "$w" | grep -c bosun)" "bosun 1 h: a second episode 2 h later sends bosun"
+  assert_equals 1 "$(idle_requests "$w" | grep -c linear)" "linear 6 h: a second episode 2 h later is held back"
+  assert_equals 2 "$(idle_requests "$w" | grep -c sdlc)" "sdlc has no interval and is sent again"
+  printf 'garbage\n' > "$w/navigator/data/office/idle-maintenance.last"
+  idle_second_episode "$w" $((SRC_NOW + 20000))
+  assert_equals 3 "$(idle_requests "$w" | grep -c sdlc)" "an unreadable last-start record does not block a kind"
+  pass 'the interval config overrides the default and an unreadable record does not hold a kind back'
 }
 
 test_idle_maintenance_unhandled_request_suppresses_a_new_episode() {
@@ -1099,6 +1154,7 @@ test_idle_maintenance_project_off_github_does_not_hold_the_episode_open() {
   w=$(idle_world mixed)
   sed -i.bak 's/dispatch: PropertyCompass2;/dispatch: PropertyCompass2,skills;/' "$w/data/offices.md" && rm -f "$w/data/offices.md.bak"
   mkdir -p "$w/navigator/projects/skills"
+  printf 'bosun 0\n' > "$w/navigator/config/idle-maintenance-interval"
   cat > "$w/drain-stub.sh" <<'EOF'
 #!/usr/bin/env bash
 case "$3" in
@@ -1118,6 +1174,97 @@ EOF
   idle_check "$w" $((SRC_NOW + 3600)) >/dev/null
   assert_equals 6 "$(idle_requests "$w" | wc -l | tr -d ' ')" "a new episode enqueues again"
   pass 'a project that reads none does not hold an idle episode open'
+}
+
+# idle_brief <world> <task-id> <age-secs>: a lane brief of this home written <age-secs> before the first read (SRC_NOW).
+idle_brief() {
+  local t=$((SRC_NOW - $3)) d="$1/navigator/data/$2"
+  mkdir -p "$d"
+  printf 'brief\n' > "$d/brief.md"
+  touch -d "@$t" "$d/brief.md" 2>/dev/null || touch -t "$(date -u -r "$t" +%Y%m%d%H%M.%S)" "$d/brief.md"
+}
+
+test_idle_maintenance_recent_finished_lane_satisfies_its_kind() {
+  local w sent
+  w=$(idle_world recent)
+  drain_on "$w"
+  idle_brief "$w" bosun-1210a 300
+  idle_check "$w" >/dev/null
+  assert_equals "$(printf 'linear\nsdlc')" "$(idle_requests "$w")" "a finished lane briefed 300 s before the episode satisfies bosun"
+  sent=$(cat "$w/navigator/data/office/idle-maintenance.sent")
+  assert_contains "$sent" "$SRC_NOW bosun" "the satisfied kind is recorded in .sent"
+  assert_contains "$(cat "$w/navigator/data/office/idle-maintenance.log")" " skipped bosun: lane bosun-1210a dispatched" "the skip leaves its own log line"
+  pass 'a lane of a kind dispatched in the read interval before the episode satisfies that kind'
+}
+
+test_idle_maintenance_older_finished_lane_does_not_satisfy_its_kind() {
+  local w
+  w=$(idle_world older)
+  drain_on "$w"
+  idle_brief "$w" bosun-1209z 901
+  idle_check "$w" >/dev/null
+  assert_equals "$(printf 'bosun\nlinear\nsdlc')" "$(idle_requests "$w")" "a brief interval + 1 s old still sends"
+  pass 'a lane briefed before the read interval does not satisfy its kind'
+}
+
+test_idle_maintenance_lane_briefed_after_the_episode_opened_holds_off_only_while_live() {
+  local w s
+  w=$(idle_world midep)
+  s="$w/navigator/state"
+  drain_on "$w"
+  printf 'kind=ship\nproject=x\n' > "$s/bosun-mid.meta"
+  idle_check "$w" >/dev/null
+  assert_equals "$(printf 'linear\nsdlc')" "$(idle_requests "$w")" "a live bosun lane holds off bosun when the episode opens"
+  idle_brief "$w" bosun-mid -300
+  rm -f "$s/bosun-mid.meta"
+  idle_check "$w" $((SRC_NOW + 1000)) >/dev/null
+  assert_equals "$(printf 'bosun\nlinear\nsdlc')" "$(idle_requests "$w")" "a lane briefed after the episode opened does not satisfy bosun once it is no longer live"
+  pass 'a lane briefed after the episode opened holds off its kind only while live'
+}
+
+test_idle_maintenance_evidence_config_without_trailing_newline_is_honoured() {
+  local w
+  w=$(idle_world evidnl)
+  drain_on "$w"
+  mkdir -p "$w/navigator/config"
+  printf 'bosun exit 1' > "$w/navigator/config/idle-maintenance-evidence"
+  idle_check "$w" >/dev/null
+  assert_equals "$(printf 'linear\nsdlc')" "$(idle_requests "$w")" "a last line with no trailing newline still skips its kind"
+  assert_contains "$(cat "$w/navigator/data/office/idle-maintenance.log")" " skipped bosun: no new evidence (exit 1)" "the skip logs the command"
+  pass 'an evidence config whose last line has no trailing newline is honoured'
+}
+
+test_idle_maintenance_evidence_hook_exit_one_skips_the_kind() {
+  local w
+  w=$(idle_world evid1)
+  drain_on "$w"
+  mkdir -p "$w/navigator/config"
+  printf 'bosun exit 1\n' > "$w/navigator/config/idle-maintenance-evidence"
+  idle_check "$w" >/dev/null
+  assert_equals "$(printf 'linear\nsdlc')" "$(idle_requests "$w")" "exit 1 skips only its kind"
+  assert_contains "$(cat "$w/navigator/data/office/idle-maintenance.log")" " skipped bosun: no new evidence (exit 1)" "the skip logs the command"
+  idle_check "$w" $((SRC_NOW + 1000)) >/dev/null
+  assert_equals "$(printf 'linear\nsdlc')" "$(idle_requests "$w")" "a later read in the episode still skips while the hook says no"
+  printf 'bosun exit 0\n' > "$w/navigator/config/idle-maintenance-evidence"
+  idle_check "$w" $((SRC_NOW + 2000)) >/dev/null
+  assert_equals "$(printf 'bosun\nlinear\nsdlc')" "$(idle_requests "$w")" "once the hook reports evidence the kind is sent in the same episode"
+  pass 'an evidence hook exiting 1 skips its kind and logs it; later evidence sends it'
+}
+
+test_idle_maintenance_evidence_hook_exit_zero_absent_or_broken_sends() {
+  local w
+  w=$(idle_world evid0)
+  drain_on "$w"
+  idle_check "$w" >/dev/null
+  assert_equals "$(printf 'bosun\nlinear\nsdlc')" "$(idle_requests "$w")" "an absent config sends all"
+  w=$(idle_world evid0b)
+  drain_on "$w"
+  mkdir -p "$w/navigator/config"
+  printf '# comment\nbosun exit 0\nlinear exit 2\nsdlc nonexistent-evidence-command-xyz\n' > "$w/navigator/config/idle-maintenance-evidence"
+  idle_check "$w" >/dev/null
+  assert_equals "$(printf 'bosun\nlinear\nsdlc')" "$(idle_requests "$w")" "exit 0, an error exit and a missing command all keep today's behaviour"
+  assert_contains "$(cat "$w/navigator/data/office/idle-maintenance.log")" " evidence linear: exit 2 (exit 2); sending" "an erroring command is logged"
+  pass 'an evidence hook exiting 0, an absent config or a broken command keeps sending'
 }
 
 test_idle_maintenance_source_registers_and_validates() {
@@ -1773,7 +1920,16 @@ test_idle_maintenance_drain_off_or_unreadable_enqueues_none
 test_idle_maintenance_is_off_unless_the_source_is_listed
 test_idle_maintenance_in_flight_lane_suppresses_its_kind
 test_idle_maintenance_one_request_per_kind_per_episode
+test_idle_maintenance_bosun_minimum_interval_holds_back_a_second_episode
+test_idle_maintenance_bosun_sends_again_after_the_minimum_interval
+test_idle_maintenance_interval_config_overrides_and_a_stale_record_is_not_authoritative
 test_idle_maintenance_unhandled_request_suppresses_a_new_episode
 test_idle_maintenance_reads_the_drain_at_most_every_interval
 test_idle_maintenance_project_off_github_does_not_hold_the_episode_open
+test_idle_maintenance_recent_finished_lane_satisfies_its_kind
+test_idle_maintenance_older_finished_lane_does_not_satisfy_its_kind
+test_idle_maintenance_lane_briefed_after_the_episode_opened_holds_off_only_while_live
+test_idle_maintenance_evidence_config_without_trailing_newline_is_honoured
+test_idle_maintenance_evidence_hook_exit_one_skips_the_kind
+test_idle_maintenance_evidence_hook_exit_zero_absent_or_broken_sends
 test_idle_maintenance_source_registers_and_validates

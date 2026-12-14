@@ -510,6 +510,18 @@ A live agent, including one idle at its prompt, keeps its workspace.
 It is a dry run unless given `--apply`, reads Herdr only, and rewrites a journal only when a live read confirms the task record's workspace, tab, pane, and token and finds no workspace still carrying the old token, so it closes and deletes nothing.
 The script's header owns the exact conditions.
 
+### Closing a restored husk of a torn-down task
+
+The Herdr app keeps a list of closed workspaces and can reopen one as an empty bare-shell workspace long after its task was torn down.
+Such a husk has no task record, so neither pass above sees it.
+The same run closes it when this home's fleet ledger (`state/fleet-ledger.jsonl`, [`fleet-ledger.md`](fleet-ledger.md)) names its task and that task's last lifecycle record is `task.cleaned_up`.
+The label must be the exact child grammar with an optional `[<n>] ` position prefix, so the Terminal workspace and every home workspace never qualify.
+No task record in any local home may carry the label or workspace id, and no journal in any local home may carry its token.
+The workspace must hold one unfocused tab and one pane with no registered agent and an idle childless shell, rechecked under the spawn lock of every ledger task with that label, every existing spawn lock with that label, and the shared presentation lock; a busy spawn lock means a spawn is building that workspace, so it is preserved.
+An absent or unreadable ledger preserves the workspace.
+The pass closes the exact pane, like the passes above.
+The script's header owns the exact conditions.
+
 ### Operational compromises
 
 - Grouping is best-effort; only an exact same-identity version 2 binding survives a Herdr restart in place.
@@ -527,9 +539,9 @@ The script's header owns the exact conditions.
 - Existing layouts are not force-renamed or rearranged.
 - Missing or ambiguous restart bindings fall back to a fresh nested workspace without a journal while the old projection remains untouched.
 - Crashes, lost responses, failed exact-pane cleanup, or human renames can leave quarantined spaces.
-  Session start removes only the exact home-local, uniquely journal-correlated, childless idle-shell shape above, and the finished-task pass removes only a stopped finished task's own workspace.
+  Session start removes only the exact home-local, uniquely journal-correlated, childless idle-shell shape above, the finished-task pass removes only a stopped finished task's own workspace, and the restored-husk pass removes only an empty reopened workspace of a ledger-recorded torn-down task.
 - Spaces have no cross-home cleanup path, and a secondmate child can clean up only from its exact home.
-- Every stale-looking space outside those two narrow proofs still requires manual cleanup in Herdr's UI after human inspection.
+- Every stale-looking space outside those narrow proofs still requires manual cleanup in Herdr's UI after human inspection.
 - Regaining a dedicated space after degradation requires stopping the journal-free task, manually checking the stale projection, and clearing its journal before a genuinely fresh launch.
 - The visible token is only a restart-stable correlator and never substitutes for the exact binding.
 
@@ -834,6 +846,7 @@ It hands the visible pane's ANSI viewport plus Herdr's capability facts to the f
 - opencode's left bar.
 - The Pi separator region this adapter pioneered, admitted only when native `agent get` identity is exactly Pi and state is idle or done.
 - Cortex Code's titled rounded top rule, admitted only when native `agent get` identity is exactly `cortex`, which the adapter reads lazily and only when the classifier answers `need-identity` for a titled rounded box holding an agent prompt glyph; the same box on any other pane stays ambiguous, and Cortex is [verified](verification/cortex.md) on Herdr for crewmates and scouts only.
+- The Abacus AI CLI's status line as the composer's top rule, admitted only when the caller names the pane's harness as abacusai; any other pane with that shape stays ambiguous, and abacusai is [verified](verification/abacusai.md) on Herdr for crewmates and scouts only.
 
 ### Pi composer states
 
@@ -870,24 +883,26 @@ No Herdr-specific copy of that protocol exists.
 
 ### Opt-in primary startup after boot
 
-A Linux home can opt in to starting its Claude Code primary in a named Herdr session after boot.
-The home must pass the shared [primary scope check](turnend-guard.md#primary-scope) and explicitly select `herdr` in `config/backend`.
-Use the same user account that runs the home interactively, with Claude Code signed in, the project's native hooks enabled, and `claude`, `herdr`, `jq`, and `flock` available to the service.
+A Linux home can opt in to starting its Claude Code primary in a named session after boot.
+The home must pass the shared [primary scope check](turnend-guard.md#primary-scope) and set `config/backend` to `herdr` or [`hc`](hc-backend.md#opt-in-primary-startup-after-boot).
+The launcher reads the backend from that file and ignores `FM_BACKEND`.
+Use the same user account that runs the home interactively, with Claude Code signed in, the project's native hooks enabled, and `claude`, `jq`, `flock`, and the selected backend's binary available to the service.
 
-Install a private executable copy of the launcher in the home and configure a user oneshot service to call that copy with the absolute Firstmate home and the Herdr session name.
+Install a private executable copy of the launcher in the home and configure a user oneshot service to call that copy with the absolute Firstmate home and the session name.
 The [launcher header](../bin/fm-primary-boot.sh) gives the install path, arguments, and service settings.
 For unattended startup, enable the service for boot and ensure the user service manager starts without an interactive login.
 
 The launcher stands down successfully when the home's session lock names a live harness or another boot activation is already running, and refuses an unclassifiable lock.
-It follows the [server ownership rules below](#externally-managed-servers) and records the boot's attempt before creating a fresh `firstmate-boot` workspace.
-That record blocks another launch in the same boot, including after an ambiguous workspace response.
-The launcher leaves existing panes and workspaces in place.
+The launcher records the boot's attempt before creating a workspace or terminal.
+That record blocks another launch in the same boot, including after an ambiguous creation response.
+The launcher leaves existing panes, workspaces, and terminals in place.
+For Herdr, the launcher follows the [server ownership rules below](#externally-managed-servers) and creates a fresh `firstmate-boot` workspace.
 
 Claude acquires the home lock through the normal [SessionStart hook](sessionstart-nudge.md#claude) and uses the startup digest to reconcile recorded work.
 The normal [Stop hook](watcher-continuity.md#claude-stop-hook) arms monitoring, including registered checks.
 A new launch reports `ready` only after it observes a live primary and a watcher that passes the [strict health check](turnend-guard.md#strict-watcher-check-at-the-turn-boundary).
-If readiness times out, inspect the service output, the `attempt` record beside the installed launcher, and the primary pane before authorizing another attempt.
-The focused [boot regression](../tests/fm-primary-boot.test.sh) exercises the launcher with a stubbed Herdr boundary, including duplicate-activation protection and watcher handoff during readiness.
+If readiness times out, inspect the service output, the `attempt` record beside the installed launcher, and the primary pane or terminal before authorizing another attempt.
+The focused [boot regression](../tests/fm-primary-boot.test.sh) exercises the launcher with stubbed Herdr and hc boundaries, including duplicate-activation protection and watcher handoff during readiness.
 
 ### Externally managed servers
 

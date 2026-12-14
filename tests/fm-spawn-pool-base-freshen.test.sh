@@ -1375,6 +1375,53 @@ test_named_base_branch_starts_from_that_branch() {
   pass "--base-branch picks the copy's starting point and is recorded for every ship mode; a missing base refuses"
 }
 
+# A stacked task builds on an unmerged PR: its brief comes from
+# bin/fm-brief.sh --stacked-on, and the ordinary --base-branch spawn starts the
+# copy at the parent PR's pushed branch, not at the default branch, whatever the
+# default has gained since.
+test_stacked_task_starts_from_the_parent_pr_branch() {
+  local rec id out status brief mode
+  for mode in direct-PR no-mistakes; do
+    id="pool-stacked-$(printf '%s' "$mode" | tr '[:upper:]' '[:lower:]')-r1"
+    rec=$(make_case "stacked-$mode" "$id")
+    read_case_record "$rec"
+    publish_feature_branch feature/pc-1-parent
+    rm -f "$HOME_DIR/data/$id/brief.md"
+    out=$(FM_HOME="$HOME_DIR" "$ROOT/bin/fm-brief.sh" "$id" project --mode "$mode" --stacked-on feature/pc-1-parent 2>&1) \
+      || fail "the stacked $mode brief did not scaffold: $out"
+    brief="$HOME_DIR/data/$id/brief.md"
+    sed -i 's/{TASK}/stacked task under test/; s/{FIRSTMATE_SPEC}/exercise the stacked spawn/' "$brief"
+    assert_grep 'Stacked on: feature/pc-1-parent' "$brief" "the stacked $mode brief lost its Stacked on line"
+    assert_grep 'This task is a stacked PR' "$brief" "the stacked $mode brief does not tell the worker it is stacked"
+    out=$(run_spawn "$id" --mode "$mode" --yolo off --base-branch feature/pc-1-parent)
+    status=$?
+    expect_code 0 "$status" "a stacked $mode spawn on its parent's branch should launch"$'\n'"$out"
+    [ "$(git -C "$POOL_DIR" rev-parse HEAD)" = "$(git -C "$POOL_DIR" rev-parse origin/feature/pc-1-parent)" ] \
+      || fail "the stacked $mode copy did not start from the parent PR's branch"
+    [ "$(git -C "$POOL_DIR" rev-parse HEAD)" != "$(git -C "$POOL_DIR" rev-parse "origin/$DEFAULT_BRANCH")" ] \
+      || fail "the stacked $mode copy started from the default branch"
+    assert_grep 'base_branch=feature/pc-1-parent' "$HOME_DIR/state/$id.meta" \
+      "the stacked $mode spawn did not record the parent branch as its base"
+  done
+
+  # A stacked brief spawned without its base refuses, so a dispatcher that
+  # forgets --base-branch cannot start a stacked task from the default branch.
+  id='pool-stacked-forgot-base-r1'
+  rec=$(make_case stacked-forgot-base "$id")
+  read_case_record "$rec"
+  publish_feature_branch feature/pc-1-parent
+  rm -f "$HOME_DIR/data/$id/brief.md"
+  FM_HOME="$HOME_DIR" "$ROOT/bin/fm-brief.sh" "$id" project --mode direct-PR --stacked-on feature/pc-1-parent >/dev/null 2>&1 \
+    || fail "the stacked brief did not scaffold"
+  sed -i 's/{TASK}/stacked task under test/; s/{FIRSTMATE_SPEC}/exercise the stacked spawn/' "$HOME_DIR/data/$id/brief.md"
+  out=$(run_spawn "$id" --mode direct-PR --yolo off)
+  status=$?
+  [ "$status" -ne 0 ] || fail "a stacked brief spawned without --base-branch should refuse"
+  assert_contains "$out" "Base branch" "the refusal did not name the Base branch line"
+  [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "a refused stacked spawn published task metadata"
+  pass "a stacked task starts from its parent PR's branch and refuses a spawn that drops the base"
+}
+
 test_base_branch_must_agree_with_the_brief() {
   local rec id out status case_name
   for case_name in flag-only line-only task-decoy; do
@@ -1661,6 +1708,7 @@ test_treehouse_isolation_refusal_points_at_what_survives
 test_linked_spawning_home_rejects_primary_before_refresh
 test_stale_pool_base_refreshes_before_branching
 test_named_base_branch_starts_from_that_branch
+test_stacked_task_starts_from_the_parent_pr_branch
 test_base_branch_must_agree_with_the_brief
 test_prose_base_branch_line_is_ignored
 test_scout_base_branch_refused_on_gerrit_forge

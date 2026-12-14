@@ -38,6 +38,10 @@
 # the merge; it is refused while the away-posture record exists, for an office,
 # and for --stack. A --stack merge applies the same check to every member
 # before anything merges, and refuses the whole stack, naming the member.
+# A single GitHub pull request whose base is a branch gone from origin, or one
+# whose tip is still the head of a merged or closed pull request (with none
+# open), is refused with the gh pr edit --base fix, because the merge would land
+# on a dead branch; the default branch and the promotion head are never refused.
 # The one exception is the merge commit this script's own --update-branch
 # created for the task: when the update lands, it appends
 # merge_update_branch=<new head> <base tip> to the task's meta, the base tip
@@ -215,7 +219,9 @@
 # a Forgejo API field yet.
 #
 # A project registered with merger=<home> is refused from every other home
-# before any forge command, naming the merger and the handoff line to use; the
+# before any other forge command, naming the merger and the handoff line to
+# use; a project that also registers ready-evidence=<n> first runs that
+# evidence and, on a fail, prints its reason instead of the handoff line. The
 # merger-home block below owns how this home knows its own id.
 #
 # A project registered with admission=<config> is merged only when the captain
@@ -945,12 +951,32 @@ print_merge_handoff() {  # <home> <status-line>
     *) echo "error: this home's parent channel cannot be resolved, so report '$2' to the captain by hand" >&2 ;;
   esac
 }
+# The handoff printed below is gated like bin/fm-pr-check.sh's: a project
+# registered with ready-evidence=<n> runs that command set against the PR's
+# live GitHub head first (an unreadable head is passed as empty), and a fail
+# prints its reason and no handoff. Nothing is recorded in the task metadata.
+merger_handoff_ready_evidence() (
+  local name head=''
+  # shellcheck source=bin/fm-dod-lib.sh
+  . "$SCRIPT_DIR/fm-dod-lib.sh" || { echo "the ready-evidence library cannot be loaded"; exit 1; }
+  name=$(fm_dod_ready_evidence_binding "$MERGE_PROJECT") || { printf '%s\n' "$name"; exit 1; }
+  [ -n "$name" ] || exit 0
+  if [ "$PROVIDER" = github ]; then
+    head=$(cd "$STATE" && gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null) || head=''
+    fm_pr_head_valid "$head" || head=''
+  fi
+  fm_dod_ready_evidence_run "$name" "$MERGE_PROJECT" "$URL" "$head"
+)
 if [ -n "$MERGE_PROJECT" ]; then
   if ! MERGE_MERGER=$("$SCRIPT_DIR/fm-project-mode.sh" --merger "$(basename "$MERGE_PROJECT")" 2>/dev/null); then
     echo "error: PR merge refused: the merger binding for $(basename "$MERGE_PROJECT") cannot be read (run bin/fm-project-mode.sh --merger $(basename "$MERGE_PROJECT") for the refusal)" >&2
     exit 1
   fi
   if [ -n "$MERGE_MERGER" ] && [ "$MERGE_SELF" != "$MERGE_MERGER" ]; then
+    if ! MERGE_EVIDENCE_REASON=$(merger_handoff_ready_evidence); then
+      echo "error: PR merge refused: $(basename "$MERGE_PROJECT") is merged only by home $MERGE_MERGER, and this PR is not ready to hand to it: $MERGE_EVIDENCE_REASON" >&2
+      exit 1
+    fi
     echo "error: PR merge refused: $(basename "$MERGE_PROJECT") is merged only by home $MERGE_MERGER, and this home is $MERGE_SELF; hand the PR to that home instead:" >&2
     print_merge_handoff "$MERGE_MERGER" \
       "$(status_stamp_line "$(fm_merge_handoff_line "$MERGE_MERGER" "$URL")")"
@@ -978,8 +1004,12 @@ captain_merge_call_answered() {  # <call-id> <title> <call-kind>
 }
 
 print_captain_merge_call() {  # <call-id> <title> <reason>
+  # bin/fm-captain-hold.sh refuses a decision hold that names no options and no
+  # recommendation, so the printed hold carries both.
   printf 'FM_HOME=%q %q hold %q --title %q --reason %q --repo %q\n' \
-    "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$1" "$2" "$3" "$(basename "$MERGE_PROJECT")" >&2
+    "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$1" "$2" \
+    "$3. Options: 1) merge it, 2) do not merge it. Recommend 1 once review and checks are green; this call only records your word" \
+    "$(basename "$MERGE_PROJECT")" >&2
   printf 'FM_HOME=%q %q answer %q --decision-file <file-with-the-captains-words>\n' \
     "$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" "$1" >&2
 }
@@ -1728,6 +1758,80 @@ EOF
     "$URL" "$live_head" >&2
   FM_PR_MERGE_HEAD=$live_head
   FM_PR_GITHUB_BASE=$base
+}
+
+# A dependent pull request stays based on its parent's head branch after the
+# parent merges unless GitHub retargets it, and GitHub retargets only when that
+# branch is deleted, which this merger refuses by default. Merging the child
+# then reports success while its commits land on the dead parent branch. Refuse
+# a base that no longer exists, or whose current tip is still the head of a
+# merged or closed pull request (with no open one): a kept parent branch takes
+# no further commits, while a trunk moves on after a release PR from it merges.
+# One GraphQL read answers all of it; an unreadable answer refuses, because the
+# base cannot be ruled out. An open parent stays allowed and --stack never
+# reaches this check. The repository's default branch and the promotion head
+# (PROMOTION_HEAD in bin/fm-pr-drain.py) are never dead, so neither a back-merge
+# PR nor a just-merged promotion PR whose head is that branch refuses its PRs.
+github_refuse_dead_base() {
+  local fields line promotion base_exists='' tip='' more='' default='' dead='' open='' number state oid parent_base='' refusals=''
+  promotion=$(python3 "$SCRIPT_DIR/fm-pr-drain.py" promotion-head 2>/dev/null) && [ -n "$promotion" ] || {
+    echo "error: refusing to merge $URL: could not read the promotion head branch from bin/fm-pr-drain.py" >&2
+    return 1
+  }
+  [ "$FM_PR_GITHUB_BASE" != "$promotion" ] || return 0
+  # shellcheck disable=SC2016  # GraphQL variables are literal query syntax.
+  if ! fields=$(gh api graphql \
+    -f query='query($owner:String!,$repo:String!,$ref:String!,$head:String!){repository(owner:$owner,name:$repo){defaultBranchRef{name} ref(qualifiedName:$ref){target{oid}} pullRequests(headRefName:$head,states:[OPEN,MERGED,CLOSED],first:20){pageInfo{hasNextPage} nodes{number state baseRefName headRefOid headRepository{nameWithOwner}}}}}' \
+    -f "owner=$PR_OWNER" -f "repo=$PR_REPO" -f "ref=refs/heads/$FM_PR_GITHUB_BASE" -f "head=$FM_PR_GITHUB_BASE" \
+    --jq '.data.repository | "default=" + (.defaultBranchRef.name // ""), "ref=" + (if .ref == null then "no" else "yes" end), "tip=" + (.ref.target.oid // ""), "more=" + (.pullRequests.pageInfo.hasNextPage | tostring), (.pullRequests.nodes[] | "pr=" + (.number | tostring) + ":" + .state + ":" + .baseRefName + ":" + (.headRefOid // "") + ":" + (.headRepository.nameWithOwner // ""))' \
+    2>/dev/null) || [ -z "$fields" ]; then
+    echo "error: refusing to merge $URL: could not read whether its base branch $FM_PR_GITHUB_BASE is still live" >&2
+    return 1
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      default=*) default=${line#default=} ;;
+      ref=*) base_exists=${line#ref=} ;;
+      tip=*) tip=${line#tip=} ;;
+      more=*) more=${line#more=} ;;
+      pr=*)
+        number=${line#pr=}
+        state=${number#*:}
+        number=${number%%:*}
+        # A fork can reuse the branch name; only this repository's PRs count.
+        [ "${state##*:}" = "$PR_OWNER/$PR_REPO" ] || continue
+        state=${state%:*}
+        oid=${state##*:}
+        state=${state%:*}
+        case "$state" in
+          OPEN:*) open=$number ;;
+          MERGED:* | CLOSED:*)
+            [ -n "$oid" ] && [ "$oid" = "$tip" ] || continue
+            dead=${dead:-$number}
+            [ -n "$parent_base" ] || parent_base=${state#*:}
+            ;;
+        esac
+        ;;
+    esac
+  done <<FIELDS
+$fields
+FIELDS
+  [ -z "$default" ] || [ "$default" != "$FM_PR_GITHUB_BASE" ] || return 0
+  if [ -z "$default" ] || [ -z "$base_exists" ] || [ "$more" != false ] || { [ "$base_exists" != no ] && [ -z "$tip" ]; }; then
+    echo "error: refusing to merge $URL: could not read whether its base branch $FM_PR_GITHUB_BASE is still live" >&2
+    return 1
+  fi
+  [ -z "$open" ] || [ "$base_exists" = no ] || return 0
+  if [ "$base_exists" = no ]; then
+    refusals="base branch $FM_PR_GITHUB_BASE no longer exists on origin"
+  elif [ -n "$dead" ]; then
+    refusals="base branch $FM_PR_GITHUB_BASE is still at the head of pull request #$dead, which is not open"
+  else
+    return 0
+  fi
+  echo "error: refusing to merge $URL: $refusals, so the merge would land on a dead parent branch and never reach the trunk" >&2
+  echo "error: retarget it first: gh pr edit ${URL##*/} --repo $PR_OWNER/$PR_REPO --base ${parent_base:-<parent-base-branch>}" >&2
+  return 1
 }
 
 # mergeable reads UNKNOWN for a short while after a push or base-branch change
@@ -2958,6 +3062,7 @@ case "$PROVIDER" in
     github_add_squash_summary "$@"
     FM_PR_GITHUB_CALLER_METHOD=$(caller_merge_method "$@")
     github_verify_mergeable_with_retry || exit 1
+    github_refuse_dead_base || exit 1
     github_merge_explicit=false
     [ -z "$FM_PR_GITHUB_CALLER_METHOD" ] || github_merge_explicit=true
     github_guard_merge_commits "${FM_PR_GITHUB_CALLER_METHOD:-$github_default_method}" "$github_merge_explicit" || exit 1
