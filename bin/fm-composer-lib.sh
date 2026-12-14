@@ -320,6 +320,10 @@ fm_composer_kiro_scope() {
 # index is kept untested rather than converted, and indices 0-15 stay untested
 # because every terminal theme remaps them. The base 30-37 / 90-97 foregrounds
 # still just end a dark run.
+# A reverse-video (SGR 7) run directly followed by de-emphasised text is dropped
+# too: it is the cursor cell Claude draws over the first character of its grey
+# suggestion. Reverse text with no ghost after it (a cursor at the end of typed
+# input) is kept.
 # The dim/faint and dark-foreground states are tracked together as "de-emphasis";
 # codes are processed left to right within a sequence, so "ESC[0;2m" reads as dim.
 # LC_ALL=C makes awk walk bytes, so multibyte glyphs (e.g. ❯) and de-emphasised
@@ -401,7 +405,7 @@ fm_composer_strip_ghost() {
       return ((299*r + 587*g + 114*b) / 1000 < ceiling_for(r, g, b)) ? 1 : 0
     }
     {
-      line = $0; out = ""; dim = 0; darkfg = 0; n = length(line); i = 1
+      line = $0; out = ""; dim = 0; darkfg = 0; rev = 0; held = ""; n = length(line); i = 1
       while (i <= n) {
         c = substr(line, i, 1)
         if (c == "\033") {            # ESC: consume a CSI ... final-byte sequence
@@ -424,7 +428,9 @@ fm_composer_strip_ghost() {
                 } else if (code == "48" || code == "58") {
                   p = skip_color_payload(a, p, k)
                 } else if (code == "2") dim = 1
-                else if (code == "0") { dim = 0; darkfg = 0 }
+                else if (code == "7") rev = 1
+                else if (code == "27") rev = 0
+                else if (code == "0") { dim = 0; darkfg = 0; rev = 0 }
                 else if (code == "22") dim = 0
                 else if (code == "39") darkfg = 0
                 else if (code + 0 >= 30 && code + 0 <= 37) darkfg = 0
@@ -435,10 +441,15 @@ fm_composer_strip_ghost() {
           }
           i = i + 1; continue          # lone/other ESC: drop the ESC byte only
         }
-        if (dim == 0 && darkfg == 0) out = out c   # keep only non-de-emphasised bytes
+        # A reverse-video run is the terminal cursor cell. Claude draws it on the
+        # first character of its suggestion, so a run directly followed by
+        # de-emphasised text is part of that suggestion, not typed input.
+        if (dim != 0 || darkfg != 0) held = ""
+        else if (rev) held = held c
+        else { out = out held c; held = "" }
         i++
       }
-      print out
+      print out held
     }
   '
 }

@@ -516,23 +516,20 @@ test_matrix_muse_truecolor_glyph_survives_signal_loss() {
 test_matrix_cursor_reverse_video_placeholder_remnant() {
   # Real idle cursor-agent (2026.08.11-e8db854), captured byte-for-byte from a
   # live pane: the `→ ` glyph and the placeholder tail are dim (SGR 2), but the
-  # cell under the terminal cursor is REVERSE VIDEO (SGR 0;7). Reverse video is
-  # neither dim nor a dark foreground, so the ghost stripper keeps that one
-  # character and an idle composer reduces to a lone `P`.
+  # cell under the terminal cursor is REVERSE VIDEO (SGR 0;7).
   local row screen plain out stripped
   row="${ESC}[48;2;21;21;21m ${ESC}[2m→ ${ESC}[0;7m${ESC}[48;2;21;21;21mP"
   row="${row}${ESC}[0;2m${ESC}[48;2;21;21;21mlan, search, build anything${ESC}[0m"
   screen=$'transcript\n\n'"$row"
   plain=$'transcript\n\n  → Plan, search, build anything'
 
-  # NON-VACUOUSNESS: prove the remnant really survives stripping. If the ghost
-  # stripper ever learned SGR 7, `stripped` would be empty and the verdict below
-  # would come from the empty-content path instead, silently retiring the
-  # plain-row branch this case exists to cover.
+  # The ghost stripper drops a reverse-video cell that directly precedes
+  # dim text (the cursor over the first placeholder character, as it does for
+  # Claude's suggestion), so the row reduces to nothing.
   stripped=$(printf '%s' "$row" | fm_composer_strip_ghost)
   fm_composer_normalize_trim_var stripped
-  [ "$stripped" = P ] \
-    || fail "cursor's reverse-video remnant must survive ghost stripping as 'P', got '$stripped'"
+  [ "$stripped" = '→' ] || [ -z "$stripped" ] \
+    || fail "cursor's reverse-video cell before dim text must be stripped, got '$stripped'"
 
   assert_screen "cursor idle on herdr" empty "$CAPS_STYLED" "$screen"
   assert_screen "cursor idle on zellij" empty "$CAPS_STYLED_NOID" "$screen"
@@ -1283,6 +1280,26 @@ test_matrix_claude_titled_top_rule() {
   pass "matrix: claude's titled top rule proves an idle composer empty and a draft pending (#5601, #5558)"
 }
 
+test_matrix_claude_suggestion_cursor_cell() {
+  # Claude draws a reverse-video cursor cell over the first character of its
+  # grey suggestion after a recap (live macmini bytes: ESC[0m ESC[7mU ESC[0m ESC[2mpdate...). That cell is normal intensity, so it used to
+  # survive the ghost strip and an idle composer read `pending`, refusing exit.
+  local rule footer claude_idle suggestion typed typed_end
+  claude_idle=$(printf 'claude\tidle')
+  rule='────────────────────────────────────────────────────────────'
+  footer='  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+  suggestion="${ESC}[38;2;128;130;131m※ recap: shipped the fix${ESC}[0m"$'\n'"${rule}"$'\n'
+  suggestion+="❯${NBSP}${ESC}[0m${ESC}[7mU${ESC}[0m${ESC}[2mpdate Nuggets.md with the theme wording${ESC}[0m"$'\n'"${rule}"$'\n'"$footer"
+  assert_screen "claude suggestion cursor cell on herdr" empty "$CAPS_STYLED" "$suggestion" '' "$claude_idle"
+  assert_screen "claude suggestion cursor cell on tmux" empty "$CAPS_TMUX" "$suggestion" 2 probe-absent
+  typed="${rule}"$'\n'"❯${NBSP}fix the login bug"$'\n'"${rule}"$'\n'"$footer"
+  assert_screen "claude typed text on herdr" pending "$CAPS_STYLED" "$typed" '' "$claude_idle"
+  typed_end="${rule}"$'\n'"❯${NBSP}fix the login bug${ESC}[7m ${ESC}[0m"$'\n'"${rule}"$'\n'"$footer"
+  assert_screen "claude typed text with cursor cell on herdr" pending "$CAPS_STYLED" "$typed_end" '' "$claude_idle"
+  assert_screen "claude typed text with cursor cell on tmux" pending "$CAPS_TMUX" "$typed_end" 1 probe-absent
+  pass "matrix: claude's cursor cell over a grey suggestion reads empty and typed text stays pending"
+}
+
 test_matrix_grok_144_approval_titled_bottom_border() {
   # Grok 1.0.44 draws the title inside a bottom border exactly as wide as the
   # top border and appends its approval mode (` · always-approve`). The mid-dot
@@ -1773,6 +1790,7 @@ test_matrix_opencode_leftbar_cwd_furniture
 test_matrix_opencode_leftbar_abs_cwd_furniture
 test_matrix_grok_titled_bottom_border
 test_matrix_claude_titled_top_rule
+test_matrix_claude_suggestion_cursor_cell
 test_matrix_grok_144_approval_titled_bottom_border
 test_matrix_grok_1077_fast_model_title
 test_matrix_kimi_bordered_shell_glyph_box
