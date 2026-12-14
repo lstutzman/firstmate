@@ -81,7 +81,8 @@
 # plus that note. A working: line superseding the declared wait is appended just
 # before the launch, so the fresh worker's own reports always follow it. Success
 # removes the park record; failure keeps it with resume_error=, which crew state
-# reports as blocked and which stops tick retrying until resume runs by hand.
+# reports as blocked and which stops tick retrying until resume runs by hand
+# or a confirmed fm-control relaunch drops it.
 #
 # land waits for any other park action on the lane to finish, runs
 # bin/fm-teardown.sh <task-id> (never --force), so every teardown gate still

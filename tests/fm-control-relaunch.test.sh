@@ -453,6 +453,28 @@ test_relaunch_drops_an_idle_stop_record_once_the_agent_is_back() {
   pass "fm-control relaunch: a confirmed relaunch drops the idle-stop record and a refused one keeps it"
 }
 
+# A failed bin/fm-park.sh resume rewrites state/<id>.review-park with
+# resume_error=. A relaunch by any other path (the unpark route) brings the
+# agent back, so a confirmed relaunch drops that record. A pending park record
+# has no resume_error and stays for fm-park.sh resume to remove.
+test_relaunch_drops_a_review_park_record_that_carries_resume_error() {
+  local dir out rc
+  dir=$(new_case review-park-stale rl95)
+  add_ship_task "$dir" rl95 claude
+  printf 'branch=fm/rl95\nresume_error=1700000100\n' > "$dir/home/state/rl95.review-park"
+  out=$(run_control "$dir" rl95 relaunch --note "unpark"); rc=$?
+  expect_code 0 "$rc" "a relaunch of a worker with a failed-resume park record should succeed"$'\n'"$out"
+  [ ! -e "$dir/home/state/rl95.review-park" ] || fail "a relaunched agent kept its review-park record carrying resume_error"
+
+  dir=$(new_case review-park-pending rl96)
+  add_ship_task "$dir" rl96 claude
+  printf 'branch=fm/rl96\npending=1700000100\n' > "$dir/home/state/rl96.review-park"
+  out=$(run_control "$dir" rl96 relaunch --note "unpark"); rc=$?
+  expect_code 0 "$rc" "a relaunch of a worker with a pending park record should succeed"$'\n'"$out"
+  [ -f "$dir/home/state/rl96.review-park" ] || fail "a relaunch dropped a review-park record without resume_error"
+  pass "fm-control relaunch: a confirmed relaunch drops a review-park record with resume_error and keeps one without"
+}
+
 # A lane relaunched after its PR was recorded keeps that PR as its record's
 # tail, so the armed merge poll still validates against it.
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll() {
@@ -3854,6 +3876,7 @@ test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_records_its_reason_in_the_fleet_ledger
 test_relaunch_drops_an_idle_stop_record_once_the_agent_is_back
+test_relaunch_drops_a_review_park_record_that_carries_resume_error
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
