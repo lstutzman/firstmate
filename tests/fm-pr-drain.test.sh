@@ -399,10 +399,13 @@ test_gate_holds_a_non_exempt_pr_opening_only_while_the_drain_is_on() {
   FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" r plain >/dev/null && fail "the drain hold exited 0"
   open_prs 40 0
   assert_contains "$(gate_for plain)" "hold PR drain: o/r has 40 eligible open PRs" "the hold did not follow the count"
-  for class in cve security sdlc-fix brittle-test gate-speed lee-explicit restack red-gate-fix returned-pr-fix review; do
+  for class in cve security sdlc-fix brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
     declare_class "t-$class" "$class"
     assert_equals "open o/r" "$(gate_for "t-$class")" "the exempt class $class was held while the drain was on"
   done
+  # lee-explicit skips the CI-slots and branch caps, not the drain (fleet rules section 3).
+  declare_class t-lee lee-explicit
+  assert_contains "$(gate_for t-lee)" "hold PR drain:" "lee-explicit opened while the drain was on"
   declare_class t-outage production-outage
   assert_contains "$(gate_for t-outage)" "hold PR drain:" "production-outage opened while the drain was on (fleet rules v39: the drain still holds it)"
   declare_class t-bogus product-fix
@@ -414,6 +417,10 @@ test_gate_holds_a_non_exempt_pr_opening_only_while_the_drain_is_on() {
   mkdir -p "$GATE_HOME/data/t-wording"
   printf '%s\n' '# Task' 'This is an sdlc-fix and a brittle-test fix.' > "$GATE_HOME/data/t-wording/brief.md"
   assert_contains "$(gate_for t-wording)" "hold PR drain:" "a class named only in free text opened"
+  open_prs 6 0
+  assert_equals "open o/r" "$(gate_for t-lee)" "lee-explicit was held with the drain off"
+  open_prs 8 0
+  assert_contains "$(gate_for t-lee)" "hold PR drain:" "lee-explicit opened when the drain came back on"
   # Between the bounds the drain keeps its side: 7 after 8 still holds, 6 lifts it.
   open_prs 7 0
   assert_contains "$(gate_for plain)" "hold PR drain:" "7 eligible PRs lifted the drain before the lift point"

@@ -95,10 +95,10 @@ want you limiting the number of slots or anything like that. We need to keep pre
                               origin/<default branch>:VERSION (read from the local clone, no fetch); while they differ the
                               freeze holds. Any other line, a missing VERSION or an unreadable URL reads `unknown`.
   the PR drain                while state() reads `on` for the project, gate prints `hold` for a task unless the task's
-                              declared drain class is an exemption (EXEMPT or a LANDING job). The class is the brief's
+                              declared drain class is a drain exemption (DRAIN_OPEN: cve, security, sdlc-fix, brittle-test, gate-speed or a LANDING job). The class is the brief's
                               `PR drain: <class>` line (data/<task-id>/brief.md); a security or cve class that
                               bin/fm-spawn.sh could not prove (state/<task-id>.meta pr_drain_unexempt=1), no class, no task id
-                              and production-outage are all held. Fleet rules section 3: the drain stops every new non-fix
+                              production-outage and lee-explicit (work Lee named is exempt from the CI-slots cap, not from the drain) are all held. Fleet rules section 3: the drain stops every new non-fix
                               pull request; a product bug fix does not open. It is the drain's own count (THRESHOLD, LIFT),
                               read only for a project config/pr-drain-projects lists (PropertyCompass2), so every other
                               project is never held by it; an unreadable drain state is `open`, as for the worker's own
@@ -155,6 +155,10 @@ HELD_LABEL = 'held'
 PILE_HEAD = 'landing/pile-'
 EXEMPT = ('cve', 'security', 'sdlc-fix', 'brittle-test', 'gate-speed', 'lee-explicit')
 LANDING = ('restack', 'red-gate-fix', 'returned-pr-fix', 'review')
+# The classes whose PR opening gate() lets through while the drain is on: fleet rules section 3 exempts only SDLC fixes,
+# drain-rate work (brittle-test, gate-speed, landing work) and high or critical security fixes. lee-explicit is in EXEMPT
+# (it starts past the branch cap and skips the CI-slots cap) but is not a drain exemption: the drain still holds its PR.
+DRAIN_OPEN = ('cve', 'security', 'sdlc-fix', 'brittle-test', 'gate-speed') + LANDING
 # Not a drain exemption (fleet rules v39: the drain still holds an outage fix's PR), but still a recognised declaration:
 # fleet rules section 3 keeps production outages exempt from the CI-slots cap (SLOTS_EXEMPT).
 SLOTS_ONLY = ('production-outage',)
@@ -439,7 +443,7 @@ def gate(project, name, task=None):
     `unknown <owner/repo> <why>`, `open <owner/repo>`, or `none` off github.com.
     The PR drain holds a PR opening, never a ship start: while state() reads `on` for the project (only a project
     config/pr-drain-projects lists, which is PropertyCompass2 in practice), a task whose declared class is not a drain
-    exemption (EXEMPT or LANDING) gets `hold`. An unreadable drain state never holds (state() already says `unknown`).
+    exemption (DRAIN_OPEN: not lee-explicit, which only skips the CI-slots and branch caps) gets `hold`. An unreadable drain state never holds (state() already says `unknown`).
     No open-PR count cap exists beyond the drain's own thresholds (cc2be422 removed it)."""
     reason = task_no_pr(task)
     if reason:
@@ -450,7 +454,7 @@ def gate(project, name, task=None):
     frozen = freeze_hold(project, name)
     if frozen is not None:
         return frozen.replace('unknown ', f'unknown {repo} ', 1) if frozen.startswith('unknown ') else frozen
-    if task_drain_class(task) in EXEMPT + LANDING:
+    if task_drain_class(task) in DRAIN_OPEN:
         return f'open {repo}'
     drain = state(project, name).split()
     if drain and drain[0] == 'on':
