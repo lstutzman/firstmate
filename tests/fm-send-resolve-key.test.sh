@@ -163,6 +163,25 @@ test_answer_send_closes_open_decision() {
 # --resolve-key behaves the same whichever doorbell the answer takes (the case
 # above, a short one-line answer) or a multi-line answer: the answer is
 # recorded, the doorbell rung, and the decision closed at enqueue.
+test_pointer_answer_send_closes_open_decision() {
+  local dir fb log home rc
+  dir="$TMP_ROOT/closes-pointer"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"
+  home=$(setup_home closes-pointer)
+  fm_write_meta "$home/state/t1.meta" "window=sess:fm-t1" "kind=ship"
+  printf 'needs-decision [key=api-shape]: pick REST or RPC\n' > "$home/state/t1.status"
+
+  run_send "$fb" "$home" "$log" t1 --resolve-key api-shape $'go with REST\nkeep the old paths'; rc=$?
+  expect_code 0 "$rc" "a multi-line answer with --resolve-key should succeed"
+  [ -f "$home/state/t1.inbox/001.msg" ] || fail "a multi-line answer should stay an unhandled pointer record"
+  grep -qF "keep the old paths" "$home/state/t1.inbox/001.msg" \
+    || fail "the answer text should reach the worker's durable inbox record"
+  assert_contains "$(cat "$log")" "Firstmate instruction waiting" "the pointer doorbell should be rung for the answer"
+  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by=firstmate: go with REST' \
+    || fail "fm-send did not append the closing resolved line for a pointer answer:"$'\n'"$(cat "$home/state/t1.status")"
+  pass "fm-send --resolve-key: a multi-line answer closes the decision exactly as a one-line one does"
+}
+
 test_answerer_field_default_relay_and_unknown() {
   local dir fb log home rc line
   dir="$TMP_ROOT/answerer"; mkdir -p "$dir"
@@ -193,26 +212,11 @@ test_answerer_field_default_relay_and_unknown() {
   [ "$rc" -ne 0 ] || fail "--answerer without --resolve-key must be refused"
   sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=k-bad]' \
     && fail "a refused answerer must close nothing"
-  return 0
-}
-
-test_pointer_answer_send_closes_open_decision() {
-  local dir fb log home rc
-  dir="$TMP_ROOT/closes-pointer"; mkdir -p "$dir"
-  fb=$(make_stubs "$dir"); log="$dir/send.log"
-  home=$(setup_home closes-pointer)
-  fm_write_meta "$home/state/t1.meta" "window=sess:fm-t1" "kind=ship"
-  printf 'needs-decision [key=api-shape]: pick REST or RPC\n' > "$home/state/t1.status"
-
-  run_send "$fb" "$home" "$log" t1 --resolve-key api-shape $'go with REST\nkeep the old paths'; rc=$?
-  expect_code 0 "$rc" "a multi-line answer with --resolve-key should succeed"
-  [ -f "$home/state/t1.inbox/001.msg" ] || fail "a multi-line answer should stay an unhandled pointer record"
-  grep -qF "keep the old paths" "$home/state/t1.inbox/001.msg" \
-    || fail "the answer text should reach the worker's durable inbox record"
-  assert_contains "$(cat "$log")" "Firstmate instruction waiting" "the pointer doorbell should be rung for the answer"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by=firstmate: go with REST' \
-    || fail "fm-send did not append the closing resolved line for a pointer answer:"$'\n'"$(cat "$home/state/t1.status")"
-  pass "fm-send --resolve-key: a multi-line answer closes the decision exactly as a one-line one does"
+  [ -e "$(fm_inbox_record "$home/state/t1.inbox" 003)" ] \
+    || fail "the three accepted answers should each leave an inbox record"
+  [ ! -e "$(fm_inbox_record "$home/state/t1.inbox" 004)" ] \
+    || fail "a refused --answerer send must deliver nothing to the worker's inbox"
+  pass "fm-send --resolve-key: the tool writes by=firstmate by default, by=captain-relay only on --answerer, and refuses an unknown or keyless --answerer before sending"
 }
 
 test_answer_close_is_self_announced() {

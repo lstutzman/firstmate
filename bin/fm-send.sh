@@ -194,7 +194,11 @@
 # never read from the message: firstmate by default (the sending home decided),
 # or captain-relay only when the caller passes --answerer captain-relay (before
 # the message) because the message relays the captain's quoted words. Any other
-# value is refused, and --answerer without --resolve-key is refused. A reserved key
+# value is refused, and --answerer without --resolve-key is refused. The answerer
+# labels status-log closes only: a key answered through its captain-held task
+# (below) closes through fm-captain-hold.sh answers, which records no answerer,
+# so an explicit --answerer on such a key prints a stderr note and still sends.
+# A reserved key
 # (pending-reply-* today; bin/fm-classify-lib.sh's reserved-key guard) is
 # closed with the owning library's vocabulary note
 # (fm_pending_reply_close_note_for_key / fm_pending_reply_resolved_note), so
@@ -1114,6 +1118,9 @@ if [ -n "$RESOLVE_KEYS" ]; then
       esac
     done
     RESOLVE_KEYS=$resolve_kept_keys
+  fi
+  if [ "$RESOLVE_ANSWERER_SET" -eq 1 ] && [ -n "$RESOLVE_HOLD_KEYS" ]; then
+    echo "note: --answerer $RESOLVE_ANSWERER is not recorded on captain-held task answers ($RESOLVE_HOLD_KEYS); fm-captain-hold.sh closes them without an answerer." >&2
   fi
   # The decision-answer partition (the header's "Answering a decision"
   # contract): a key that is an open needs-decision, or already a captain-held
