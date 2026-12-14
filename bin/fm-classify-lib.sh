@@ -776,7 +776,11 @@ status_event_recorded() {  # <status-file> <new-status-line>
 # Who WRITES the closing line is owned elsewhere: the answering firstmate closes
 # at answer time through fm-send's --resolve-key (bin/fm-send.sh header), and a
 # worker self-closes only a blocker that cleared without an answer (bin/fm-brief.sh
-# rule 6), so closure never depends on a busy worker's discipline.
+# rule 6), so closure never depends on a busy worker's discipline. The first
+# close of a key is authoritative: a later resolved line for the already closed
+# key (a worker's own "Lee answered") leaves the open set as it is and is read
+# as a note on that key, never as the close or its answerer
+# (status_key_close_record); a later needs-decision or blocked reopens the key.
 #
 # Decision key grammar (backward-compatible with the existing "<verb>: <note>"
 # format): an OPTIONAL "[key=<slug>]" token names the decision. Its documented
@@ -1871,7 +1875,39 @@ EOF
 # whose leading word is followed by neither whitespace, a colon, nor a bracket
 # tag cannot be a transition, because the fold's own declaration guard rejects it.
 status_key_closing_verb() {  # <status-file> <key>
+  local __fm_kc_verb='' __fm_kc_note='' __fm_kc_later=''
+  _fm_key_close_scan "$1" "$2" __fm_kc_verb __fm_kc_note __fm_kc_later
+  printf '%s' "$__fm_kc_verb"
+}
+
+# Who closed <key>, and what later lines tried to close it again. Prints nothing
+# while the key is open or was never closed. Otherwise the first line is
+# "close<TAB><verb><TAB><note>", the close that took the key out of the open set
+# and the only one that may be read as its answer (fm-send --resolve-key writes
+# "answered: by=<answerer>: ..." there). Each further "note<TAB><verb><TAB><note>"
+# row is a later resolved line for the same, already closed key: a worker's own
+# "Lee answered" appended behind firstmate's close. It never replaces the close
+# or its answerer, so a reader takes the attribution from the close row alone.
+# A needs-decision or blocked line that reopens the key starts a new episode, and
+# only the close that ends that episode is reported. Caveat: only a later line
+# whose own decision key is <key> becomes a note row; an unkeyed later resolved
+# line that closes nothing is not attributed to the key.
+status_key_close_record() {  # <status-file> <key>
+  local __fm_kr_verb='' __fm_kr_note='' __fm_kr_later=''
+  _fm_key_close_scan "$1" "$2" __fm_kr_verb __fm_kr_note __fm_kr_later
+  case "$__fm_kr_verb" in needs-decision|blocked|'') return 0 ;; esac
+  printf 'close\t%s\t%s\n' "$__fm_kr_verb" "$__fm_kr_note"
+  [ -z "$__fm_kr_later" ] || printf '%s' "$__fm_kr_later"
+}
+
+# The one scan behind status_key_closing_verb and status_key_close_record.
+# Assigns <verb-var> (the verb that last moved the key), <note-var> (that
+# close's note) and <later-var> ("note<TAB><verb><TAB><note>" rows, one per
+# later resolved line for the already closed key), and prints nothing.
+_fm_key_close_scan() {  # <status-file> <key> <verb-var> <note-var> <later-var>
   local f=$1 want=$2 line resolve held open='' was verb='' kind event candidates
+  local cnote='' later='' lnote lkey
+  printf -v "$3" '%s' ''; printf -v "$4" '%s' ''; printf -v "$5" '%s' ''
   [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 0
   [ -n "$want" ] || return 0
   kind=$(_fm_status_kind "$f")
@@ -1902,15 +1938,24 @@ status_key_closing_verb() {  # <status-file> <key>
     open=$(_fm_decision_fold_line "$open" "$line" "$resolve" "$held" "$kind")
     if [ "$was" = 1 ] && ! _fm_open_set_has "$open" "$want"; then
       verb=$event
+      status_line_note "$line" cnote
+      later=''
+    elif [ "$was" = 0 ] && [ -n "$verb" ] && [ "$event" = "$resolve" ] \
+      && lkey=$(status_line_decision_key "$line") && [ "$lkey" = "$want" ] \
+      && ! _fm_open_set_has "$open" "$want"; then
+      status_line_note "$line" lnote
+      later="${later}note"$'\t'"$event"$'\t'"$lnote"$'\n'
+    elif _fm_open_set_has "$open" "$want"; then
+      verb=''; cnote=''; later=''
     fi
   done <<EOF
 $candidates
 EOF
   if _fm_open_set_has "$open" "$want"; then
-    _fm_open_set_verb "$open" "$want"
+    printf -v "$3" '%s' "$(_fm_open_set_verb "$open" "$want")"
     return 0
   fi
-  printf '%s' "$verb"
+  printf -v "$3" '%s' "$verb"; printf -v "$4" '%s' "$cnote"; printf -v "$5" '%s' "$later"
 }
 
 # The status file inside <state> that is this home's outbound parent channel

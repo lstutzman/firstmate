@@ -1334,3 +1334,49 @@ test_noted_key_drop_runs_only_when_a_note_names_the_key
 test_whole_fold_matches_captured_stream
 test_status_line_cause
 test_status_line_dep
+
+# status_key_close_record: the first close of a key is authoritative. A later
+# resolved line for the already closed key is a note, never a replacement, so a
+# worker's "Lee answered" behind fm-send's "answered: by=firstmate" cannot
+# change who answered. A reopen starts a new episode. The open fold is unchanged.
+test_first_close_wins_and_a_second_close_is_a_note() {
+  local dir f want
+  dir=$(case_dir first-close-wins)
+  f="$dir/a.status"
+  printf 'needs-decision [key=k] [at=1000]: ask\n' > "$f"
+  assert_equals "" "$(status_key_close_record "$f" k)" "an open key has no close record"
+  printf 'resolved [key=k] [at=1100]: answered: by=firstmate: use REST\n' >> "$f"
+  assert_equals "$(printf 'close\tresolved\tanswered: by=firstmate: use REST')" "$(status_key_close_record "$f" k)" \
+    "the first close is the record"
+  printf 'resolved [key=k] [at=1200]: Lee answered\n' >> "$f"
+  want=$(printf 'close\tresolved\tanswered: by=firstmate: use REST\nnote\tresolved\tLee answered')
+  assert_equals "$want" "$(status_key_close_record "$f" k)" "a second close is folded as a note, the close keeps its answerer"
+  assert_equals "resolved" "$(status_key_closing_verb "$f" k)" "closing verb is unchanged"
+  assert_fold "$f" "" "the second close leaves the key closed"
+  printf 'resolved [key=other] [at=1300]: unrelated\n' >> "$f"
+  assert_equals "$want" "$(status_key_close_record "$f" k)" "another key's resolved line is not a note on k"
+  pass "first close wins; a later resolved line for a closed key is a note"
+}
+
+test_reopen_then_close_starts_a_new_episode() {
+  local dir f
+  dir=$(case_dir reopen-close)
+  f="$dir/b.status"
+  {
+    printf 'needs-decision [key=k] [at=1000]: ask\n'
+    printf 'resolved [key=k] [at=1100]: answered: by=firstmate: first\n'
+    printf 'resolved [key=k] [at=1150]: stray\n'
+    printf 'needs-decision [key=k] [at=1200]: ask again\n'
+  } > "$f"
+  assert_equals "" "$(status_key_close_record "$f" k)" "a reopened key has no close record"
+  assert_fold "$f" "$(printf 'k\tneeds-decision\task again')" "reopened key is open"
+  printf 'resolved [key=k] [at=1300]: answered: by=captain-relay: second\n' >> "$f"
+  assert_equals "$(printf 'close\tresolved\tanswered: by=captain-relay: second')" "$(status_key_close_record "$f" k)" \
+    "the reopen's own close is the record, earlier notes dropped"
+  assert_fold "$f" "" "reopen then close closes the key"
+  assert_equals "" "$(status_key_close_record "$dir/missing.status" k)" "a missing file has no record"
+  pass "needs-decision, resolved, needs-decision, resolved on one key behaves as before"
+}
+
+test_first_close_wins_and_a_second_close_is_a_note
+test_reopen_then_close_starts_a_new_episode
