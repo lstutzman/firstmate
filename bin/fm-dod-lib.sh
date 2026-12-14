@@ -740,8 +740,9 @@ EOF
 # The CI slots check a ship worker runs just before it opens a new pull request,
 # for a project that declares CI slots (config/ci-slots), a task with a no-PR order
 # or a project with a PR freeze (config/pr-freeze); bin/fm-brief.sh decides when a
-# brief carries it. No cap on open PRs exists; `gate` holds only for a task no-PR
-# order or a freeze (bin/fm-pr-drain.py owns both), and receives the task id.
+# brief carries it. No cap on open PRs exists; `gate` holds for a task no-PR
+# order, a freeze or a PR drain that is on and does not exempt the task's class (bin/fm-pr-drain.py owns all three),
+# and receives the task id.
 # A non-empty <no-pr> marks a task with a no-PR order, which is never released.
 fm_ci_slots_gate_rule() {  # <fm-root> <branch> <project-name> <task-id> [<no-pr>]
   local root=$1 branch=$2 name=$3 task=${4:-} no_pr=${5:-} root_q branch_q name_q task_q
@@ -758,7 +759,7 @@ EOF
   fi
   cat <<EOF
 CI slots check: just before you open a new pull request (in no-mistakes mode, before you run /no-mistakes, which opens one), run \`python3 $root_q gate . $name_q${task:+ $task_q}\` from your worktree.
-It measures no CI slots and no cap on open PRs exists; it prints \`hold <reason>\` for a no-PR order on this task or a project PR freeze, and \`unknown <repo> <why>\` when a freeze cannot be read. If it prints \`hold\` or \`unknown\`, that overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (CI slots)\` and stop; firstmate opens the pull request once \`gate\` prints \`open\`.
+It measures no CI slots and no cap on open PRs exists; it prints \`hold <reason>\` for a no-PR order on this task, a project PR freeze or a PR drain that is on (the drain-exempt classes open), and \`unknown <repo> <why>\` when a freeze cannot be read. If it prints \`hold\` or \`unknown\`, that overrides the rest of the Definition of done: open no pull request and do not run /no-mistakes; push the branch with \`git push -u origin $branch_q\`, append \`done [at=<epoch>]: branch $branch pushed, no PR (CI slots)\` and stop; firstmate opens the pull request once \`gate\` prints \`open\`.
 When it prints \`open\` or \`none\`, open the pull request as the Definition of done says.
 If your branch already has an open pull request, skip this check and finish through the Definition of done, /no-mistakes included.
 EOF
