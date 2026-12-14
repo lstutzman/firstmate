@@ -777,8 +777,11 @@ def register_path(root):
     return os.path.join(root, REGISTER)
 
 
-def load_register(root):
-    """(rows, notes): a missing register is an empty one; an unreadable one is (None, [why])."""
+def load_register(root, refresh=True):
+    """(rows, notes): a missing register is an empty one; an unreadable one is (None, [why]).
+    With refresh, the Lee-rule rows that exist are brought in line with the tracked rules file of this checkout (FM_LEE_RULES_FILE
+    names another one, for a test), in memory only: a merge that edits the file counts without a hand-run `seed`, which stays the only
+    writer. A missing, unreadable or malformed rules file leaves the rows as recorded and adds a note."""
     path = register_path(root)
     try:
         with open(path, encoding="utf-8") as fh:
@@ -792,6 +795,13 @@ def load_register(root):
         return None, ["register %s has no rows list" % path]
     good = [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)]
     notes = ["register %s has %d malformed row(s), skipped" % (path, len(rows) - len(good))] if len(good) != len(rows) else []
+    if refresh:
+        rules_path = os.environ.get("FM_LEE_RULES_FILE") or os.path.join(REPO_ROOT, RULES_SEED)
+        rules, why = read_rules(rules_path)
+        if rules is None:
+            notes.append("%s; Lee-rule rows are judged as recorded in the register" % why)
+        else:
+            apply_rules(good, rules, add=False)
     return good, notes
 
 
@@ -804,7 +814,7 @@ def _mutate(root, change):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(os.path.join(os.path.dirname(path), ".standing-commitments.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        rows, notes = load_register(root)
+        rows, notes = load_register(root, refresh=False)
         if rows is None:
             raise Unreadable(notes[0])
         change(rows)
@@ -1008,37 +1018,45 @@ def read_rules(path):
     return rules, None
 
 
+def apply_rules(rows, rules, add=True):
+    """Bring the Lee-rule rows of `rows` in line with the validated seed rules, in place; returns the notes. Never deletes or
+    retires a row; a changed rule updates its row and appends {at, changed} to its history. With add False a rule that has no row is
+    left out, and a retired or non-rule row is skipped instead of refused, which is how a reader refreshes a register it must not extend."""
+    notes = []
+    by_id = {r.get("id"): r for r in rows}
+    for fields in rules:
+        row = by_id.get(fields["id"])
+        if row is None:
+            if add:
+                rows.append(dict(fields, recorded_at=now_iso(), retired=None))
+                notes.append("added %s" % fields["id"])
+            continue
+        if not add and (row.get("kind") != RULE_KIND or is_retired(row)):
+            continue
+        if row.get("kind") != RULE_KIND:
+            raise Refused("%s exists as a commitment row, not a Lee rule; give the rule another id" % fields["id"])
+        if is_retired(row):
+            raise Refused("%s is retired; its id stays taken, so give the rule another id" % fields["id"])
+        changed = sorted(k for k in set(fields) | set(SEED_FIELDS) if k != "id" and row.get(k) != fields.get(k))
+        if changed:
+            row.update({k: fields[k] for k in changed if k in fields})
+            for k in changed:
+                if k not in fields:
+                    row.pop(k, None)
+            row.setdefault("history", []).append({"at": now_iso(), "changed": changed})
+            notes.append("updated %s (%s)" % (fields["id"], ", ".join(changed)))
+        else:
+            notes.append("unchanged %s" % fields["id"])
+    return notes
+
+
 def cmd_seed(args, root):
     path = args.file or os.path.join(REPO_ROOT, RULES_SEED)
     rules, why = read_rules(path)
     if rules is None:
         return refuse(why)
     notes = []
-
-    def change(rows):
-        by_id = {r.get("id"): r for r in rows}
-        for fields in rules:
-            row = by_id.get(fields["id"])
-            if row is None:
-                rows.append(dict(fields, recorded_at=now_iso(), retired=None))
-                notes.append("added %s" % fields["id"])
-                continue
-            if row.get("kind") != RULE_KIND:
-                raise Refused("%s exists as a commitment row, not a Lee rule; give the rule another id" % fields["id"])
-            if is_retired(row):
-                raise Refused("%s is retired; its id stays taken, so give the rule another id" % fields["id"])
-            changed = sorted(k for k in set(fields) | set(SEED_FIELDS) if k != "id" and row.get(k) != fields.get(k))
-            if changed:
-                row.update({k: fields[k] for k in changed if k in fields})
-                for k in changed:
-                    if k not in fields:
-                        row.pop(k, None)
-                row.setdefault("history", []).append({"at": now_iso(), "changed": changed})
-                notes.append("updated %s (%s)" % (fields["id"], ", ".join(changed)))
-            else:
-                notes.append("unchanged %s" % fields["id"])
-
-    _mutate(root, change)
+    _mutate(root, lambda rows: notes.extend(apply_rules(rows, rules)))
     print("\n".join(notes))
     return 0
 
