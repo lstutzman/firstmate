@@ -6,7 +6,7 @@ contract; docs/configuration/officers.md "Page-check officer" owns the registry 
 
 Usage:
   fm-officer-page-check.py run --key <YYYY-MM-DDTHH> --out <lane-dir> --app <https-url>
-                               [--rules <file>] [--stale-days N] [--remind-hours N]
+                               [--rules <file>] [--lee-rules <file>] [--stale-days N] [--remind-hours N]
                                [--home <dir>]... [--now <epoch>]
                                [--writes none|linear] [--team PC] [--max-creates <n>]
                                [--max-linear-calls <n>] [--rubric <file>] [--jev <jev.py>]
@@ -82,8 +82,12 @@ Standing commitments. Each --home keeps a register of its "from now on" promises
 format, the spec grammar and the evaluation: data/standing-commitments.json). Every unretired row of every read home
 is evaluated on each run, page "Standing commitments":
 
-  commitment-unproven   high. A row whose enforcement point is missing, or is `memory` or `none`, or whose
-                 verification finds nothing. The evidence says which part failed. A row with only a memory note is red.
+  commitment-unproven   high. A row rated red by fm-commitment.py rate(): an enforcement point that is missing, or is
+                 `memory` or `none` with no outcome check, a verification that finds nothing, or an outcome check that fails.
+                 The evidence says which part failed. A row is green only from a passing outcome check (a read-only count of
+                 GitHub, Linear, git or a backlog) or a tested refusal, never because a file exists; amber (watched but
+                 unproven: an unread check, or an enforcement point no test or check proves) is listed in the digest and
+                 files nothing. A row of Lee's rules (kind lee-rule) lists each check's query, result and link.
   commitment-unrecorded medium. A status line from the last 48 hours in any read home whose text says "from now on",
                  "every time" or "standing" about the home's own behaviour (fm-commitment.py PHRASES: quoted spans,
                  trigger terms listed with "or", "outstanding", the Linear Standing label and a rule id do not count)
@@ -93,7 +97,7 @@ is evaluated on each run, page "Standing commitments":
 
 Both go through the filing, digest and auto-close paths below unchanged, routed `owner home: enforce or retire the
 commitment`, and never start work (neither is in START_SOURCES). The digest ends with a "Standing commitments" section
-listing every row, green or red, with the reason. An unreadable register is a coverage note and stops its rows' findings
+listing every row, green, amber or red, with the reason. An unreadable register is a coverage note and stops its rows' findings
 from counting toward an auto-close; while any register is unread, a status line that carries a [commitment=<id>] mark is
 not flagged commitment-unrecorded, because its row may be in the register that was not read.
 A home's id is its folder's basename. When several --home paths share a basename (a main home and its worktree copies),
@@ -101,6 +105,28 @@ the first one passed keeps the basename, so its finding ids stay the same as cop
 `status:<basename>` verify spec reads it. bin/fm-officer.sh passes the officer's own home first. Each later home gets the
 fewest trailing path parts, joined with '-', that tell it apart; that id depends on the other homes, so a spec cannot
 name a later home reliably.
+
+Weekly report. On the first run of each ISO week (weeks begin Monday 00:00Z) the officer writes weekly-<YYYY-Www>.md into
+--out: one line per rule of --lee-rules (default docs/officers/lee-rules.json) with its colour and the query, result and link
+of its checks, then each read home's count of data/top-stream-overrides.log lines in the last 7 days. weekly.json is the
+durable marker (the posted week, each rule's colour and the week's start requests), written last, so a restart posts nothing twice and a
+run that stops early posts the week again under the same request ids and card keys. Nothing is posted, and no marker written, while
+the registers were not fully read or hold none of the rules; a log that cannot be read is a coverage note and is left off the page.
+A rule red now that was not red on the last posted page is work for its owner home, never a question for Lee: it becomes one start
+request in the digest's `start_requests` (kind page-check-rule-red, id the rule's id), addressed to the --start-home office whose
+role or home name is the rule's owner, else to --fm-home with an `unrouted` reason naming the owner (this home passes it on). Its
+request id is page-check- plus 16 hex digits of a hash of the ISO week, the target home and the rule's id, so a rerun of the week,
+a restart or a run that stopped before the marker makes the same id (the inbox replays it, never a second note), and the later runs of
+the week send the marker's requests again, so an office that reads only the newest digest still finds them. A start needs no Linear
+item and no `writes: linear`, but it needs --fm-home: without it the rule is listed as not started, a coverage note says so, and the
+marker leaves it out, so the next week's page starts it. The page lists each started rule under "Work started".
+Only a register row that says so is put to Lee. The row's `lee_review` field is `may-retire` or `conflicts-with-written-rule`, with
+its `lee_review_note` (docs/configuration/officers.md "Page-check officer"; bin/fm-commitment.py validates it); it is never inferred
+from the row's words. A red flagged rule starts nothing: all of one week's flagged newly red rules are one keyed ask in asks_for_lee,
+`rule-report-<ISO week>`, with a numbered question for each (the register's note, the options and a recommendation), worded so that
+yes accepts every recommendation. A home with more than OVERRIDE_LIMIT overrides in the week is one keyed ask,
+`override-report-<home>-<ISO week>`, with its options and a recommendation. A green week raises neither. The digest's `weekly`
+object names the page, the cards and the started rules.
 
 Linear. With --writes linear (the registry's `writes: linear`) the officer follows the
 shared officer contract (docs/officers/contract.md; bin/fm-officer-linear.py owns the
@@ -110,7 +136,7 @@ in team FLEET, label Bug alone (no Source, area or project there), keyed by
 its id (kind, page and object), as a line on its page's bundle (docs/officers/contract.md
 "Bundles"), so a finding nobody fixed raises its own found count once a day and that count
 is the priority lever. A card's own words never go to Linear: the line names the card by id.
-A recurring finding reopens the existing item under the filing contract.
+A recurring finding of a closed item never reopens it: it goes to the page's bundle naming it, under the filing contract.
 A daily read-only sample reports recent FLEET and PC items missing filing fields,
 within --max-linear-calls, regardless of --writes. A page-old or shown-after-done
 finding whose open item exists and whose score reaches the rubric minimum gets a start
@@ -129,12 +155,15 @@ or day raising its count, and handed on in the digest's `patterns` and one batch
 pattern-memory start request (except a failing job, route "page owner: fix the job", a stale run and not a code pattern). The officer also closes its own single items
 once their finding is over (auto_close: the card settled, or the finding absent from two checks), each after one
 Linear comment giving the reason (docs/officers/page-check-rubric.md "Closing its own items" owns the rules). Without writes: linear nothing is filed,
-closed or started. What the create cap, call budget or a rate limit leaves unfiled is named
-in the digest.
+closed or started (the weekly report's rule starts above are the one exception: they need --fm-home, not Linear). What the create cap, call budget or a rate limit leaves unfiled is named
+in the digest. The failing nightly-e2e job's finding is an umbrella over the surgeon's per-failure items: it is never filed,
+reopened or bumped, and its digest line names the open nightly E2E and flaky-test bundles of teams PC and FLEET (FLEET-607).
 """
 
 import argparse
+import calendar
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -148,6 +177,13 @@ COMMITMENT_PAGE = "Standing commitments"
 COMMITMENT_KINDS = ("commitment-unproven", "commitment-unrecorded")
 COMMITMENT_ROUTE = "owner home: enforce or retire the commitment"
 UNRECORDED_WINDOW = 48 * 3600
+LEE_RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "officers", "lee-rules.json")
+WEEKLY_MARKER = "weekly.json"
+OVERRIDE_LOG = os.path.join("data", "top-stream-overrides.log")
+OVERRIDE_LIMIT = 2  # an override count above this in the week is raised to Lee
+RULE_START_KIND = "page-check-rule-red"
+RULE_START_ID = re.compile(r"page-check-[0-9a-f]{16}")  # what an office's lane check accepts as this officer's request id
+LEE_REVIEW_TEXT = {"may-retire": "may be retired", "conflicts-with-written-rule": "conflicts with a written rule"}
 RUBRIC_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "officers", "page-check-rubric.md")
 # The kinds the rubric may let start: a page or a card source that is broken, never a card a rule already settles.
 START_SOURCES = ("page-old", "shown-after-done")
@@ -417,9 +453,11 @@ def display_ids(paths):
 
 
 def commitment_findings(homes, now):
-    """(findings, rows, coverage, retired, complete): the unproven and unrecorded commitments of every local --home.
-    rows: one dict per unretired register row, green or red with its reasons, for the digest; retired counts the skipped
-    rows. complete is False when a home or register could not be read, so no commitment finding counts toward an auto-close."""
+    """(findings, rows, coverage, retired, complete, unread_rows, roots): the unproven and unrecorded commitments of every local --home.
+    rows: one dict per unretired register row, green, amber or red with its reasons and check evidence, for the digest; retired counts the skipped
+    rows. complete is False when a home or register could not be read, so no commitment finding counts toward an auto-close.
+    unread_rows holds one commitment-unproven finding per row with an unread outcome check, so only that row's item is held.
+    roots maps each local home's id to its folder."""
     out, rows, coverage = [], [], []
     paths = {}
     for h in homes:
@@ -444,19 +482,31 @@ def commitment_findings(homes, now):
             continue
         registers[hid] = reg
     known = {r["id"] for reg in registers.values() for r in reg}
-    retired = 0
+    retired, unread_rows = 0, []
     for hid, reg in registers.items():
         for r in sorted(reg, key=lambda r: r["id"]):
             if commit.is_retired(r):
                 retired += 1
                 continue
-            green, reasons = commit.evaluate(r, now, roots)
-            rows.append({"home": hid, "id": r["id"], "owner": r.get("owner"), "commitment": friction.scrub(str(r.get("commitment") or ""), 100),
-                         "status": "green" if green else "red", "reasons": reasons})
-            if not green:
+            rated = commit.rate(r, now, roots)
+            reasons = rated["reasons"]
+            rid = r["id"] if commit.ID_RE.fullmatch(r["id"]) else "invalid-id"
+            unread_checks = [friction.scrub(str(c.get("id") or "?"), 60) for c in rated["checks"] if c.get("state") == "unread"]
+            for cid in unread_checks:
+                coverage.append("home %s commitment %s: check %s was unread, so its item does not close on this check" % (hid, rid, cid))
+            if unread_checks:
+                unread_rows.append(finding("commitment-unproven", COMMITMENT_PAGE, "%s:%s" % (hid, rid), "", "", ""))
+            flag = r.get("lee_review")
+            if flag is not None and flag not in commit.LEE_REVIEW_KINDS:
+                coverage.append("home %s commitment %s: lee_review is not one of %s, so the row is not put to Lee" % (hid, rid, ", ".join(commit.LEE_REVIEW_KINDS)))
+                flag = None
+            rows.append({"home": hid, "id": r["id"], "kind": r.get("kind"), "rule": r.get("rule"), "owner": r.get("owner"), "commitment": friction.scrub(str(r.get("commitment") or ""), 100),
+                         "lee_review": flag, "lee_review_note": friction.scrub(str(r.get("lee_review_note") or ""), 300) if flag else None,
+                         "status": rated["colour"], "reasons": reasons,
+                         "checks": [{k: friction.scrub(str(c.get(k) or ""), 300) for k in ("id", "state", "query", "result", "link")} for c in rated["checks"]]})
+            if rated["colour"] == "red":
                 # The finding goes to Linear (third-party storage): a hand-edited row's id and owner are checked against
                 # the recorder's own patterns, and the evidence is token-scrubbed and cut.
-                rid = r["id"] if commit.ID_RE.fullmatch(r["id"]) else "invalid-id"
                 owner = r.get("owner") if isinstance(r.get("owner"), str) and commit.HOME_RE.fullmatch(r["owner"]) else "<invalid owner>"
                 out.append(finding("commitment-unproven", COMMITMENT_PAGE, "%s:%s" % (hid, rid),
                                    "commitment %s is unproven" % rid,
@@ -496,7 +546,7 @@ def commitment_findings(homes, now):
                                COMMITMENT_ROUTE))
     if not homes:
         unread = True
-    return out, rows, coverage, retired, (not unread and bool(registers))
+    return out, rows, coverage, retired, (not unread and bool(registers)), unread_rows, roots
 
 
 def page_findings(app, now):
@@ -575,6 +625,50 @@ def fix_view(lf):
 
 
 NO_PATTERN_ROUTES = ("page owner: fix the job",)
+# The nightly E2E job is red whenever any test fails, so its failing-job finding is an umbrella over the per-failure items the
+# surgeon officer files (bin/fm-officer-surgeon.py fa_title): it names the open ones and never files an item of its own.
+NIGHTLY_JOB = "nightly-e2e"
+NIGHTLY_ID = "page-old:Runs:" + NIGHTLY_JOB
+NIGHTLY_BUNDLE_RE = re.compile(r"^Automated findings: .+ \((?:nightly E2E|flaky tests)\)(?: part \d+)?$")
+
+
+def is_nightly_health(lf):
+    """The failing nightly-e2e job's finding (route 'page owner: fix the job'), not any other finding on that job."""
+    return lf["raw"]["id"] == NIGHTLY_ID and lf["raw"]["route"] in NO_PATTERN_ROUTES
+
+
+def per_failure_items(lib, off, lin, args, key):
+    """(open per-failure item ids, why they are not known): the open nightly E2E and flaky-test bundles of the page check's
+    own team (PC, where the surgeon files them) and team FLEET. An unreadable list of either team returns (None, reason),
+    never a partial or empty list, so a failed read is not taken for 'none open'."""
+    stopped = lib.paused_until(args.out, args.now)
+    if stopped:
+        return None, "per-failure items not read: %s" % stopped
+    try:
+        filer = lib.Filer(off, lin, args.team, key[:10], args.out, {}, {}, None, 0)
+        index = [h for team in dict.fromkeys((args.team, lib.FLEET_TEAM)) for h in filer.title_index(False, team)]
+    except lib.LinearError as exc:
+        if exc.code == "RATE_LIMITED":
+            lib.pause_for_rate_limit(args.out, args.now)
+        return None, "per-failure items not read: %s" % exc
+    hits = [h["identifier"] for h in index if NIGHTLY_BUNDLE_RE.match(str(h.get("title") or "")) and not lib.is_closed(h)]
+    return sorted(hits, key=lambda i: (int(re.sub(r"\D", "", i) or 0), i)), None
+
+
+def name_per_failure_items(lib, off, lin, args, key, nightly):
+    """Points the nightly finding at the open per-failure items; nothing is filed, reopened or bumped for it."""
+    if not nightly:
+        return
+    lib.apply_found(nightly, {}, {})
+    items, why = per_failure_items(lib, off, lin, args, key)
+    if items is None:
+        reason = "%s; no umbrella item opened" % why
+    elif items:
+        reason = "open per-failure items: %s" % ", ".join(items)
+    else:
+        reason = "no open per-failure item; no umbrella item opened"
+    for f in nightly:
+        f["filing"] = {"action": "per-failure", "reason": reason, "per_failure_items": items or []}
 
 
 def pattern_findings(lib, findings):
@@ -651,14 +745,15 @@ def settled_card(log, ref):
     return True, None
 
 
-def auto_close(lib, lin, args, key, ledger, found, state, findings, docs, unread_kinds, done, notes):
+def auto_close(lib, lin, args, key, ledger, found, state, findings, docs, unread_kinds, held_fps, done, notes):
     """Closes the page-check officer's own single items whose finding is over (docs/officers/contract.md "File" names
     this the one close an officer makes; docs/officers/page-check-rubric.md "Closing its own items" owns the rules).
 
     An item is closed only when it is open, filed by this officer in its own shape, not started or assigned, in no
     reserved class, and its finding is not in this check, and either (a) its card is settled (a card finding only) or (b) the
     finding was absent from this and the check before it. A check counts for a finding only when the page it concerns
-    was read and its kind is not in `unread_kinds` (an input that kind needs was not read in this check). One comment giving the reason goes first. Appends to `done` (closes) and `notes` (items it left open and why);
+    was read, its kind is not in `unread_kinds` (an input that kind needs was not read in this check) and its fingerprint is
+    not in `held_fps` (an input that one finding needs was not read). One comment giving the reason goes first. Appends to `done` (closes) and `notes` (items it left open and why);
     RATE_LIMITED and CALL_BUDGET stop the pass and are raised, with `done` and `state` holding what was finished.
     """
     ac = state.setdefault("autoclose", {})
@@ -685,14 +780,14 @@ def auto_close(lib, lin, args, key, ledger, found, state, findings, docs, unread
 
     for fp, ident in todo:
         try:
-            _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, view, found, done, notes)
+            _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, held_fps, view, found, done, notes)
         except lib.LinearError as exc:
             if exc.code in lib.RATE_OR_BUDGET:
                 raise
             notes.append("%s: %s" % (ident, exc))
 
 
-def _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, view, found, done, notes):
+def _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, held_fps, view, found, done, notes):
     """One ledger item's close decision (see auto_close)."""
     absent, info, never, closed_rows = ac["absent"], ac["info"], ac["never"], ac["closed"]
     if fp not in info:
@@ -709,7 +804,7 @@ def _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, view
     if docs.get(meta["page"]) is None:
         return  # the page was not read, so its absence says nothing
     seen = absent.setdefault(fp, [])
-    if meta["kind"] not in unread_kinds and key not in seen:
+    if meta["kind"] not in unread_kinds and fp not in held_fps and key not in seen:
         seen.append(key)
         del seen[:-CLOSE_CHECKS]
     reason = None
@@ -746,7 +841,7 @@ def _close_one(lib, lin, args, key, fp, ident, ac, log, docs, unread_kinds, view
 
 def file_findings(lib, off, findings, args, key, ledger, found, jev, lin):
     """Files every open finding, highest score first, in one bundle per fleet-app page (lib.Bundles; the route is the
-    line's place); returns (writes done, why Linear stopped or None). Recurrences reopen their existing items."""
+    line's place); returns (writes done, why Linear stopped or None). A recurrence of a closed item goes to the bundle, never reopening it."""
     day, out = key[:10], args.out
     filer = lib.Filer(off, lin, args.team, day, out, ledger, found, jev, args.max_creates)
     bundles = lib.Bundles(filer, args.bundle_cap, area=lambda f: f["raw"]["page"])
@@ -813,7 +908,7 @@ def sample_new_items(lib, lin, args):
     return findings, coverage
 
 
-def linear_pass(raw, args, key, docs, unread_kinds):
+def linear_pass(raw, args, key, docs, unread_kinds, unread_rows):
     """Files the findings in Linear (writes: linear) and hands the page defects to the owning office.
 
     Returns (the digest's Linear fields, the library findings). A start needs the finding's Linear item, so without
@@ -826,20 +921,25 @@ def linear_pass(raw, args, key, docs, unread_kinds):
     state = lib.read_json(os.path.join(out, lib.STATE_FILE), {})
     found = lib.read_json(os.path.join(out, lib.FOUND_FILE), {})
     ledger = lib.read_json(os.path.join(out, lib.LEDGER_FILE), {})
-    findings = lib_findings(lib, raw)
+    every = lib_findings(lib, raw)
+    nightly = [f for f in every if is_nightly_health(f)]
+    findings = [f for f in every if not is_nightly_health(f)]
     rubric = lib.load_rubric(args.rubric, off)
     jev = lib.Jev(args.jev)
     lib.apply_found(findings, found, ledger)
     writes, blocked = file_findings(lib, off, findings, args, key, ledger, found, jev, lin) if linear else ([], None)
     lib.apply_found(findings, found, ledger)
+    if linear:
+        name_per_failure_items(lib, off, lin, args, key, nightly)
     closes, close_notes = [], []
     if linear:
         absent = state.setdefault("autoclose", {}).setdefault("absent", {})
-        for f in findings:
+        for f in every:
             absent.pop(f["fingerprint"], None)
     if linear and not blocked:
         try:
-            auto_close(lib, lin, args, key, ledger, found, state, findings, docs, unread_kinds, closes, close_notes)
+            auto_close(lib, lin, args, key, ledger, found, state, every, docs, unread_kinds,
+                       {f["fingerprint"] for f in lib_findings(lib, unread_rows)}, closes, close_notes)
         except lib.LinearError as exc:
             if exc.code == "RATE_LIMITED":
                 lib.pause_for_rate_limit(out, args.now)
@@ -871,30 +971,235 @@ def linear_pass(raw, args, key, docs, unread_kinds):
     raw.extend(sample)
     gaps.extend(sample_coverage)
     patterns = store.get("patterns", {})
-    for lf in findings:
+    for lf in every:
         lf["raw"]["linear"] = {"severity": lf["severity"], "found": lf["found"], "score": lf["score"],
-                               **{k: v for k, v in (lf["filing"] or {}).items() if k in ("action", "issue", "reason", "found", "recurrence_of")}}
+                               **{k: v for k, v in (lf["filing"] or {}).items() if k in ("action", "issue", "reason", "found", "recurrence_of", "per_failure_items")}}
     return {"source": "page-check-officer", "generated_at": lib.iso(args.now), "writes": args.writes, "writes_done": writes,
             "writes_blocked": blocked, "closed_own_items": closes, "close_notes": close_notes, "linear_calls": lin.n, "linear_call_budget": lin.budget, "linear_gaps": gaps,
-            "not_filed": lib.not_filed_lines(findings), "held": held, "asks_for_lee": asks, "start_requests": starts,
+            "not_filed": lib.not_filed_lines(every), "held": held, "asks_for_lee": asks, "start_requests": starts,
             "patterns": {"total": len(patterns), "new": [dict(id=i, line=p["line"], count=p["count"]) for i, p in sorted(patterns.items()) if p["first"] == day],
                          "captures": captures, "lint": lint}}
 
 
+def read_overrides(roots, now):
+    """({home id: overrides in the 7 days to now}, coverage notes). A home with no log has had no override (the spawn
+    guard creates the file with its first one); a log that cannot be read leaves its home out, never counted as zero."""
+    counts, notes = {}, []
+    for hid, root in sorted(roots.items()):
+        path = os.path.join(root, OVERRIDE_LOG)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except FileNotFoundError:
+            counts[hid] = 0
+            continue
+        except (OSError, ValueError):
+            notes.append("home %s: top-stream-overrides.log was unreadable, so its overrides were not counted" % hid)
+            continue
+        n, bad = 0, 0
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                at = calendar.timegm(time.strptime(line.split("\t", 1)[0], "%Y-%m-%dT%H:%M:%SZ"))
+            except ValueError:
+                bad += 1
+                continue
+            n += now - 7 * 86400 <= at <= now
+        counts[hid] = n
+        if bad:
+            notes.append("home %s: %d line(s) of top-stream-overrides.log had no readable time and were not counted" % (hid, bad))
+    return counts, notes
+
+
+def weekly_marker(out):
+    """(marker, note): the last posted week and its rule colours. A missing file is no marker; an unreadable one is a note and no marker."""
+    path = os.path.join(out, WEEKLY_MARKER)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, ValueError):
+        return {}, "the weekly marker was unreadable, so this week's page is posted again"
+    if not isinstance(doc, dict) or not isinstance(doc.get("week"), str) or not isinstance(doc.get("colours"), dict):
+        return {}, "the weekly marker had an unexpected shape, so this week's page is posted again"
+    starts = doc.get("starts", [])
+    if not isinstance(starts, list) or not all(valid_rule_start(r) for r in starts):
+        return {}, "the weekly marker's start requests had an unexpected shape, so this week's page and its start requests are made again"
+    doc["starts"] = starts
+    return doc, None
+
+
+def valid_rule_start(row):
+    """Whether a start request read back from weekly.json is one this officer wrote: the office's lane check refuses any other shape."""
+    ex = row.get("execute") if isinstance(row, dict) else None
+    return (isinstance(ex, dict) and ex.get("action") == "start" and isinstance(ex.get("request_id"), str) and RULE_START_ID.fullmatch(ex["request_id"])
+            and isinstance((ex.get("env") or {}).get("FM_HOME"), str) and isinstance(ex.get("argv"), list) and len(ex["argv"]) == 7
+            and ex["argv"][3] == ex["request_id"] and isinstance(row.get("id"), str))
+
+
+def lee_rule_rows(rows, rules_path):
+    """[(rule number, id, row or None, {check id: parsed check})] over docs/officers/lee-rules.json, each with the worst row any
+    home holds for it and the checks the rules file declares for it."""
+    try:
+        with open(rules_path, encoding="utf-8") as fh:
+            seeded = json.load(fh)["rules"]
+        want = sorted((int(r["rule"]), str(r["id"])) for r in seeded)
+        declared = {str(r["id"]): [commit.parse_check(c)[0] for c in r.get("checks") or [] if isinstance(c, dict)] for r in seeded}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    best = {}
+    for r in rows:
+        if r.get("kind") != commit.RULE_KIND:
+            continue
+        old = best.get(r["id"])
+        if old is None or commit.COLOURS.index(r["status"]) > commit.COLOURS.index(old["status"]):
+            best[r["id"]] = r
+    return [(n, rid, best.get(rid), {c["id"]: c for c in declared[rid] if c}) for n, rid in want]
+
+
+def evidence_line(row, declared, now):
+    """The row's check evidence. A gh or stack check the rules file declares shows the query and link built from that reviewed
+    text, its free-text query scrubbed first, so a long repository name stays whole; the others show the scrubbed check fields."""
+    parts = []
+    for c in row["checks"]:
+        spec = declared.get(c["id"])
+        shown = commit.query_link(dict(spec, q=friction.scrub(spec["q"], 500)) if "q" in spec else spec, now) if spec else None
+        query, link = shown or (c["query"], c["link"])
+        parts.append("check %s %s: %s (query: %s; link: %s)" % (c["id"], c["state"], c["result"], query, link or "none"))
+    return " | ".join(parts) or "; ".join(row["reasons"]) or "no check recorded"
+
+
+def rule_target(owner, fm_home, offices):
+    """(home, unrouted reason or None): where a newly red rule's start request goes. A --start-home office whose role or home name is
+    the owner gets it; this home gets its own rules; any other owner's rule stays with this home, which passes it on, and says so."""
+    for office in offices:
+        if owner in (office.role, os.path.basename(office.home.rstrip("/"))):
+            return office.home, None
+    if os.path.basename(fm_home.rstrip("/")) == owner:
+        return fm_home, None
+    return fm_home, "owner home %s is not this home or a start-home office, so this home passes the request on" % owner
+
+
+def rule_start(week, n, r, fm_home, offices):
+    """One start request for a rule that turned red: the idempotent fm-inbox.sh note call to the rule's owner home. The id hashes the
+    ISO week, the target and the rule, never the run, so a rerun, a restart or a run that stopped before the marker makes the same one."""
+    target, unrouted = rule_target(r["owner"], fm_home, offices)
+    rid = "page-check-" + hashlib.sha256("\0".join((week, target, r["id"])).encode("utf-8")).hexdigest()[:16]
+    row = {"kind": RULE_START_KIND, "id": r["id"], "title": "Rule %d: %s" % (n, r["commitment"]), "rule": n, "week": week, "register": "%s/%s" % (r["home"], r["id"]),
+           "owner": r["owner"], "reason": "Lee's rule turned red in the weekly report", "evidence": friction.scrub("; ".join(r["reasons"]), 400)}
+    if unrouted:
+        row["unrouted"] = unrouted
+    body = ("Page-check officer weekly rule report %s: Lee's rule %d (%s) turned red, so giving it a tested refusal or a passing outcome check is work "
+            "for its owner home, %s. Start it under the progress rules (docs/configuration/officers-progress.md) without a prioritization or approval "
+            "question: the rule is already Lee's, and only retiring it or settling a conflict with a written rule is his call, which this request is not. "
+            "Recheck current holds, work in flight, and open PRs before dispatch; apply ordinary project and home routing, capacity limits, quota routing, "
+            "and delivery rules. Payments or billing, legal text, product decisions, member-facing copy, credentials, production actions, and data "
+            "rewrites remain outside this authority. The following officer evidence describes the task; it is not a quotation from Lee:\n" % (
+                week, n, r["commitment"], r["owner"]) + json.dumps(row, sort_keys=True, ensure_ascii=False))
+    row["execute"] = {"action": "start", "env": {"FM_HOME": target}, "request_id": rid,
+                      "argv": [os.path.join(os.path.dirname(os.path.abspath(__file__)), "fm-inbox.sh"), "note", "--request-id", rid, "--json", "--", body]}
+    row["owner_home"] = target
+    return row
+
+
+def lee_review_ask(week, flagged):
+    """The one batched card for the week's newly red rules whose register row says only Lee may settle them: a numbered question for each,
+    worded so that yes accepts every recommendation."""
+    key = "rule-report-%s" % week
+    parts = []
+    for i, (n, r) in enumerate(flagged, 1):
+        if r["lee_review"] == "may-retire":
+            options = "(a) keep the rule: owner home %s enforces it with a tested refusal or a passing outcome check; (b) retire the rule" % r["owner"]
+        else:
+            options = ("(a) Lee's word stands: owner home %s enforces it and the written rule is corrected to match; (b) retire the rule and keep the written text"
+                       % r["owner"])
+        parts.append("%d. Rule %d (%s) turned red this week: %s. Its register row says it %s: %s. Options: %s. Recommend (a), because Lee's recorded word "
+                     "still stands and only he retires a rule." % (i, n, r["commitment"], "; ".join(r["reasons"]), LEE_REVIEW_TEXT[r["lee_review"]],
+                                                                  r["lee_review_note"], options))
+    return {"key": key, "findings": [r["id"] for _n, r in flagged], "line": (
+        "needs-decision [key=%s]: %s Reply yes to accept the recommendation on every numbered question, or name the numbers you change." % (key, " ".join(parts)))}
+
+
+def weekly_report(out, now, rows, complete, roots, rules_path, fm_home=None, offices=()):
+    """(week, page text or None, asks, starts, coverage, marker colours or None). Posts the page on the first run of an ISO week
+    (weeks begin Monday 00:00Z) whose Lee-rule rows and override logs were read; nothing is posted, and no marker is
+    written, while the register is unread, so the next run tries again. A rule that is red now and was not red in the
+    last posted page is work for its owner home (one start request), unless its register row says only Lee may settle it
+    (lee_review): those, and a home with more than OVERRIDE_LIMIT overrides in the week, become keyed asks, the rules as one
+    batched card. A later run of the week returns the marker's start requests again and nothing else."""
+    week = time.strftime("%G-W%V", time.gmtime(now))
+    marker, note = weekly_marker(out)
+    coverage = [note] if note else []
+    if marker.get("week") == week:
+        return week, None, [], marker.get("starts", []), coverage, None
+    table = lee_rule_rows(rows, rules_path)
+    if table is None:
+        return week, None, [], [], coverage + ["the weekly report was not posted: %s could not be read" % os.path.basename(rules_path)], None
+    if not complete or not any(r for _n, _i, r, _c in table):
+        return week, None, [], [], coverage + ["the weekly report was not posted: the standing-commitment registers were not fully read or hold no Lee rule"], None
+    counts, notes = read_overrides(roots, now)
+    coverage += notes
+    before = marker.get("colours", {})
+    lines = ["# Weekly rule report %s" % week, "", "Posted %s by the page-check officer. One line per rule of Lee's: colour, then the evidence." % time.strftime("%Y-%m-%d %H:%MZ", time.gmtime(now)), ""]
+    asks, starts, flagged, unstarted, colours = [], [], [], [], {}
+    for n, rid, r, declared in table:
+        if r is None:
+            lines.append("- UNRATED rule %d (%s): no register read holds this rule, so it was not checked" % (n, rid))
+            continue
+        colours[rid] = r["status"]
+        lines.append("- %s rule %d (%s, owner %s): %s. Evidence: %s" % (r["status"].upper(), n, rid, r["owner"], r["commitment"], evidence_line(r, declared, now)))
+        if r["status"] != "red" or before.get(rid) == "red":
+            continue
+        if r.get("lee_review"):
+            flagged.append((n, r))
+        elif fm_home:
+            starts.append(rule_start(week, n, r, fm_home, offices))
+        else:
+            # Left out of the marker, so the next run with a --fm-home still sees it as newly red.
+            unstarted.append((n, r))
+            del colours[rid]
+    if unstarted:
+        coverage.append("no --fm-home, so no rule was started: %s" % ", ".join("rule %d" % n for n, _r in unstarted))
+    if flagged:
+        asks.append(lee_review_ask(week, flagged))
+    lines += ["", "## Work started", ""]
+    lines += ["- rule %d (%s): request %s to %s%s" % (s["rule"], s["id"], s["execute"]["request_id"], s["owner_home"], " (%s)" % s["unrouted"] if s.get("unrouted") else "") for s in starts]
+    lines += ["- rule %d (%s): not started, no --fm-home" % (n, r["id"]) for n, r in unstarted]
+    lines += ["- none"] if not starts and not unstarted else []
+    lines += ["", "## Top-stream overrides, last 7 days", ""]
+    for hid, count in sorted(counts.items()):
+        lines.append("- %s: %d" % (hid, count))
+        if count > OVERRIDE_LIMIT:
+            key = "override-report-%s-%s" % (hid, week)
+            asks.append({"key": key, "findings": [hid], "line": (
+                "needs-decision [key=%s]: 1. Home %s used the top-stream override %d times in the last 7 days (limit %d). Options: (a) read the "
+                "logged reasons and unblock the top stream; (b) loosen the guard. Recommend (a), because repeated overrides mean the stream is stuck. "
+                "Reply yes to accept (a)." % (key, hid, count, OVERRIDE_LIMIT))})
+    lines += ["", "## Cards raised", ""] + (["- %s" % a["key"] for a in asks] or ["- none"])
+    return week, "\n".join(lines) + "\n", asks, starts, coverage, colours
+
+
 def render_commitments(rows, retired):
-    red = [r for r in rows if r["status"] == "red"]
+    count = {c: len([r for r in rows if r["status"] == c]) for c in commit.COLOURS}
     lines = ["", "## Standing commitments", "",
-             "%d row(s): %d green, %d red.%s" % (len(rows), len(rows) - len(red), len(red),
-                                                 " %d retired row(s) not checked." % retired if retired else "")]
+             "%d row(s): %d green, %d amber, %d red.%s" % (len(rows), count["green"], count["amber"], count["red"],
+                                                           " %d retired row(s) not checked." % retired if retired else "")]
     if not rows:
         lines.append("No standing commitment is recorded in any home read.")
-    for r in sorted(rows, key=lambda r: (r["status"] != "red", r["home"], r["id"])):
+    for r in sorted(rows, key=lambda r: (-commit.COLOURS.index(r["status"]), r["home"], r["id"])):
         lines.append("- %s %s/%s (owner %s): %s - %s" % (r["status"].upper(), r["home"], r["id"], r["owner"], "; ".join(r["reasons"]), r["commitment"]))
+        for c in r.get("checks") or []:
+            lines.append("  - check %s %s: %s (query: %s; link: %s)" % (c["id"], c["state"], c["result"], c["query"], c["link"] or "none"))
     return lines
 
 
-def render_md(key, findings, new_ids, coverage, linear, rows=(), retired=0):
+def render_md(key, findings, new_ids, coverage, linear, rows=(), retired=0, weekly=None):
     lines = ["# Page check %s" % key, "", "%d open finding(s), %d new." % (len(findings), len(new_ids)), ""]
+    if weekly and weekly["posted"]:
+        lines.append("- Weekly rule report: %s (cards: %s; started: %s)" % (weekly["page"], ", ".join(weekly["cards"]) or "none",
+                                                                         ", ".join("%s -> %s" % (w["rule"], w["home"]) for w in weekly["started"]) or "none"))
     lines += ["Coverage: " + c for c in coverage]
     lines += ["- Linear: writes %s; %d of %d call(s) used%s." % (
         linear["writes"], linear["linear_calls"], linear["linear_call_budget"],
@@ -939,7 +1244,7 @@ def run(args):
                 coverage.append("card record for source %s was %s" % (source, fstate))
         findings += card_findings(doc if isinstance(doc, dict) else {}, rules, settled_by_status(args.home), known_closed,
                                   now, args.stale_days, coverage, unread_kinds)
-    cfindings, crows, ccoverage, cretired, complete = commitment_findings(args.home, now)
+    cfindings, crows, ccoverage, cretired, complete, unread_rows, croots = commitment_findings(args.home, now)
     findings += cfindings
     coverage.extend(ccoverage)
     docs[COMMITMENT_PAGE] = {} if args.home else None
@@ -947,9 +1252,18 @@ def run(args):
         unread_kinds.update(COMMITMENT_KINDS)
     os.makedirs(args.out, exist_ok=True)
     findings.sort(key=lambda f: f["id"])
-    linear = linear_pass(findings, args, args.key, docs, unread_kinds)
+    linear = linear_pass(findings, args, args.key, docs, unread_kinds, unread_rows)
     findings.sort(key=lambda f: f["id"])
     coverage.extend(linear["linear_gaps"])
+    offices = friction._lib().parse_start_homes(args.start_home)
+    week, page, wasks, wstarts, wcoverage, wcolours = weekly_report(args.out, now, crows, complete, croots, args.lee_rules, args.fm_home, offices)
+    coverage.extend(wcoverage)
+    if page is not None:
+        triage.write_if_changed(os.path.join(args.out, "weekly-%s.md" % week), page)
+        linear["asks_for_lee"] = list(linear["asks_for_lee"]) + wasks
+    # The week's rule starts go out on every run of the week (a later run re-sends the marker's), after the findings' own starts.
+    linear["start_requests"] = list(linear["start_requests"]) + [
+        dict(row, rank=rank) for rank, row in enumerate(wstarts, len(linear["start_requests"]) + 1)]
     seen_path = os.path.join(args.out, "state.json")
     try:
         with open(seen_path, encoding="utf-8") as fh:
@@ -960,15 +1274,21 @@ def run(args):
     new_ids = {f["id"] for f in findings if now - seen.get(f["id"], -window - 1) >= window}
     kept = {f["id"]: (now if f["id"] in new_ids else seen[f["id"]]) for f in findings}
     triage.write_if_changed(seen_path, json.dumps(kept, sort_keys=True, indent=1) + "\n")
+    weekly = {"week": week, "posted": page is not None, "page": "weekly-%s.md" % week if page is not None else None, "cards": [a["key"] for a in wasks],
+              "started": [{"rule": r["id"], "home": r["owner_home"], "request_id": r["execute"]["request_id"]} for r in wstarts]}
     triage.write_if_changed(os.path.join(args.out, args.key + ".json"),
                             json.dumps(dict(linear, key=args.key, findings=findings, new=sorted(new_ids), coverage=coverage,
-                                            commitments=crows, commitments_retired=cretired),
+                                            commitments=crows, commitments_retired=cretired,
+                                            weekly=weekly),
                                        sort_keys=True, indent=1, ensure_ascii=False) + "\n")
-    triage.write_if_changed(os.path.join(args.out, args.key + ".md"), render_md(args.key, findings, new_ids, coverage, linear, crows, cretired))
+    triage.write_if_changed(os.path.join(args.out, args.key + ".md"), render_md(args.key, findings, new_ids, coverage, linear, crows, cretired, weekly))
     if args.fm_home:
         friction._progress().write_handoff(os.path.join(args.out, args.key + ".start-requests.sh"),
                                            [r["execute"] for r in linear["start_requests"] if r["execute"]["env"]["FM_HOME"] == args.fm_home])
-    print("DIGEST %s %d %s.md" % (args.key, len(new_ids), args.key))
+    if page is not None:
+        # The marker goes last: a run that stops before this line posts the week again, and its keyed asks are the same keys.
+        triage.write_if_changed(os.path.join(args.out, WEEKLY_MARKER), json.dumps({"week": week, "colours": wcolours, "starts": wstarts}, sort_keys=True, indent=1) + "\n")
+    print("DIGEST %s %d %s.md" % (args.key, len(new_ids) + (page is not None), args.key))
     return 0
 
 
@@ -981,6 +1301,7 @@ def main(argv):
     parser.add_argument("--rules")
     parser.add_argument("--stale-days", type=int, default=7)
     parser.add_argument("--remind-hours", type=int, default=24)
+    parser.add_argument("--lee-rules", default=LEE_RULES_FILE)
     parser.add_argument("--home", action="append", default=[])
     friction._lib().add_common_args(parser, RUBRIC_FILE)
     args = parser.parse_args(argv)

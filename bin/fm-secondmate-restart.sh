@@ -180,7 +180,7 @@ restart_mate() {  # <array-index>
     restart_rc=$?
   else
     restart_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-      "$SCRIPT_DIR/fm-control.sh" "$id" relaunch 2>&1)
+      "$SCRIPT_DIR/fm-control.sh" "$id" relaunch --reason secondmate-restart 2>&1)
     restart_rc=$?
   fi
   if [ "$restart_rc" -eq 0 ]; then

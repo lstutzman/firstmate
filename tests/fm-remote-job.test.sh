@@ -1145,7 +1145,7 @@ for _ in $(seq 1 100); do
   sleep 0.05
 done
 if kill -0 "$LOST_TERM_PID" 2>/dev/null; then
-  fail "a burst of TERMs after ownership loss left the old worker alive"
+  fail "a burst of TERMs after ownership loss left the old worker alive (stderr: $(cat "$TMP_ROOT/replacement-lost.err"))"
 fi
 wait "$LOST_TERM_PID" 2>/dev/null || true
 LOST_DEAD_PID=$LOST_TERM_PID
@@ -1163,7 +1163,7 @@ kill -0 "$OWNER_JOB_SUPERVISOR" 2>/dev/null \
 rm -f -- "$OWNER_STATE/worker.lock/quarantine"
 assert_absent "$OWNER_SIDE_EFFECT" "the replacement command finished during the ownership handoff"
 kill -TERM "$REPLACEMENT_OWNER_PID"
-fm_test_wait_resending_term "$REPLACEMENT_OWNER_PID" "the replacement owner's own TERM shutdown" 5 || true
+fm_test_wait_resending_term "$REPLACEMENT_OWNER_PID" "the replacement owner's own TERM shutdown" 5 "$TMP_ROOT/replacement-owner.err" || true
 REPLACEMENT_OWNER_PID=
 assert_absent "$OWNER_STATE/worker.lock" \
   "the replacement owner's shutdown left its lock behind"
@@ -1288,7 +1288,7 @@ kill -TERM "$STALL_REPLACEMENT_PID"
 fm_test_resend_term_until "$STALL_REPLACEMENT_PID" 120 fm_test_child_exited "$STALL_REPLACEMENT_PID" || true
 [ "$(ps -o state= -p "$STALL_REPLACEMENT_PID" 2>/dev/null | cut -c1)" = Z ] \
   || ! kill -0 "$STALL_REPLACEMENT_PID" 2>/dev/null \
-  || fail "the replacement did not finish its own TERM shutdown within 120s: $(ps -o pid,ppid,state,wchan:24,etime,args -p "$STALL_REPLACEMENT_PID" --ppid "$STALL_REPLACEMENT_PID" 2>&1 | cut -c1-200)"
+  || fail "the replacement did not finish its own TERM shutdown within 120s: $(ps -o pid,ppid,state,wchan:24,etime,args -p "$STALL_REPLACEMENT_PID" --ppid "$STALL_REPLACEMENT_PID" 2>&1 | cut -c1-200) (stderr: $(cat "$TMP_ROOT/stall-replacement.err"))"
 wait "$STALL_REPLACEMENT_PID" 2>/dev/null || true
 STALL_REPLACEMENT_PID=
 STALL_JOB_GROUP=

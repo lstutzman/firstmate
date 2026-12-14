@@ -133,8 +133,10 @@ The list is opt-in: without it, every launch, including the single pin above, be
 A home keeps either the list or `config/claude-account`, never both; with both present, every Claude launch refuses.
 
 While the list is present, every Claude ship or scout spawn must name one declared entry with `--account <entry>`.
-Firstmate chooses that entry at dispatch intake under the [`quota-array-dispatch`](../../.agents/skills/quota-array-dispatch/SKILL.md) procedure, and [`bin/fm-claude-account-quota.sh`](../../bin/fm-claude-account-quota.sh) measures each entry for it by running `quota-axi --provider claude --profile-only` under that entry's own config directory (`~/.claude` for `ordinary`).
-Firstmate never picks an entry by default, by file order, or from the ambient account, and never discovers, adds, or copies a login.
+Firstmate chooses that entry at dispatch intake, and [`bin/fm-claude-account-quota.sh`](../../bin/fm-claude-account-quota.sh) measures each entry by running `quota-axi --provider claude --profile-only` under that entry's own config directory (`~/.claude` for `ordinary`).
+With the [typed resolver](dispatch.md#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) on, that choice is part of its result: each Claude profile expands into one candidate per declared entry, and a `clear` profile line carries the winning `--account`.
+Otherwise firstmate chooses under the [`quota-array-dispatch`](../../.agents/skills/quota-array-dispatch/SKILL.md) procedure.
+Neither path picks an entry by default, by file order, or from the ambient account, and firstmate never discovers, adds, or copies a login.
 
 The named entry passes the same refusals as a pin before anything launches: its directory must exist, a raw Claude command must not override it, and `claude auth status` must say it is signed in, with the stripped environment and credential unsetting described above.
 An undeclared, missing, or signed-out entry refuses rather than falling back to another entry or the ambient account.
@@ -166,7 +168,7 @@ A Codex home holds that account's whole Codex configuration, not only its login,
 The list follows the [Claude account list](#several-claude-accounts-configclaude-accounts) contract with these Codex specifics:
 
 - File format, opt-in behavior, the required `--account <entry>` on every Codex ship or scout spawn, the refusals, the `account=` record, and relaunch reuse are the same; without the list every Codex launch is unchanged and `--account` refuses.
-- [`bin/fm-codex-account-quota.sh`](../../bin/fm-codex-account-quota.sh) measures each entry by running `quota-axi --provider codex --profile-only` under that entry's `CODEX_HOME`, and the [`quota-array-dispatch`](../../.agents/skills/quota-array-dispatch/SKILL.md) procedure chooses the entry at intake.
+- [`bin/fm-codex-account-quota.sh`](../../bin/fm-codex-account-quota.sh) measures each entry by running `quota-axi --provider codex --profile-only` under that entry's `CODEX_HOME`, and the [typed resolver](dispatch.md#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) or, without it, the [`quota-array-dispatch`](../../.agents/skills/quota-array-dispatch/SKILL.md) procedure chooses the entry at intake.
 - The sign-in check is `codex login status`, run with the same stripped environment, and a signed-out entry refuses.
 - The launch sets `CODEX_HOME` to the chosen entry, or unsets it for `ordinary`, and unsets `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN`, which Codex would otherwise spend instead of the stored login; `OPENAI_API_KEY` is not a Codex login and stays.
 - Codex has no single-account pin, so a Codex secondmate's own agent ignores the list and launches as it would without it, while `--account` still refuses for every secondmate.
@@ -384,6 +386,7 @@ A grant ends when its PR is registered (`fm-pr-check.sh` removes the grant namin
 A grant's record is removed when its PR is registered, so a relaunch after registration no longer carries that grant's files; a worker that is already running keeps the environment it started with (the same PR, the same named files) until its next relaunch or cleanup, and a revoke says so.
 Each carry also records its file list and the worktree's merge base with the task's base branch in `state/<task>.gate-grant.carried`, so the cleanup revoke lists the commits that touched those files again from that base, covering edits made after the PR registered even once the work has merged; teardown removes the marker only after every refusal point, so a retried teardown lists them again.
 The t3code backend starts the agent with its provider instance's environment and never runs the launch command, so it carries no grant.
+`grant` refuses a task whose recorded harness is `codex`, and logs the refusal: Codex runs commands with `shell_environment_policy` `inherit = "core"`, so the exported variables never reach them; relaunch the task on `claude` instead.
 The script header owns the exact contract, with regression coverage in [`tests/fm-gate-grant.test.sh`](../../tests/fm-gate-grant.test.sh).
 
 ### Commit attribution

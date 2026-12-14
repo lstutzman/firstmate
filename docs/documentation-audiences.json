@@ -194,6 +194,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/harness-adapters/references/harness/abacusai.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/harness-adapters/references/harness/agy.md",
       "audience": "agent-runtime"
     },
@@ -678,6 +682,10 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/verification/abacusai.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/verification/agy.md",
       "audience": "maintainer-verification"
     },
@@ -791,6 +799,10 @@
     },
     {
       "path": "tests/friction-classifier-eval/RESULTS.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/claude-2.1.341-exit-picker.txt",
       "audience": "maintainer-verification"
     },
     {

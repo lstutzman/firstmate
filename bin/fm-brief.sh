@@ -14,7 +14,7 @@
 # charters still use a single `{TASK}` charter fill. Firstmate may adjust other
 # sections when the task genuinely deviates (e.g. working an existing external
 # PR instead of shipping a new one).
-# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--work-class <refactor|clean-up|tech-debt|improve>] [--pr-drain <class>] [--no-pr <reason>] [--gate-files <f1,f2,...>] [--linear <PC-n>] [--closes <issue>] [--herdr-lab]
+# Usage: fm-brief.sh <task-id> <repo-name> --mode <no-mistakes|direct-PR|local-only> [--branch-prefix <prefix>] [--base-branch <branch> | --stacked-on <parent-branch>] [--forge <none|gerrit|forgejo|external> [--shape squash]] [--pr <auto|manual>] [--work-class <refactor|clean-up|tech-debt|improve>] [--pr-drain <class>] [--no-pr <reason>] [--gate-files <f1,f2,...>] [--linear <PC-n>] [--closes <issue>] [--herdr-lab]
 #        fm-brief.sh <task-id> [<repo-name>] --scout [--base-branch <branch>] [--linear <PC-n> | --no-linear "<reason>"] [--herdr-lab]
 #        fm-brief.sh <task-id> --secondmate {<project>...|--no-projects}
 #        fm-brief.sh <task-id> --secondmate --office <task-id> {<project>...|--no-projects}
@@ -85,6 +85,15 @@
 # names the branch once at intake and never re-points that record by hand.
 # bin/fm-dod-lib.sh's fm_base_branch_valid owns which deliveries accept one
 # (every mode; refused only on a forge). Refused on --secondmate.
+# --stacked-on <parent-branch> makes a ship task a stacked PR on an unmerged PR:
+# it is --base-branch <parent-branch> (do not pass both unless they agree) plus a
+# "Stacked on: <parent-branch>" line under `# Setup` and a paragraph in the
+# Definition of done that tells the worker to open its PR against the parent,
+# restack after the parent changes, and republish with a pinned lease
+# (bin/fm-dod-lib.sh's fm_stack_note owns the text, fm_stack_valid the rules:
+# no-mistakes or direct-PR on no forge, never local-only). The spawn is the
+# ordinary `bin/fm-spawn.sh --base-branch <parent-branch>`, so the copy starts at
+# origin/<parent-branch>, which must already be pushed. Ship-only.
 # --work-class <refactor|clean-up|tech-debt|improve> marks a ship task as one of
 # the work classes that may carry the code-ownership line. It writes a
 # "Work class: <class>" line under `# Setup`, and any other value is refused.
@@ -248,14 +257,15 @@
 # is not a list item or indented. Either kind also ends at a "+++" line, and text
 # inside a "+++ ... +++" block (agent notes) is never quoted. Fields are quoted
 # whole, without a length cap. Ship and scout only.
+# PropertyCompass2 is always Linear-required, with no config file needed, and
 # config/linear-required-projects (optional, one project name per line, blank
-# lines and # comments ignored) lists the projects whose ship and scout briefs
-# must name their Linear item: for a listed <repo-name> a ship brief stops
-# unless --linear <PC-n> is passed, with no opt-out, and a scout brief stops
-# unless --linear <PC-n> or --no-linear "<reason>" is passed. --no-linear is a
-# scout-only flag that records the reason in the brief under Captain's intent as
-# "Linear item: none (<reason>)", and it conflicts with --linear. Unlisted
-# projects behave exactly as before without either flag.
+# lines and # comments ignored) lists more such projects. For a required
+# <repo-name> a ship brief stops unless --linear <PC-n> is passed, with no
+# opt-out, and a scout brief stops unless --linear <PC-n> or --no-linear
+# "<reason>" is passed. --no-linear is a scout-only flag that records the reason
+# in the brief under Captain's intent as "Linear item: none (<reason>)", and it
+# conflicts with --linear. Other projects behave exactly as before without
+# either flag.
 # Refuses to overwrite an existing brief.
 set -eu
 
@@ -286,6 +296,19 @@ esac
 # shellcheck source=bin/fm-gate-files-lib.sh
 . "$SCRIPT_DIR/fm-gate-files-lib.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
+
+# fm_linear_required <repo>: succeed when <repo> is Linear-required: the built-in
+# PropertyCompass2 default or a line of $LINEAR_REQUIRED_FILE. A present file
+# that is not a readable regular file stops the scaffold.
+fm_linear_required() {
+  [ "$1" = PropertyCompass2 ] && return 0
+  [ -e "$LINEAR_REQUIRED_FILE" ] || return 1
+  [ -f "$LINEAR_REQUIRED_FILE" ] && [ -r "$LINEAR_REQUIRED_FILE" ] || {
+    echo "error: $LINEAR_REQUIRED_FILE must be a readable regular file" >&2
+    exit 1
+  }
+  grep -v '^[[:space:]]*#' "$LINEAR_REQUIRED_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -Fxq -- "$1"
+}
 
 # fm_linear_quote <PC-n>: print the blockquoted Audience, Entry point and
 # Acceptance text of a Linear item, read-only. Stops with the reason on a bad id
@@ -451,6 +474,8 @@ BRANCH_PREFIX=fm/
 BRANCH_PREFIX_SET=0
 BASE_BRANCH=
 BASE_BRANCH_SET=0
+STACKED_ON=
+STACKED_ON_SET=0
 FORGE=none
 FORGE_SET=0
 SHAPE=
@@ -487,6 +512,7 @@ for a in "$@"; do
       mode) MODE=$a; MODE_SET=1 ;;
       branch-prefix) BRANCH_PREFIX=$a; BRANCH_PREFIX_SET=1 ;;
       base-branch) BASE_BRANCH=$a; BASE_BRANCH_SET=1 ;;
+      stacked-on) STACKED_ON=$a; STACKED_ON_SET=1 ;;
       forge) FORGE=$a; FORGE_SET=1 ;;
       shape) SHAPE=$a; SHAPE_SET=1 ;;
       pr) PR_TEXT=$a; PR_TEXT_SET=1 ;;
@@ -516,6 +542,8 @@ for a in "$@"; do
     --branch-prefix=*) BRANCH_PREFIX=${a#--branch-prefix=}; BRANCH_PREFIX_SET=1 ;;
     --base-branch) want_value="base-branch" ;;
     --base-branch=*) BASE_BRANCH=${a#--base-branch=}; BASE_BRANCH_SET=1 ;;
+    --stacked-on) want_value="stacked-on" ;;
+    --stacked-on=*) STACKED_ON=${a#--stacked-on=}; STACKED_ON_SET=1 ;;
     --forge) want_value=forge ;;
     --forge=*) FORGE=${a#--forge=}; FORGE_SET=1 ;;
     --pr) want_value="pr" ;;
@@ -655,6 +683,18 @@ if [ "$GATE_FILES_SET" -eq 1 ]; then
     exit 1
   }
 fi
+if [ "$STACKED_ON_SET" -eq 1 ]; then
+  if [ "$KIND" != ship ] || [ -z "$STACKED_ON" ]; then
+    echo "error: --stacked-on takes the parent PR's branch name and applies only to ship briefs" >&2
+    exit 1
+  fi
+  if [ "$BASE_BRANCH_SET" -eq 1 ] && [ "$BASE_BRANCH" != "$STACKED_ON" ]; then
+    echo "error: --stacked-on $STACKED_ON is the task's base branch; --base-branch $BASE_BRANCH disagrees (drop --base-branch)" >&2
+    exit 1
+  fi
+  BASE_BRANCH=$STACKED_ON
+  BASE_BRANCH_SET=1
+fi
 if [ "$BASE_BRANCH_SET" -eq 1 ]; then
   if [ "$KIND" = secondmate ] || [ -z "$BASE_BRANCH" ]; then
     echo "error: --base-branch takes a branch name and applies only to ship and scout briefs" >&2
@@ -662,6 +702,7 @@ if [ "$BASE_BRANCH_SET" -eq 1 ]; then
   fi
   fm_base_branch_valid "$BASE_BRANCH" "$MODE" "$FORGE" "fm-brief.sh --base-branch" || exit 1
 fi
+fm_stack_valid "$STACKED_ON" "$BASE_BRANCH" "$MODE" "$FORGE" "fm-brief.sh --stacked-on" || exit 1
 if [ "$KIND" != ship ]; then
   [ "$UPSTREAM_CONSENT_SET" -eq 0 ] || {
     echo "error: --upstream-consent applies only to ship briefs; a scout publishes nothing and a charter is not a delivery contract" >&2
@@ -774,22 +815,16 @@ if [ "$OFFICE_SET" -eq 1 ]; then
   fm_office_role_check "$OFFICE_ROLE" || { echo "error: office $ID: $FM_OFFICE_ERROR" >&2; exit 1; }
 fi
 
-# A project listed in config/linear-required-projects needs its Linear item named
-# before anything is written; only a scout may give an explicit reason for none.
+# A Linear-required project needs its Linear item named before anything is
+# written; only a scout may give an explicit reason for none.
 LINEAR_REQUIRED_FILE="$CONFIG/linear-required-projects"
-if [ "$KIND" != secondmate ] && [ -z "$LINEAR_ITEM" ] && [ "$NO_LINEAR_SET" -eq 0 ] && [ -e "$LINEAR_REQUIRED_FILE" ]; then
-  [ -f "$LINEAR_REQUIRED_FILE" ] && [ -r "$LINEAR_REQUIRED_FILE" ] || {
-    echo "error: $LINEAR_REQUIRED_FILE must be a readable regular file" >&2
-    exit 1
-  }
-  if grep -v '^[[:space:]]*#' "$LINEAR_REQUIRED_FILE" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -Fxq -- "${POS[1]:-}"; then
-    if [ "$KIND" = scout ]; then
-      echo "error: ${POS[1]:-} is listed in $LINEAR_REQUIRED_FILE, so its scout briefs must name their Linear item: pass --linear <PC-n>, or --no-linear \"<reason>\" when there is none" >&2
-    else
-      echo "error: ${POS[1]:-} is listed in $LINEAR_REQUIRED_FILE, so its ship briefs must name their Linear item: pass --linear <PC-n>" >&2
-    fi
-    exit 1
+if [ "$KIND" != secondmate ] && [ -z "$LINEAR_ITEM" ] && [ "$NO_LINEAR_SET" -eq 0 ] && fm_linear_required "${POS[1]:-}"; then
+  if [ "$KIND" = scout ]; then
+    echo "error: ${POS[1]:-} is a Linear-required project, so its scout briefs must name their Linear item: pass --linear <PC-n>, or --no-linear \"<reason>\" when there is none" >&2
+  else
+    echo "error: ${POS[1]:-} is a Linear-required project, so its ship briefs must name their Linear item: pass --linear <PC-n>" >&2
   fi
+  exit 1
 fi
 
 # The optional home-local include is read before anything is written, so an
@@ -1048,7 +1083,7 @@ Use \`$PAUSED_VERB: {why}\` (distinct from \`blocked:\`) only when your domain i
 Give every \`blocked\` and \`needs-decision\` line a \`[cause=<cause>]\` tag before the colon saying why you cannot go on (policy, credential, sudo, tool, decision, physical or external; a missing tag is recorded as unstated).
 A service, machine or agent that is merely unreachable is a wait: declare it with \`$PAUSED_VERB [at=<epoch>] [cause=external]: {dependency} unreachable, expected back {when}; until <YYYY-MM-DDTHH:MMZ>\` rather than \`blocked\`.
 Name its dependency with \`[dep=<kind>/<ref>]\` as above (\`ssh/<host>\`, \`https/<host>/<path>\`, \`pr/<owner>/<repo>/<number>\`, \`task/<id>\`) so the parent re-checks it on a timer and reports it once when it clears or its \`until\` time passes.
-When a keyed \`blocked\` or \`needs-decision\` line waits only for another home to merge a pull request, such as an adopt or merge handoff, also tag it \`[dep=pr/<owner>/<repo>/<number>]\` before the colon; the parent's monitoring then closes it on its own once that pull request merges.
+When a keyed \`blocked\` or \`needs-decision\` line waits only for another home to merge a pull request, such as an adopt or merge handoff, also tag it \`[dep=pr/<owner>/<repo>/<number>]\` before the colon; the parent's monitoring then closes it on its own once that pull request merges. While it stays open, the parent's monitoring also reports once per PR head a merger return or a head commit 24 hours old; neither closes the wait.
 When the captain must run a command by hand, print it with \`$LEE_STEP --cause <sudo|credential|policy|tool|physical> <host> <script> [arg...]\`, which picks \`bash <script>\` or \`ssh -t <host> ...\` for where the captain's session runs (root work runs as \`sudo -n fleet-admin <recipe>\` yourself; a sudo step is refused unless you add \`--no-recipe '<why no recipe covers it>'\` before the host), and carry the same cause tag on the line asking for it.
 Use this only for material phase changes, a captain decision, a real blocker, a failure, work ready for review, or work you landed.
 Work you landed includes a merge you performed yourself under standing merge authority and one the captain merged on the forge: under that authority nothing is ever \"ready for review\", so a landed merge that goes unreported reaches the captain as silence.
@@ -1178,6 +1213,8 @@ SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 if [ -n "$BASE_BRANCH" ]; then
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.
 Base branch: $BASE_BRANCH"
+  [ -z "$STACKED_ON" ] || SETUP_BASE+="
+Stacked on: $STACKED_ON"
 else
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean default branch."
 fi
@@ -1222,7 +1259,7 @@ The report is the only thing that survives, so anything worth keeping must be in
    \`blocked\` means stuck and in need of help.
 5. If you hit the same obstacle twice, run \`status blocked --cause <cause> "{why}"\` and stop; firstmate will help.
 6. If a decision belongs to a human (product choices, destructive actions), run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop; firstmate will reply.
-   \`--cause\` (policy, credential, sudo, tool, decision, physical, external) is required on \`blocked\` and \`needs-decision\`: \`policy\` is approval reserved to a human, a destructive action included. A line that waits only for another owner's merge also takes \`--dep pr/<owner>/<repo>/<number>\`.
+   \`--cause\` (policy, credential, sudo, tool, decision, physical, external) is required on \`blocked\` and \`needs-decision\`: \`policy\` is approval reserved to a human, a destructive action included. A line that waits only for another owner's merge also takes \`--dep pr/<owner>/<repo>/<number>\`. While that pull request stays open, firstmate also tells you once per PR head when a merger returns it (a PR comment from the merger, posted after the head commit, starting \`Merger: \` and saying it failed or pulled the PR out of a landing pile) or when the head commit is 24 hours old; neither closes the wait, so read the PR and decide whether to keep waiting.
    If the captain must run a command by hand, print it with \`$LEE_STEP --cause <cause> <host> <script>\`.
    A decision or blocker stays open until a \`resolved\` line with its exact key lands; a later \`done:\` or \`working:\` never closes it. Firstmate's reply normally writes that line; when it clears WITHOUT a reply, run \`status resolved --key <slug> "{how}"\` yourself.
 $SHARED_INFRA_RULE
@@ -1278,7 +1315,7 @@ GATE_SCOPE_SECTION="# Gate-file scope
 $GATE_SCOPE_LINE
 If a gate-integrity guard or protected-file check refuses an edit, do not retry it and do not work around it.
 Run \`status blocked --cause policy \"{file} - {the edit wanted}\"\` once so firstmate can grant it through \`fm-gate-grant.sh\` or route it, and carry on with the rest of the task."
-DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES") || exit 1
+DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES" "$STACKED_ON") || exit 1
 # A repository in PR drain takes branches, not new PRs; the worker reads the live state just before it opens one.
 PR_DRAIN_RULE=$(fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "$REPO")
 PR_DRAIN_DOD=
@@ -1292,7 +1329,7 @@ $PR_DRAIN_RULE" ;;
     ;;
 esac
 # A project that declares CI slots (config/ci-slots) or a PR freeze (config/pr-freeze) never holds a ship start: the worker
-# runs the pre-PR check (bin/fm-pr-drain.py gate, which holds only for a no-PR order or a freeze) just before it opens a PR,
+# runs the pre-PR check (bin/fm-pr-drain.py gate, which holds for a no-PR order, a freeze or, while the PR drain is on, a non-exempt class) just before it opens a PR,
 # unless its class is exempt (bin/fm-pr-drain.py slots-class). A --no-pr task always carries it, whatever its class.
 CI_SLOTS_DOD=
 if [ "$KIND" = ship ]; then
@@ -1357,7 +1394,7 @@ $RULE1
    \`blocked\` means stuck and in need of help.
 5. If you hit the same obstacle twice, run \`status blocked --cause <cause> "{why}"\` and stop; firstmate will help.
 6. If a decision belongs above the implementation worker (product choices, destructive actions), run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop; firstmate will reply.
-   \`--cause\` (policy, credential, sudo, tool, decision, physical, external) is required on \`blocked\` and \`needs-decision\`: \`policy\` is approval reserved to a human, a destructive action included. A line that waits only for another owner's merge also takes \`--dep pr/<owner>/<repo>/<number>\`.
+   \`--cause\` (policy, credential, sudo, tool, decision, physical, external) is required on \`blocked\` and \`needs-decision\`: \`policy\` is approval reserved to a human, a destructive action included. A line that waits only for another owner's merge also takes \`--dep pr/<owner>/<repo>/<number>\`. While that pull request stays open, firstmate also tells you once per PR head when a merger returns it (a PR comment from the merger, posted after the head commit, starting \`Merger: \` and saying it failed or pulled the PR out of a landing pile) or when the head commit is 24 hours old; neither closes the wait, so read the PR and decide whether to keep waiting.
    If the captain must run a command by hand, print it with \`$LEE_STEP --cause <cause> <host> <script>\`.
 $ASK_USER_BLOCK
    A decision or blocker stays open until a \`resolved\` line with its exact key lands; a later \`done:\` or \`working:\` never closes it. Firstmate's reply normally writes that line; when it clears WITHOUT a reply, run \`status resolved --key <slug> "{how}"\` yourself.

@@ -222,6 +222,10 @@ The crewmate/scout-only Command Code 1.74.1 adapter was verified on 2026-10-05 a
 Its node process sets its title to `command-code`, the anchored foreground identity that classified `alive` on both backends, while `command-code-helper` remained ambiguous in the portable regression.
 [`commandcode.md`](commandcode.md) owns that evidence, and `FM_COMMANDCODE_SIGNALS_LIVE=1 bin/fm-test-run.sh tests/fm-commandcode-signals-live-e2e.test.sh` refreshes it.
 
+The crewmate/scout-only Abacus AI CLI 2.10.23 adapter was verified on 2026-11-30 against tmux 3.8 and a Herdr 0.9.5 lab session on macOS arm64.
+Its native binary runs as `abacusai`, the anchored foreground identity that classified `alive` on both backends while a turn ran and `dead` after `/exit`, while `abacusai-helper` remained ambiguous in the portable regression.
+abacusai is not in Herdr's detection manifest, so its per-task hooks register the pane with Herdr; [`abacusai.md`](abacusai.md) owns that evidence, and `FM_ABACUSAI_SIGNALS_LIVE=1 FM_ABACUSAI_MODEL='<display name>' bin/fm-test-run.sh tests/fm-abacusai-signals-live-e2e.test.sh` refreshes it on tmux, with `FM_ABACUSAI_BACKEND=herdr` for Herdr.
+
 The crewmate/scout-only Rovo CLI 202609.1.2 adapter added `*rovo*` to the same glob family as `*grok*`/`*kimi*` in the shared process-name classifier (now `fm_agent_process_classify_name` in `bin/fm-agent-process-lib.sh`), and was relaunched live under tmux 3.6a in an isolated private socket.
 `#{pane_current_command}` reported the truncated on-disk binary name `atlassian_cli_r` - macOS's 15-char `comm` truncation cuts `atlassian_cli_rovodev` off just before the `rovo` substring begins, the same truncation-volatility class codex/kimi's own patch-release name drift shows above - while the foreground ps-based `comm` correctly reported `rovo`, so `fm_backend_tmux_agent_state` returned `alive` through that primary source; the two-independent-name-sources design is exactly why the truncated title does not break the verdict.
 [`rovo.md`](rovo.md#backend-liveness-tmux-verified-live-herdr-placement-verified-live-with-a-herdr-side-agent-detection-gap) owns the fuller record, including the busy/interrupt/exit facts captured in that same live tmux session and the herdr agent-detection gap found when herdr placement was verified live in an isolated lab session.
@@ -622,6 +626,41 @@ ok - unseeded path without --approve still prompts on Trust project folder?
 ```
 
 Portable launch-command coverage lives in `tests/fm-spawn-dispatch-profile.test.sh` (`test_pi_seeded_secondmate_preapproves_project_trust`, `test_pi_worker_launch_omits_seeded_home_approve`, `test_pi_approve_probe_omits_unsupported_flag`).
+
+## Pi one-time Radius intro
+
+Pi 1.9.1 plays a one-time "Pi to Radius" intro at interactive startup, only in fullscreen mode, and only while the agent directory's `settings.json` lacks `"radiusIntroShown": true`.
+Pi writes that key when the intro plays, so each agent directory sees it once.
+The intro covers the transcript and takes the keyboard until Escape, and Enter opens the Radius sign-up, so a live guard that types into a fullscreen Pi in a fresh agent directory fails.
+Spawned Pi sessions launch with `--tui-mode regular` (pinned by `tests/fm-spawn-dispatch-profile.test.sh`), where the intro never plays.
+The fullscreen live guards (`tests/fm-pr-follow-live-e2e.test.sh`, `tests/fm-pi-branch-responsiveness-live-e2e.test.sh`, `tests/fm-calm-pi-queue-retention-live-e2e.test.sh`, the offline Pi race arm of `tests/fm-sessionstart-hook-live-e2e.test.sh`, and the launch-auth arm of `tests/fm-launch-prompt-signals-live-e2e.test.sh`) write `{"radiusIntroShown":true}` into their private agent directory before launch.
+
+Verified 2026-12-10 on Linux with Pi 1.9.1, launched in tmux with `--offline -ne -ns -np -nc --no-themes` and a scratch `PI_CODING_AGENT_DIR`:
+
+```
+fresh: INTRO SHOWN
+fresh settings: {"lastChangelogVersion":"1.9.1","radiusIntroShown":true}
+seeded: no intro
+seeded settings: {"radiusIntroShown":true,"lastChangelogVersion":"1.9.1"}
+regular: no intro
+regular settings: {"lastChangelogVersion":"1.9.1"}
+fresh-second: no intro
+fresh-second settings: {"lastChangelogVersion":"1.9.1","radiusIntroShown":true}
+```
+
+Here `fresh` is an empty agent directory, `seeded` holds `{"radiusIntroShown":true}`, `regular` adds `--tui-mode regular` to an empty directory, and `fresh-second` relaunches `fresh`.
+Each guard listed above passed against both Pi 1.9.0 and Pi 1.9.1 with the seed in place, for example:
+
+```sh
+FM_PR_FOLLOW_LIVE_E2E=1 bash tests/fm-pr-follow-live-e2e.test.sh
+FM_PI_BRANCH_RESPONSIVENESS_E2E=1 bash tests/fm-pi-branch-responsiveness-live-e2e.test.sh
+```
+
+```
+ok - pi 1.9.1: three taskless forge changes produced three visible lines, no primary turn or wake
+pi 1.9.1 keystroke echo, worst observed: floor 16.6 ms, extension idle 14.8 ms, extension delivering 5.5 ms
+ok - supervision outcome delivery keeps the real Pi 1.9.1 TUI echoing keystrokes at its unloaded floor
+```
 
 ## Launch-prompt backstop signatures
 
@@ -1821,7 +1860,7 @@ The Herdr lab was not running, so the Herdr path is covered by the existing fake
 Typing `/exit` while a background shell is still running opens a picker whose selected row is "Exit and stop tasks" and whose footer is "Enter to confirm · Esc to cancel".
 That screen still classifies as pending, the same verdict as unsubmitted composer text.
 A second Enter would confirm the selected row.
-The picker is recognised by its recorded structure only: the heading on its own line, then the selected row alone on its row, with `Enter to confirm · Esc to cancel` as the last non-blank row.
+The picker is recognised by its recorded structure only: the heading on its own line, then the selected row alone on its row, with `Enter to confirm · Esc to cancel` (either case of `Enter` and `Esc`, see the 2.1.341 note below) as the last non-blank row.
 The same strings quoted above a normal composer, as a diff, this note, or a test fixture shows them, are not a picker.
 Submit retries now stop after the Enter that opened the picker and report unknown.
 A typed submit to a pane that already shows the picker types nothing and sends no Enter.
@@ -1841,6 +1880,14 @@ Pressing `1` then Enter, or Enter alone on the selected first row, ended the age
 `bin/fm-control.sh <id> exit --stop-background` is the opt-in that sends that one Enter, and only while the first row is the selected row.
 A Herdr lab run on the same build (real Claude Code, a live `sleep 733` background shell, `/exit` typed by hand) exited at once with no picker and the shell gone, so the picker did not reproduce there; why is unconfirmed (a stop-on-exit mod or setting active on that seat is the likely cause, not checked).
 The flag's Enter path is therefore covered by `tests/fm-control.test.sh` fakes built on the recorded screen, not by a live Herdr measurement.
+
+Re-measured on Claude Code 2.1.341 (2026-12-10, FLEET-597) in an isolated Herdr lab with the `lee-mods` plugin disabled (`--settings '{"enabledPlugins":{"lee-mods@lee-plugins":false}}'`), and a live `sleep 300` background shell.
+With the plugin enabled, `/exit` exited at once with no picker, as in the 2.1.318 run.
+The picker rows and order are unchanged, but the footer is now lower case, `enter to confirm · esc to cancel`, and a border row of `▔` sits above the heading.
+The matcher required the capitalised footer, so it missed this screen: `exit` reported the composer as not proven empty, and `exit --stop-background` never sent its Enter.
+The matcher now takes either case of the footer.
+In the same lab, `fm_composer_blocking_dialog` named the live picker, and one Enter on the selected first row ended Claude and its background shell.
+`tests/fixtures/claude-2.1.341-exit-picker.txt` is the recorded viewport; `tests/fm-control.test.sh` and `tests/fm-composer-lib.test.sh` drive it.
 
 ### Claude plugin band focus
 

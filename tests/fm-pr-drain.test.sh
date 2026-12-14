@@ -15,6 +15,25 @@ mkdir -p "$GHDATA"
 cat > "$FAKEBIN/gh" <<'SH'
 #!/usr/bin/env bash
 [ -z "${FAKE_GH_FAIL:-}" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
+if [ "${1:-}" = api ] && [ "${2#repos/}" != "${2:-}" ]; then
+  # The drain record, the repository label fm-pr-drain, which GitHub (here label.json) holds for every machine.
+  case ${FAKE_GH_LABEL_FAIL:-} in
+    '') ;;
+    403) echo "HTTP 403: Resource not accessible by personal access token" >&2; exit 1 ;;
+    *) echo "HTTP 502: bad gateway" >&2; exit 1 ;;
+  esac
+  [ -e "$FAKE_GH_DATA/label.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+  cat "$FAKE_GH_DATA/label.json"
+  exit 0
+fi
+if [ "${1:-} ${2:-}" = "label create" ]; then
+  [ -z "${FAKE_GH_LABEL_WRITE_FAIL:-}" ] || { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
+  name=$3 description=
+  while [ $# -gt 0 ]; do case $1 in --description) description=$2 ;; esac; shift; done
+  python3 -I -c 'import json, sys; json.dump({"name": sys.argv[1], "description": sys.argv[2]}, open(sys.argv[3], "w"))' \
+    "$name" "$description" "$FAKE_GH_DATA/label.json"
+  exit 0
+fi
 if [ "${1:-}" = api ]; then
   # `gh api graphql` for branches-ahead: refs.json is the first page; a page asked for with after=<cursor> is refs-<cursor>.json.
   page=refs
@@ -22,14 +41,18 @@ if [ "${1:-}" = api ]; then
   cat "$FAKE_GH_DATA/$page.json"
   exit 0
 fi
-state= limit=30 search=
+state= limit=30 search= fields=
 while [ $# -gt 0 ]; do
-  case $1 in --state) state=$2 ;; --limit) limit=$2 ;; --search) search=1 ;; esac
+  case $1 in --state) state=$2 ;; --limit) limit=$2 ;; --search) search=1 ;; --json) fields=$2 ;; esac
   shift
 done
 # GitHub's search API returns at most 1000 results, whatever --limit asks for.
 [ -z "$search" ] || [ "$limit" -le 1000 ] || limit=1000
-python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))[:int(sys.argv[2])]))' "$FAKE_GH_DATA/$state.json" "$limit"
+# Like real gh, return only the fields named in --json.
+python3 -I -c 'import json, sys
+keep = sys.argv[3].split(",")
+print(json.dumps([{k: v for k, v in pr.items() if k in keep} for pr in json.load(open(sys.argv[1]))[:int(sys.argv[2])]]))' \
+  "$FAKE_GH_DATA/$state.json" "$limit" "$fields"
 SH
 chmod +x "$FAKEBIN/gh"
 export FAKE_GH_DATA="$GHDATA" PATH="$FAKEBIN:$PATH"
@@ -348,31 +371,73 @@ gate() {  # prints the verdict line for project r
   FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" r
 }
 
-test_gate_never_holds_a_pr_opening() {
-  # Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the number of slots or anything like that. We need to keep pressing."
-  # No cap on open PRs exists, so the gate answers open at any count, with or without CI slots, and reads no GitHub and no config.
-  rm -f "$GATE_HOME/config/ci-slots"
-  open_prs 9 9
-  assert_equals "open o/r" "$(gate)" "a project with no CI slots line was held"
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
+gate_for() {  # <task> [<project name>]: the verdict line for a task, against the fixed-count open.json
+  FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" "${2:-r}" "$1"
+}
+declare_class() {  # <task> <class>: a brief that declares the PR drain class, as bin/fm-brief.sh --pr-drain writes it
+  mkdir -p "$GATE_HOME/data/$1"
+  printf '%s\n' '# Setup' "PR drain: $2" > "$GATE_HOME/data/$1/brief.md"
+}
+
+test_gate_holds_a_non_exempt_pr_opening_only_while_the_drain_is_on() {
+  # Fleet rules section 3: while the drain is on it stops every new non-fix pull request; only SDLC fixes, drain-rate work,
+  # landing work and high or critical security fixes still open. The hold is the drain's own count (8 on, 6 off), never the
+  # open-PR cap that cc2be422 removed, and it reads no CI slots or retired cap file.
+  local class
+  rm -f "$GATE_HOME/config/ci-slots" "$GATE_HOME/config/pr-freeze" "$GATE_HOME/state/"*.no-pr "$GATE_HOME/state/"*.meta
+  rm -rf "${GATE_HOME:?}/data/"*
+  mkdir -p "$GATE_HOME/data/plain"
+  printf '%s\n' '# Setup' > "$GATE_HOME/data/plain/brief.md"
+  open_prs 3 0
+  assert_equals "open o/r" "$(gate_for plain)" "3 eligible PRs held a PR opening"
+  open_prs 7 0
+  assert_equals "open o/r" "$(gate_for plain)" "7 eligible PRs, never in drain, held a PR opening"
   open_prs 8 0
-  assert_equals "open o/r" "$(gate)" "8 eligible PRs against 4 CI slots were held (the retired min(2 x S, 16) cap)"
+  assert_contains "$(gate_for plain)" "hold PR drain: o/r has 8 eligible open PRs" "a task with no class opened while the drain was on"
+  assert_contains "$(gate_for nobrief)" "hold PR drain:" "a task with no brief opened while the drain was on"
+  assert_contains "$(FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" r)" "hold PR drain:" "a gate with no task id opened while the drain was on"
+  FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" r plain >/dev/null && fail "the drain hold exited 0"
   open_prs 40 0
-  assert_equals "open o/r" "$(gate)" "40 eligible PRs were held"
-  printf '%s\n' 'r 20' > "$GATE_HOME/config/ci-slots"
-  open_prs 16 0
-  assert_equals "open o/r" "$(gate)" "16 eligible PRs were held (the retired maximum default cap)"
-  # The retired config keys are not read: a leftover cap or escape-hatch file changes nothing.
+  assert_contains "$(gate_for plain)" "hold PR drain: o/r has 40 eligible open PRs" "the hold did not follow the count"
+  for class in cve security sdlc-fix brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
+    declare_class "t-$class" "$class"
+    assert_equals "open o/r" "$(gate_for "t-$class")" "the exempt class $class was held while the drain was on"
+  done
+  # lee-explicit skips the CI-slots and branch caps, not the drain (fleet rules section 3).
+  declare_class t-lee lee-explicit
+  assert_contains "$(gate_for t-lee)" "hold PR drain:" "lee-explicit opened while the drain was on"
+  declare_class t-outage production-outage
+  assert_contains "$(gate_for t-outage)" "hold PR drain:" "production-outage opened while the drain was on (fleet rules v39: the drain still holds it)"
+  declare_class t-bogus product-fix
+  assert_contains "$(gate_for t-bogus)" "hold PR drain:" "an unrecognised class opened while the drain was on"
+  # A security or cve class that spawn could not prove carries pr_drain_unexempt=1 and is held like any ship.
+  declare_class t-unproven security
+  printf '%s\n' 'kind=ship' 'pr_drain_unexempt=1' > "$GATE_HOME/state/t-unproven.meta"
+  assert_contains "$(gate_for t-unproven)" "hold PR drain:" "an unproven security class opened while the drain was on"
+  mkdir -p "$GATE_HOME/data/t-wording"
+  printf '%s\n' '# Task' 'This is an sdlc-fix and a brittle-test fix.' > "$GATE_HOME/data/t-wording/brief.md"
+  assert_contains "$(gate_for t-wording)" "hold PR drain:" "a class named only in free text opened"
+  open_prs 6 0
+  assert_equals "open o/r" "$(gate_for t-lee)" "lee-explicit was held with the drain off"
+  open_prs 8 0
+  assert_contains "$(gate_for t-lee)" "hold PR drain:" "lee-explicit opened when the drain came back on"
+  # Between the bounds the drain keeps its side: 7 after 8 still holds, 6 lifts it.
+  open_prs 7 0
+  assert_contains "$(gate_for plain)" "hold PR drain:" "7 eligible PRs lifted the drain before the lift point"
+  open_prs 6 0
+  assert_equals "open o/r" "$(gate_for plain)" "6 eligible PRs still held after the lift point"
+  # Another project (one the drain does not list), a non-GitHub origin and an unreadable GitHub are never held.
+  open_prs 40 0
+  assert_equals "open o/r" "$(gate_for plain other)" "a project the drain does not list was held"
+  assert_equals "none" "$(FM_HOME="$GATE_HOME" "$DRAIN" gate "$TMP_ROOT/other" r plain)" "a non-GitHub origin was queried"
+  assert_equals "open o/r" "$(FAKE_GH_FAIL=1 gate_for plain)" "an unreadable GitHub held a PR opening"
+  # The retired cap files and CI slots change nothing below the drain.
+  open_prs 6 0
   printf '%s\n' 'r 1' > "$GATE_HOME/config/open-pr-cap"
-  printf '%s\n' '2099-01-01T00:00:00Z' > "$GATE_HOME/config/open-pr-cap-piles-free-until"
-  assert_equals "open o/r" "$(gate)" "a leftover open-pr-cap file held a PR opening"
-  rm -f "$GATE_HOME/config/open-pr-cap" "$GATE_HOME/config/open-pr-cap-piles-free-until"
-  printf '%s\n' 'r four' > "$GATE_HOME/config/ci-slots"
-  assert_equals "open o/r" "$(gate)" "a malformed ci-slots file changed the gate"
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  assert_equals "open o/r" "$(FAKE_GH_FAIL=1 gate)" "the gate read GitHub"
-  assert_equals "none" "$(FM_HOME="$GATE_HOME" FAKE_GH_FAIL=1 "$DRAIN" gate "$TMP_ROOT/other" r)" "a non-GitHub origin was queried"
-  pass "gate never holds a PR opening, at any open count, and reads neither GitHub nor the retired cap files; a non-GitHub origin reads none"
+  printf '%s\n' 'r 1' > "$GATE_HOME/config/ci-slots"
+  assert_equals "open o/r" "$(gate_for plain)" "a leftover open-pr-cap or ci-slots file held a PR opening below the drain"
+  rm -f "$GATE_HOME/config/open-pr-cap" "$GATE_HOME/config/ci-slots" "$GATE_HOME/state/t-unproven.meta"
+  pass "gate holds a non-exempt PR opening while the drain is on, opens each exempt class, never holds off the drain, other projects or unreadable GitHub"
 }
 
 test_label_held_prs_leave_the_slot_count() {
@@ -399,29 +464,34 @@ state_r() {
   FM_HOME="$GATE_HOME" "$DRAIN" state "$PROJECT" r
 }
 
-test_a_recorded_hold_uses_no_slot() {
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
+test_every_home_counts_the_same_prs() {
+  # One open-PR list read by two homes on different machines: home A holds local task records for two of the PRs,
+  # home B holds none.
+  # Counted: plain 1-3 and 10-12, pile members 8-9. Left out: draft 4, promotion 5, labelled held 6, the pile 7.
+  local other="$TMP_ROOT/home-unseen" side
+  mkdir -p "$other/config" "$other/state"
+  printf '%s\n' r > "$other/config/pr-drain-projects"
   rm -f "$GATE_HOME"/state/held-*.meta
-  fm_write_meta "$GATE_HOME/state/held-1.meta" "project=$PROJECT" "kind=ship" "yolo=off" "pr=https://github.com/o/r/pull/1"
-  local labels
-  for labels in '' 1; do
-    python3 -I - "$GHDATA" "$labels" <<'PY2'
+  python3 -I - "$GHDATA" <<'PY2'
 import json, sys
-labelled = {int(n) for n in sys.argv[2].split()}
-json.dump([{'createdAt': '2026-11-01T00:00:00Z', 'isDraft': False, 'url': f'https://github.com/o/r/pull/{n}', 'headRefName': f'fm/b{n}',
-            'labels': [{'name': 'held'}] if n in labelled else []} for n in range(1, 9)], open(sys.argv[1] + '/open.json', 'w'))
+def pr(n, head='fm/b%d', labels=(), isDraft=False):
+    return {'number': n, 'createdAt': '2026-11-01T00:00:00Z', 'isDraft': isDraft, 'url': f'https://github.com/o/r/pull/{n}',
+            'headRefName': head % n if '%d' in head else head, 'labels': [{'name': x} for x in labels], 'body': ''}
+json.dump([pr(1), pr(2), pr(3), pr(4, isDraft=True), pr(5, head='staging'), pr(6, labels=['held']),
+           pr(7, head='landing/pile-x'), pr(8), pr(9), pr(10), pr(11), pr(12)], open(sys.argv[1] + '/open.json', 'w'))
 PY2
-    assert_equals "open o/r 7" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" \
-      "PR 1, recorded as waiting for the captain (labels: '$labels'), took a CI slot or was left out twice"
+  # A yolo-off ship handed to the merger and a yolo-on ship, both with ready PRs, recorded only in home A.
+  fm_write_meta "$GATE_HOME/state/held-10.meta" "project=$PROJECT" "kind=ship" "yolo=off" "pr=https://github.com/o/r/pull/10"
+  fm_write_meta "$GATE_HOME/state/held-11.meta" "project=$PROJECT" "kind=ship" "yolo=on" "pr=https://github.com/o/r/pull/11"
+  assert_equals "open o/r 8" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "home A's local records changed its count"
+  assert_equals "open o/r 8" "$(FM_HOME="$other" "$DRAIN" open "$PROJECT")" "home B, with no records, counted differently"
+  for side in off on; do
+    latch_seed "$side"
+    assert_equals "on o/r 8" "$(state_r)" "home A did not read the drain on at 8 from a recorded $side"
+    assert_equals "on o/r 8" "$(FM_HOME="$other" "$DRAIN" state "$PROJECT" r)" "home B did not read the same drain as home A"
   done
-  printf '[]' > "$GHDATA/closed.json"
-  printf '%s\n' 'r 7' > "$GATE_HOME/config/ci-slots"
-  latch_seed '{"o/r": "off"}'
-  assert_equals "off o/r 7" "$(state_r)" "a PR recorded as waiting for the captain was counted in the CI-slot count"
-  assert_equals "open o/r 7" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "open counted a PR recorded as waiting for the captain"
-  rm -f "$GATE_HOME/state/held-1.meta"
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  pass "a PR waiting for the captain takes no CI slot, labelled or not"
+  rm -f "$GATE_HOME"/state/held-*.meta
+  pass "every home counts the same PRs from the one GitHub list: drafts, promotion PRs, labelled held PRs and piles are out, and a local task record changes nothing"
 }
 
 # A project's open PRs for the pile tests: plain ready 1-2, draft 3, promotion 4, labelled held 5, then the pile 6 that
@@ -447,11 +517,6 @@ test_a_pile_is_left_out_and_its_members_count_in_every_subcommand() {
   # Counted: plain 1 and 2 and members 7-9. Left out: the pile 6, draft 3, promotion 4, labelled held 5.
   assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "open counted the pile, or dropped a member"
   assert_equals "off o/r 5" "$(state_r)" "state counted the pile, or dropped a member"
-  # A recorded captain hold on plain PR 2 leaves the slot count.
-  fm_write_meta "$GATE_HOME/state/held-2.meta" "project=$PROJECT" "kind=ship" "yolo=off" "pr=https://github.com/o/r/pull/2"
-  assert_equals "open o/r 4" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "open counted a PR recorded as waiting for the captain"
-  assert_equals "off o/r 4" "$(state_r)" "state counted a PR recorded as waiting for the captain"
-  rm -f "$GATE_HOME/state/held-2.meta"
   pass "a landing pile is left out of open and state, its members count, and the two agree on a mixed list"
 }
 
@@ -468,6 +533,34 @@ test_a_pile_is_left_out_whatever_its_body_title_or_draft_state() {
   pile_prs 1 'Pile cx611: PR 7 (one), PR 8 (two) and PR 9 (three).' 'Pile cx611'
   assert_equals "open o/r 5" "$(FM_HOME="$GATE_HOME" "$DRAIN" open "$PROJECT")" "a draft pile was counted, or folded its members"
   pass "a pile is left out by head branch alone, ready or draft, and its members always count"
+}
+
+# A stack counts once (a PR whose base is another open PR's head folds into the chain's bottom PR); the cases below
+# drive `open` from one PR list each.
+stack_count() {  # <python list of (number, head, base, extras) tuples>
+  python3 -I - "$GHDATA" "$1" <<'PY2'
+import json, sys
+rows = eval(sys.argv[2])
+def pr(n, head, base, isDraft=False, labels=()):
+    return {'number': n, 'createdAt': '2026-11-01T00:00:00Z', 'isDraft': isDraft, 'url': f'https://github.com/o/r/pull/{n}',
+            'headRefName': head, 'baseRefName': base, 'labels': [{'name': x} for x in labels], 'body': ''}
+json.dump([pr(*row[:3], **(row[3] if len(row) > 3 else {})) for row in rows], open(sys.argv[1] + '/open.json', 'w'))
+PY2
+  "$DRAIN" open "$PROJECT"
+}
+
+test_a_stack_counts_once() {
+  assert_equals "open o/r 1" "$(stack_count "[(1,'a','main'),(2,'b','a'),(3,'c','b')]")" "a 3-member stack did not count once"
+  assert_equals "open o/r 1" "$(stack_count "[(3,'c','b'),(2,'b','a'),(1,'a','main')]")" "list order changed the stack count"
+  assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),(2,'b','staging')]")" "a PR based on staging did not count on its own"
+  assert_equals "open o/r 1" "$(stack_count "[(2,'b','gone-merged-branch')]")" "a PR based on a merged or closed PR's branch did not count"
+  assert_equals "open o/r 3" "$(stack_count "[(1,'a','main'),(2,'x','main'),(3,'y','main')]")" "unrelated PRs changed count"
+  assert_equals "open o/r 0" "$(stack_count "[(1,'a','main',{'isDraft':True}),(2,'b','a')]")" "the bottom draft did not decide the stack"
+  assert_equals "open o/r 0" "$(stack_count "[(1,'a','main',{'labels':['held']}),(2,'b','a')]")" "the bottom held label did not decide the stack"
+  assert_equals "open o/r 1" "$(stack_count "[(1,'a','main'),(2,'b','a',{'labels':['held']})]")" "a held member changed the bottom's count"
+  assert_equals "open o/r 2" "$(stack_count "[(1,'a','b'),(2,'b','a')]")" "a base cycle was folded away"
+  assert_equals "open o/r 1" "$(stack_count "[(1,'staging','main'),(2,'a','staging')]")" "a PR on the promotion PR's branch was folded into it"
+  pass "a stack counts once at its bottom PR; staging, closed-base and unrelated PRs count as before"
 }
 
 test_config_pr_drain_off_switches_only_the_drain_off() {
@@ -530,12 +623,20 @@ test_slots_classes_are_the_urgent_and_landing_ones() {
 mkdir -p "$TMP_ROOT/home/config"
 printf '%s\n' '# PropertyCompass2 stands in as r' 'r' > "$TMP_ROOT/home/config/pr-drain-projects"
 
-# The machine's drain record for o/r, shared by every home (bin/fm-pr-drain.py keeps the previous side there; the count
-# alone decides only outside 7). tests/lib.sh points FM_PR_DRAIN_STATE_DIR at a fixture directory.
-latch_file() { printf '%s\n' "$FM_PR_DRAIN_STATE_DIR/o-r.json"; }
-latch_seed() {  # <json>: the record a poll starts from
-  mkdir -p "$FM_PR_DRAIN_STATE_DIR"
-  printf '%s\n' "$1" > "$(latch_file)"
+# The drain record for o/r: the repository label fm-pr-drain, whose description is the side (bin/fm-pr-drain.py keeps the
+# previous side there; the count alone decides only outside 7). The fake gh keeps it in $GHDATA/label.json, one record that
+# every simulated home and machine reads.
+latch_seed() {  # <description>: the record a poll starts from
+  python3 -I -c 'import json, sys; json.dump({"name": "fm-pr-drain", "description": sys.argv[1]}, open(sys.argv[2], "w"))' \
+    "$1" "$GHDATA/label.json"
+}
+latch_clear() { rm -f "$GHDATA/label.json"; }
+latch_side() {  # prints the recorded side, or "missing"
+  if [ -e "$GHDATA/label.json" ]; then
+    python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["description"])' "$GHDATA/label.json"
+  else
+    echo missing
+  fi
 }
 
 test_drain_starts_at_eight_and_lifts_only_at_six() {
@@ -573,48 +674,88 @@ test_drain_starts_at_eight_and_lifts_only_at_six() {
 
 test_a_missing_or_unreadable_record_never_opens_the_drain_at_seven() {
   local out
-  rm -f "$(latch_file)"
+  latch_clear
   open_prs 7 0
   out=$(state_r)
   assert_equals "on o/r 7 (no drain record for o/r; held until 6 or fewer)" "$out" "a missing record at 7 was read as off"
-  [ ! -e "$(latch_file)" ] || fail "a read at 7 with no record wrote a record from the default"
+  assert_equals missing "$(latch_side)" "a read at 7 with no record wrote a record from the default"
   open_prs 6 0
   assert_equals "off o/r 6" "$(state_r)" "6 eligible PRs after a missing record did not lift the drain"
+  assert_equals off "$(latch_side)" "the crossing at 6 did not record off"
   open_prs 7 0
   assert_equals "off o/r 7" "$(state_r)" "the record written at 6 was not kept"
-  latch_seed 'not json'
+  # An unreadable record (GitHub fails, or the description is not a side) holds 7 on and is left alone.
+  out=$(FAKE_GH_LABEL_FAIL=1 state_r)
+  assert_equals "on o/r 7 (drain record (label fm-pr-drain on o/r) is unreadable: HTTP 502: bad gateway; held until 6 or fewer)" \
+    "$out" "a GitHub failure on the record at 7 was read as off or not named"
+  assert_equals off "$(latch_side)" "a failed record read at 7 changed the record"
+  latch_seed 'maybe'
   out=$(state_r)
-  assert_contains "$out" "on o/r 7 (drain record $(latch_file) is unreadable:" "a corrupt record at 7 was read as off or not named: $out"
+  assert_contains "$out" "on o/r 7 (drain record (label fm-pr-drain on o/r) is unreadable: description is 'maybe'" \
+    "a corrupt record at 7 was read as off or not named: $out"
   open_prs 8 0
   assert_equals "on o/r 8" "$(state_r)" "a crossing did not overwrite a corrupt record"
   open_prs 7 0
   assert_equals "on o/r 7" "$(state_r)" "the record written over the corrupt one was not kept"
+  # A record that cannot be written leaves the answer of that read unchanged, and the next crossing writes it.
+  latch_seed off
+  open_prs 8 0
+  assert_equals "on o/r 8" "$(FAKE_GH_LABEL_WRITE_FAIL=1 state_r)" "a refused record write changed the answer at 8"
+  assert_equals off "$(latch_side)" "a refused record write changed the record"
+  assert_equals "on o/r 8" "$(state_r)" "the next crossing after a refused write did not read on"
+  assert_equals on "$(latch_side)" "the next crossing after a refused write did not record on"
   # A project the drain does not apply to, or a GitHub failure, leaves the record alone.
-  latch_seed '{"o/r": "on"}'
+  latch_seed on
   open_prs 0 0
   printf '%s\n' 'r' > "$GATE_HOME/config/pr-drain-off"
   assert_equals "off o/r 0 (drain off by config/pr-drain-off)" "$(state_r)" "config/pr-drain-off changed"
   rm -f "$GATE_HOME/config/pr-drain-off"
   assert_contains "$(FAKE_GH_FAIL=1 state_r)" "unknown o/r GitHub unreadable" "a GitHub failure did not read unknown"
-  assert_equals '{"o/r": "on"}' "$(cat "$(latch_file)")" "a switched-off or unread poll changed the record"
-  latch_seed '{"o/r": "off"}'
-  pass "a missing or corrupt record holds the drain on at 7 and records nothing; the next crossing records the side"
+  assert_equals on "$(latch_side)" "a switched-off or unread poll changed the record"
+  latch_seed off
+  pass "a missing or unreadable record holds the drain on at 7 and records nothing; a refused write keeps the answer; the next crossing records the side"
 }
 
-test_two_homes_share_one_drain_record() {
-  local other="$TMP_ROOT/home-b"
-  mkdir -p "$other/config" "$other/state"
-  printf '%s\n' r > "$other/config/pr-drain-projects"
-  latch_seed '{"o/r": "off"}'
+test_two_machines_read_one_drain_record() {
+  # FLEET-636: two homes on two machines, each with its own HOME and local state directory, and one GitHub.
+  local a="$TMP_ROOT/machine-a" b="$TMP_ROOT/machine-b" side_a side_b
+  mkdir -p "$a/home/config" "$a/state" "$b/home/config" "$b/state"
+  printf '%s\n' r > "$a/home/config/pr-drain-projects"
+  printf '%s\n' r > "$b/home/config/pr-drain-projects"
+  on_a() { env HOME="$a" XDG_STATE_HOME="$a/state" FM_HOME="$a/home" "$DRAIN" state "$PROJECT" r; }
+  on_b() { env HOME="$b" XDG_STATE_HOME="$b/state" FM_HOME="$b/home" "$DRAIN" state "$PROJECT" r; }
+  latch_seed off
   open_prs 9 0
-  assert_equals "on o/r 9" "$(state_r)" "9 eligible PRs did not read on in home A"
+  assert_equals "on o/r 9" "$(on_a)" "9 eligible PRs did not read on on machine A"
   open_prs 7 0
-  assert_equals "on o/r 7" "$(FM_HOME="$other" "$DRAIN" state "$PROJECT" r)" "home B lifted at 7 a drain home A had seen start"
+  side_a=$(on_a) side_b=$(on_b)
+  assert_equals "on o/r 7" "$side_b" "machine B lifted at 7 a drain machine A had seen start"
+  assert_equals "$side_a" "$side_b" "the two machines read different sides at 7 after a crossing at 9"
   open_prs 6 0
-  assert_equals "off o/r 6" "$(FM_HOME="$other" "$DRAIN" state "$PROJECT" r)" "6 eligible PRs did not lift the drain in home B"
+  assert_equals "off o/r 6" "$(on_b)" "6 eligible PRs did not lift the drain on machine B"
   open_prs 7 0
-  assert_equals "off o/r 7" "$(state_r)" "home A held at 7 a drain home B had seen lift"
-  pass "every home on the machine reads and updates one drain record, so a home that missed a crossing still reads its side at 7"
+  side_a=$(on_a) side_b=$(on_b)
+  assert_equals "off o/r 7" "$side_a" "machine A held at 7 a drain machine B had seen lift"
+  assert_equals "$side_a" "$side_b" "the two machines read different sides at 7 after a lift at 6"
+  pass "every home on every machine reads and updates one drain record on GitHub, so a home that missed a crossing still reads its side at 7"
+}
+
+test_a_machine_without_label_access_never_reads_the_drain_off() {
+  # A machine with no gh login reads unknown, as before this record moved to GitHub; a machine whose token can read the
+  # PR list but neither read nor write the label holds 7 on with a note, whatever side the record holds, and writes nothing.
+  local out
+  latch_seed off
+  open_prs 7 0
+  assert_contains "$(FAKE_GH_FAIL=1 state_r)" "unknown o/r GitHub unreadable" "a machine with no gh login did not read unknown"
+  out=$(FAKE_GH_LABEL_FAIL=403 FAKE_GH_LABEL_WRITE_FAIL=1 state_r)
+  assert_equals "on o/r 7 (drain record (label fm-pr-drain on o/r) is unreadable: HTTP 403: Resource not accessible by personal access token; held until 6 or fewer)" \
+    "$out" "a machine that cannot read the label read the drain off at 7"
+  open_prs 8 0
+  assert_equals "on o/r 8" "$(FAKE_GH_LABEL_FAIL=403 FAKE_GH_LABEL_WRITE_FAIL=1 state_r)" "a machine without label access did not read on at 8"
+  open_prs 7 0
+  assert_contains "$(FAKE_GH_LABEL_FAIL=403 FAKE_GH_LABEL_WRITE_FAIL=1 state_r)" "on o/r 7 (" "a machine without label access lifted at 7"
+  assert_equals off "$(latch_side)" "a machine without label access changed the record"
+  pass "a machine with no gh login reads unknown, and one without label access holds 7 on with a note and never reads the drain off"
 }
 
 test_drain_applies_only_to_listed_projects() {
@@ -721,6 +862,7 @@ freeze_gate() {  # prints the verdict line and the exit status of the gate for t
 }
 
 test_gate_holds_for_a_task_no_pr_order() {
+  open_prs 3 0
   rm -f "$GATE_HOME/config/pr-freeze" "$GATE_HOME/state/t1.no-pr"
   assert_equals "open o/r [0]" "$(freeze_gate)" "a task with no order was held"
   printf '%s\n' 'push-only: Lee wants the branch only' > "$GATE_HOME/state/t1.no-pr"
@@ -734,6 +876,7 @@ test_gate_holds_for_a_task_no_pr_order() {
 }
 
 test_gate_holds_for_a_freeze_file() {
+  open_prs 3 0
   rm -f "$GATE_HOME/state/t1.no-pr"
   printf '%s\n' '# release freeze' 'Release 4.2 freeze: no new PRs' > "$GATE_HOME/config/pr-freeze"
   assert_equals "hold Release 4.2 freeze: no new PRs [1]" "$(freeze_gate)" "the freeze did not hold"
@@ -753,6 +896,7 @@ test_gate_holds_for_a_freeze_file() {
 }
 
 test_freeze_until_live_follows_the_production_version() {
+  open_prs 3 0
   rm -f "$GATE_HOME/state/t1.no-pr"
   set_main_version 1.2.3
   printf '%s\n' 'Wait for production' 'until-live https://prod.example.test/version' > "$GATE_HOME/config/pr-freeze"
@@ -804,23 +948,25 @@ test_brief_with_no_pr_passes_the_task_id_to_the_gate() {
 fm_test_run \
   test_drain_starts_at_eight_and_lifts_only_at_six \
   test_a_missing_or_unreadable_record_never_opens_the_drain_at_seven \
-  test_two_homes_share_one_drain_record \
+  test_two_machines_read_one_drain_record \
+  test_a_machine_without_label_access_never_reads_the_drain_off \
   test_drain_applies_only_to_listed_projects \
   test_non_github_origin_is_not_applicable \
   test_classes_are_validated \
   test_open_count_reads_one_repository \
   test_open_leaves_drafts_out_of_the_count \
-  test_gate_never_holds_a_pr_opening \
+  test_gate_holds_a_non_exempt_pr_opening_only_while_the_drain_is_on \
   test_branch_cap_is_twice_the_pr_cap_and_branch_prs_counts_every_working_branch \
   test_gate_holds_for_a_task_no_pr_order \
   test_gate_holds_for_a_freeze_file \
   test_freeze_until_live_follows_the_production_version \
   test_brief_with_no_pr_passes_the_task_id_to_the_gate \
   test_label_held_prs_leave_the_slot_count \
-  test_a_recorded_hold_uses_no_slot \
+  test_every_home_counts_the_same_prs \
   test_branches_ahead_lists_unowned_code_ahead_of_staging \
   test_a_pile_is_left_out_and_its_members_count_in_every_subcommand \
   test_a_pile_is_left_out_whatever_its_body_title_or_draft_state \
+  test_a_stack_counts_once \
   test_config_pr_drain_off_switches_only_the_drain_off \
   test_brief_carries_the_ci_slots_gate_only_when_slots_are_declared \
   test_slots_classes_are_the_urgent_and_landing_ones \

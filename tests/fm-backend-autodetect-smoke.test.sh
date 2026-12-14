@@ -48,6 +48,9 @@ command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (required by the her
 command -v treehouse >/dev/null 2>&1 || { echo "skip: treehouse not found (required by fm-spawn.sh)"; exit 0; }
 
 export FM_GATE_REFUSE_BYPASS=1
+# This suite does not source tests/lib.sh; arm its seam so fm-spawn's batch-overlap check
+# (bin/fm-batch-overlap.sh) does not refuse the fixture ships for want of a review verdict.
+export FM_TEST_SEAM=1 FM_TEST_BATCH_OVERLAP=off
 
 # shellcheck source=tests/herdr-test-safety.sh
 . "$ROOT/tests/herdr-test-safety.sh"

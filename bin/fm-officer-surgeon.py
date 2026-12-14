@@ -1071,9 +1071,9 @@ MARK_CALLS = 7  # relation and state (dry-run, verify, and a re-read if the veri
 RESERVED_LABELS = ("payments", "billing", "legal", "member copy", "member-copy", "data-rewriting", "data rewriting", "product")
 
 
-def reserved_in(*texts):
-    """The reserved class any of the texts asks for (lib.RESERVED, matched by the action), or None."""
-    return next((name for name, rx in lib.RESERVED.items() if any(rx.search(t) for t in texts if t)), None)
+def reserved_in(title, desc):
+    """The reserved class an item asks for, matched as lib.reserved_class matches a finding, or None."""
+    return next((name for name, rx in lib.RESERVED.items() if lib.TITLE_PATTERNS.get(name, rx).search(title) or rx.search(desc)), None)
 
 
 def single_kept(issue):
@@ -1481,18 +1481,11 @@ def fold_fleet_app(args, names, idents, date, titles):
         except LinearError as exc:
             print("fm-officer-surgeon fold: reading the %s bundles failed: %s" % (fa_title(key[1], key[2], 1), exc), file=sys.stderr)
             return 1
-        listed = {ln["fingerprint"]: b for b in bundles for ln in b["lines"]}
+        listed = {ln["fingerprint"]: b for b in bundles if not b.get("closed") for ln in b["lines"]}  # a closed bundle is never written
         added, appended_to, news = 0, [], []
         for f in fs:
             if f["fingerprint"] in listed:
-                target = listed[f["fingerprint"]]
-                if target["closed"]:
-                    for line in target["lines"]:
-                        if line["fingerprint"] == f["fingerprint"]:
-                            line.update(done=False, text=f["text"], file=f["file"])
-                    target["dirty"] = True
-                    target["items"].append(f["fold_from"])
-                homes[f["fold_from"]] = target
+                homes[f["fold_from"]] = listed[f["fingerprint"]]
                 continue
             target = next((b for b in bundles if not b.get("closed") and fa_open_count(b) < args.bundle_cap), None)
             if target is None:
@@ -1527,13 +1520,9 @@ def fold_fleet_app(args, names, idents, date, titles):
             try:
                 if b["id"]:
                     issue = filer.view_issue(b["id"])
-                    state = filer.reopen_state(b["id"]) if b.get("closed") else None
-                    if state:
-                        b["head"].append("Reopened after recurrence on %s." % date)
-                        body = fa_render(b)
                     additions = b["additions"]
                     priority = filer.raised_priority(issue, additions) if additions else None
-                    filer.update_body(b["id"], fp, body, state=state, priority=priority)
+                    filer.update_body(b["id"], fp, body, priority=priority)
                 else:
                     wanted = fa_labels(key)
                     missing = [w for w in wanted if w.lower() not in names]

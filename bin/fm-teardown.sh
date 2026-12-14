@@ -3998,6 +3998,7 @@ cleanup_firstmate_home_children() {
       "$sub_state/$child_id.gate-grant" "$sub_state/$child_id.gate-grant.decision" \
       "$sub_state/$child_id.gate-grant.carried" \
       "$sub_state/$child_id.claude-settings.json" "$sub_state/$child_id.devin-config.json" \
+      "$sub_state/$child_id.abacusai-settings.json" \
       "$sub_state/$child_id.polytoken-busy.sh" \
       "$sub_state/.$child_id.branch-outcome-index"
     rm -rf "$sub_state/$child_id.kiro-home" "$sub_state/$child_id.gate-grant.d"
@@ -4596,6 +4597,7 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" "$STATE/$ID.merge-handoff" "
   "$STATE/$ID.control-relaunch.brief-prior" "$STATE/$ID.control-relaunch.note" \
   "$STATE/$ID.reconcile-nudged" "$STATE/$ID.gemini-settings.json" \
   "$STATE/$ID.claude-settings.json" "$STATE/$ID.devin-config.json" \
+  "$STATE/$ID.abacusai-settings.json" \
   "$STATE/$ID.polytoken-busy.sh" "$STATE/$ID.pr-register-refused" \
   "$STATE/$ID.gate-grant.carried" "$STATE/$ID.no-pr" \
   "$STATE/$ID.review-park" "$STATE/.review-park-closed-$ID" \

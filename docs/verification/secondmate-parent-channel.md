@@ -5,6 +5,7 @@ Refresh it by rerunning the fixture below after changing any publisher named in 
 This run predates emission-time stamping, so each published line below is the payload without its stamp: a rerun now writes the same bytes with an `[at=<epoch>]` tag closing the head, as in `done [key=child-outcome-child-done-05b032a1] [at=<epoch>]: child ...`.
 It also predates hold cause tags: a rerun's hold line carries `[cause=decision]` (or the `--cause` passed to `hold`) after its key, as in `needs-decision [key=captain-hold-child-call-1] [cause=decision] [at=<epoch>]: captain hold child-call: ...`.
 [`bin/fm-classify-lib.sh`](../../bin/fm-classify-lib.sh) owns that tag's syntax; nothing this record proves about delivery depends on it.
+It also predates the decision-hold shape check: a rerun's Step 3 reason must list options and a recommendation, as in `'Pick the rollout window. Options: 1) Monday, 2) Friday. Recommend 1'`, or `hold` refuses it; [`bin/fm-captain-hold.sh`](../../bin/fm-captain-hold.sh)'s header owns that rule.
 
 ## What was run
 

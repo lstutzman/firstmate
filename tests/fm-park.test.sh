@@ -869,7 +869,7 @@ expect_relaunch() {  # <world> <label> <trigger-substring>
   local world=$1 label=$2 want=$3 out
   out=$(tick_and_report "$world" "$label")
   case "$out" in "relaunched lane: PR "*"$want"*) ;; *) fail "$label: tick output: $out" ;; esac
-  head -1 "$world/control.log" | grep -q "^lane relaunch --note-file " || fail "$label: no relaunch call: $(cat "$world/control.log")"
+  head -1 "$world/control.log" | grep -q "^lane relaunch --note-file .* --reason review-park$" || fail "$label: no relaunch call naming its reason: $(cat "$world/control.log")"
   grep -qF "$want" "$world/control.log" || fail "$label: the relaunch note does not carry the trigger"
   grep -qF "same local copy on the same branch" "$world/control.log" || fail "$label: the note does not name the same copy and branch"
   [ ! -e "$world/state/lane.review-park" ] || fail "$label: park record kept after relaunch"

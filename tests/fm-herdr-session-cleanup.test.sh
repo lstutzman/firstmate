@@ -92,6 +92,8 @@ fixture_workspace_json() {
 fixture_workspaces() {
   local title tabs panes
   title=$(cat "$FIXTURE_DIR/title")
+  # A separate list-title lets a workspace list read an older label than the snapshot.
+  [ -z "${FIXTURE_LIST:-}" ] || [ ! -e "$FIXTURE_DIR/list-title" ] || title=$(cat "$FIXTURE_DIR/list-title")
   tabs=$(cat "$FIXTURE_DIR/tabs")
   panes=$(cat "$FIXTURE_DIR/panes")
   printf '[{"workspace_id":"w1","label":"firstmate","focused":%s,"active_tab_id":"w1:t1","tab_count":1,"pane_count":1},' \
@@ -149,7 +151,7 @@ fm_backend_herdr_cli() {
   panes=$(cat "$FIXTURE_DIR/panes")
   case "$first $second" in
     "workspace list")
-      printf '{"result":{"workspaces":'; fixture_workspaces; printf '}}\n'
+      printf '{"result":{"workspaces":'; FIXTURE_LIST=1 fixture_workspaces; printf '}}\n'
       ;;
     "workspace get")
       printf '{"result":{"workspace":'; fixture_workspace_json "$title" "$tabs" "$panes"; printf '}}\n'
@@ -487,6 +489,114 @@ pass "restored-shell pass still preserves every workspace with a task record"
   [ "$restored" -gt 0 ] && [ "$finished" -gt 0 ] || fail "scale scenario validated no journals"
 ) || exit 1
 pass "journal validation grows with candidates, not candidates times journals"
+
+# Restored-husk pass (FLEET-654): the Herdr app reopens a closed workspace as an
+# empty bare-shell workspace with no task record. It closes only for a task that
+# this home's ledger records as torn down.
+HUSK_TASK=gone-task
+HUSK_LEDGER="$FM_STATE_OVERRIDE/fleet-ledger.jsonl"
+write_husk_ledger() { # [events...]; default: dispatched then cleaned_up
+  local ev
+  : > "$HUSK_LEDGER"
+  [ "$#" -gt 0 ] || set -- task.dispatched task.cleaned_up
+  for ev in "$@"; do
+    printf '{"v":1,"ts":1,"event":"%s","task":"%s"}\n' "$ev" "$HUSK_TASK" >> "$HUSK_LEDGER"
+  done
+}
+reset_husk() { # [label]
+  reset_fixture
+  rm -f "$FM_STATE_OVERRIDE/$ID.herdr-presentation"
+  printf '%s\n' "${1:-[6] └ $HUSK_TASK · p:$TOKEN}" > "$FIXTURE_DIR/title"
+  write_husk_ledger
+}
+assert_husk_closed() { # <case>
+  fm_herdr_husk_cleanup >/dev/null 2>&1
+  [ "$(wc -l < "$CLOSE_LOG" | tr -d ' ')" = 1 ] || fail "restored husk: $1 did not close exactly once"
+  grep -q " no-agent\$" "$CLOSE_LOG" || fail "restored husk: $1 did not close under no-agent"
+  grep -q " $PANE " "$CLOSE_LOG" || fail "restored husk: $1 closed a pane other than the exact one"
+  pass "restored husk: $1 closes the exact pane"
+}
+assert_husk_preserved() { # <case>
+  fm_herdr_husk_cleanup >/dev/null 2>&1
+  [ ! -s "$CLOSE_LOG" ] || fail "restored husk: $1 closed the pane"
+  pass "restored husk: $1 is left alone"
+}
+
+reset_husk; assert_husk_closed "torn-down task with a position-prefixed label"
+fm_herdr_husk_cleanup >/dev/null 2>&1
+[ "$(wc -l < "$CLOSE_LOG" | tr -d ' ')" = 1 ] || fail "restored husk: repeat closed again"
+reset_husk "└ $HUSK_TASK · p:$TOKEN"; assert_husk_closed "torn-down task with an unprefixed label"
+# Stale then valid input: a missing ledger proves nothing, a valid one closes.
+reset_husk; rm -f "$HUSK_LEDGER"; assert_husk_preserved "absent ledger"
+write_husk_ledger; assert_husk_closed "the same workspace once the ledger is readable"
+reset_husk; printf 'not json\n{"event":\n' > "$HUSK_LEDGER"; assert_husk_preserved "unreadable ledger"
+reset_husk; write_husk_ledger task.cleaned_up task.dispatched; assert_husk_preserved "task re-dispatched after its teardown"
+reset_husk; write_husk_ledger task.dispatched; assert_husk_preserved "task never torn down"
+reset_husk "[6] └ other-task · p:$TOKEN"; assert_husk_preserved "unknown label with no teardown record"
+reset_husk "[5] Terminal"; printf '{"v":1,"ts":1,"event":"task.cleaned_up","task":"Terminal"}\n' >> "$HUSK_LEDGER"
+assert_husk_preserved "Terminal workspace"
+reset_husk "[1] Gilligan"; printf '{"v":1,"ts":1,"event":"task.cleaned_up","task":"Gilligan"}\n' >> "$HUSK_LEDGER"
+assert_husk_preserved "home workspace"
+reset_husk "[1] └ Gilligan · p:$TOKEN"; printf '{"v":1,"ts":1,"event":"task.cleaned_up","task":"Gilligan"}\n' >> "$HUSK_LEDGER"
+printf 'live\n' > "$FIXTURE_DIR/agent"; assert_husk_preserved "workspace with a live agent"
+reset_husk; printf 'live\n' > "$FIXTURE_DIR/agent"; assert_husk_preserved "torn-down label over a live agent"
+reset_husk; : > "$FM_STATE_OVERRIDE/$HUSK_TASK.meta"; assert_husk_preserved "task record in this home"
+reset_husk; printf 'version=1\ntask_id=%s\nprojection_id=%s\n' "$HUSK_TASK" "$TOKEN" > "$FM_STATE_OVERRIDE/$HUSK_TASK.herdr-presentation"
+assert_husk_preserved "presentation journal carrying the token"
+reset_husk; printf 'herdr_workspace_id=%s\n' "$WS" > "$FM_STATE_OVERRIDE/other.meta"; assert_husk_preserved "record naming the workspace"
+reset_husk
+mkdir -p "$TMP_ROOT/kid/state" "$FM_HOME/data"
+printf '%s\n' "- kid - test (home: $TMP_ROOT/kid; scope: x; projects: y; added 2026-12-11)" > "$FM_HOME/data/secondmates.md"
+: > "$TMP_ROOT/kid/state/$HUSK_TASK.meta"; assert_husk_preserved "task record in a registered second mate home"
+rm -f "$TMP_ROOT/kid/state/$HUSK_TASK.meta"; assert_husk_closed "torn-down task once the second mate home holds no record"
+printf '%s\n' "- kid - test (home: $TMP_ROOT/missing; scope: x; projects: y; added 2026-12-11)" > "$FM_HOME/data/secondmates.md"
+reset_husk; assert_husk_preserved "unavailable second mate home"
+rm -f "$FM_HOME/data/secondmates.md"
+reset_husk; printf '2\n' > "$FIXTURE_DIR/tabs"; printf '2\n' > "$FIXTURE_DIR/panes"; assert_husk_preserved "multiple tabs"
+reset_husk; printf '2\n' > "$FIXTURE_DIR/panes"; assert_husk_preserved "multiple panes"
+reset_husk; : > "$FIXTURE_DIR/process-unsafe"; assert_husk_preserved "non-idle shell"
+reset_husk; printf '%s\n' "$TAB" > "$FIXTURE_DIR/active-tab"; assert_husk_preserved "focused tab"
+reset_husk; : > "$FIXTURE_DIR/error-api-snapshot"; assert_husk_preserved "unreadable snapshot"
+reset_husk; : > "$FIXTURE_DIR/error-workspace-list"; assert_husk_preserved "unreadable workspace list"
+reset_husk; : > "$FIXTURE_DIR/focus-refuse"; assert_husk_preserved "focus refusal"
+reset_husk; : > "$FIXTURE_DIR/duplicate-token"; assert_husk_preserved "duplicate token"
+# A re-dispatch holds the task's spawn lock while it builds the workspace,
+# before it writes the task record or its ledger entry.
+reset_husk; mkdir "$FM_STATE_OVERRIDE/.spawn-$HUSK_TASK.lock"; assert_husk_preserved "torn-down task being spawned again"
+[ -d "$FM_STATE_OVERRIDE/.spawn-$HUSK_TASK.lock" ] && [ ! -e "$TMP_ROOT/presentation.lock" ] \
+  || fail "restored husk: a busy spawn lock left the locks changed"
+reset_husk; printf '{"v":1,"ts":1,"event":"task.cleaned_up","task":"fm-%s"}\n' "$HUSK_TASK" >> "$HUSK_LEDGER"
+mkdir "$FM_STATE_OVERRIDE/.spawn-fm-$HUSK_TASK.lock"; assert_husk_preserved "another task with the same label being spawned"
+reset_husk; mkdir "$FM_STATE_OVERRIDE/.spawn-fm-$HUSK_TASK.lock"
+assert_husk_preserved "a new same-label task, not yet in the ledger, being spawned"
+reset_husk; assert_husk_closed "torn-down task with no spawn in flight"
+[ -z "$(find "$FM_STATE_OVERRIDE" "$TMP_ROOT" -maxdepth 1 -name '*.lock')" ] || fail "restored husk: a close left a lock held"
+pass "restored husk: a close releases every lock it took"
+reset_husk; mkdir "$TMP_ROOT/presentation.lock"; assert_husk_preserved "busy presentation lock"
+rm -rf "$TMP_ROOT/presentation.lock"
+# An earlier close can renumber a husk's "[<n>] " prefix between the list read and the lock.
+reset_husk; printf '%s\n' "[6] └ $HUSK_TASK · p:$TOKEN" > "$FIXTURE_DIR/list-title"
+printf '%s\n' "[5] └ $HUSK_TASK · p:$TOKEN" > "$FIXTURE_DIR/title"; assert_husk_closed "label renumbered after the list read"
+reset_husk; printf '%s\n' "[6] └ $HUSK_TASK · p:$TOKEN" > "$FIXTURE_DIR/list-title"
+printf '%s\n' "[5] └ other-task · p:$TOKEN" > "$FIXTURE_DIR/title"; assert_husk_preserved "label renamed to another task after the list read"
+# Ownership is indexed once per pass and once more under the lock, never per candidate walk.
+index_calls() { # <expected> <case>
+  local count="$TMP_ROOT/index-count"
+  : > "$count"
+  (
+    eval "real_$(declare -f fm_local_firstmate_state_dirs)"
+    # shellcheck disable=SC2329 # invoked indirectly by the husk pass.
+    fm_local_firstmate_state_dirs() { printf x >> "$count"; real_fm_local_firstmate_state_dirs "$@"; }
+    fm_herdr_husk_cleanup >/dev/null 2>&1
+  )
+  [ "$(wc -c < "$count" | tr -d ' ')" = "$1" ] || fail "restored husk: $2 indexed the homes $(wc -c < "$count" | tr -d ' ') times, wanted $1"
+  pass "restored husk: $2 indexes the homes $1 time(s)"
+}
+reset_husk; : > "$FM_STATE_OVERRIDE/$HUSK_TASK.meta"; index_calls 1 "a live task's workspace"
+reset_husk; index_calls 2 "a torn-down task's husk"
+reset_husk; fm_herdr_cleanup_main --finished-only >/dev/null 2>&1
+[ "$(wc -l < "$CLOSE_LOG" | tr -d ' ')" = 1 ] || fail "the watcher's finished-only run did not close the restored husk"
+pass "restored husk: --finished-only closes it"
 
 INTEGRATION_ROOT="$TMP_ROOT/bootstrap-integration"
 mkdir -p "$INTEGRATION_ROOT/home/state" "$INTEGRATION_ROOT/home/data" "$INTEGRATION_ROOT/home/config"

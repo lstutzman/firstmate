@@ -259,8 +259,9 @@ test_ship_modes_generate_clean_briefs() {
   for id_mode in "brief-nomistakes-a1:no-mistakes" "brief-directpr-a2:direct-PR" "brief-localonly-a3:local-only"; do
     id=${id_mode%%:*}
     mode=${id_mode##*:}
-    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" >/dev/null 2>&1; status=$?
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" >/dev/null 2>"$TMP_ROOT/$id.err"; status=$?
     expect_code 0 "$status" "fm-brief.sh $id --mode $mode should exit 0"
+    [ ! -s "$TMP_ROOT/$id.err" ] || fail "$id: fm-brief.sh wrote to stderr: $(cat "$TMP_ROOT/$id.err")"
     brief="$home/data/$id/brief.md"
     assert_present "$brief" "$id: brief was not scaffolded"
     assert_grep "# Definition of done" "$brief" "$id: brief missing Definition of done section"
@@ -273,7 +274,9 @@ test_ship_modes_generate_clean_briefs() {
     assert_grep 'never "PR 108"' "$brief" "$id: brief missing the full-PR-URL rule"
     assert_grep "mid-task \`working:\` line (including setup complete) is nonterminal" "$brief" \
       "$id: brief missing nonterminal working:/setup-complete gate protection"
-    assert_no_grep "EOF" "$brief" "$id: brief leaked a heredoc EOF marker (unterminated heredoc)"
+    ! grep -qx "EOF" "$brief" || fail "$id: brief leaked a heredoc EOF marker (unterminated heredoc)"
+    assert_grep "posted after the head commit, starting \`Merger: \` and saying it failed" "$brief" \
+      "$id: brief does not name the merger return comment marker"
   done
   pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
 }
@@ -1583,11 +1586,40 @@ test_worker_role_scope() {
   pass "fm-brief: scaffolds leave the worker role scope to the launch boundary and keep the secondmate contract"
 }
 
+linear_stub() {
+  local bin=$1 mode=$2
+  mkdir -p "$bin"
+  cat > "$bin/linear-axi" <<'SH'
+#!/usr/bin/env bash
+[ -z "${STUB_JOB_LOG:-}" ] || printf '%s\n' "${LINEAR_JOB-}" >> "$STUB_JOB_LOG"
+[ "$1 $2" = "issue view" ] || exit 2
+case "$STUB_MODE" in
+  fail) echo "Linear request failed: boom" >&2; exit 1 ;;
+  full)
+    printf 'issue:\n  identifier: %s\n  description: "Intro text.\\n\\nAudience: Free members\\nEntry point: /discover, Saved tab\\nAcceptance:\\n- Free user sees the tab\\n- Admin sees the count\\n\\nEpic: none"\n' "$3" ;;
+  heading)
+    printf 'issue:\n  identifier: %s\n  description: "## Why\\n\\nBecause.\\n\\n## Audience\\n\\nAdmins only\\n\\n## Acceptance criteria\\n\\nThe admin page lists every member.\\n\\nIt loads within two seconds.\\n\\n## Evidence\\n\\nEvidence prose stays out.\\n\\nEntry point: /admin/members\\n\\nThe other slices are separate issues.\\n\\n+++ Agent notes\\n\\nAcceptance plan stays out.\\nAcceptance: run the migration first\\n\\n## Audience\\n\\nAgents in notes\\n\\n+++"\n' "$3" ;;
+  long)
+    line=$(printf 'x%.0s' $(seq 1 1000))
+    desc="Acceptance:"
+    for n in 1 2 3 4 5 6 7 8 9 10; do desc="$desc\\n- $n$line"; done
+    printf 'issue:\n  identifier: %s\n  description: "%s"\n' "$3" "$desc" ;;
+  empty) printf 'issue:\n  identifier: %s\n  description: ""\n' "$3" ;;
+  null) printf 'issue:\n  identifier: %s\n  description: null\n' "$3" ;;
+  norecord) printf 'help[1]:\n  Run linear-axi issue list\n' ;;
+  *)
+    printf 'issue:\n  identifier: %s\n  description: "What it is for: tooling only."\n' "$3" ;;
+esac
+SH
+  chmod +x "$bin/linear-axi"
+  export STUB_MODE=$mode
+}
+
 # A tagged block reaches only briefs for the listed projects; untagged text
 # always reaches every brief, and an include with no tag line is unchanged.
 test_home_brief_include_project_blocks() {
-  local home config pc fm tagged plain err
-  home="$TMP_ROOT/include-tags"
+  local home config pc fm tagged plain err bin
+  home="$TMP_ROOT/include-tags"; bin="$TMP_ROOT/include-tags-bin"
   config="$home/config"
   mkdir -p "$config"
   tagged="$config/tagged.md"
@@ -1595,13 +1627,13 @@ test_home_brief_include_project_blocks() {
 
   printf '%s\n' 'Shared rule.' '' 'PC-only rule.' '' 'Shared tail.' > "$plain"
   cp "$plain" "$config/brief-include.md"
-  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-untagged-pc PropertyCompass2 --scout >/dev/null || fail "untagged pc scaffold failed"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-untagged-pc PropertyCompass2 --scout --no-linear "include-tag test" >/dev/null || fail "untagged pc scaffold failed"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-untagged-fm firstmate --scout >/dev/null || fail "untagged fm scaffold failed"
   assert_grep 'PC-only rule.' "$home/data/tag-untagged-fm/brief.md" "an include with no tag lines lost text"
 
   printf '%s\n' 'Shared rule.' '' '<!-- project: PropertyCompass2, Other -->' 'PC-only rule.' '' '<!-- /project -->' 'Shared tail.' > "$tagged"
   cp "$tagged" "$config/brief-include.md"
-  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-pc PropertyCompass2 --scout >/dev/null || fail "tagged pc scaffold failed"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-pc PropertyCompass2 --scout --no-linear "include-tag test" >/dev/null || fail "tagged pc scaffold failed"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-fm firstmate --scout >/dev/null || fail "tagged fm scaffold failed"
   pc="$home/data/tag-pc/brief.md"
   fm="$home/data/tag-fm/brief.md"
@@ -1613,12 +1645,13 @@ test_home_brief_include_project_blocks() {
   assert_no_grep '<!-- /project' "$pc" "a closing tag line reached a brief"
   # The PropertyCompass2 brief equals the untagged brief with the tag lines removed.
   grep -v '^<!-- ' "$tagged" > "$config/brief-include.md"
-  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ref2 PropertyCompass2 --scout >/dev/null || fail "ref2 scaffold failed"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ref2 PropertyCompass2 --scout --no-linear "include-tag test" >/dev/null || fail "ref2 scaffold failed"
   diff <(sed 's/tag-pc/ID/g' "$pc") <(sed 's/tag-ref2/ID/g' "$home/data/tag-ref2/brief.md") >/dev/null \
     || fail "a PropertyCompass2 brief is not identical to the untagged brief"
 
   cp "$tagged" "$config/brief-include.md"
-  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ship-pc PropertyCompass2 --mode no-mistakes >/dev/null || fail "tagged pc ship scaffold failed"
+  linear_stub "$bin" full
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ship-pc PropertyCompass2 --mode no-mistakes --linear PC-42 >/dev/null || fail "tagged pc ship scaffold failed"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tag-ship-fm firstmate --mode no-mistakes >/dev/null || fail "tagged fm ship scaffold failed"
   assert_grep 'PC-only rule.' "$home/data/tag-ship-pc/brief.md" "a PropertyCompass2 ship brief lost its tagged block"
   assert_no_grep 'PC-only rule.' "$home/data/tag-ship-fm/brief.md" "a firstmate ship brief received a PropertyCompass2 block"
@@ -1901,6 +1934,81 @@ test_base_branch_is_rendered_and_bounded() {
     [ ! -e "$home/data/$id/brief.md" ] || fail "a refused --base-branch scaffold wrote $id"
   done
   pass "fm-brief.sh: --base-branch records the base, targets the PR or local landing at it, and is refused only on a forge"
+}
+
+# --stacked-on makes a ship a stacked PR on an unmerged parent: the parent's
+# branch is the task's base branch (the same Base branch line fm-spawn reads
+# back), the Setup block says so, and the worker is told to open its PR against
+# the parent, restack when the parent moves, and republish with a pinned lease.
+test_stacked_on_renders_the_stack_and_is_bounded() {
+  local home out rc brief base mode id
+  home="$TMP_ROOT/stacked-home"
+  mkdir -p "$home/data"
+  # shellcheck source=bin/fm-dod-lib.sh
+  . "$ROOT/bin/fm-dod-lib.sh"
+
+  for mode in no-mistakes direct-PR; do
+    id="brief-stacked-$(printf '%s' "$mode" | tr '[:upper:]' '[:lower:]')"
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" --stacked-on feature/pc-1-parent >/dev/null 2>&1 \
+      || fail "$mode --stacked-on should scaffold"
+    brief="$home/data/$id/brief.md"
+    base=$(fm_brief_base_branches "$brief")
+    [ "$base" = feature/pc-1-parent ] || fail "the stacked $mode brief recorded base '$base', not its parent branch"
+    assert_grep 'Stacked on: feature/pc-1-parent' "$brief" "the stacked $mode brief has no Stacked on line"
+    # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+    assert_grep 'This task is a stacked PR: it builds on the unmerged PR whose head branch is `feature/pc-1-parent`, so your PR'"'"'s base is `feature/pc-1-parent`.' "$brief" \
+      "the stacked $mode brief does not say the PR is stacked on the parent"
+    # shellcheck disable=SC2016
+    assert_grep 'restack with `git rebase --onto origin/feature/pc-1-parent <old parent head> fm/'"$id"'`' "$brief" \
+      "the stacked $mode brief does not say how to restack"
+    # shellcheck disable=SC2016
+    assert_grep 'Never force-push `feature/pc-1-parent`, the parent'"'"'s base or another session'"'"'s branch.' "$brief" \
+      "the stacked $mode brief does not fence the force-push"
+    assert_grep 'When the parent merges and its head branch is deleted, GitHub retargets your PR to the parent'"'"'s base;' "$brief" \
+      "the stacked $mode brief does not make the forge retarget conditional on the parent branch's deletion"
+    # shellcheck disable=SC2016
+    assert_grep 'If your PR is still based on a merged or deleted parent branch, retarget it with `gh pr edit <your PR number> --base <parent'"'"'s base>` and recheck it before you report it ready.' "$brief" \
+      "the stacked $mode brief does not tell the worker to retarget a PR left on a merged parent"
+    assert_grep 'Never ask for a merge while your PR'"'"'s base is a merged parent'"'"'s branch.' "$brief" \
+      "the stacked $mode brief does not forbid a merge ask on a merged parent's branch"
+    grep -q "^This task is a stacked PR: .* Never ask for a merge while your PR's base is a merged parent's branch\\.\$" "$brief" \
+      || fail "the stacked $mode brief runs its stack paragraph into the next sentence"
+    ! grep -q -e 'retargets your PR to the default branch' -e 'never the repository default' "$brief" \
+      || fail "the stacked $mode brief still claims an unconditional retarget to the default branch"
+  done
+  # shellcheck disable=SC2016
+  assert_grep '--force-with-lease=fm/brief-stacked-direct-pr:<last pushed sha> origin fm/brief-stacked-direct-pr' "$home/data/brief-stacked-direct-pr/brief.md" \
+    "the stacked direct-PR brief does not name the pinned-lease republish"
+  # shellcheck disable=SC2016
+  assert_grep 'start a new `no-mistakes axi run` with the same `--base-branch feature/pc-1-parent`' "$home/data/brief-stacked-no-mistakes/brief.md" \
+    "the stacked no-mistakes brief does not republish through a new run on the parent base"
+
+  # An unstacked brief carries no trace of the stack text.
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-none some-proj --mode no-mistakes --base-branch feature/hub >/dev/null 2>&1 \
+    || fail "an unstacked --base-branch brief should scaffold"
+  ! grep -q -e 'stacked PR' -e 'Stacked on:' "$home/data/brief-stacked-none/brief.md" \
+    || fail "an unstacked brief mentions a stack"
+
+  # --base-branch naming the same branch is accepted; a different one, local-only,
+  # a forge, a scout and a charter are refused, and a refusal writes no brief.
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-same some-proj --mode direct-PR --stacked-on feature/pc-1-parent --base-branch feature/pc-1-parent >/dev/null 2>&1 \
+    || fail "--stacked-on with the same --base-branch should scaffold"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-b1 some-proj --mode direct-PR --stacked-on feature/a --base-branch feature/b 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "--stacked-on and a different --base-branch should be refused"
+  assert_contains "$out" "disagrees" "the base disagreement refusal did not explain itself"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-b2 some-proj --mode local-only --stacked-on feature/a 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "a stacked local-only ship has no PR to stack and should be refused"
+  assert_contains "$out" "needs a pull request" "the local-only refusal did not explain itself"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-b3 some-proj --mode direct-PR --forge gerrit --stacked-on feature/a 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "a stacked ship on a gerrit forge should be refused"
+  out=$(FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-stacked-b4 some-proj --scout --stacked-on feature/a 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "a scout should refuse --stacked-on"
+  out=$(FM_HOME="$home" FM_SECONDMATE_CHARTER=charter "$ROOT/bin/fm-brief.sh" brief-stacked-b5 --secondmate --no-projects --stacked-on feature/a 2>&1); rc=$?
+  [ "$rc" -ne 0 ] || fail "a secondmate charter should refuse --stacked-on"
+  for id in brief-stacked-b1 brief-stacked-b2 brief-stacked-b3 brief-stacked-b4 brief-stacked-b5; do
+    [ ! -e "$home/data/$id/brief.md" ] || fail "a refused --stacked-on scaffold wrote $id"
+  done
+  pass "fm-brief.sh: --stacked-on bases the task on its parent PR's branch, tells the worker to restack, and is refused where no PR exists"
 }
 
 # --closes carries the issue a no-mistakes ship fixes. Set, the brief tells the
@@ -2261,6 +2369,7 @@ test_include_kind_tags_reach_only_that_kind
 test_home_brief_include_is_appended_last
 test_home_brief_include_project_blocks
 test_base_branch_is_rendered_and_bounded
+test_stacked_on_renders_the_stack_and_is_bounded
 test_work_class_is_rendered_and_bounded
 test_gate_file_scope_is_rendered_and_bounded
 test_closes_is_rendered_only_when_set
@@ -2332,35 +2441,6 @@ test_crewmate_scaffolds_teach_captain_steps_waits_and_resume_check
 
 # --linear <PC-n>: the scaffold reads the item read-only with a stub linear-axi
 # and quotes its audience, entry point and acceptance under Captain's intent.
-linear_stub() {
-  local bin=$1 mode=$2
-  mkdir -p "$bin"
-  cat > "$bin/linear-axi" <<'SH'
-#!/usr/bin/env bash
-[ -z "${STUB_JOB_LOG:-}" ] || printf '%s\n' "${LINEAR_JOB-}" >> "$STUB_JOB_LOG"
-[ "$1 $2" = "issue view" ] || exit 2
-case "$STUB_MODE" in
-  fail) echo "Linear request failed: boom" >&2; exit 1 ;;
-  full)
-    printf 'issue:\n  identifier: %s\n  description: "Intro text.\\n\\nAudience: Free members\\nEntry point: /discover, Saved tab\\nAcceptance:\\n- Free user sees the tab\\n- Admin sees the count\\n\\nEpic: none"\n' "$3" ;;
-  heading)
-    printf 'issue:\n  identifier: %s\n  description: "## Why\\n\\nBecause.\\n\\n## Audience\\n\\nAdmins only\\n\\n## Acceptance criteria\\n\\nThe admin page lists every member.\\n\\nIt loads within two seconds.\\n\\n## Evidence\\n\\nEvidence prose stays out.\\n\\nEntry point: /admin/members\\n\\nThe other slices are separate issues.\\n\\n+++ Agent notes\\n\\nAcceptance plan stays out.\\nAcceptance: run the migration first\\n\\n## Audience\\n\\nAgents in notes\\n\\n+++"\n' "$3" ;;
-  long)
-    line=$(printf 'x%.0s' $(seq 1 1000))
-    desc="Acceptance:"
-    for n in 1 2 3 4 5 6 7 8 9 10; do desc="$desc\\n- $n$line"; done
-    printf 'issue:\n  identifier: %s\n  description: "%s"\n' "$3" "$desc" ;;
-  empty) printf 'issue:\n  identifier: %s\n  description: ""\n' "$3" ;;
-  null) printf 'issue:\n  identifier: %s\n  description: null\n' "$3" ;;
-  norecord) printf 'help[1]:\n  Run linear-axi issue list\n' ;;
-  *)
-    printf 'issue:\n  identifier: %s\n  description: "What it is for: tooling only."\n' "$3" ;;
-esac
-SH
-  chmod +x "$bin/linear-axi"
-  export STUB_MODE=$mode
-}
-
 test_linear_item_is_quoted_into_the_intent() {
   local home bin brief rc
   home="$TMP_ROOT/linear-home"; bin="$TMP_ROOT/linear-bin"
@@ -2469,6 +2549,7 @@ test_linear_required_projects_gate_briefs() {
   [ ! -e "$home/data/lr-ship-opt/brief.md" ] || fail "a ship brief was written despite --no-linear"
   PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" lr-ship-other beta --mode no-mistakes --no-linear "x" >/dev/null 2>&1 \
     && fail "an unlisted project's ship brief accepted --no-linear"
+  [ ! -e "$home/data/lr-ship-other/brief.md" ] || fail "an unlisted ship brief was written despite --no-linear"
   PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" lr-opt alpha --scout --no-linear "survey, no item yet" >/dev/null 2>&1 \
     || fail "a listed project's scout brief with --no-linear and a reason was refused"
   brief="$home/data/lr-opt/brief.md"
@@ -2482,6 +2563,35 @@ test_linear_required_projects_gate_briefs() {
   if grep -q 'Linear item: none' "$home/data/lr-other/brief.md"; then fail "an unlisted brief gained a no-linear line"; fi
   pass "fm-brief.sh: config/linear-required-projects requires --linear on listed ship briefs and allows --no-linear on scouts only"
 }
+
+test_propertycompass2_is_linear_required_without_config() {
+  local home bin
+  home="$TMP_ROOT/pc2req-home"; bin="$TMP_ROOT/pc2req-bin"
+  mkdir -p "$home/config"
+  linear_stub "$bin" full
+  [ ! -e "$home/config/linear-required-projects" ] || fail "the fixture home has a linear-required-projects file"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-no PropertyCompass2 --mode no-mistakes >/dev/null 2>"$TMP_ROOT/pcr-no.err" \
+    && fail "a PropertyCompass2 ship brief with neither --linear nor --no-linear was accepted"
+  assert_grep 'Linear-required project' "$TMP_ROOT/pcr-no.err" "the refusal did not name the missing Linear item"
+  [ ! -e "$home/data/pcr-no/brief.md" ] || fail "a brief was written despite the refusal"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-yes PropertyCompass2 --mode no-mistakes --linear PC-42 >/dev/null 2>&1 \
+    || fail "a PropertyCompass2 ship brief with --linear was refused"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-dep PropertyCompass2 --mode no-mistakes --no-linear "Dependabot bump, no item" >/dev/null 2>"$TMP_ROOT/pcr-dep.err" \
+    && fail "a PropertyCompass2 ship brief accepted --no-linear"
+  assert_grep 'only to scout briefs' "$TMP_ROOT/pcr-dep.err" "the ship --no-linear refusal did not explain itself"
+  [ ! -e "$home/data/pcr-dep/brief.md" ] || fail "a PropertyCompass2 ship brief was written despite --no-linear"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-scout PropertyCompass2 --scout >/dev/null 2>"$TMP_ROOT/pcr-scout.err" \
+    && fail "a PropertyCompass2 scout brief with neither flag was accepted"
+  assert_grep 'no-linear' "$TMP_ROOT/pcr-scout.err" "the scout refusal did not name --no-linear"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-scout-opt PropertyCompass2 --scout --no-linear "survey, no item yet" >/dev/null 2>&1 \
+    || fail "a PropertyCompass2 scout brief with --no-linear and a reason was refused"
+  assert_grep 'Linear item: none (survey, no item yet)' "$home/data/pcr-scout-opt/brief.md" "the scout --no-linear reason was not recorded"
+  PATH="$bin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pcr-other firstmate --mode no-mistakes >/dev/null 2>&1 \
+    || fail "an unrelated project's brief was refused"
+  pass "fm-brief.sh: PropertyCompass2 ship briefs need --linear and scouts --linear or --no-linear with no config file"
+}
+
+test_propertycompass2_is_linear_required_without_config
 
 test_briefs_end_with_the_complaint_step() {
   local home mode brief want cmd

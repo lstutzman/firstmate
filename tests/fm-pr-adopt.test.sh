@@ -39,6 +39,7 @@ case " \$* " in
   *" pr view "*isDraft*) printf '{"isDraft":false}\n' ;;
   *" pr view "*headRefOid*) printf '%s\n' "$HEAD_SHA" ;;
   *" pr merge "*) printf 'merged\n' ;;
+  *" api graphql "*headRefName*) printf 'default=main\n' ;;
   *" api graphql "*) printf '%s\n' state=MERGED merged=true queued=false base=main ;;
   *"/contents/.github/required-checks.list"*) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
   *"/pulls/"*"/commits"*) ;;

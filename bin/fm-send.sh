@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Steer a task by durable record: write the message into the task's steering
 # inbox and ring a doorbell through its backend endpoint, best-effort.
-# Usage: fm-send.sh <target> [--resolve-key <key>]... [--fire-and-forget <delivery-id>] <text...>
+# Usage: fm-send.sh <target> [--resolve-key <key>]... [--answerer <firstmate|captain-relay>] [--base-branch <branch>] [--fire-and-forget <delivery-id> | --notice] <text...>
 #        fm-send.sh --check-key <task-id> <key>   (prints open, closed, or unknown; sends nothing)
 # A text steer to a remote secondmate that names a path under this host's HOME
 # or FM_HOME warns on stderr that the remote mate cannot read it, and still sends.
@@ -19,6 +19,17 @@
 # before anything is marked, recorded, or submitted, because an empty marked
 # secondmate request delivers only marker and correlation bytes and leaves the
 # parent waiting on a reply to nothing.
+# --base-branch <branch> changes the task's recorded base: after checking that
+# <branch> exists (on the project's origin, or as a local branch for a
+# local-only task with no origin) and is a valid base for the task's mode and
+# forge, it rewrites base_branch= in the task's state/<id>.meta atomically
+# BEFORE the steer is delivered, so a parked task's unpark relaunch and every
+# later reader (bin/fm-review-diff.sh, bin/fm-teardown.sh, bin/fm-promote.sh,
+# bin/fm-merge-local.sh, bin/fm-pr-health.sh) read the new base. It is the only
+# way a steer changes the record; the steer text is never parsed for a base. A
+# refused check changes nothing and sends nothing. It needs a recorded local
+# task selector and a text steer (not --key, --fire-and-forget or --notice). The
+# stored brief is not rewritten, so the steer text should say the new base.
 # Special keys instead of text: fm-send.sh <target> --key Enter
 # Key support is backend-specific: tmux/herdr support Escape, Enter, and C-c;
 # Orca supports Enter and C-c only; T3 Code maps Escape and C-c to a native
@@ -133,6 +144,12 @@
 # sent with --fire-and-forget <16-hex-delivery-id> uses the same inbox transport
 # without creating a reply expectation; its delivery id makes uncertain retries
 # idempotent while allowing a later identical instruction to be distinct.
+# --notice is the same path with a delivery id fm-send mints itself (random, so
+# a later identical notice is distinct): a relay whose text says no reply is
+# needed (the fleet alarm's PR drain on/off relay) sends it so no correlation id
+# or pending-reply record exists to trigger REPOST REQUIRED. It cannot be
+# combined with --fire-and-forget or --resolve-key. An unconfirmed notice exits
+# 3 and names its minted delivery id; retry with --fire-and-forget <that id>.
 #
 # Remote secondmate delivery: the send crosses fm-on.sh to a host-local leg
 # (bin/fm-remote-secondmate-control.sh cmd_send_stdin) that writes the message as a
@@ -172,8 +189,16 @@
 # appends the closing resolved line to that status file, so the captain-facing
 # OPEN DECISIONS record closes at answer time and never depends on the busy
 # worker writing a matching resolved line. For ordinary keys the payload is
-# "resolved [key=<key>]: answered: <capped excerpt>" before the emission-time
-# handling owned by bin/fm-classify-lib.sh. A reserved key
+# "resolved [key=<key>]: answered: by=<answerer>: <capped excerpt>" before the emission-time
+# handling owned by bin/fm-classify-lib.sh. <answerer> is written by the tool,
+# never read from the message: firstmate by default (the sending home decided),
+# or captain-relay only when the caller passes --answerer captain-relay (before
+# the message) because the message relays the captain's quoted words. Any other
+# value is refused, and --answerer without --resolve-key is refused. The answerer
+# labels status-log closes only: a key answered through its captain-held task
+# (below) closes through fm-captain-hold.sh answers, which records no answerer,
+# so an explicit --answerer on such a key prints a stderr note and still sends.
+# A reserved key
 # (pending-reply-* today; bin/fm-classify-lib.sh's reserved-key guard) is
 # closed with the owning library's vocabulary note
 # (fm_pending_reply_close_note_for_key / fm_pending_reply_resolved_note), so
@@ -605,7 +630,7 @@ fm_send_resolve_target "$RAW_TARGET" || exit 1
 T=$RESOLVED_TARGET
 fm_send_detect_kiro_from_live_target
 # The recorded harness, or kiro detected from a meta-less explicit target's
-# live pane, scopes the kiro-only composer rules for every composer read this
+# live pane, scopes the harness-only composer rules for every composer read this
 # send makes (fm_composer_kiro_scope in bin/fm-composer-lib.sh).
 # shellcheck disable=SC2034
 FM_COMPOSER_HARNESS=$TARGET_HARNESS
@@ -630,6 +655,25 @@ fi
 # message exactly as before, so ordinary sends are byte-identical.
 RESOLVE_KEYS=
 FIRE_AND_FORGET_ID=
+NEW_BASE_BRANCH=
+NEW_BASE_BRANCH_SET=0
+RESOLVE_ANSWERER=firstmate
+RESOLVE_ANSWERER_SET=0
+fm_send_set_answerer() { # <value>
+  case "$1" in
+  firstmate | captain-relay) ;;
+  *)
+    echo "error: --answerer '$1' is not a known answerer (allowed: firstmate, captain-relay)" >&2
+    return 1
+    ;;
+  esac
+  [ "$RESOLVE_ANSWERER_SET" -eq 0 ] || {
+    echo "error: duplicate --answerer" >&2
+    return 1
+  }
+  RESOLVE_ANSWERER=$1
+  RESOLVE_ANSWERER_SET=1
+}
 fm_send_add_resolve_key() { # <key>
   local k=$1
   case "$k" in
@@ -660,6 +704,40 @@ while :; do
     fm_send_add_resolve_key "${1#--resolve-key=}" || exit 1
     shift
     ;;
+  --base-branch | --base-branch=*)
+    [ "$NEW_BASE_BRANCH_SET" -eq 0 ] || {
+      echo "error: duplicate --base-branch" >&2
+      exit 1
+    }
+    if [ "$1" = --base-branch ]; then
+      [ $# -ge 2 ] || {
+        echo "error: --base-branch requires a branch name" >&2
+        exit 1
+      }
+      NEW_BASE_BRANCH=$2
+      shift 2
+    else
+      NEW_BASE_BRANCH=${1#--base-branch=}
+      shift
+    fi
+    NEW_BASE_BRANCH_SET=1
+    [ -n "$NEW_BASE_BRANCH" ] || {
+      echo "error: --base-branch requires a branch name" >&2
+      exit 1
+    }
+    ;;
+  --answerer)
+    [ $# -ge 2 ] || {
+      echo "error: --answerer requires a value (firstmate or captain-relay)" >&2
+      exit 1
+    }
+    fm_send_set_answerer "$2" || exit 1
+    shift 2
+    ;;
+  --answerer=*)
+    fm_send_set_answerer "${1#--answerer=}" || exit 1
+    shift
+    ;;
   --fire-and-forget)
     [ $# -ge 2 ] || {
       echo "error: --fire-and-forget requires a delivery id" >&2
@@ -672,6 +750,14 @@ while :; do
     FIRE_AND_FORGET_ID=$2
     shift 2
     ;;
+  --notice)
+    [ -z "$FIRE_AND_FORGET_ID" ] || {
+      echo "error: --notice cannot accompany --fire-and-forget" >&2
+      exit 1
+    }
+    FIRE_AND_FORGET_ID=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    shift
+    ;;
   --fire-and-forget=*)
     [ -z "$FIRE_AND_FORGET_ID" ] || {
       echo "error: duplicate --fire-and-forget" >&2
@@ -683,6 +769,96 @@ while :; do
   *) break ;;
   esac
 done
+if [ "$RESOLVE_ANSWERER_SET" -eq 1 ] && [ -z "$RESOLVE_KEYS" ]; then
+  echo "error: --answerer only labels a --resolve-key close; nothing was sent" >&2
+  exit 1
+fi
+
+# --base-branch: verify, then rewrite base_branch= in the task's meta before any
+# delivery (including the unpark relaunch below, which reads the record).
+# Nothing is changed or sent unless every check passes.
+fm_send_set_base_branch() {
+  local id project mode forge kind lock rc
+  if [ -z "$TARGET_SELECTOR" ] || [ -z "$TARGET_META" ] || [ "$TARGET_BACKEND" = remote ]; then
+    echo "error: --base-branch needs a recorded local task selector; nothing was sent" >&2
+    return 1
+  fi
+  if [ "${1:-}" = --key ] || [ -n "$FIRE_AND_FORGET_ID" ] || [ -z "$(printf '%s' "$*" | tr -d '[:space:]')" ]; then
+    echo "error: --base-branch needs a text steer (not --key, --fire-and-forget or --notice); nothing was sent" >&2
+    return 1
+  fi
+  id=$(fm_send_id_from_meta "$TARGET_META")
+  project=$(fm_meta_get "$TARGET_META" project)
+  mode=$(fm_meta_get "$TARGET_META" mode)
+  kind=$(fm_meta_get "$TARGET_META" kind)
+  case "$kind" in
+  ship | scout | '') ;;
+  *)
+    echo "error: --base-branch applies to a ship or scout task, not kind=$kind; nothing was sent" >&2
+    return 1
+    ;;
+  esac
+  [ -n "$project" ] && [ -d "$project" ] || {
+    echo "error: --base-branch: task $id records no usable project directory; nothing was sent" >&2
+    return 1
+  }
+  forge=$("$SCRIPT_DIR/fm-project-mode.sh" --forge "$(basename "$project")" 2>/dev/null) || forge=none
+  # shellcheck source=bin/fm-dod-lib.sh
+  . "$SCRIPT_DIR/fm-dod-lib.sh"
+  fm_base_branch_valid "$NEW_BASE_BRANCH" "$mode" "${forge:-none}" "fm-send.sh --base-branch" || return 1
+  if git -C "$project" remote get-url origin >/dev/null 2>&1; then
+    git -C "$project" ls-remote --exit-code --heads origin "refs/heads/$NEW_BASE_BRANCH" >/dev/null 2>&1 || {
+      echo "error: --base-branch: branch '$NEW_BASE_BRANCH' was not found on origin of $project (or origin is unreachable); the record is unchanged and nothing was sent" >&2
+      return 1
+    }
+  else
+    git -C "$project" show-ref --verify --quiet "refs/heads/$NEW_BASE_BRANCH" || {
+      echo "error: --base-branch: $project has no origin and no local branch '$NEW_BASE_BRANCH'; the record is unchanged and nothing was sent" >&2
+      return 1
+    }
+  fi
+  lock=$(fm_meta_lock_path "$TARGET_META") || return 1
+  fm_lock_acquire_wait "$lock" || return 1
+  fm_send_rewrite_base_line "$id"
+  rc=$?
+  fm_lock_release "$lock" || true
+  return "$rc"
+}
+fm_send_rewrite_base_line() {  # <id>; caller holds the task's meta lock
+  local id=$1 tmp line placed=0 had_base
+  [ -f "$TARGET_META" ] || { echo "error: --base-branch: task $id's record is gone; nothing was sent" >&2; return 1; }
+  tmp=$(mktemp "$STATE/.fm-send-meta.XXXXXX") || return 1
+  cp -p "$TARGET_META" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  # The new line replaces the old one in place; with none recorded it goes
+  # before the first pr_at= or pr= line, because the PR identity parse refuses
+  # unknown fields after pr=.
+  had_base=0
+  [ -z "$(fm_meta_get "$TARGET_META" base_branch)" ] || had_base=1
+  {
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+      base_branch=*)
+        [ "$placed" = 1 ] || printf 'base_branch=%s\n' "$NEW_BASE_BRANCH"
+        placed=1
+        continue
+        ;;
+      pr_at=* | pr=*)
+        if [ "$placed" = 0 ] && [ "$had_base" = 0 ]; then
+          printf 'base_branch=%s\n' "$NEW_BASE_BRANCH"
+          placed=1
+        fi
+        ;;
+      esac
+      printf '%s\n' "$line"
+    done < "$TARGET_META"
+    [ "$placed" = 1 ] || printf 'base_branch=%s\n' "$NEW_BASE_BRANCH"
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f -- "$tmp" "$TARGET_META" || { rm -f "$tmp"; return 1; }
+  echo "base_branch for task $id is now $NEW_BASE_BRANCH" >&2
+}
+if [ "$NEW_BASE_BRANCH_SET" -eq 1 ]; then
+  fm_send_set_base_branch "$@" || exit 1
+fi
 
 # A parked task (bin/fm-tree-park.sh) returned its copy to the pool while its
 # PR waited on another home's merger or its pushed branch waited for a CI slot,
@@ -804,7 +980,7 @@ fm_send_resend_env() {  # -> "FM_HOME=<q> [FM_STATE_OVERRIDE=<q> ]"
 fm_send_resend_exe() {
   printf '%q' "$SCRIPT_DIR/fm-send.sh"
 }
-# Close-note body for --resolve-key. Ordinary keys keep answered: <excerpt>.
+# Close-note body for --resolve-key. Ordinary keys write answered: by=<answerer>: <excerpt>.
 # A pending-reply-* key uses the owning library's vocabulary so the reserved-key
 # fold actually closes it (fm_pending_reply_close_note_for_key).
 fm_send_resolve_close_note() { # <key> <excerpt>
@@ -813,7 +989,7 @@ fm_send_resolve_close_note() { # <key> <excerpt>
     printf '%s' "$owned"
     return 0
   fi
-  printf 'answered: %s' "$excerpt"
+  printf 'answered: by=%s: %s' "$RESOLVE_ANSWERER" "$excerpt"
 }
 
 if [ -n "$FIRE_AND_FORGET_ID" ]; then
@@ -908,6 +1084,7 @@ if [ -n "$RESOLVE_KEYS" ]; then
   # The cost of refusing is paid here instead of by the operator: name what is
   # actually open and hand the message back quoted so a refused key never
   # costs the text they typed.
+  [ "$RESOLVE_ANSWERER_SET" -eq 0 ] || resolve_resend_args="$resolve_resend_args --answerer $RESOLVE_ANSWERER"
   if [ -n "$resolve_refused_keys" ]; then
     {
       for k in $resolve_refused_keys; do
@@ -941,6 +1118,9 @@ if [ -n "$RESOLVE_KEYS" ]; then
       esac
     done
     RESOLVE_KEYS=$resolve_kept_keys
+  fi
+  if [ "$RESOLVE_ANSWERER_SET" -eq 1 ] && [ -n "$RESOLVE_HOLD_KEYS" ]; then
+    echo "note: --answerer $RESOLVE_ANSWERER is not recorded on captain-held task answers ($RESOLVE_HOLD_KEYS); fm-captain-hold.sh closes them without an answerer." >&2
   fi
   # The decision-answer partition (the header's "Answering a decision"
   # contract): a key that is an open needs-decision, or already a captain-held

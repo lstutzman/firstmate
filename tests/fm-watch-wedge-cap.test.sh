@@ -42,8 +42,13 @@ is_live_non_zombie() {
   return 0
 }
 
+# Waits for the watcher's own exit, the event every caller asserts on. The
+# tick count a caller passes is a floor: the bound is raised to the hang
+# bound (120 s) so host load slows a test without failing it, and only a
+# watcher that never exits is killed and reported (rc 124).
 wait_for_exit() {
-  local pid=$1 limit=${2:-50} i=0
+  local pid=$1 limit=${2:-50} hang_ticks=1200 i=0
+  [ "$limit" -ge "$hang_ticks" ] || limit=$hang_ticks
   while [ "$i" -lt "$limit" ]; do
     if ! is_live_non_zombie "$pid"; then
       wait "$pid"
@@ -55,6 +60,17 @@ wait_for_exit() {
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   return 124
+}
+
+wait_for_triage_line() {  # <state> <pid> <needle>
+  local state=$1 pid=$2 needle=$3 i=0
+  while [ "$i" -lt 1200 ]; do
+    grep -F "$needle" "$state/.watch-triage.log" >/dev/null 2>&1 && break
+    is_live_non_zombie "$pid" || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  reap "$pid"
 }
 
 file_mtime() {
@@ -796,6 +812,7 @@ test_wedge_cap_rollback_writes_sentinel_on_marker_failure() {
   # FM_ROLLBACK_SENTINEL_TTL_SECS no new wake may be published at all.
   local queue_before
   queue_before=$(cat "$state/.wake-queue" 2>/dev/null || true)
+  : > "$state/.watch-triage.log"
   echo $(( $(date +%s) - 500 )) > "$state/.stale-since-$key"
   : > "$out"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
@@ -805,7 +822,7 @@ test_wedge_cap_rollback_writes_sentinel_on_marker_failure() {
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS=$max FM_ROLLBACK_SENTINEL_TTL_SECS=3600 \
     "$WATCH" > "$out" &
   pid=$!
-  wait_for_exit "$pid" 100 || true
+  wait_for_triage_line "$state" "$pid" "rollback-failed sentinel active"
   grep -F "possible wedge" "$out" >/dev/null && fail "sentinel short-circuit still published a wedge wake"
   # The cap-fire round already queued its terminal wake (it appended before the
   # marker write it then failed on), so compare against the snapshot rather than
@@ -832,7 +849,7 @@ test_wedge_cap_rollback_writes_sentinel_on_marker_failure() {
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS=$max FM_ROLLBACK_SENTINEL_TTL_SECS=99999999999999999999 \
     "$WATCH" > "$out" &
   pid=$!
-  wait_for_exit "$pid" 100 || true
+  wait_for_triage_line "$state" "$pid" "rollback-failed sentinel active"
   grep -F "rollback-failed sentinel active" "$state/.watch-triage.log" >/dev/null \
     || fail "a rollback-failed sentinel with an unusable TTL did not hold the wedge path: $(cat "$state/.watch-triage.log" 2>/dev/null) and watch.out: $(cat "$out")"
   [ -e "$sentinel" ] || fail "a rollback-failed sentinel with an unusable TTL was dropped instead of holding for the documented default"
