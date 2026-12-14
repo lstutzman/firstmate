@@ -194,6 +194,24 @@ test_seed_records_the_tracked_rules_and_is_idempotent() {
   pass "seed records the 12 tracked rules once, each with Lee's words, source, refusal and owner, and a repeat seed changes nothing"
 }
 
+test_check_refreshes_rule_rows_from_the_rules_file_without_writing_the_register() {
+  local home file before out
+  home=$(new_home refresh)
+  file="$TMP_ROOT/refresh.json"
+  rules_json "$file" '[rule(1, enforcement="none")]'
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the first seed failed"
+  assert_equals "r1-test=red" "$(FM_LEE_RULES_FILE="$file" colours_of "$home")" "an unwired rule is red"
+  rules_json "$file" '[rule(1, enforcement="repo:bin/fm-commitment.sh#contains=exec python3")]'
+  before=$(cat "$home/data/standing-commitments.json")
+  assert_equals "r1-test=amber" "$(FM_LEE_RULES_FILE="$file" colours_of "$home")" "a rules file edited after seeding is judged with no hand-run seed"
+  assert_equals "$before" "$(cat "$home/data/standing-commitments.json")" "and check writes nothing to the register"
+  out=$(FM_HOME="$home" bash "$COMMIT" seed --file "$file") || fail "a later seed failed"
+  assert_contains "$out" "updated r1-test" "seed still sees the row as changed, so it stays the only writer"
+  printf 'not json' > "$file"
+  assert_equals "r1-test=amber" "$(FM_LEE_RULES_FILE="$file" colours_of "$home")" "a malformed rules file leaves the row as recorded"
+  pass "check refreshes Lee-rule rows from the rules file in memory, never writes the register, and keeps the rows as recorded when the file is bad"
+}
+
 test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file() {
   local home file out before
   home=$(new_home seed-update)
@@ -552,7 +570,7 @@ fm_test_run test_add_records_one_row_with_every_field test_a_row_may_be_recorded
   test_memory_and_none_are_accepted test_malformed_specs_are_refused test_a_home_relative_enforcement_path_resolves_under_home \
   test_a_regex_may_hold_a_semicolon_and_options_follow_it test_a_duplicate_id_is_refused_and_retire_keeps_the_row \
   test_list_shows_active_rows_and_all_on_request test_an_unreadable_register_is_not_overwritten \
-  test_seed_records_the_tracked_rules_and_is_idempotent test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file \
+  test_seed_records_the_tracked_rules_and_is_idempotent test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file test_check_refreshes_rule_rows_from_the_rules_file_without_writing_the_register \
   test_check_colours_follow_tested_refusals_and_checks test_a_failed_read_is_amber_and_never_a_zero_count \
   test_linear_checks_read_the_team_without_echoing_the_credential test_a_stack_check_is_red_for_related_open_prs_with_none_stacked test_git_and_backlog_checks_read_this_checkout_and_a_home_backlog \
   test_a_legacy_row_is_never_green_because_a_file_exists test_tracked_rules_resolve_against_this_checkout

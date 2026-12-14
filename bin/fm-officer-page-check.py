@@ -452,21 +452,13 @@ def display_ids(paths):
     return out
 
 
-def commitment_findings(homes, now, rules_path=None):
+def commitment_findings(homes, now):
     """(findings, rows, coverage, retired, complete, unread_rows, roots): the unproven and unrecorded commitments of every local --home.
     rows: one dict per unretired register row, green, amber or red with its reasons and check evidence, for the digest; retired counts the skipped
     rows. complete is False when a home or register could not be read, so no commitment finding counts toward an auto-close.
     unread_rows holds one commitment-unproven finding per row with an unread outcome check, so only that row's item is held.
-    roots maps each local home's id to its folder.
-    rules_path: the tracked rules file of the checkout running this check. Each register's Lee-rule rows are refreshed from it in memory
-    before they are judged, so a merge that edits the file counts without a hand-run `fm-commitment.sh seed`; the register on disk is
-    never written (this officer writes only its own lane), and a rules file that is unreadable or malformed leaves the rows as recorded."""
+    roots maps each local home's id to its folder."""
     out, rows, coverage = [], [], []
-    seeded = None
-    if rules_path:
-        seeded, why = commit.read_rules(rules_path)
-        if seeded is None:
-            coverage.append("%s; Lee-rule rows are judged as recorded in each register" % why)
     paths = {}
     for h in homes:
         if ":" in h.split("/", 1)[0]:
@@ -488,8 +480,6 @@ def commitment_findings(homes, now, rules_path=None):
         if reg is None:
             unread = True
             continue
-        if seeded:
-            commit.apply_rules(reg, seeded, add=False)
         registers[hid] = reg
     known = {r["id"] for reg in registers.values() for r in reg}
     retired, unread_rows = 0, []
@@ -1254,7 +1244,7 @@ def run(args):
                 coverage.append("card record for source %s was %s" % (source, fstate))
         findings += card_findings(doc if isinstance(doc, dict) else {}, rules, settled_by_status(args.home), known_closed,
                                   now, args.stale_days, coverage, unread_kinds)
-    cfindings, crows, ccoverage, cretired, complete, unread_rows, croots = commitment_findings(args.home, now, args.lee_rules)
+    cfindings, crows, ccoverage, cretired, complete, unread_rows, croots = commitment_findings(args.home, now)
     findings += cfindings
     coverage.extend(ccoverage)
     docs[COMMITMENT_PAGE] = {} if args.home else None

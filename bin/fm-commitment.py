@@ -777,8 +777,11 @@ def register_path(root):
     return os.path.join(root, REGISTER)
 
 
-def load_register(root):
-    """(rows, notes): a missing register is an empty one; an unreadable one is (None, [why])."""
+def load_register(root, refresh=True):
+    """(rows, notes): a missing register is an empty one; an unreadable one is (None, [why]).
+    With refresh, the Lee-rule rows that exist are brought in line with the tracked rules file of this checkout (FM_LEE_RULES_FILE
+    names another one, for a test), in memory only: a merge that edits the file counts without a hand-run `seed`, which stays the only
+    writer. A missing, unreadable or malformed rules file leaves the rows as recorded and adds a note."""
     path = register_path(root)
     try:
         with open(path, encoding="utf-8") as fh:
@@ -792,6 +795,13 @@ def load_register(root):
         return None, ["register %s has no rows list" % path]
     good = [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)]
     notes = ["register %s has %d malformed row(s), skipped" % (path, len(rows) - len(good))] if len(good) != len(rows) else []
+    if refresh:
+        rules_path = os.environ.get("FM_LEE_RULES_FILE") or os.path.join(REPO_ROOT, RULES_SEED)
+        rules, why = read_rules(rules_path)
+        if rules is None:
+            notes.append("%s; Lee-rule rows are judged as recorded in the register" % why)
+        else:
+            apply_rules(good, rules, add=False)
     return good, notes
 
 
@@ -804,7 +814,7 @@ def _mutate(root, change):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(os.path.join(os.path.dirname(path), ".standing-commitments.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        rows, notes = load_register(root)
+        rows, notes = load_register(root, refresh=False)
         if rows is None:
             raise Unreadable(notes[0])
         change(rows)

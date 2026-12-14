@@ -1100,7 +1100,7 @@ weekly_run() {
   local name=$1 home="$TMP_ROOT/$1/home" at=$2 offices=()
   shift 2
   [ "${WEEKLY_OFFICES:-}" = none ] || offices=(--start-home "$TMP_ROOT/$name/office=firstmate,skills=quartermaster=the fleet")
-  PATH="$TMP_ROOT/$name/fakebin:$PATH" python3 -I "$ROOT/bin/fm-officer-page-check.py" run --key "$(date -u -d "@$at" +%Y-%m-%dT%H)" \
+  FM_LEE_RULES_FILE="$TMP_ROOT/$name/rules.json" PATH="$TMP_ROOT/$name/fakebin:$PATH" python3 -I "$ROOT/bin/fm-officer-page-check.py" run --key "$(date -u -d "@$at" +%Y-%m-%dT%H)" \
     --out "$home/data/officers/page-check" --now "$at" --app https://app.test --rules "$home/data/captain-shared.md" --home "$home" \
     --lee-rules "$TMP_ROOT/$name/rules.json" --fm-home "$home" ${offices[@]+"${offices[@]}"} "$@"
 }
@@ -1178,7 +1178,7 @@ test_a_rules_file_edited_after_seeding_is_judged_without_a_hand_run_seed() {
   # A malformed rules file leaves the rows as recorded and says so; it is never read as an empty rule set.
   printf 'not json' > "$rules"
   weekly_run weeklyrefresh $((MONDAY + 7200)) >/dev/null || fail "a run with a bad rules file must succeed"
-  assert_contains "$(<"$(weekly_json weeklyrefresh $((MONDAY + 7200)))")" "judged as recorded in each register" "a bad rules file is a coverage note"
+  assert_contains "$(<"$(weekly_json weeklyrefresh $((MONDAY + 7200)))")" "judged as recorded in the register" "a bad rules file is a coverage note"
   pass "fm-officer page-check: a rules file edited after seeding is judged without a hand-run seed, the register stays untouched, and a bad file leaves the rows as recorded"
 }
 
