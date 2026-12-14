@@ -1261,7 +1261,7 @@ The report is the only thing that survives, so anything worth keeping must be in
 6. If a decision belongs to a human (product choices, destructive actions), run \`status needs-decision --cause <cause> [--key <slug>] "{summary of options}"\` and stop; firstmate will reply.
    \`--cause\` (policy, credential, sudo, tool, decision, physical, external) is required on \`blocked\` and \`needs-decision\`: \`policy\` is approval reserved to a human, a destructive action included. A line that waits only for another owner's merge also takes \`--dep pr/<owner>/<repo>/<number>\`. While that pull request stays open, firstmate also tells you once per PR head when a merger returns it (a PR comment from the merger, posted after the head commit, starting \`Merger: \` and saying it failed or pulled the PR out of a landing pile) or when the head commit is 24 hours old; neither closes the wait, so read the PR and decide whether to keep waiting.
    If the captain must run a command by hand, print it with \`$LEE_STEP --cause <cause> <host> <script>\`.
-   A decision or blocker stays open until a \`resolved\` line with its exact key lands; a later \`done:\` or \`working:\` never closes it. Firstmate's reply normally writes that line; when it clears WITHOUT a reply, run \`status resolved --key <slug> "{how}"\` yourself.
+   A decision or blocker stays open until a \`resolved\` line with its exact key lands; a later \`done:\` or \`working:\` never closes it. Firstmate's reply normally writes that line; when it clears WITHOUT a reply, run \`status resolved [--key <slug>] "{how}"\` yourself, with the same key only if you opened it with one.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 
@@ -1397,7 +1397,7 @@ $RULE1
    \`--cause\` (policy, credential, sudo, tool, decision, physical, external) is required on \`blocked\` and \`needs-decision\`: \`policy\` is approval reserved to a human, a destructive action included. A line that waits only for another owner's merge also takes \`--dep pr/<owner>/<repo>/<number>\`. While that pull request stays open, firstmate also tells you once per PR head when a merger returns it (a PR comment from the merger, posted after the head commit, starting \`Merger: \` and saying it failed or pulled the PR out of a landing pile) or when the head commit is 24 hours old; neither closes the wait, so read the PR and decide whether to keep waiting.
    If the captain must run a command by hand, print it with \`$LEE_STEP --cause <cause> <host> <script>\`.
 $ASK_USER_BLOCK
-   A decision or blocker stays open until a \`resolved\` line with its exact key lands; a later \`done:\` or \`working:\` never closes it. Firstmate's reply normally writes that line; when it clears WITHOUT a reply, run \`status resolved --key <slug> "{how}"\` yourself.
+   A decision or blocker stays open until a \`resolved\` line with its exact key lands; a later \`done:\` or \`working:\` never closes it. Firstmate's reply normally writes that line; when it clears WITHOUT a reply, run \`status resolved [--key <slug>] "{how}"\` yourself, with the same key only if you opened it with one.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When your PR fixes a regression that an earlier merged PR introduced, its body carries one line, \`Fixes-regression-from: <full PR URL>\`, naming that earlier PR.

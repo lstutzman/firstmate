@@ -1327,6 +1327,20 @@ SIGNALS
 $templates
 SIGNALS
     [ "$signals" -ge 6 ] || fail "$kind brief instructed only $signals status signals"
+    # An unkeyed blocker closes with the brief's own resolve instruction in its
+    # unkeyed form; a worker cannot name the synthetic key the classifier files.
+    blocked=$(printf '%s\n' "$templates" | grep '^status blocked --cause <cause> "' | head -n 1)
+    resolved=$(printf '%s\n' "$templates" | grep '^status resolved ' | head -n 1)
+    [ -n "$blocked" ] && [ -n "$resolved" ] || fail "$kind brief lacks an unkeyed blocker or its resolve instruction"
+    : >"$home/state/$id.status"
+    for template in "$blocked" "$resolved"; do
+      line=$(printf '%s' "$template" | sed -e 's/ \[--key <slug>\]//' -e 's/<cause>/external/g' \
+        -e 's/{[^}]*}/one short line/g')
+      bash -c "${cmd} ${line#status }" || fail "$kind brief unkeyed signal was refused: $template"
+    done
+    open=$(bash -c '. "$1"; status_open_decisions "$2"' _ \
+      "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
+    [ -z "$open" ] || fail "$kind brief resolve instruction left an unkeyed blocker open: $open"
     fi
     assert_grep "States: working, needs-decision, blocked, awaiting, done, failed" "$brief" \
       "$kind brief did not render the configured pause verb in its states list"
