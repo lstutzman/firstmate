@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Steer a task by durable record: write the message into the task's steering
 # inbox and ring a doorbell through its backend endpoint, best-effort.
-# Usage: fm-send.sh <target> [--resolve-key <key>]... [--fire-and-forget <delivery-id> | --notice] <text...>
+# Usage: fm-send.sh <target> [--resolve-key <key>]... [--base-branch <branch>] [--fire-and-forget <delivery-id> | --notice] <text...>
 #        fm-send.sh --check-key <task-id> <key>   (prints open, closed, or unknown; sends nothing)
 # A text steer to a remote secondmate that names a path under this host's HOME
 # or FM_HOME warns on stderr that the remote mate cannot read it, and still sends.
@@ -19,6 +19,17 @@
 # before anything is marked, recorded, or submitted, because an empty marked
 # secondmate request delivers only marker and correlation bytes and leaves the
 # parent waiting on a reply to nothing.
+# --base-branch <branch> changes the task's recorded base: after checking that
+# <branch> exists (on the project's origin, or as a local branch for a
+# local-only task with no origin) and is a valid base for the task's mode and
+# forge, it rewrites base_branch= in the task's state/<id>.meta atomically
+# BEFORE the steer is delivered, so a parked task's unpark relaunch and every
+# later reader (bin/fm-review-diff.sh, bin/fm-teardown.sh, bin/fm-promote.sh,
+# bin/fm-merge-local.sh, bin/fm-pr-health.sh) read the new base. It is the only
+# way a steer changes the record; the steer text is never parsed for a base. A
+# refused check changes nothing and sends nothing. It needs a recorded local
+# task selector and a text steer (not --key, --fire-and-forget or --notice). The
+# stored brief is not rewritten, so the steer text should say the new base.
 # Special keys instead of text: fm-send.sh <target> --key Enter
 # Key support is backend-specific: tmux/herdr support Escape, Enter, and C-c;
 # Orca supports Enter and C-c only; T3 Code maps Escape and C-c to a native
@@ -636,6 +647,8 @@ fi
 # message exactly as before, so ordinary sends are byte-identical.
 RESOLVE_KEYS=
 FIRE_AND_FORGET_ID=
+NEW_BASE_BRANCH=
+NEW_BASE_BRANCH_SET=0
 fm_send_add_resolve_key() { # <key>
   local k=$1
   case "$k" in
@@ -665,6 +678,28 @@ while :; do
   --resolve-key=*)
     fm_send_add_resolve_key "${1#--resolve-key=}" || exit 1
     shift
+    ;;
+  --base-branch | --base-branch=*)
+    [ "$NEW_BASE_BRANCH_SET" -eq 0 ] || {
+      echo "error: duplicate --base-branch" >&2
+      exit 1
+    }
+    if [ "$1" = --base-branch ]; then
+      [ $# -ge 2 ] || {
+        echo "error: --base-branch requires a branch name" >&2
+        exit 1
+      }
+      NEW_BASE_BRANCH=$2
+      shift 2
+    else
+      NEW_BASE_BRANCH=${1#--base-branch=}
+      shift
+    fi
+    NEW_BASE_BRANCH_SET=1
+    [ -n "$NEW_BASE_BRANCH" ] || {
+      echo "error: --base-branch requires a branch name" >&2
+      exit 1
+    }
     ;;
   --fire-and-forget)
     [ $# -ge 2 ] || {
@@ -697,6 +732,92 @@ while :; do
   *) break ;;
   esac
 done
+
+# --base-branch: verify, then rewrite base_branch= in the task's meta before any
+# delivery (including the unpark relaunch below, which reads the record).
+# Nothing is changed or sent unless every check passes.
+fm_send_set_base_branch() {
+  local id project mode forge kind lock rc
+  if [ -z "$TARGET_SELECTOR" ] || [ -z "$TARGET_META" ] || [ "$TARGET_BACKEND" = remote ]; then
+    echo "error: --base-branch needs a recorded local task selector; nothing was sent" >&2
+    return 1
+  fi
+  if [ "${1:-}" = --key ] || [ -n "$FIRE_AND_FORGET_ID" ] || [ -z "$(printf '%s' "$*" | tr -d '[:space:]')" ]; then
+    echo "error: --base-branch needs a text steer (not --key, --fire-and-forget or --notice); nothing was sent" >&2
+    return 1
+  fi
+  id=$(fm_send_id_from_meta "$TARGET_META")
+  project=$(fm_meta_get "$TARGET_META" project)
+  mode=$(fm_meta_get "$TARGET_META" mode)
+  kind=$(fm_meta_get "$TARGET_META" kind)
+  case "$kind" in
+  ship | scout | '') ;;
+  *)
+    echo "error: --base-branch applies to a ship or scout task, not kind=$kind; nothing was sent" >&2
+    return 1
+    ;;
+  esac
+  [ -n "$project" ] && [ -d "$project" ] || {
+    echo "error: --base-branch: task $id records no usable project directory; nothing was sent" >&2
+    return 1
+  }
+  forge=$("$SCRIPT_DIR/fm-project-mode.sh" --forge "$(basename "$project")" 2>/dev/null) || forge=none
+  # shellcheck source=bin/fm-dod-lib.sh
+  . "$SCRIPT_DIR/fm-dod-lib.sh"
+  fm_base_branch_valid "$NEW_BASE_BRANCH" "$mode" "${forge:-none}" "fm-send.sh --base-branch" || return 1
+  if git -C "$project" remote get-url origin >/dev/null 2>&1; then
+    git -C "$project" ls-remote --exit-code --heads origin "refs/heads/$NEW_BASE_BRANCH" >/dev/null 2>&1 || {
+      echo "error: --base-branch: branch '$NEW_BASE_BRANCH' was not found on origin of $project (or origin is unreachable); the record is unchanged and nothing was sent" >&2
+      return 1
+    }
+  else
+    git -C "$project" show-ref --verify --quiet "refs/heads/$NEW_BASE_BRANCH" || {
+      echo "error: --base-branch: $project has no origin and no local branch '$NEW_BASE_BRANCH'; the record is unchanged and nothing was sent" >&2
+      return 1
+    }
+  fi
+  lock=$(fm_meta_lock_path "$TARGET_META") || return 1
+  fm_lock_acquire_wait "$lock" || return 1
+  fm_send_rewrite_base_line "$id"
+  rc=$?
+  fm_lock_release "$lock" || true
+  return "$rc"
+}
+fm_send_rewrite_base_line() {  # <id>; caller holds the task's meta lock
+  local id=$1 tmp line placed=0 had_base
+  [ -f "$TARGET_META" ] || { echo "error: --base-branch: task $id's record is gone; nothing was sent" >&2; return 1; }
+  tmp=$(mktemp "$STATE/.fm-send-meta.XXXXXX") || return 1
+  cp -p "$TARGET_META" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  # The new line replaces the old one in place; with none recorded it goes
+  # before the first pr_at= or pr= line, because the PR identity parse refuses
+  # unknown fields after pr=.
+  had_base=0
+  [ -z "$(fm_meta_get "$TARGET_META" base_branch)" ] || had_base=1
+  {
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+      base_branch=*)
+        [ "$placed" = 1 ] || printf 'base_branch=%s\n' "$NEW_BASE_BRANCH"
+        placed=1
+        continue
+        ;;
+      pr_at=* | pr=*)
+        if [ "$placed" = 0 ] && [ "$had_base" = 0 ]; then
+          printf 'base_branch=%s\n' "$NEW_BASE_BRANCH"
+          placed=1
+        fi
+        ;;
+      esac
+      printf '%s\n' "$line"
+    done < "$TARGET_META"
+    [ "$placed" = 1 ] || printf 'base_branch=%s\n' "$NEW_BASE_BRANCH"
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f -- "$tmp" "$TARGET_META" || { rm -f "$tmp"; return 1; }
+  echo "base_branch for task $id is now $NEW_BASE_BRANCH" >&2
+}
+if [ "$NEW_BASE_BRANCH_SET" -eq 1 ]; then
+  fm_send_set_base_branch "$@" || exit 1
+fi
 
 # A parked task (bin/fm-tree-park.sh) returned its copy to the pool while its
 # PR waited on another home's merger or its pushed branch waited for a CI slot,
