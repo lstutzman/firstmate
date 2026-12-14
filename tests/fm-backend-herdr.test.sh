@@ -5932,20 +5932,23 @@ herdr_cursor_midturn_ansi() {
 }
 
 # Non-vacuity anchor for the two submit tests below: the real mid-turn capture
-# genuinely reads `pending`, so the confirmation those tests assert can only be
+# never reads `empty`, so the confirmation those tests assert can only be
 # coming from the rendered-footer transition and never from a softened composer
-# verdict. The composer verdict is deliberately NOT relaxed - a right-aligned
-# status token on the composer row is content the shared classifier must keep
-# treating as content for every other caller.
-test_composer_state_cursor_midturn_row_reads_pending() {
+# verdict. The reverse-video cursor cell sits directly before dim placeholder
+# text, so it is stripped with the placeholder and no bright content is left;
+# the plain row (placeholder plus the right-aligned busy token) is not an
+# anchored idle placeholder, so the verdict is `unknown`, which no consumer
+# accepts as an empty composer; the submit core's footer promotion accepts
+# unknown as well as pending.
+test_composer_state_cursor_midturn_row_reads_unknown() {
   local dir log resp fb out
   dir="$TMP_ROOT/composer-cursor-midturn"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   herdr_cursor_midturn_ansi > "$resp/1.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_composer_state default:w1:p2' "$ROOT" )
-  [ "$out" = pending ] || fail "cursor's mid-turn composer row carries a busy token and must stay 'pending' as composer CONTENT, got '$out'"
-  pass "fm_backend_herdr_composer_state: cursor's mid-turn placeholder-plus-busy-token row reads pending (why delivery needs a separate signal)"
+  [ "$out" = unknown ] || fail "cursor's mid-turn composer row carries a busy token beside its placeholder and must read 'unknown', never 'empty', got '$out'"
+  pass "fm_backend_herdr_composer_state: cursor's mid-turn placeholder-plus-busy-token row reads unknown (why delivery needs a separate signal)"
 }
 
 test_rendered_busy_state_reads_the_cursor_busy_token() {
@@ -6000,12 +6003,13 @@ test_send_text_submit_confirms_never_idle_native_state_via_footer_transition() {
   pass "fm_backend_herdr_send_text_submit: a rendered-footer idle-to-busy transition confirms delivery when native agent-state never reports idle"
 }
 
-test_send_text_submit_never_idle_native_state_keeps_pending_without_a_transition() {
+test_send_text_submit_never_idle_native_state_stays_unconfirmed_without_a_transition() {
   local dir log resp fb out
   dir="$TMP_ROOT/submit-cursor-no-transition"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   # The pane was ALREADY mid-turn before our Enter, so its busy footer is not
-  # evidence about OUR message: the verdict must stay pending rather than
-  # borrowing someone else's turn as proof of our delivery.
+  # evidence about OUR message: the verdict must stay unconfirmed (the
+  # composer row reads unknown) rather than borrowing someone else's turn as
+  # proof of our delivery.
   printf '{"result":{"agent":{"agent_status":"blocked"}}}\n' > "$resp/2.out"
   herdr_cursor_midturn_plain > "$resp/4.out"
   herdr_cursor_midturn_ansi > "$resp/6.out"
@@ -6015,7 +6019,7 @@ test_send_text_submit_never_idle_native_state_keeps_pending_without_a_transition
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "hello captain" 2 0.01 0.01' "$ROOT" )
-  [ "$out" = pending ] || fail "a pane already busy before our Enter must not confirm from that same busy footer, got '$out'"
+  [ "$out" = unknown ] || fail "a pane already busy before our Enter must not confirm from that same busy footer, got '$out'"
   pass "fm_backend_herdr_send_text_submit: an already-busy footer baseline is never accepted as proof that this Enter landed"
 }
 
@@ -7532,10 +7536,10 @@ test_send_text_submit_preexisting_working_does_not_confirm_failed_enter
 test_send_text_submit_idle_baseline_does_not_confirm_failed_enter
 test_send_text_submit_idle_native_empty_composer_confirms_delivery
 test_send_text_submit_idle_native_pending_plus_rendered_busy_is_queued
-test_composer_state_cursor_midturn_row_reads_pending
+test_composer_state_cursor_midturn_row_reads_unknown
 test_rendered_busy_state_reads_the_cursor_busy_token
 test_send_text_submit_confirms_never_idle_native_state_via_footer_transition
-test_send_text_submit_never_idle_native_state_keeps_pending_without_a_transition
+test_send_text_submit_never_idle_native_state_stays_unconfirmed_without_a_transition
 test_send_text_submit_confirms_despite_codex_idle_tip_composer
 test_composer_state_codex_dynamic_idle_tip_reads_empty_when_faint
 test_composer_state_guard_still_refuses_real_pending_text_after_submit_confirmation_change
