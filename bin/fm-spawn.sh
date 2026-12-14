@@ -308,8 +308,9 @@
 #   by name and launches.
 #   PR drain (bin/fm-pr-drain.py owns the state and the accepted classes), CI
 #   slots (config/ci-slots) never hold a ship start, and no cap on open PRs
-#   exists: the worker's pre-PR check (bin/fm-pr-drain.py gate) holds only for
-#   a task no-PR order (state/<task>.no-pr) or a PR freeze (config/pr-freeze).
+#   exists: the worker's pre-PR check (bin/fm-pr-drain.py gate) holds for a
+#   task no-PR order (state/<task>.no-pr), a PR freeze (config/pr-freeze) or,
+#   while the PR drain is on, a class the drain does not exempt.
 #   Office authority: in an office home (bin/fm-office-authority-lib.sh owns
 #   detection and the authority record) every spawn is refused when the home's
 #   office signals disagree or its published authority record is missing or

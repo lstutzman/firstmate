@@ -371,31 +371,73 @@ gate() {  # prints the verdict line for project r
   FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" r
 }
 
-test_gate_never_holds_a_pr_opening() {
-  # Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the number of slots or anything like that. We need to keep pressing."
-  # No cap on open PRs exists, so the gate answers open at any count, with or without CI slots, and reads no GitHub and no config.
-  rm -f "$GATE_HOME/config/ci-slots"
-  open_prs 9 9
-  assert_equals "open o/r" "$(gate)" "a project with no CI slots line was held"
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
+gate_for() {  # <task> [<project name>]: the verdict line for a task, against the fixed-count open.json
+  FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" "${2:-r}" "$1"
+}
+declare_class() {  # <task> <class>: a brief that declares the PR drain class, as bin/fm-brief.sh --pr-drain writes it
+  mkdir -p "$GATE_HOME/data/$1"
+  printf '%s\n' '# Setup' "PR drain: $2" > "$GATE_HOME/data/$1/brief.md"
+}
+
+test_gate_holds_a_non_exempt_pr_opening_only_while_the_drain_is_on() {
+  # Fleet rules section 3: while the drain is on it stops every new non-fix pull request; only SDLC fixes, drain-rate work,
+  # landing work and high or critical security fixes still open. The hold is the drain's own count (8 on, 6 off), never the
+  # open-PR cap that cc2be422 removed, and it reads no CI slots or retired cap file.
+  local class
+  rm -f "$GATE_HOME/config/ci-slots" "$GATE_HOME/config/pr-freeze" "$GATE_HOME/state/"*.no-pr "$GATE_HOME/state/"*.meta
+  rm -rf "${GATE_HOME:?}/data/"*
+  mkdir -p "$GATE_HOME/data/plain"
+  printf '%s\n' '# Setup' > "$GATE_HOME/data/plain/brief.md"
+  open_prs 3 0
+  assert_equals "open o/r" "$(gate_for plain)" "3 eligible PRs held a PR opening"
+  open_prs 7 0
+  assert_equals "open o/r" "$(gate_for plain)" "7 eligible PRs, never in drain, held a PR opening"
   open_prs 8 0
-  assert_equals "open o/r" "$(gate)" "8 eligible PRs against 4 CI slots were held (the retired min(2 x S, 16) cap)"
+  assert_contains "$(gate_for plain)" "hold PR drain: o/r has 8 eligible open PRs" "a task with no class opened while the drain was on"
+  assert_contains "$(gate_for nobrief)" "hold PR drain:" "a task with no brief opened while the drain was on"
+  assert_contains "$(FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" r)" "hold PR drain:" "a gate with no task id opened while the drain was on"
+  FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" r plain >/dev/null && fail "the drain hold exited 0"
   open_prs 40 0
-  assert_equals "open o/r" "$(gate)" "40 eligible PRs were held"
-  printf '%s\n' 'r 20' > "$GATE_HOME/config/ci-slots"
-  open_prs 16 0
-  assert_equals "open o/r" "$(gate)" "16 eligible PRs were held (the retired maximum default cap)"
-  # The retired config keys are not read: a leftover cap or escape-hatch file changes nothing.
+  assert_contains "$(gate_for plain)" "hold PR drain: o/r has 40 eligible open PRs" "the hold did not follow the count"
+  for class in cve security sdlc-fix brittle-test gate-speed restack red-gate-fix returned-pr-fix review; do
+    declare_class "t-$class" "$class"
+    assert_equals "open o/r" "$(gate_for "t-$class")" "the exempt class $class was held while the drain was on"
+  done
+  # lee-explicit skips the CI-slots and branch caps, not the drain (fleet rules section 3).
+  declare_class t-lee lee-explicit
+  assert_contains "$(gate_for t-lee)" "hold PR drain:" "lee-explicit opened while the drain was on"
+  declare_class t-outage production-outage
+  assert_contains "$(gate_for t-outage)" "hold PR drain:" "production-outage opened while the drain was on (fleet rules v39: the drain still holds it)"
+  declare_class t-bogus product-fix
+  assert_contains "$(gate_for t-bogus)" "hold PR drain:" "an unrecognised class opened while the drain was on"
+  # A security or cve class that spawn could not prove carries pr_drain_unexempt=1 and is held like any ship.
+  declare_class t-unproven security
+  printf '%s\n' 'kind=ship' 'pr_drain_unexempt=1' > "$GATE_HOME/state/t-unproven.meta"
+  assert_contains "$(gate_for t-unproven)" "hold PR drain:" "an unproven security class opened while the drain was on"
+  mkdir -p "$GATE_HOME/data/t-wording"
+  printf '%s\n' '# Task' 'This is an sdlc-fix and a brittle-test fix.' > "$GATE_HOME/data/t-wording/brief.md"
+  assert_contains "$(gate_for t-wording)" "hold PR drain:" "a class named only in free text opened"
+  open_prs 6 0
+  assert_equals "open o/r" "$(gate_for t-lee)" "lee-explicit was held with the drain off"
+  open_prs 8 0
+  assert_contains "$(gate_for t-lee)" "hold PR drain:" "lee-explicit opened when the drain came back on"
+  # Between the bounds the drain keeps its side: 7 after 8 still holds, 6 lifts it.
+  open_prs 7 0
+  assert_contains "$(gate_for plain)" "hold PR drain:" "7 eligible PRs lifted the drain before the lift point"
+  open_prs 6 0
+  assert_equals "open o/r" "$(gate_for plain)" "6 eligible PRs still held after the lift point"
+  # Another project (one the drain does not list), a non-GitHub origin and an unreadable GitHub are never held.
+  open_prs 40 0
+  assert_equals "open o/r" "$(gate_for plain other)" "a project the drain does not list was held"
+  assert_equals "none" "$(FM_HOME="$GATE_HOME" "$DRAIN" gate "$TMP_ROOT/other" r plain)" "a non-GitHub origin was queried"
+  assert_equals "open o/r" "$(FAKE_GH_FAIL=1 gate_for plain)" "an unreadable GitHub held a PR opening"
+  # The retired cap files and CI slots change nothing below the drain.
+  open_prs 6 0
   printf '%s\n' 'r 1' > "$GATE_HOME/config/open-pr-cap"
-  printf '%s\n' '2099-01-01T00:00:00Z' > "$GATE_HOME/config/open-pr-cap-piles-free-until"
-  assert_equals "open o/r" "$(gate)" "a leftover open-pr-cap file held a PR opening"
-  rm -f "$GATE_HOME/config/open-pr-cap" "$GATE_HOME/config/open-pr-cap-piles-free-until"
-  printf '%s\n' 'r four' > "$GATE_HOME/config/ci-slots"
-  assert_equals "open o/r" "$(gate)" "a malformed ci-slots file changed the gate"
-  printf '%s\n' 'r 4' > "$GATE_HOME/config/ci-slots"
-  assert_equals "open o/r" "$(FAKE_GH_FAIL=1 gate)" "the gate read GitHub"
-  assert_equals "none" "$(FM_HOME="$GATE_HOME" FAKE_GH_FAIL=1 "$DRAIN" gate "$TMP_ROOT/other" r)" "a non-GitHub origin was queried"
-  pass "gate never holds a PR opening, at any open count, and reads neither GitHub nor the retired cap files; a non-GitHub origin reads none"
+  printf '%s\n' 'r 1' > "$GATE_HOME/config/ci-slots"
+  assert_equals "open o/r" "$(gate_for plain)" "a leftover open-pr-cap or ci-slots file held a PR opening below the drain"
+  rm -f "$GATE_HOME/config/open-pr-cap" "$GATE_HOME/config/ci-slots" "$GATE_HOME/state/t-unproven.meta"
+  pass "gate holds a non-exempt PR opening while the drain is on, opens each exempt class, never holds off the drain, other projects or unreadable GitHub"
 }
 
 test_label_held_prs_leave_the_slot_count() {
@@ -820,6 +862,7 @@ freeze_gate() {  # prints the verdict line and the exit status of the gate for t
 }
 
 test_gate_holds_for_a_task_no_pr_order() {
+  open_prs 3 0
   rm -f "$GATE_HOME/config/pr-freeze" "$GATE_HOME/state/t1.no-pr"
   assert_equals "open o/r [0]" "$(freeze_gate)" "a task with no order was held"
   printf '%s\n' 'push-only: Lee wants the branch only' > "$GATE_HOME/state/t1.no-pr"
@@ -833,6 +876,7 @@ test_gate_holds_for_a_task_no_pr_order() {
 }
 
 test_gate_holds_for_a_freeze_file() {
+  open_prs 3 0
   rm -f "$GATE_HOME/state/t1.no-pr"
   printf '%s\n' '# release freeze' 'Release 4.2 freeze: no new PRs' > "$GATE_HOME/config/pr-freeze"
   assert_equals "hold Release 4.2 freeze: no new PRs [1]" "$(freeze_gate)" "the freeze did not hold"
@@ -852,6 +896,7 @@ test_gate_holds_for_a_freeze_file() {
 }
 
 test_freeze_until_live_follows_the_production_version() {
+  open_prs 3 0
   rm -f "$GATE_HOME/state/t1.no-pr"
   set_main_version 1.2.3
   printf '%s\n' 'Wait for production' 'until-live https://prod.example.test/version' > "$GATE_HOME/config/pr-freeze"
@@ -910,7 +955,7 @@ fm_test_run \
   test_classes_are_validated \
   test_open_count_reads_one_repository \
   test_open_leaves_drafts_out_of_the_count \
-  test_gate_never_holds_a_pr_opening \
+  test_gate_holds_a_non_exempt_pr_opening_only_while_the_drain_is_on \
   test_branch_cap_is_twice_the_pr_cap_and_branch_prs_counts_every_working_branch \
   test_gate_holds_for_a_task_no_pr_order \
   test_gate_holds_for_a_freeze_file \

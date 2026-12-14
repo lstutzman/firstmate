@@ -539,13 +539,13 @@ test_tracked_rules_resolve_against_this_checkout() {
   FM_HOME="$home" bash "$COMMIT" seed >/dev/null || fail "the tracked rules were refused"
   out=$(FM_HOME="$home" PATH="$(fake_gh "$TMP_ROOT/tracked-gh"):$PATH" bash "$COMMIT" check --json)
   # A rule's tested refusal and repo: enforcement point must exist in this checkout; the three hook rows point at installed hooks.
-  for n in 01 03 04 05 06 09 13; do
+  for n in 01 03 04 05 06 07 09 13; do
     assert_equals "true" "$(jq --arg n "$n" '[.[] | select(.id | startswith("rule-" + $n))] | .[0].reasons | map(select(startswith("refusal test:") or startswith("enforcement:"))) | length == 0' <<<"$out")" \
       "rule $n: its repo: enforcement point and its refusal test resolve in this checkout"
   done
-  assert_equals "none" "$(jq -r '[.[] | select(.id | test("^rule-07")) | select(.colour != "red")] | map(.id) | if length == 0 then "none" else join(" ") end' <<<"$out")" "the rule with no enforcement point and no check is red"
+  assert_equals "amber" "$(jq -r '[.[] | select(.id | test("^rule-07"))] | .[0].colour' <<<"$out")" "rule 7: a tested refusal with a named scope gap is amber, not green or red"
   assert_equals "0" "$(jq '[.[] | select(.id | test("^rule-1[012]")) | select(.colour == "green")] | length' <<<"$out")" "an installed hook with no test in this repository is never green"
-  pass "the tracked rules resolve: refusal tests and repo: enforcement points exist here, the unwatched rule is red, installed hooks are never green"
+  pass "the tracked rules resolve: refusal tests and repo: enforcement points exist here, a tested refusal with a scope gap is amber, installed hooks are never green"
 }
 
 fm_test_run test_add_records_one_row_with_every_field test_a_row_may_be_recorded_for_another_home \

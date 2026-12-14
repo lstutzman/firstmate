@@ -1321,7 +1321,7 @@ $PR_DRAIN_RULE" ;;
     ;;
 esac
 # A project that declares CI slots (config/ci-slots) or a PR freeze (config/pr-freeze) never holds a ship start: the worker
-# runs the pre-PR check (bin/fm-pr-drain.py gate, which holds only for a no-PR order or a freeze) just before it opens a PR,
+# runs the pre-PR check (bin/fm-pr-drain.py gate, which holds for a no-PR order, a freeze or, while the PR drain is on, a non-exempt class) just before it opens a PR,
 # unless its class is exempt (bin/fm-pr-drain.py slots-class). A --no-pr task always carries it, whatever its class.
 CI_SLOTS_DOD=
 if [ "$KIND" = ship ]; then
