@@ -472,7 +472,17 @@ test_relaunch_drops_a_review_park_record_that_carries_resume_error() {
   out=$(run_control "$dir" rl96 relaunch --note "unpark"); rc=$?
   expect_code 0 "$rc" "a relaunch of a worker with a pending park record should succeed"$'\n'"$out"
   [ -f "$dir/home/state/rl96.review-park" ] || fail "a relaunch dropped a review-park record without resume_error"
-  pass "fm-control relaunch: a confirmed relaunch drops a review-park record with resume_error and keeps one without"
+
+  dir=$(new_case review-park-launch-failed rl97)
+  add_ship_task "$dir" rl97 claude
+  printf 'branch=fm/rl97\nresume_error=1700000100\n' > "$dir/home/state/rl97.review-park"
+  printf '%s' "$dir/proj" > "$dir/fake/cwd"
+  out=$(run_control "$dir" rl97 relaunch --harness codex --note "unpark"); rc=$?
+  expect_code 1 "$rc" "a relaunch whose launch fails after the stop must fail closed"$'\n'"$out"
+  [ -f "$dir/home/state/rl97.review-park" ] || fail "a relaunch that never confirmed the agent dropped the review-park record"
+  assert_grep "resume_error=1700000100" "$dir/home/state/rl97.review-park" \
+    "an unconfirmed relaunch must keep the record's resume_error"
+  pass "fm-control relaunch: a confirmed relaunch drops a review-park record with resume_error, keeps one without, and an unconfirmed one keeps it"
 }
 
 # A lane relaunched after its PR was recorded keeps that PR as its record's
