@@ -1161,6 +1161,27 @@ test_the_weekly_page_posts_once_per_iso_week_across_restarts() {
   pass "fm-officer page-check: the weekly page renders one line per rule and posts once per ISO week across restarts"
 }
 
+test_a_rules_file_edited_after_seeding_is_judged_without_a_hand_run_seed() {
+  local home reg rules before out md
+  home=$(weekly_world weeklyrefresh fail)
+  reg="$home/data/standing-commitments.json"
+  rules="$TMP_ROOT/weeklyrefresh/rules.json"
+  # Edit rule-2's check in the tracked file (fail -> pass) after the register was seeded; nothing runs `seed` again.
+  jq '.rules[1].checks[0].q = "is:pr pass"' "$rules" > "$rules.new" && mv "$rules.new" "$rules"
+  before=$(cat "$reg")
+  weekly_run weeklyrefresh "$MONDAY" >/dev/null || fail "the run must succeed"
+  out="$home/data/officers/page-check"
+  md=$(<"$out/weekly-2026-W51.md")
+  assert_contains "$md" "GREEN rule 2 (rule-2, owner quartermaster)" "the edited rules file is what the page judges, with no hand-run seed"
+  assert_equals "" "$(rule_starts "$(weekly_json weeklyrefresh "$MONDAY")")" "so the stale red row starts no work"
+  assert_equals "$before" "$(cat "$reg")" "and the officer never writes the register"
+  # A malformed rules file leaves the rows as recorded and says so; it is never read as an empty rule set.
+  printf 'not json' > "$rules"
+  weekly_run weeklyrefresh $((MONDAY + 7200)) >/dev/null || fail "a run with a bad rules file must succeed"
+  assert_contains "$(<"$(weekly_json weeklyrefresh $((MONDAY + 7200)))")" "judged as recorded in each register" "a bad rules file is a coverage note"
+  pass "fm-officer page-check: a rules file edited after seeding is judged without a hand-run seed, the register stays untouched, and a bad file leaves the rows as recorded"
+}
+
 test_the_weekly_page_keeps_a_long_repository_link_whole_and_redacts_a_credential() {
   local md
   # Real register repositories, such as lstutzman/PropertyCompass2, are long and carry a digit, which the generic token scrub
@@ -1309,12 +1330,14 @@ test_the_register_refuses_a_bad_review_flag_and_the_page_never_reads_one_it_does
   jq 'del(.rules[1].lee_review_note) | .rules[1].lee_review = "may-retire"' "$TMP_ROOT/weeklybadflag/rules.json" > "$rules"
   FM_HOME="$home" bash "$ROOT/bin/fm-commitment.sh" seed --file "$rules" >/dev/null 2>"$TMP_ROOT/weeklybadflag/seed.err" && fail "a flag with no note must be refused"
   assert_contains "$(<"$TMP_ROOT/weeklybadflag/seed.err")" "needs a lee_review_note" "the seed asks for the note"
-  # A hand-edited register row with an unknown value is a coverage note and not put to Lee: the rule still starts.
-  jq '(.rows[] | select(.id == "rule-2")) += {lee_review: "retire-me", lee_review_note: "x"}' "$home/data/standing-commitments.json" > "$TMP_ROOT/weeklybadflag/register.edit"
+  # A hand-edited register row the tracked rules file does not carry, with an unknown value, is a coverage note and not put to Lee.
+  # A hand-edited row of a rule the file does carry is refreshed from the file, so the officer never judges the edit.
+  jq '(.rows[] | select(.id == "rule-2")) += {lee_review: "retire-me", lee_review_note: "x"} | .rows += [(.rows[] | select(.id == "rule-2") | .id = "rule-9")]' "$home/data/standing-commitments.json" > "$TMP_ROOT/weeklybadflag/register.edit"
   cp "$TMP_ROOT/weeklybadflag/register.edit" "$home/data/standing-commitments.json"
   weekly_run weeklybadflag "$MONDAY" >/dev/null || fail "the run must succeed"
   json=$(weekly_json weeklybadflag "$MONDAY")
-  assert_contains "$(jq -r '.coverage | join("\n")' "$json")" "commitment rule-2: lee_review is not one of may-retire, conflicts-with-written-rule" "an unknown flag is a coverage note"
+  assert_contains "$(jq -r '.coverage | join("\n")' "$json")" "commitment rule-9: lee_review is not one of may-retire, conflicts-with-written-rule" "an unknown flag is a coverage note"
+  assert_not_contains "$(jq -r '.coverage | join("\n")' "$json")" "commitment rule-2: lee_review" "and a rule the tracked file carries is refreshed from it first"
   assert_equals "rule-2" "$(rule_starts "$json")" "and the rule starts as an unflagged one"
   assert_equals "" "$(rule_cards "$json")" "and raises no card"
   pass "fm-officer page-check: the register refuses a bad review flag and the page names an unknown one instead of reading it"
@@ -1618,6 +1641,7 @@ test_an_unreadable_register_is_a_coverage_note_not_a_close
 test_commitment_findings_are_filed_and_never_started
 test_a_commitment_item_closes_once_its_row_is_retired_but_not_while_unread
 test_the_weekly_page_posts_once_per_iso_week_across_restarts
+test_a_rules_file_edited_after_seeding_is_judged_without_a_hand_run_seed
 test_the_weekly_page_keeps_a_long_repository_link_whole_and_redacts_a_credential
 test_a_run_that_stops_before_the_marker_posts_the_week_again_under_the_same_keys
 test_a_newly_red_rule_is_started_and_three_overrides_raise_one_keyed_card

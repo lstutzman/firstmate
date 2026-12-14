@@ -54,6 +54,8 @@
 # conflicts-with-written-rule, with a one-line lee_review_note) says that only Lee may settle the rule when it turns red; the
 # page-check officer's weekly report asks him for exactly those rules and starts work for the others.
 # A guard that builds a rule's refusal or check fills its row by editing that file and running `seed`.
+# The page-check officer also refreshes every existing rule row from its own checkout's copy of that file, in memory, before it
+# judges the registers, so a merge that edits the file counts at once; it never writes a register, and `seed` stays the only writer.
 #
 # Outcome checks (a rule's `checks`, each {id, kind, max and/or min, label}): a typed, read-only count of something Lee can see,
 # never an agent's own status or log line, and each result carries the query, the count and a link so a report can quote it.
