@@ -28,8 +28,12 @@
 # with one entry per reviewed task: tasks sharing a group name ship as one branch and one PR (each item a revertable range),
 # tasks marked solo or in different groups stay apart.
 #
-# Reviewer scout (documentation of the brief shape only; no model call is made here). Main or the home's firstmate dispatches
-# one read-only scout on claude-fable-5-2 at high effort (the captain-shared Fable rule) with a brief that carries:
+# A verdict counts only when its "model" is "claude-fable-5-2"; a verdict from any other model covers nothing.
+#
+# Reviewer scout: the review is a Fable 5.2 scout each home dispatches (main's redirect, corr 60f464b388a3a368, replaced a
+# built-in model call), so no code here runs the review or writes verdict.json; this header only documents the brief shape.
+# Main or the home's firstmate dispatches one read-only scout on claude-fable-5-2 at high effort (the captain-shared Fable rule)
+# with a brief that carries:
 #   - the captain's words above and the standing rule: merge items when they edit the same files or shared test scaffolding
 #     at the same time, because per-PR CI runs serially and per-branch token cost multiplies;
 #   - the next 10 dispatchable queued items in dispatch order (task id, linked item, one line), read with
@@ -44,16 +48,22 @@
 # Override: FM_BATCH_OVERLAP_OVERRIDE=<reason> in fm-spawn's environment launches a refused ship anyway (a captain-ordered
 # urgent start) and, once the launch succeeds, appends "<UTC ISO-8601> <task> <reason>" to <data>/batch-overlap-overrides.log.
 #
-# audit: for every task record (<state>/*.meta) that is a ship (not local-only) with a spawn_gen epoch at or after the rule
-# start (1797268957, the rule's 17:22:37Z; FM_BATCH_OVERLAP_SINCE overrides), the ship is covered by a brief line, any verdict
+# audit: for every task record (<state>/*.meta) that is a ship (not local-only) first dispatched at or after the rule start
+# (1797268957, the rule's 17:22:37Z; FM_BATCH_OVERLAP_SINCE overrides), the ship is covered by a brief line, any verdict
 # file that lists it (whatever its age: the verdict may be older than 24 hours by now), or a line of the override log.
 # Runs at most once an hour (<data>/batch-overlap-audit/last); each run appends "<epoch>\tships_since_rule=<n>\tuncovered=<ids
 # or none>" to <data>/batch-overlap-audit/samples.tsv, overwrites <data>/batch-overlap-audit/latest.tsv with the same line, and
 # prints one "check: batch-overlap-audit: ..." line (the wake format of a state/*.check.sh source) naming the uncovered tasks
-# it has not announced before (<data>/batch-overlap-audit/announced). A home wires it with a state/batch-overlap-audit.check.sh
-# that runs `bin/fm-batch-overlap.sh audit`. Standing-commitment verify spec (bin/fm-commitment.sh), red when the newest sample
-# lists an uncovered ship or no sample is under 2 hours old:
-#   log:<data>/batch-overlap-audit/latest.tsv;regex=uncovered=none;max-age=2h
+# it has not announced before (<data>/batch-overlap-audit/announced). The first-dispatch time is the epoch in proc_family=
+# (fm-spawn keeps the first incarnation's marker through every relaunch), else in spawn_gen= (rewritten on each relaunch), so a
+# ship first spawned before the rule and relaunched after it stays out of scope, as it does for the spawn check.
+#
+# Wiring outside this repository (this change edits no home's state and not main's register):
+#   1. Each home installs the hourly audit: write <home>/state/batch-overlap-audit.check.sh that runs
+#      `bin/fm-batch-overlap.sh audit`, then run `bin/fm-check-register.sh batch-overlap-audit`.
+#   2. Main sets the batch-overlap-review row's verify to the audit output with bin/fm-commitment.sh, using this spec (red when
+#      the newest sample lists an uncovered ship or no sample is under 2 hours old):
+#        log:<home>/data/batch-overlap-audit/latest.tsv;regex=uncovered=none;max-age=2h
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -73,6 +83,7 @@ import glob, json, os, re, sys, time
 STATE = os.environ["FM_BATCH_OVERLAP_STATE"]
 DATA = os.environ["FM_BATCH_OVERLAP_DATA"]
 WINDOW_S = 24 * 3600
+MODEL = "claude-fable-5-2"
 BRIEF_LINE = re.compile(r"^Batch-overlap: +[^ ]", re.M)
 
 
@@ -109,7 +120,8 @@ def verdict_files(max_age=None):
 
 def listed_in(verdict, task):
     try:
-        return any(i.get("task") == task for i in json.load(open(verdict)).get("items", []))
+        v = json.load(open(verdict))
+        return v.get("model") == MODEL and any(i.get("task") == task for i in v.get("items", []))
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -164,7 +176,7 @@ def audit():
     for m in sorted(glob.glob(os.path.join(STATE, "*.meta"))):
         task = os.path.basename(m)[:-5]
         rec = meta(task)
-        gen = re.match(r"s(\d+)\.", rec.get("spawn_gen", ""))
+        gen = re.search(r"\.s(\d+)\.\d+\.\d+$", rec.get("proc_family", "")) or re.match(r"s(\d+)\.", rec.get("spawn_gen", ""))
         if not gen or int(gen.group(1)) < since or rec.get("kind") != "ship" or rec.get("mode") == "local-only":
             continue
         n += 1
