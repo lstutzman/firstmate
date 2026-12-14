@@ -1314,6 +1314,7 @@ SIGNALS
       line=$(printf '%s' "$template" | sed -e 's/\[\(--key <slug>\)\]/\1/' \
         -e 's/<cause>/tool/g' -e 's#<kind>/<ref>#pr/owner/repo/1#g' \
         -e 's/<YYYY-MM-DDTHH:MMZ>/2099-01-01T00:00Z/g' \
+        -e "s#<branch>#fm/$id#g" \
         -e 's/{[^}]*}/one short line/g' -e 's/<[^>]*>/slug/g')
       before=$(wc -l <"$home/state/$id.status")
       bash -c "${cmd} ${line#status }" || fail "$kind brief status signal was refused: $template"
