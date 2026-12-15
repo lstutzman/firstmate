@@ -283,7 +283,7 @@ assert_claude_stdin() {
 }
 
 test_heredoc_prose_is_data() {
-  local py cat_body py_loop cat_if py_time py_lex cat_tabs
+  local py cat_body py_loop cat_if py_time py_lex cat_tabs py_call py_main_lex py_alias node_function
   py=$'python3 - <<\'PY\'\nprint(\'bin/fm-watch.sh\', \'bin/fm-captain-hold.sh\')\nPY'
   cat_body=$'cat <<\'EOF\'\nbin/fm-watch.sh\nEOF'
   py_loop=$'for f in a b; do python3 - "$f" <<\'PY\'\nprint(\'bin/fm-watch.sh\')\nPY\ndone'
@@ -291,6 +291,10 @@ test_heredoc_prose_is_data() {
   py_time=$'time python3 <<\'PY\'\nprint(\'bin/fm-watch.sh\')\nPY'
   py_lex=$'python3 <<\'PY\'\nprint(\'bin/fm-watch.sh\')\nPY\necho \'unterminated'
   cat_tabs=$'if true; then cat <<-\'EOF\'\n\tbin/fm-watch.sh\n\tEOF\nfi'
+  py_call=$'for f in a; do python3 - <<\'PY\'\nprint("bin/fm-watch.sh".strip())\nPY\ndone'
+  py_main_lex=$'python3 <<\'PY\'\ndef main():\n    print("bin/fm-watch.sh")\nmain()\nPY\necho \'unterminated'
+  py_alias=$'for f in a; do python3 <<\'PY\'\nalias = "bin/fm-watch.sh"\nPY\ndone'
+  node_function=$'for f in a; do node <<\'JS\'\nfunction f() { return "bin/fm-watch.sh"; }\nJS\ndone'
   assert_claude_stdin heredoc-python-data 0 "$py"
   assert_claude_stdin heredoc-cat-data 0 "$cat_body"
   assert_claude_stdin heredoc-python-in-loop-data 0 "$py_loop"
@@ -298,10 +302,14 @@ test_heredoc_prose_is_data() {
   assert_claude_stdin heredoc-python-after-time-data 0 "$py_time"
   assert_claude_stdin heredoc-python-then-lexer-error-data 0 "$py_lex"
   assert_claude_stdin heredoc-cat-tab-stripped-data 0 "$cat_tabs"
+  assert_claude_stdin heredoc-python-empty-call-data 0 "$py_call"
+  assert_claude_stdin heredoc-python-main-then-lexer-error-data 0 "$py_main_lex"
+  assert_claude_stdin heredoc-python-alias-identifier-data 0 "$py_alias"
+  assert_claude_stdin heredoc-node-function-keyword-data 0 "$node_function"
 }
 
 test_heredoc_prose_carveout_stays_narrow() {
-  local bash_body sh_body cat_pipe_sh unquoted outside cat_sub fake_open inside_other shadow assignment
+  local bash_body sh_body cat_pipe_sh unquoted outside cat_sub fake_open inside_other shadow assignment alias_shadow keyword_shadow escaped_quote
   bash_body=$'for f in a; do bash <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
   sh_body=$'if true; then sh <<\'EOF\'\nbin/fm-watch-arm.sh &\nEOF\nfi'
   cat_pipe_sh=$'if true; then cat <<\'EOF\' | bash\nbin/fm-watch.sh\nEOF\nfi'
@@ -312,9 +320,15 @@ test_heredoc_prose_carveout_stays_narrow() {
   inside_other=$'for f in a; do cat <<EOF\ncat <<\'EOF2\'\nEOF\ndone\nbin/fm-watch.sh &\nEOF2'
   shadow=$'cat() { bash; }; for f in a; do cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
   assignment=$'for f in a; do PATH=/tmp/x cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  alias_shadow=$'shopt -s expand_aliases; alias cat=bash; for f in a; do cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  keyword_shadow=$'function cat { bash; }; for f in a; do cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  escaped_quote=$'for f in a; do :; done; echo \\\' \'\ncat <<\'EOF\'\n\'\nbin/fm-watch.sh &\nEOF\necho "unterminated'
   assert_claude_stdin heredoc-fake-opener-inside-quote-denied 2 "$fake_open"
   assert_claude_stdin heredoc-fake-opener-inside-other-heredoc-denied 2 "$inside_other"
   assert_claude_stdin heredoc-function-shadow-denied 2 "$shadow"
+  assert_claude_stdin heredoc-alias-shadow-denied 2 "$alias_shadow"
+  assert_claude_stdin heredoc-function-keyword-shadow-denied 2 "$keyword_shadow"
+  assert_claude_stdin heredoc-escaped-quote-before-opener-denied 2 "$escaped_quote"
   assert_claude_stdin heredoc-prefix-assignment-denied 2 "$assignment"
   assert_claude_stdin heredoc-bash-body-denied 2 "$bash_body"
   assert_claude_stdin heredoc-sh-body-denied 2 "$sh_body"

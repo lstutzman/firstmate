@@ -68,15 +68,21 @@ function heredocLineIsData(before, rest) {
 const SHADOWABLE_COMMAND = /\bfunction\b|[A-Za-z0-9_]\s*\(\s*\)|\balias\b/;
 
 function stripDataHeredocBodies(source) {
-  if (SHADOWABLE_COMMAND.test(source)) return source;
   const lines = source.split("\n");
   const kept = [];
   let sawOtherHeredoc = false;
+  let sawBackslash = false;
+  let singleQuotes = 0;
+  let doubleQuotes = 0;
   for (let i = 0; i < lines.length; i += 1) {
     kept.push(lines[i]);
+    singleQuotes += (lines[i].match(/'/g) || []).length;
+    doubleQuotes += (lines[i].match(/"/g) || []).length;
     const match = HEREDOC_LINE.exec(lines[i]);
-    const quotesBalanced = (kept.join("\n").match(/'/g) || []).length % 2 === 0 && (kept.join("\n").match(/"/g) || []).length % 2 === 0;
-    if (!match || sawOtherHeredoc || !quotesBalanced || /\\/.test(match[1]) || !heredocLineIsData(match[1], match[5])) {
+    const quotesBalanced = singleQuotes % 2 === 0 && doubleQuotes % 2 === 0;
+    const trusted = match && !sawOtherHeredoc && !sawBackslash && quotesBalanced && !/\\/.test(match[1]) && heredocLineIsData(match[1], match[5]);
+    if (/\\/.test(lines[i])) sawBackslash = true;
+    if (!trusted) {
       if (/<<(?!<)/.test(lines[i])) sawOtherHeredoc = true;
       continue;
     }
@@ -92,7 +98,8 @@ function stripDataHeredocBodies(source) {
     kept.push(lines[end]);
     i = end;
   }
-  return kept.join("\n");
+  const stripped = kept.join("\n");
+  return SHADOWABLE_COMMAND.test(stripped) ? source : stripped;
 }
 
 function rawMentionsBroadKill(command) {
