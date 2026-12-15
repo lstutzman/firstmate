@@ -378,7 +378,15 @@
 # alone with a note, symlinks inside it are removed and never
 # followed, and a folder holding a non-bare git repository with uncommitted,
 # unpushed, or stashed work (or one git cannot read) is kept with a note. A
-# failed removal warns and never fails the teardown. Retiring a secondmate home
+# failed removal warns and never fails the teardown. Remote scratch (FLEET-727):
+# the same step then runs through bin/fm-remote-scratch.sh, which owns the
+# contract, on each host the task recorded (state/<task-id>.remote-scratch-hosts,
+# written by its mark command) plus any in config/remote-scratch-hosts. It
+# clears <host>:~/fm-scratch/<task-id> only when the folder's owner marker
+# names this home and this task, under the same landed-work guard; an unmarked
+# or other-owner folder, a kept folder, or an unreachable host is reported and
+# never fails or blocks the teardown. The host record is removed afterwards,
+# with or without --force. Retiring a secondmate home
 # also removes that home's own watcher backstop timer
 # (bin/fm-watch-backstop.sh uninstall); a task teardown never touches one.
 set -eu
@@ -3244,6 +3252,15 @@ scratch_repo_holds_work() {  # <work-tree>
   [ -n "$out" ]
 }
 
+# The script header owns this contract ("Task scratch"); bin/fm-remote-scratch.sh
+# owns the remote half. It never fails the teardown.
+teardown_clear_remote_scratch() {  # <task-id>
+  { [ -f "$STATE/$1.remote-scratch-hosts" ] || [ -f "$CONFIG/remote-scratch-hosts" ]; } \
+    && [ -x "$SCRIPT_DIR/fm-remote-scratch.sh" ] || return 0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-remote-scratch.sh" clear "$1" || true
+}
+
 # The script header owns this contract ("Task scratch").
 teardown_clear_task_scratch() {  # <task-id>
   local id=$1 root target real_root real_target git_path
@@ -4670,7 +4687,8 @@ else
 fi
 fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
-[ "$FORCE" = --force ] || teardown_clear_task_scratch "$ID"
+[ "$FORCE" = --force ] || { teardown_clear_task_scratch "$ID"; teardown_clear_remote_scratch "$ID"; }
+rm -f -- "$STATE/$ID.remote-scratch-hosts"
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
   "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
 fi
