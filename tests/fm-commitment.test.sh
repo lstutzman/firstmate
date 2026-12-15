@@ -537,7 +537,7 @@ SERVER
   # independence notes: an opt-in exemption for the children of a named parent
   local sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb sha_c=cccccccccccccccccccccccccccccccccccccccc
   local note_a note_b
-  printf '{"PC-1":{"parent":"PC-100"},"PC-2":{"parent":"PC-100"},"PC-3":{"parent":"PC-200"},"PC-6":{"parent":"PC-100"},"PC-7":{"parent":"PC-200"},"PC-8":{"blocks":["PC-6"]}}' > "$dir/linear.json"
+  printf '{"PC-1":{"parent":"PC-100"},"PC-2":{"parent":"PC-100"},"PC-3":{"parent":"PC-200"},"PC-6":{"parent":"PC-100"},"PC-7":{"parent":"PC-200"},"PC-8":{"blocks":["PC-6"]},"PC-9":{"parent":"PC-100","blocks":["PC-10"]},"PC-10":{"parent":"PC-100"}}' > "$dir/linear.json"
   rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0, "independence_parents": ["PC-100"]}])]'
   FM_HOME="$(new_home stack-exempt)" bash "$COMMIT" seed --file "$file" >/dev/null || fail "an independence_parents check was refused"
   home=$(new_home stack-exempt2)
@@ -578,6 +578,9 @@ SERVER
   { pr 15 'feat: eight (PC-8)' fm/eight staging "$now" "" "$sha_a" "pc-independence-note: other=16 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
     pr 16 'feat: six (PC-6)' fm/six staging "$now" "" "$sha_b" "pc-independence-note: other=15 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"; } > "$dir/pulls.jsonl"
   assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocked-by pair is not independent lanes, so notes do not cover it"
+  { pr 18 'feat: nine (PC-9)' fm/nine staging "$now" "" "$sha_a" "pc-independence-note: other=19 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
+    pr 19 'feat: ten (PC-10)' fm/ten staging "$now" "" "$sha_b" "pc-independence-note: other=18 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocks link between two children of the exempt parent stays red even with notes"
   # three PRs: green only when every unstacked pair is covered
   n3() { printf 'pc-independence-note: other=%s head=%s other-head=%s merge-tree=clean' "$1" "$2" "$3"; }
   { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a" "$(n3 12 "${sha_a:0:12}" "${sha_b:0:12}")" "$(n3 17 "${sha_a:0:12}" "${sha_c:0:12}")"

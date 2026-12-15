@@ -604,7 +604,7 @@ def _note_verdict(pr, other, texts):
 
 
 def _independent_group(parsed, group, cited, relations, query, link):
-    """True when every pair of this unstacked group's open PRs shares an exempt parent and both PRs carry a clean independence
+    """True when every pair of this unstacked group's open PRs shares an exempt parent, has no blocks link, and both PRs carry a clean independence
     note naming the other at both current heads. Comments are read only here, so a group outside the exempt parents costs no
     extra read."""
     exempt = set(parsed.get("independence_parents") or [])
@@ -615,6 +615,9 @@ def _independent_group(parsed, group, cited, relations, query, link):
             if not any(x != y and relations.get(x, {}).get("parent") in exempt
                        and relations.get(x, {}).get("parent") == relations.get(y, {}).get("parent")
                        for x in cited[a["n"]] for y in cited[b["n"]]):
+                return False
+            if any(y in relations.get(x, {}).get("blocks", ()) or x in relations.get(y, {}).get("blocks", ())
+                   for x in cited[a["n"]] for y in cited[b["n"]]):
                 return False
     texts = {}
     for pr in group:
