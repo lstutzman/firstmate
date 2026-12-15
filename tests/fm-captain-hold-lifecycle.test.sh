@@ -3670,6 +3670,67 @@ test_normal_answers_retire_pending_reconcile_requests
 # and a recommendation before it becomes a card; waits that are not choices and
 # a deferral re-hold are exempt. The suite's seam skips the check, so each call
 # here runs with it unset and asserts what was published and what was refused.
+# A standing dated item (a recurring check, not a captain call) keeps its date
+# gate in the backlog but never reaches the parent channel as a needs-decision,
+# so the open-decision reminder has no key to re-arm. A hold without --standing
+# is unchanged.
+test_standing_hold_posts_no_parent_decision() {
+  local parent mate fakebin channel decision cc rc
+  parent=$(make_home parent-standing)
+  mate="$TMP_ROOT/standing-mate-home"
+  mkdir -p "$mate/data" "$mate/state" "$mate/config" "$mate/projects"
+  fm_test_tasks_toml "$mate/.tasks.toml"
+  printf '# Synthetic secondmate home\n' > "$mate/AGENTS.md"
+  printf 'standing-mate\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$mate/.fm-secondmate-parent"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$mate/data/backlog.md"
+  fakebin=$(fm_fakebin "$mate")
+  fm_fake_exit0 "$fakebin" tmux treehouse no-mistakes gh gh-axi
+  channel="$parent/state/standing-mate.status"
+  decision="$mate/decision.txt"
+
+  rc=0
+  run_captain "$mate" hold standing-bad --title "Recurring check" --reason "weekly dated check" \
+    --repo sample --standing >/dev/null 2>"$mate/standing-bad.err" || rc=$?
+  [ "$rc" -ne 0 ] || fail "--standing without --until was accepted"
+  assert_contains "$(cat "$mate/standing-bad.err")" "--standing needs --until" \
+    "the refusal did not name the missing --until"
+
+  run_captain "$mate" hold standing-call --title "Recurring check" --reason "weekly dated check" \
+    --repo sample --until 2099-01-01 --standing >/dev/null \
+    || fail "standing hold failed"
+  run_captain "$mate" hold standing-call --reason "weekly dated check" --until 2099-01-08 --standing >/dev/null \
+    || fail "standing re-hold failed"
+  cc=$(grep -c 'captain-hold-standing-call' "$channel" 2>/dev/null || true)
+  [ "${cc:-0}" = 0 ] || fail "a standing hold reached the parent channel: $(cat "$channel")"
+  PATH="$mate/fakebin:$PATH" FM_HOME="$mate" FM_STATE_OVERRIDE="$mate/state" \
+    FM_DATA_OVERRIDE="$mate/data" FM_CONFIG_OVERRIDE="$mate/config" \
+    FM_PROJECTS_OVERRIDE="$mate/projects" FM_SNAPSHOT_NOW=2026-07-14T12:00:00Z \
+    "$ROOT/bin/fm-fleet-snapshot.sh" --json \
+    | jq -e '[.backlog.records[] | select(.id == "standing-call")][0] | .hold_until == "2099-01-08"' >/dev/null \
+    || fail "a standing hold lost its date gate"
+
+  printf 'done\n' > "$decision"
+  run_captain "$mate" answer standing-call --decision-file "$decision" --release --no-phases >/dev/null \
+    || fail "standing answer failed"
+  cc=$(grep -c 'captain-hold-standing-call' "$channel" 2>/dev/null || true)
+  [ "${cc:-0}" = 0 ] || fail "answering a standing hold posted a resolved line: $(cat "$channel")"
+
+  # A plain hold on the same task is an ordinary captain call again.
+  run_captain "$mate" hold standing-call --reason "now a real choice" >/dev/null \
+    || fail "plain re-hold after a standing hold failed"
+  assert_grep 'needs-decision [key=captain-hold-standing-call-2]' \
+    <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "a plain hold after a standing one did not publish"
+
+  # An active plain hold cannot become a standing one: its open key would never close.
+  rc=0
+  run_captain "$mate" hold standing-call --reason "now a real choice" --until 2099-02-01 --standing \
+    >/dev/null 2>"$mate/standing-active.err" || rc=$?
+  [ "$rc" -ne 0 ] || fail "--standing was accepted over an active published hold"
+  pass "a standing hold keeps its date gate and posts nothing to the parent channel; plain holds are unchanged"
+}
+
 test_decision_hold_refuses_a_reason_without_options_and_recommendation() {
   local home err id rc
   home=$(make_home hold-shape)
@@ -3717,6 +3778,7 @@ test_decision_hold_refuses_a_reason_without_options_and_recommendation() {
   pass "a decision or policy hold names its options and a recommendation; waits that are not choices stay exempt"
 }
 
+test_standing_hold_posts_no_parent_decision
 test_reconcile_closes_with_evidence_or_keeps_the_call_open
 test_reconcile_outcomes_retry_partial_failures_once
 test_unbound_source_closes_no_hold
