@@ -3753,11 +3753,13 @@ make_remote_scratch_case() {  # <name> [mark]
   local case_dir
   case_dir=$(make_landed_scratch_case "$1")
   mkdir -p "$case_dir/remote/fm-scratch/task-x2"
-  printf '%s\n' '#!/bin/bash' \
-    'while [ $# -gt 0 ]; do case $1 in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done' \
-    'host=$1; shift; echo "$host" >> "$FAKE_SSH_LOG"' \
-    '[ "$host" = down ] && exit 255' \
-    'shift; HOME="$FAKE_REMOTE_HOME" exec /bin/bash "$@"' > "$case_dir/fakessh"
+  cat > "$case_dir/fakessh" <<'SH'
+#!/bin/bash
+while [ $# -gt 0 ]; do case $1 in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done
+host=$1; shift; echo "$host" >> "$FAKE_SSH_LOG"
+[ "$host" = down ] && exit 255
+shift; HOME="$FAKE_REMOTE_HOME" exec /bin/bash "$@"
+SH
   chmod +x "$case_dir/fakessh"
   if [ "${2:-}" = mark ]; then
     FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" \
