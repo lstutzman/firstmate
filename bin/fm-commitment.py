@@ -478,7 +478,7 @@ STACK_PR_JQ = ('.[] | {n: .number, h: .head.ref, b: .base.ref, t: .title, u: .up
                'notes: [(.body // "") | split("\\n")[] | select(startswith("pc-independence-note:"))]} | tojson')
 
 
-FILES_JQ = '.[] | (.filename, (.previous_filename // empty)) | tojson'
+FILES_JQ = '.[] | [.filename, (.previous_filename // empty)] | tojson'
 
 COMMENT_NOTE_JQ = '.[] | (.body // "") | split("\\n")[] | select(startswith("pc-independence-note:")) | tojson'
 
@@ -496,7 +496,16 @@ def _read_pr_lines(args, timeout, query, link, jq=STACK_PR_JQ):
     for line in proc.stdout.decode("utf-8", "replace").split("\n"):
         if not line.strip():
             continue
-        if jq is COMMENT_NOTE_JQ or jq is FILES_JQ:
+        if jq is FILES_JQ:
+            try:
+                names = json.loads(line)
+            except ValueError:
+                names = None
+            if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+                raise ReadFailed("GitHub answered a file line this check cannot read", query, link)
+            prs.append(names)
+            continue
+        if jq is COMMENT_NOTE_JQ:
             try:
                 text = json.loads(line)
             except ValueError:
@@ -615,11 +624,11 @@ PR_FILES_LIMIT = 3000  # GitHub lists at most this many files of a PR; a full li
 
 def _pr_files(parsed, pr, query, link):
     """The set of paths a PR changes (a rename counts both names); raises ReadFailed when the list may be cut short."""
-    files = set(_read_pr_lines(["/repos/%s/pulls/%d/files?per_page=100" % (parsed["repo"], pr["n"]), "--paginate"],
-                               check_timeout() * STACK_PAGES, query, link, FILES_JQ))
-    if len(files) >= PR_FILES_LIMIT:
+    entries = _read_pr_lines(["/repos/%s/pulls/%d/files?per_page=100" % (parsed["repo"], pr["n"]), "--paginate"],
+                             check_timeout() * STACK_PAGES, query, link, FILES_JQ)
+    if len(entries) >= PR_FILES_LIMIT:
         raise ReadFailed("pull request %d lists %d files, the most GitHub returns" % (pr["n"], PR_FILES_LIMIT), query, link)
-    return files
+    return {name for names in entries for name in names}
 
 
 def _line_merged(path, entries):

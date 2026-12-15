@@ -413,7 +413,7 @@ printf '%s\n' "\$*" >> "$dir/gh.calls"
 [ ! -e "$dir/gh-fail" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
 case "\$*" in
   */issues/*/comments*) jq -Rc . "$dir/comments-\$(printf '%s' "\$*" | sed 's|.*/issues/\([0-9]*\)/comments.*|\1|').txt" 2>/dev/null || true ;;
-  */pulls/*/files*) jq -Rc . "$dir/files-\$(printf '%s' "\$*" | sed 's|.*/pulls/\([0-9]*\)/files.*|\1|').txt" 2>/dev/null || true ;;
+  */pulls/*/files*) [ ! -e "$dir/files-fail" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }; jq -Rc 'split("\\t")' "$dir/files-\$(printf '%s' "\$*" | sed 's|.*/pulls/\([0-9]*\)/files.*|\1|').txt" 2>/dev/null || true ;;
   *state=closed*page=1\ *) cat "$dir/closed.jsonl" 2>/dev/null || true ;;
   *state=closed*) ;;
   *) cat "$dir/pulls.jsonl" ;;
@@ -629,9 +629,16 @@ SERVER
   printf 'a/one.cs\nui-text-seed.lock.txt\n' > "$dir/files-13.txt"
   printf 'b/two.cs\nui-text-seed.lock.txt\n' > "$dir/files-14.txt"
   { pr 13 'feat: three (PC-3)' fm/three staging "$now" "" "$sha_a"; pr 14 'feat: seven (PC-7)' fm/seven staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
-  : > "$dir/gh-fail"
+  : > "$dir/files-fail"
   assert_equals "amber" "$(jq -r '.[0].colour' <<<"$(verdict)")" "an unreadable file list is amber, never a pass"
-  rm -f "$dir/gh-fail"
+  rm -f "$dir/files-fail"
+  printf 'a/one.cs\tshared/x.cs\nui-text-seed.lock.txt\n' > "$dir/files-13.txt"
+  printf 'b/two.cs\nshared/x.cs\nui-text-seed.lock.txt\n' > "$dir/files-14.txt"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a rename's old name counts as a shared file"
+  { for i in $(seq 1600); do printf 'new/%d.cs\told/%d.cs\n' "$i" "$i"; done; printf 'ui-text-seed.lock.txt\n'; } > "$dir/files-13.txt"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "1601 listed files, 1600 of them renames, is a full list"
+  { for i in $(seq 2999); do printf 'a/%d.cs\n' "$i"; done; printf 'ui-text-seed.lock.txt\n'; } > "$dir/files-13.txt"
+  assert_equals "amber" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a list of 3000 files may be cut short and is amber"
   # with both exemptions, a pair that overlaps elsewhere still needs its notes
   rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0, "independence_parents": ["PC-100"], "line_merged_files": ["ui-text-seed.lock.txt"]}])]'
   home=$(new_home stack-both)
