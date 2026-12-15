@@ -63,10 +63,10 @@ function heredocLineIsData(before, rest) {
 }
 
 // Fail closed: the line scan is only trusted while no earlier quote is still
-// open, no backslash, comment, or backtick could change how bash reads the
-// quotes, no other heredoc is open, and no function could shadow the command word.
+// open, no backslash, comment, backtick, parenthesis, or ${ or $[ expansion
+// could change how bash reads the quotes, no other heredoc is open, and no function could shadow the command word.
 const SHADOWABLE_COMMAND = /\bfunction\b|[A-Za-z0-9_]\s*\(\s*\)|\balias\b/;
-const QUOTE_UNSAFE = /[\\#`]/;
+const QUOTE_UNSAFE = /[\\#`()]|\$[{[]/;
 
 function stripDataHeredocBodies(source) {
   const lines = source.split("\n");
