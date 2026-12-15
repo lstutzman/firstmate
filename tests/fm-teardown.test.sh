@@ -949,7 +949,18 @@ test_teardown_writes_the_dispatch_outcome_receipt() {
   assert_equals 'outcome jr-tear3 task-x1 false reported scout null' \
     "$(cat "$case_dir/receipts"/*.jsonl | jq -r '[.kind, .receipt_id, .subject, .misroute, .outcome, .task_kind, .mode] | map(tostring) | join(" ")')" \
     "a scout's cleanup records its dispatch as reported, with no ship mode"
-  pass "teardown writes the dispatch outcome receipt only for a task dispatched against one: landed, cancelled or reported"
+  case_dir=$(make_case dispatch-outcome-unverified)
+  write_meta "$case_dir" no-mistakes ship
+  mkdir -p "$case_dir/project/sub"
+  sed -i "s|^project=.*|project=$case_dir/project/sub|" "$case_dir/state/task-x1.meta"
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' 'dispatch_receipt=jr-tear4' >> "$case_dir/state/task-x1.meta"
+  seed_backlog_in_flight "$case_dir"
+  FM_JEV_RECEIPTS_DIR="$case_dir/receipts" run_teardown "$case_dir" > "$case_dir/stdout" 2>&1 \
+    || fail "teardown failed for a project that is not a clone root: $(cat "$case_dir/stdout")"
+  assert_equals 'outcome jr-tear4 task-x1 false unverified no-mistakes https://github.com/example/repo/pull/7' \
+    "$(cat "$case_dir/receipts"/*.jsonl | jq -r '[.kind, .receipt_id, .subject, .misroute, .outcome, .mode, .pr] | map(tostring) | join(" ")')" \
+    "a ship whose backlog item was left open because its project is not a clone root records unverified, never landed"
+  pass "teardown writes the dispatch outcome receipt only for a task dispatched against one: landed, cancelled, reported or unverified"
 }
 
 test_teardown_closes_a_gerrit_task_with_its_change_url_as_a_note() {
