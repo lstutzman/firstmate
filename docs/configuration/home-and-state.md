@@ -195,13 +195,13 @@ Age-based retention works independently of the selected backlog backend and keep
 
 ## Remote scratch hosts (config/remote-scratch-hosts)
 
-The optional local, gitignored `config/remote-scratch-hosts` file lists the ssh hosts or aliases, one per line, where this home's tasks leave scratch, for example `deepthought`. Blank lines and `#` comments are ignored.
-It is off by default: without the file, teardown clears only this host's `~/fm-scratch/<task-id>`, as before.
-With it, after the local step `bin/fm-teardown.sh` runs `bin/fm-remote-scratch.sh clear <task-id>`, which clears `~/fm-scratch/<task-id>` on each listed host over `ssh -o BatchMode=yes` with the same landed-work guard as the local step.
-A folder with uncommitted, untracked, unpushed or stashed git work, one git or `find` cannot read, or one holding files owned by another user is kept and reported; an unreachable host is reported; neither fails or blocks the teardown.
+A task that builds or tests on another host over ssh, for example `deepthought`, leaves `~/fm-scratch/<task-id>` there.
+When the task first uses a host, the overflow or gate-host run calls `bin/fm-remote-scratch.sh mark <task-id> <host>`: it creates the folder if absent, writes the owner marker `.fm-scratch-owner` (this home as `uname -n`:`$FM_HOME`, and the task id), and records the host in `state/<task-id>.remote-scratch-hosts`. It never replaces another home's or task's marker.
+At teardown, after the local step, `bin/fm-teardown.sh` runs `bin/fm-remote-scratch.sh clear <task-id>` on the recorded hosts plus any listed in the optional local, gitignored `config/remote-scratch-hosts` (one ssh host or alias per line; blank lines and `#` comments are ignored), then removes the host record.
+A folder is cleared only when its marker names this home and this task, and under the same landed-work guard as the local step, over `ssh -o BatchMode=yes`.
+A folder with no marker or another owner's marker, one with uncommitted, untracked, unpushed or stashed git work, one git or `find` cannot read, or one holding files owned by another user is kept and reported; an unreachable host is reported; none of these fails or blocks the teardown.
 Only the one folder named exactly the task id is touched, and a `--force` teardown clears no remote scratch.
-Hosts are probed at teardown rather than recorded per task because overflow runs and gate-host steering live outside this repository.
-`bin/fm-remote-scratch.sh sweep [--host <host>]` is the list-only companion: it prints this home's closed tasks' folders on one host (default `deepthought`) with size and the guard's verdict, and deletes nothing.
+`bin/fm-remote-scratch.sh sweep [--host <host>]` is the list-only companion: on one host (default `deepthought`) it prints this home's closed tasks' folders with size and verdict, and every unmarked or other-owner folder with the reason it is never deleted. It deletes nothing.
 The file is a home-local preference and is not inherited by secondmate homes. [`bin/fm-remote-scratch.sh`](../../bin/fm-remote-scratch.sh) owns the contract.
 
 ## Record hygiene report (config/record-hygiene)
