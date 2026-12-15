@@ -70,6 +70,10 @@ Repeat and edge cases:
 - Re-holding released work starts a new timestamped lifecycle.
 - A closed task is refused rather than reopened.
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
+- `--standing` (needs `--until`) marks a recurring dated check that is not a captain call.
+  The daily post to main comes from two places: `hold` publishes a `needs-decision [until=<date>]` line to the parent channel, and `open_decision_reminder_tick` in `bin/fm-watch.sh` re-arms that key from 00:00 UTC on the date.
+  A standing occurrence records a marker under `state/captain-hold-standing` and publishes nothing, hold or answer, so the reminder has no key; the date gate stays in the backlog.
+  `--standing` is refused over an active hold that already published its decision, and a hold without it behaves as before.
 - `--origin` resolves the backend origin identity before writing the hold-set stamp.
   The association lives on its own `Captain hold origin:` body line; [completion inventory checks](#recording-a-reviewed-inventory-complete) own how it is verified.
   The ordering above prevents an interrupted or refused backend hold from publishing the new association, even when an old captain hold is still active or date-expired.

@@ -21,7 +21,7 @@
 #
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
-#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--origin-key <key>] [--until YYYY-MM-DD] \
+#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--origin-key <key>] [--until YYYY-MM-DD [--standing]] \
 #     [--cause <policy|credential|sudo|tool|decision|physical|external>]   (why the ask exists; default decision)
 #     [--recommend <answer> --default-by <YYYY-MM-DDTHH:MM:SSZ> --class <class> [--touches <path>]...]
 #   fm-captain-hold.sh answer <task-id> --decision-file <path|-> [--release (--phases-filed <id>[,<id>...] | --no-phases)]   (- reads stdin)
@@ -377,8 +377,13 @@
 # covers and card only the hold; the key fold ignores the field. A `hold --until` adds the
 # structured `[until=YYYY-MM-DD]` field to that line, which the parent watcher's
 # open-decision reminders read to keep the relayed key quiet until that date
-# (bin/fm-watch.sh open_decision_reminder_tick). A main home has no channel and
-# publishes nothing.
+# (bin/fm-watch.sh open_decision_reminder_tick). A `hold --until <date> --standing`
+# (a recurring dated check, not a captain call) records a marker for that occurrence
+# under state/captain-hold-standing and publishes nothing for it, hold or answer, so
+# no needs-decision key exists for the reminder to re-arm; the date gate stays in
+# the backlog. --standing needs --until, and is refused over an active hold that
+# already published its decision. A hold without it behaves as before. A main home
+# has no channel and publishes nothing.
 # The hold or answer is already durable in the backlog, so a channel that
 # cannot be written is reported as `actionable:` on stderr rather than undoing
 # the record; bin/fm-inactive-reconcile.sh's diagnostics name a broken binding.
@@ -419,10 +424,19 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-line-cap-lib.sh"
 
+# `hold --standing` records this marker for the hold occurrence; the occurrence
+# then publishes nothing to the parent channel, hold or resolution.
+standing_path() { printf '%s/captain-hold-standing/%s-%s\n' "$STATE" "$1" "$2"; }
+
 PARENT_HOLD_PUBLISHED=0
 publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [<cause>] [until-date] [origin-key]
   local id=$1 occurrence=$2 verb=$3 note=$4 cause=${5:-} until=${6:-} origin_key=${7:-} rc=0 tag='' head body destination line rest latest='' key
   PARENT_HOLD_PUBLISHED=0
+  # Nothing was published for a standing occurrence, so there is nothing to close.
+  if [ -e "$(standing_path "$id" "$occurrence")" ]; then
+    PARENT_HOLD_PUBLISHED=1
+    return 0
+  fi
   key="captain-hold-$id-$occurrence"
   [ -z "$cause" ] || tag=" [cause=$cause]"
   head="$verb [key=$key]"
@@ -1538,7 +1552,7 @@ require_decision_shape() {  # <cause> <reason> <until> <recommend-flag>
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local cause=decision parent_verb origin_key='' existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
-  local clear_default=0
+  local clear_default=0 standing=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1549,6 +1563,7 @@ command_hold() {
       --origin) shift; origin=${1:-} ;;
       --origin-key) shift; origin_key=${1:-} ;;
       --until) shift; until=${1:-} ;;
+      --standing) standing=1 ;;
       --cause) shift; cause=${1:-} ;;
       --recommend) shift; DEFAULT_RECOMMEND=${1:-} ;;
       --default-by) shift; DEFAULT_BY=${1:-} ;;
@@ -1559,6 +1574,7 @@ command_hold() {
     shift
   done
   validate_slug task-id "$id"
+  [ "$standing" = 0 ] || [ -n "$until" ] || fail "--standing needs --until: a standing item keeps its date gate"
   # status_line_cause owns the vocabulary; a value it cannot read back is unknown.
   [ "$(status_line_cause "needs-decision [cause=$cause]:")" = "$cause" ] \
     || fail "--cause must be one of policy, credential, sudo, tool, decision, physical, external: $cause"
@@ -1600,6 +1616,11 @@ command_hold() {
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
+      # An open parent decision for this occurrence would never close under a standing marker.
+      if [ "$standing" = 1 ] \
+        && [ ! -e "$(standing_path "$id" "$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))")" ]; then
+        fail "active call $id already published a parent decision; answer it before holding it --standing"
+      fi
       # An active call keeps the default it published; only an identical repeat
       # passes. A deferral (--until) is the captain's answer: it drops the
       # default unless it brings a fresh one, which replaces it.
@@ -1681,6 +1702,13 @@ command_hold() {
       || fail "could not record the origin key for $id"
   else
     origin_key=$(cat "$(origin_key_path "$id" "$occurrence")" 2>/dev/null || true)
+  fi
+  if [ "$standing" = 1 ]; then
+    { mkdir -p "$(dirname "$(standing_path "$id" "$occurrence")")" \
+      && : > "$(standing_path "$id" "$occurrence")"; } \
+      || fail "could not record the standing marker for $id"
+  else
+    rm -f -- "$(standing_path "$id" "$occurrence")"
   fi
   if [ -n "$DEFAULT_BY" ]; then
     write_default_record "$id" "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" \
