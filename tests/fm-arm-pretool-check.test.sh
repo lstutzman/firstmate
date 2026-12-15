@@ -271,6 +271,54 @@ test_direct_policy_contract() {
   assert_policy direct-heredoc-watcher $'deny\twatcher-redirection' "$heredoc_watcher"
 }
 
+# A quoted-delimiter heredoc body fed to cat or a non-shell interpreter is data,
+# even when unsupported grammar elsewhere sends the command down the raw-text path.
+# Driven through the --claude stdin entry form, as the false positive was seen.
+assert_claude_stdin() {
+  local id=$1 expected_rc=$2 command=$3 rc
+  jq -n --arg c "$command" '{tool_name:"Bash",tool_input:{command:$c}}' | env -u FM_TASK_ID "$CHECK" --claude >/dev/null 2>&1
+  rc=$?
+  [ "$rc" -eq "$expected_rc" ] || fail "$id claude stdin expected exit $expected_rc, got $rc for: $command"
+  pass "claude stdin $id: exit $expected_rc"
+}
+
+test_heredoc_prose_is_data() {
+  local py cat_body py_loop cat_if py_time py_lex cat_tabs
+  py=$'python3 - <<\'PY\'\nprint(\'bin/fm-watch.sh\', \'bin/fm-captain-hold.sh\')\nPY'
+  cat_body=$'cat <<\'EOF\'\nbin/fm-watch.sh\nEOF'
+  py_loop=$'for f in a b; do python3 - "$f" <<\'PY\'\nprint(\'bin/fm-watch.sh\')\nPY\ndone'
+  cat_if=$'if true; then cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\nfi'
+  py_time=$'time python3 <<\'PY\'\nprint(\'bin/fm-watch.sh\')\nPY'
+  py_lex=$'python3 <<\'PY\'\nprint(\'bin/fm-watch.sh\')\nPY\necho \'unterminated'
+  cat_tabs=$'if true; then cat <<-\'EOF\'\n\tbin/fm-watch.sh\n\tEOF\nfi'
+  assert_claude_stdin heredoc-python-data 0 "$py"
+  assert_claude_stdin heredoc-cat-data 0 "$cat_body"
+  assert_claude_stdin heredoc-python-in-loop-data 0 "$py_loop"
+  assert_claude_stdin heredoc-cat-in-if-data 0 "$cat_if"
+  assert_claude_stdin heredoc-python-after-time-data 0 "$py_time"
+  assert_claude_stdin heredoc-python-then-lexer-error-data 0 "$py_lex"
+  assert_claude_stdin heredoc-cat-tab-stripped-data 0 "$cat_tabs"
+}
+
+test_heredoc_prose_carveout_stays_narrow() {
+  local bash_body sh_body cat_pipe_sh unquoted outside cat_sub
+  bash_body=$'for f in a; do bash <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  sh_body=$'if true; then sh <<\'EOF\'\nbin/fm-watch-arm.sh &\nEOF\nfi'
+  cat_pipe_sh=$'if true; then cat <<\'EOF\' | bash\nbin/fm-watch.sh\nEOF\nfi'
+  unquoted=$'if true; then cat <<EOF\nbin/fm-watch.sh\nEOF\nfi'
+  outside=$'if true; then cat <<\'EOF\'\nsafe\nEOF\nbin/fm-watch.sh\nfi'
+  cat_sub=$'bash -c "$(cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\n)"; for f in a; do :; done'
+  assert_claude_stdin heredoc-bash-body-denied 2 "$bash_body"
+  assert_claude_stdin heredoc-sh-body-denied 2 "$sh_body"
+  assert_claude_stdin heredoc-cat-piped-to-shell-denied 2 "$cat_pipe_sh"
+  assert_claude_stdin heredoc-unquoted-delimiter-denied 2 "$unquoted"
+  assert_claude_stdin heredoc-protected-after-body-denied 2 "$outside"
+  assert_claude_stdin heredoc-cat-substitution-into-shell-denied 2 "$cat_sub"
+  assert_claude_stdin real-pkill-denied 2 "pkill -f bin/fm-watch.sh"
+  assert_claude_stdin real-kill-pgrep-denied 2 'kill $(pgrep -f fm-watch.sh)'
+  assert_claude_stdin real-loop-pkill-denied 2 'while true; do pkill -f fm-watch.sh; done'
+}
+
 # --- CLI parsing -------------------------------------------------------------
 
 test_command_equals_form() {
@@ -503,6 +551,8 @@ test_shellcheck_clean() {
 
 test_full_acceptance_matrix
 test_direct_policy_contract
+test_heredoc_prose_is_data
+test_heredoc_prose_carveout_stays_narrow
 test_command_equals_form
 test_background_flag_accepted_and_non_gating
 test_unknown_flag_errors

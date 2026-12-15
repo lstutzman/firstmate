@@ -44,7 +44,44 @@ function parseArguments(argv) {
 }
 
 function rawMentionsProtected(command) {
-  return /(?:^|[/\s'"`(])fm-watch(?:-(?:arm|checkpoint))?\.sh\b/.test(normalizeLineContinuations(command));
+  return /(?:^|[/\s'"`(])fm-watch(?:-(?:arm|checkpoint))?\.sh\b/.test(stripDataHeredocBodies(normalizeLineContinuations(command)));
+}
+
+// Raw-text fallback only: unsupported grammar or a lexer error leaves no token
+// stream, so drop the body of a quoted-delimiter heredoc whose command word is
+// cat or a non-shell interpreter, because that body is data. Anything else
+// (a shell, an unquoted delimiter, a pipe or substitution on the line, an
+// unterminated body) keeps its body in the scanned text.
+const HEREDOC_DATA_COMMANDS = /^(?:cat|python[0-9.]*|node|perl|ruby)$/;
+const HEREDOC_LINE = /^([^<]*?)<<(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)")(.*)$/;
+
+function heredocLineIsData(before, rest) {
+  if (/\$\(|`|<\(|>\(|[()]|<</.test(before) || /[|()`]|\$\(|<</.test(rest)) return false;
+  const chunk = before.split(/;|&&|\|\||&|\n/).at(-1).trim().split(/\s+/).filter(Boolean);
+  while (chunk.length > 0 && (/^(?:then|do|else|!|time)$/.test(chunk[0]) || /^[A-Za-z_][A-Za-z0-9_]*=\S*$/.test(chunk[0]))) chunk.shift();
+  return chunk.length > 0 && HEREDOC_DATA_COMMANDS.test(basename(chunk[0]));
+}
+
+function stripDataHeredocBodies(source) {
+  const lines = source.split("\n");
+  const kept = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    kept.push(lines[i]);
+    const match = HEREDOC_LINE.exec(lines[i]);
+    if (!match || !heredocLineIsData(match[1], match[5])) continue;
+    const delimiter = match[3] || match[4];
+    let end = -1;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if ((match[2] ? lines[j].replace(/^\t+/, "") : lines[j]) === delimiter) {
+        end = j;
+        break;
+      }
+    }
+    if (end === -1) continue;
+    kept.push(lines[end]);
+    i = end;
+  }
+  return kept.join("\n");
 }
 
 function rawMentionsBroadKill(command) {
