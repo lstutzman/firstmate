@@ -878,8 +878,10 @@ settle_pending() {  # <id>
 # visit_lanes <cursor> <visit> <id>... runs <visit> on each lane, starting at
 # the lane saved in <cursor> and wrapping around. When the tick runs out of time
 # it saves the next lane there, so a slow early lane cannot starve later ones.
+# It always visits one lane first, so every tick advances the cursor even when
+# the deadline has already passed (the visit itself is bounded by step_secs).
 visit_lanes() {  # <cursor> <visit> <id>...
-  local cursor=$1 visit=$2 start id
+  local cursor=$1 visit=$2 start id visited=0
   local -a first=() rest=()
   shift 2
   start=$(cat "$cursor" 2>/dev/null || true)
@@ -887,10 +889,11 @@ visit_lanes() {  # <cursor> <visit> <id>...
     if [[ "$id" < "$start" ]]; then rest+=("$id"); else first+=("$id"); fi
   done
   for id in ${first[@]+"${first[@]}"} ${rest[@]+"${rest[@]}"}; do
-    if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+    if [ "$visited" = 1 ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then
       printf '%s\n' "$id" > "$cursor"
       return 1
     fi
+    visited=1
     "$visit" "$id"
   done
   rm -f -- "$cursor"
