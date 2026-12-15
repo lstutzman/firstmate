@@ -11,6 +11,8 @@
 # Matrix:
 #   mark   new folder                        -> created, marker written, host recorded once
 #   mark   another owner's marker            -> refused, marker unchanged, nothing recorded
+#   mark   existing unmarked folder          -> refused (empty or not), left unmarked
+#   mark   another home marks this one's     -> refused, the first marker stays
 #   clear  recorded host (mark round trip)   -> cleared without --host
 #   clear  no marker / another owner's marker-> kept with the reason, never deleted
 #   clear  landed repo                       -> cleared, siblings untouched
@@ -257,7 +259,33 @@ test_unmarked_and_other_owner_folders_are_never_deleted() {
   assert_equals 1 "$(rc_of "$w")" "mark must refuse another owner's folder"
   assert_grep "home=elsewhere:/other/home" "$w/remote/fm-scratch/task-b/.fm-scratch-owner" "another owner's marker must stay"
   [ ! -e "$w/state/task-b.remote-scratch-hosts" ] || fail "a refused mark must record no host"
+  mkdir -p "$w/remote/fm-scratch/task-e"
+  for name in task-a task-e; do
+    run_script "$w" mark "$name" box
+    assert_equals 1 "$(rc_of "$w")" "mark must refuse the existing unmarked folder $name"
+    assert_grep "without an owner marker" "$w/stderr" "the refused unmarked folder $name must be reported"
+    [ ! -e "$w/remote/fm-scratch/$name/.fm-scratch-owner" ] || fail "a refused mark must leave $name unmarked"
+    [ ! -e "$w/state/$name.remote-scratch-hosts" ] || fail "a refused mark must record no host for $name"
+  done
+  run_script "$w" clear task-e --host box
+  assert_present "$w/remote/fm-scratch/task-e" "an empty unmarked folder must be kept"
   pass "an unmarked or other-owner folder is kept and reported, and mark never takes it over"
+}
+
+test_a_second_home_cannot_mark_a_folder_this_home_marked() {
+  local w; w=$(make_world second-home)
+  run_script "$w" mark task-a box
+  assert_equals 0 "$(rc_of "$w")" "the first mark must succeed"
+  cp "$w/remote/fm-scratch/task-a/.fm-scratch-owner" "$w/first-marker"
+  FM_HOME=/some/other/home run_script "$w" mark task-a box
+  assert_equals 1 "$(rc_of "$w")" "another home's mark must be refused"
+  assert_grep "already marked by another home or task" "$w/stderr" "the refusal must name the other owner"
+  cmp -s "$w/first-marker" "$w/remote/fm-scratch/task-a/.fm-scratch-owner" || fail "the first marker must stay unchanged"
+  FM_HOME=/some/other/home run_script "$w" clear task-a --host box
+  assert_present "$w/remote/fm-scratch/task-a/.fm-scratch-owner" "another home's clear must keep the folder"
+  run_script "$w" clear task-a --host box
+  assert_absent "$w/remote/fm-scratch/task-a" "the marking home's clear must clear the folder it created"
+  pass "a second home cannot mark or clear a folder the first home created and marked"
 }
 
 test_keeps_a_folder_holding_files_of_another_user() {
@@ -320,6 +348,7 @@ fm_test_run \
   test_no_hosts_means_no_ssh_call \
   test_mark_writes_the_owner_marker_and_records_the_host_once \
   test_unmarked_and_other_owner_folders_are_never_deleted \
+  test_a_second_home_cannot_mark_a_folder_this_home_marked \
   test_keeps_a_folder_holding_files_of_another_user \
   test_sweep_lists_closed_unmarked_and_other_owner_folders_and_deletes_nothing \
   test_sweep_on_an_unreachable_host_is_an_error_not_an_empty_list

@@ -196,7 +196,9 @@ Age-based retention works independently of the selected backlog backend and keep
 ## Remote scratch hosts (config/remote-scratch-hosts)
 
 A task that builds or tests on another host over ssh, for example `deepthought`, leaves `~/fm-scratch/<task-id>` there.
-When the task first uses a host, the overflow or gate-host run calls `bin/fm-remote-scratch.sh mark <task-id> <host>`: it creates the folder if absent, writes the owner marker `.fm-scratch-owner` (this home as `uname -n`:`$FM_HOME`, and the task id), and records the host in `state/<task-id>.remote-scratch-hosts`. It never replaces another home's or task's marker.
+Before its first copy to a host, the overflow or gate-host run calls `bin/fm-remote-scratch.sh mark <task-id> <host>`: it creates the folder, writes the owner marker `.fm-scratch-owner` with noclobber (this home as `uname -n`:`$FM_HOME`, and the task id), and records the host in `state/<task-id>.remote-scratch-hosts`.
+A folder that already carries this home's and task's marker succeeds unchanged; any other existing folder, unmarked or marked by another owner, empty or not, is refused and nothing is written, so a marker proves this home created the folder.
+The caller must use the same `FM_HOME` as teardown: a different `FM_HOME` reads as another owner, and that folder is never cleared.
 At teardown, after the local step, `bin/fm-teardown.sh` runs `bin/fm-remote-scratch.sh clear <task-id>` on the recorded hosts plus any listed in the optional local, gitignored `config/remote-scratch-hosts` (one ssh host or alias per line; blank lines and `#` comments are ignored), then removes the host record.
 A folder is cleared only when its marker names this home and this task, and under the same landed-work guard as the local step, over `ssh -o BatchMode=yes`.
 A folder with no marker or another owner's marker, one with uncommitted, untracked, unpushed or stashed git work, one git or `find` cannot read, or one holding files owned by another user is kept and reported; an unreachable host is reported; none of these fails or blocks the teardown.

@@ -11,10 +11,15 @@
 #   fm-remote-scratch.sh sweep [--host <host>]
 #
 # mark    Run when a task first uses a host (an overflow or gate-host run).
-#         Creates <host>:~/fm-scratch/<task-id> if absent and writes the owner
-#         marker .fm-scratch-owner into it: this home (`uname -n`:$FM_HOME) and
-#         the task id. An existing marker of another home or task is never
-#         replaced. On success it records the host in
+#         Creates <host>:~/fm-scratch/<task-id> and writes the owner marker
+#         .fm-scratch-owner into it (with noclobber): this home
+#         (`uname -n`:$FM_HOME) and the task id. A folder that already carries
+#         this home's and task's marker is kept and succeeds; any other existing
+#         folder, unmarked or marked by another owner, empty or not, is refused
+#         and nothing is written, because the marker must prove this home
+#         created the folder. So a caller marks before its first copy to the
+#         host, and uses the same FM_HOME as teardown: a different FM_HOME reads
+#         as another owner and is never cleared. On success it records the host in
 #         state/<task-id>.remote-scratch-hosts, which teardown removes when it
 #         finishes with the task. Exits 0 when marked, 1 otherwise.
 # clear   Clears ~/fm-scratch/<task-id> on each host, only when its marker
@@ -121,9 +126,12 @@ esac
 target=$root/$name
 if [ -L "$root" ]; then emit kept "$root is a symlink, never followed"; exit 0; fi
 if [ -L "$target" ]; then emit kept "is a symlink, never followed"; exit 0; fi
+created=0
 if [ "$mode" = mark ]; then
-  mkdir -p -- "$root" 2>/dev/null && { [ -d "$target" ] || mkdir -- "$target" 2>/dev/null; } \
-    || { emit error "cannot create $target"; exit 0; }
+  mkdir -p -- "$root" 2>/dev/null || { emit error "cannot create $root"; exit 0; }
+  if mkdir -- "$target" 2>/dev/null; then created=1
+  elif [ ! -d "$target" ]; then emit error "cannot create $target"; exit 0
+  fi
 fi
 [ -d "$target" ] || { emit absent "no such folder"; exit 0; }
 real_root=$(cd -P -- "$root" 2>/dev/null && pwd -P) || { emit kept "cannot resolve $root"; exit 0; }
@@ -134,11 +142,19 @@ marker=$real/.fm-scratch-owner
 got=
 if [ -f "$marker" ] && [ ! -L "$marker" ]; then got=$(cat -- "$marker" 2>/dev/null); fi
 if [ "$mode" = mark ]; then
-  if [ -z "$got" ] && [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
-    printf '%s\n' "$want" > "$marker" 2>/dev/null || { emit error "cannot write $marker"; exit 0; }
-    got=$want
+  if [ "$created" = 1 ]; then
+    if ! (set -C; printf '%s\n' "$want" > "$marker") 2>/dev/null; then
+      rmdir -- "$real" 2>/dev/null
+      emit error "cannot write $marker"
+      exit 0
+    fi
+    got=
+    if [ -f "$marker" ] && [ ! -L "$marker" ]; then got=$(cat -- "$marker" 2>/dev/null); fi
   fi
-  if [ "$got" = "$want" ]; then emit marked "$real"; else emit other-owner "already marked by another home or task: $got"; fi
+  if [ "$got" = "$want" ]; then emit marked "$real"
+  elif [ -z "$got" ]; then emit unmarked "folder exists without an owner marker, so this home never claims it"
+  else emit other-owner "already marked by another home or task: $got"
+  fi
   exit 0
 fi
 

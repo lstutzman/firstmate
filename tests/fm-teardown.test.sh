@@ -3752,7 +3752,7 @@ test_teardown_clears_only_the_task_scratch_folder() {
 make_remote_scratch_case() {  # <name> [mark]
   local case_dir
   case_dir=$(make_landed_scratch_case "$1")
-  mkdir -p "$case_dir/remote/fm-scratch/task-x1" "$case_dir/remote/fm-scratch/task-x2"
+  mkdir -p "$case_dir/remote/fm-scratch/task-x2"
   printf '%s\n' '#!/bin/bash' \
     'while [ $# -gt 0 ]; do case $1 in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done' \
     'host=$1; shift; echo "$host" >> "$FAKE_SSH_LOG"' \
@@ -3764,6 +3764,7 @@ make_remote_scratch_case() {  # <name> [mark]
       FM_SSH_BIN="$case_dir/fakessh" FAKE_SSH_LOG="$case_dir/ssh.log" FAKE_REMOTE_HOME="$case_dir/remote" \
       "$ROOT/bin/fm-remote-scratch.sh" mark task-x1 box >/dev/null || fail "mark must succeed"
   fi
+  mkdir -p "$case_dir/remote/fm-scratch/task-x1"
   printf 'junk\n' > "$case_dir/remote/fm-scratch/task-x1/junk.txt"
   printf 'sibling\n' > "$case_dir/remote/fm-scratch/task-x2/keep.txt"
   : > "$case_dir/ssh.log"
