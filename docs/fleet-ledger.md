@@ -31,7 +31,7 @@ Readers must ignore members and events they do not recognize, so later versions 
 | ------------------ | ---------------------------------------------- | ------------ |
 | `task.dispatched`  | `kind`, `project`, `harness`, `model`, `effort`, `skills_commit` | A new worker or second mate is launched. A relaunch of an existing task is not recorded here (see `task.relaunched`). |
 | `task.relaunched`  | `kind`, `project`, `harness`, `model`, `effort`, `skills_commit`, `text` | A replacement agent is launched for an existing task, so the harness, model and effort the task finished on are on record. Dispatch counts are unchanged. |
-| `task.status`      | `state`, `key`, `text`, `cause` and `dep` (when stated) | A complete, nonblank line in the task's status log is captured. |
+| `task.status`      | `state`, `key`, `text`, `cause`, `dep`, `audience` and `handoff` (when stated) | A complete, nonblank line in the task's status log is captured. |
 | `task.pr_ready`    | `pr`                                           | Firstmate records the task's PR as ready for review. |
 | `task.merged`      | `via` (`"pr"` or `"local"`), plus `pr` when `via` is `"pr"` | The task's PR merge is recorded, or its local-only branch landed. |
 | `task.cleaned_up`  | none                                           | The task's worker and local copy were removed. |
@@ -48,6 +48,7 @@ It is written each time firstmate records a PR for the task, so registering a re
 `key` is the line's `[key=...]` decision key, or `null`.
 `cause` is the line's `[cause=...]` tag (`policy`, `credential`, `sudo`, `tool`, `decision`, `physical` or `external`) and is absent when the line states none.
 `dep` is the line's `[dep=<kind>/<ref>]` dependency, such as `pr/<owner>/<repo>/<number>`, and is absent when the line names none; records written before it existed lack it.
+`audience` is the line's `[audience=<who>]` head tag, such as `main` for a call main settles rather than the captain, and `handoff` is the home named by a `[handoff=<home>]` tag in the head or opening the note; each is absent when the line carries no well-formed tag, and records written before they existed lack them.
 `text` is the status line after its first colon, verbatim, capped at 2000 characters; if the line has no colon, it is the whole line.
 
 Example:

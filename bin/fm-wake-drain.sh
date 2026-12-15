@@ -547,7 +547,7 @@ fm_status_replay_cap() {
 # when the fold later advances the cursor. Prints nothing when nothing is
 # unread, which is the common case.
 print_unread_status_section() {
-  local snapshot=${1:-} unread task line shown=0
+  local snapshot=${1:-} unread task line line_raw rejected_key shown=0
 
   if [ -n "$snapshot" ]; then
     unread=$(scan_unread_surface_snapshot "$STATE" "$snapshot") || return 1
@@ -560,11 +560,15 @@ print_unread_status_section() {
   while IFS=$(printf '\t') read -r task line; do
     [ -n "$task" ] || continue
     [ -n "$line" ] || continue
+    line_raw=$line
     line="$task $line"
     if [ "$shown" -eq 0 ]; then
       printf 'UNREAD STATUS (new since last drain, not re-printed after this presentation):\n' || return 1
     fi
     printf '%s\n' "$line" || return 1
+    if rejected_key=$(status_line_rejected_reserved_close "$line_raw"); then
+      printf 'WARNING: that resolved line closes nothing: %s is a reserved key that only its owner may close. Close it with bin/fm-send.sh %s --resolve-key %s '"'"'<answer>'"'"' or the pending-reply library (bin/fm-pending-reply-lib.sh).\n' "$rejected_key" "$task" "$rejected_key" || return 1
+    fi
     shown=$((shown + 1))
   done <<EOF
 $unread

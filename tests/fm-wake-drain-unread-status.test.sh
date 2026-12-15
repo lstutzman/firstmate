@@ -284,12 +284,51 @@ test_pending_reply_resolution_surfaces_once() {
   if grep -F 'OPEN DECISIONS' "$out" >/dev/null; then
     fail "the pending-reply resolution did not close its open decision: $(cat "$out")"
   fi
+  if grep -F 'WARNING: that resolved line closes nothing' "$out" >/dev/null; then
+    fail "a valid pending-reply close raised the closes-nothing warning: $(cat "$out")"
+  fi
 
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "second drain after pending-reply presentation failed"
   if grep -F 'pending-reply-resolved:' "$out" >/dev/null; then
     fail "an already-presented pending-reply resolution was replayed: $(cat "$out")"
   fi
   pass "a pending-reply resolution buried under a later note surfaces once and closes OPEN DECISIONS"
+}
+
+# A hand-written resolve on a reserved pending-reply key closes nothing (the
+# fold keeps it as ordinary status by design), so the drain must say so once,
+# naming the key and the sanctioned close path, and the decision stays open.
+test_hand_written_resolve_on_a_reserved_key_warns_once() {
+  local dir state out status key
+  dir=$(make_case reserved-handclose)
+  state="$dir/state"
+  out="$dir/drain.out"
+  status="$state/task6.status"
+  key=pending-reply-abcdef0123456789
+  prime_cursor "$state" "$status"
+
+  printf 'blocked [key=%s]: pending-reply-missed: task=task6 pending-reply-id=abcdef0123456789 request=ship it\n' "$key" >> "$status"
+  append_wake "$state" signal task6.status "signal: task6.status" \
+    || fail "queueing the pending-reply request signal failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" >/dev/null \
+    || fail "drain failed while acknowledging the pending-reply request"
+  printf 'resolved [key=%s]: handled it by hand\n' "$key" >> "$status"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain failed on a hand-written reserved-key resolve"
+  grep -F "task6 resolved [key=$key]: handled it by hand" "$out" >/dev/null \
+    || fail "the hand-written resolve was not presented: $(cat "$out")"
+  grep -F "WARNING: that resolved line closes nothing: $key" "$out" >/dev/null \
+    || fail "no warning for the hand-written reserved-key resolve: $(cat "$out")"
+  grep -F -e '--resolve-key' "$out" >/dev/null \
+    || fail "the warning did not name the sanctioned close path: $(cat "$out")"
+  grep -F "task6 [key=$key] blocked: pending-reply-missed:" "$out" >/dev/null \
+    || fail "the rejected resolve must leave the decision open: $(cat "$out")"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "second drain failed"
+  if grep -F 'WARNING: that resolved line closes nothing' "$out" >/dev/null; then
+    fail "the warning was replayed: $(cat "$out")"
+  fi
+  pass "a hand-written resolve on a reserved key warns once, names the close path, and leaves the decision open"
 }
 
 # The watcher's pending-reply close goes through the self-announced append, so
@@ -585,6 +624,7 @@ test_already_presented_notes_are_not_replayed
 test_brand_new_note_after_presentation_is_surfaced
 test_signal_annotation_surfaces_every_unread_note_not_only_the_newest
 test_pending_reply_resolution_surfaces_once
+test_hand_written_resolve_on_a_reserved_key_warns_once
 test_self_announced_pending_reply_close_still_surfaces
 test_unread_output_over_cap_remains_recoverable
 test_snapshot_does_not_ack_a_later_append
