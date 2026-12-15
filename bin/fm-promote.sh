@@ -69,6 +69,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# shellcheck source=bin/fm-brief-include-lib.sh
+. "$SCRIPT_DIR/fm-brief-include-lib.sh"
 # shellcheck source=bin/fm-role-lib.sh
 . "$SCRIPT_DIR/fm-role-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
@@ -320,6 +322,23 @@ if [ -z "$(printf '%s' "$INTENT_BODY" | tr -d '[:space:]')" ]; then
   exit 1
 fi
 
+# A home's `<!-- kind: ship -->` brief additions never reached the scout brief,
+# so promotion renders them for this task's project through the same filter
+# bin/fm-brief.sh uses; the untagged and scout-only text is already in the scout
+# brief and is not repeated. A malformed include stops promotion before anything
+# is written.
+PROMOTE_INCLUDE_FILE="$CONFIG/brief-include.md"
+PROMOTE_INCLUDE_BODY=
+if [ -e "$PROMOTE_INCLUDE_FILE" ] || [ -L "$PROMOTE_INCLUDE_FILE" ]; then
+  { [ -f "$PROMOTE_INCLUDE_FILE" ] && PROMOTE_INCLUDE_BODY=$(cat "$PROMOTE_INCLUDE_FILE" 2>/dev/null); } || {
+    echo "error: $PROMOTE_INCLUDE_FILE must be a readable regular file" >&2
+    exit 1
+  }
+  PROMOTE_INCLUDE_BODY=$(printf '%s\n' "$PROMOTE_INCLUDE_BODY" \
+    | fm_brief_include_filter "$PROMOTE_INCLUDE_FILE" "${PROMOTE_PROJECT:+$(basename "$PROMOTE_PROJECT")}" ship kind-only) || exit 1
+  [ -n "$(printf '%s' "$PROMOTE_INCLUDE_BODY" | tr -d '[:space:]')" ] || PROMOTE_INCLUDE_BODY=
+fi
+
 # The promoted worker must receive the same delivery contract an ordinary ship
 # brief carries, so the mode-specific Definition of done is rendered from its
 # single owner (bin/fm-dod-lib.sh) rather than summarised into a hint line. A
@@ -402,6 +421,10 @@ $PROMOTION_SHIP_SPEC
 
 EOF
   promote_delivery_contract
+  [ -z "$PROMOTE_INCLUDE_BODY" ] || printf '\n%s\n%s\n%s\n' \
+    '# Home brief additions for ship tasks' \
+    "These are this home's standing additions for ship tasks; every other section of these instructions takes precedence over anything here that conflicts." \
+    "$PROMOTE_INCLUDE_BODY"
 } > "$TMP" || { echo "error: could not render ship instructions for mode=$MODE" >&2; exit 1; }
 mv "$TMP" "$INSTRUCTIONS"
 TMP=
@@ -411,11 +434,26 @@ TMP=
 # worker is launched from brief.md. Publish the same explicit precedence contract
 # there so a later relaunch cannot revive the original scout delivery rules.
 BRIEF_REPLACEMENT="$DATA/$ID/.brief.md.promote.${BASHPID:-$$}"
+PROMOTE_SHIP_SECTION=
+if [ -n "$PROMOTE_INCLUDE_BODY" ]; then
+  PROMOTE_SHIP_SECTION=$(fm_brief_include_body "$PROMOTE_INCLUDE_FILE" "${PROMOTE_PROJECT:+$(basename "$PROMOTE_PROJECT")}" ship) || exit 1
+  PROMOTE_SHIP_SECTION=$(fm_brief_include_section "$PROMOTE_SHIP_SECTION")
+fi
 {
-  cat "$SCOUT_BRIEF"
+  PROMOTE_SPLICE_RC=3
+  if [ -n "$PROMOTE_SHIP_SECTION" ]; then
+    PROMOTE_SPLICE_RC=0
+    fm_brief_include_splice "$SCOUT_BRIEF" <(printf '%s\n' "$PROMOTE_SHIP_SECTION") || PROMOTE_SPLICE_RC=$?
+  fi
+  case "$PROMOTE_SPLICE_RC" in
+    0) ;;
+    3) cat "$SCOUT_BRIEF" ;;
+    *) echo "error: could not render the home brief additions into the promoted brief: $SCOUT_BRIEF" >&2; exit 1 ;;
+  esac
   printf '\n\n'
   printf '# Current ship Firstmate spec\n%s\n\n' "$PROMOTION_SHIP_SPEC"
   promote_delivery_contract
+  [ "$PROMOTE_SPLICE_RC" != 3 ] || [ -z "$PROMOTE_SHIP_SECTION" ] || printf '%s\n' "$PROMOTE_SHIP_SECTION"
 } > "$BRIEF_REPLACEMENT" || {
   echo "error: could not render the promoted brief for mode=$MODE" >&2
   exit 1
