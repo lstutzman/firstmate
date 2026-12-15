@@ -3265,8 +3265,34 @@ status_line_is_unread_surface() {  # <status-line>
   for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
     case "$key" in
       "$prefix"*)
+        # A hand-written resolve the fold rejects is surfaced too, so the drain
+        # can warn about it (status_line_rejected_reserved_close).
+        [ "$verb" = "$resolve" ] && return 0
         _fm_decision_key_transition_allowed "$key" "$note"
         return
+        ;;
+    esac
+  done
+  return 1
+}
+
+# Prints the reserved key and returns 0 when a status line is a resolve on a
+# reserved decision key whose note does not speak that namespace's vocabulary.
+# The fold treats such a line as ordinary status by design (see the reserved
+# decision-key namespaces note), so it closes nothing; the wake drain uses this
+# to say so instead of leaving it looking like a valid close.
+status_line_rejected_reserved_close() {  # <status-line> -> <key>
+  local line=$1 verb key note prefix
+  status_line_verb "$line" verb
+  [ "$verb" = "${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}" ] || return 1
+  key=$(_fm_decision_key "$line") || return 1
+  note=$(status_line_note "$line")
+  for prefix in ${FM_CLASSIFY_RESERVED_KEY_PREFIXES:-$FM_CLASSIFY_RESERVED_KEY_PREFIXES_DEFAULT}; do
+    case "$key" in
+      "$prefix"*)
+        _fm_decision_key_transition_allowed "$key" "$note" && return 1
+        printf '%s' "$key"
+        return 0
         ;;
     esac
   done
