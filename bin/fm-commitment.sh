@@ -66,7 +66,7 @@
 #   git      {args}          a read-only git list of this checkout: rev-list, log, ls-files or for-each-ref (no --output); with
 #                            --count the number it prints, otherwise the number of lines
 #   backlog  {home, regex}   lines of that home's data/backlog.md matching the regex
-#   stack    {repo, team, window_hours, independence_parents}  open PRs of the repo, and PRs closed or merged inside window_hours (default 48), read with
+#   stack    {repo, team, window_hours, independence_parents, line_merged_files}  open PRs of the repo, and PRs closed or merged inside window_hours (default 48), read with
 #                            gh-axi GET /repos/<repo>/pulls and grouped by Linear relation (the <team>-n items a PR's title, branch or
 #                            body cites; a shared Linear parent or a blocks link makes two PRs related, read through linear-token). The
 #                            count is the groups with two or more open PRs, however old, and no PR (open, or closed inside the window)
@@ -75,6 +75,12 @@
 #                            pair of its open PRs cites children of one listed parent, has no blocks link, and both PRs carry a
 #                            line 'pc-independence-note: other=<n> head=<sha> other-head=<sha> merge-tree=clean' (PR body or
 #                            comment) whose SHAs prefix both current heads; any conflict note at those heads keeps it counted.
+#                            line_merged_files (optional, distinct names or repository paths; a name with a slash is a whole path, any
+#                            other a base name) leaves out an unstacked group when every pair of its open PRs has no blocks link and
+#                            shares at least one changed file and only files on that list (GET /repos/<repo>/pulls/<n>/files, paginated,
+#                            renames counted under both names), with no note and no exempt parent. Any other shared file keeps the pair
+#                            counted unless the independence_parents rule above covers it. Source of the list: PropertyCompass2
+#                            assemble-pile.py (files it merges line by line), kept in step by hand; see docs/officers/lee-rules.json.
 # A read that fails, times out or answers something unexpected is unread: amber, never a count of 0.
 #
 # Colour (`check` prints it; the page-check officer shows it): derived on every run, never stored.

@@ -278,7 +278,7 @@ TEAM_RE = re.compile(r"[A-Z][A-Z0-9]{1,9}\Z")
 DATE_TOKEN_RE = re.compile(r"\{-(\d{1,3})d\}")
 GIT_READS = ("rev-list", "log", "ls-files", "for-each-ref")
 CHECK_KEYS = {"gh": {"repo", "q"}, "linear": {"team", "filter"}, "git": {"args"}, "backlog": {"home", "regex"},
-              "stack": {"repo", "team", "window_hours", "independence_parents"}}
+              "stack": {"repo", "team", "window_hours", "independence_parents", "line_merged_files"}}
 LINEAR_URL = "https://api.linear.app/graphql"
 LINEAR_QUERY = ("query($filter: IssueFilter){ organization { urlKey } "
                 "issues(filter: $filter, first: 250){ nodes { identifier } pageInfo { hasNextPage } } }")
@@ -345,7 +345,11 @@ def parse_check(spec):
         if (not isinstance(exempt, list) or ("independence_parents" in spec and not exempt) or len(set(map(str, exempt))) != len(exempt)
                 or not all(isinstance(i, str) and re.fullmatch(r"%s-\d+" % re.escape(spec["team"]), i) for i in exempt)):
             return None, "check %s: independence_parents must be a non-empty list of distinct %s items" % (cid, spec["team"])
-        parsed.update(repo=spec["repo"], team=spec["team"], window=window, independence_parents=exempt)
+        merged = spec.get("line_merged_files", [])
+        if (not isinstance(merged, list) or ("line_merged_files" in spec and not merged) or len(set(map(str, merged))) != len(merged)
+                or not all(isinstance(f, str) and f and not f.startswith("/") and not f.endswith("/") and "\0" not in f for f in merged)):
+            return None, "check %s: line_merged_files must be a non-empty list of distinct file names or repository paths" % cid
+        parsed.update(repo=spec["repo"], team=spec["team"], window=window, independence_parents=exempt, line_merged_files=merged)
     elif kind == "git":
         args = spec.get("args")
         if not isinstance(args, list) or not args or not all(isinstance(a, str) and a and "\0" not in a for a in args):
@@ -392,7 +396,8 @@ def query_link(parsed, now):
         return (("gh-axi api GET /repos/%s/pulls?state=open (--paginate) and ?state=closed (updated inside the window), then Linear "
                  "parent and blocks relations of the %s items they cite%s" % (parsed["repo"], parsed["team"], (
                      "; for a group under %s, the comments of its open PRs (independence notes)" % ", ".join(parsed["independence_parents"])
-                     if parsed.get("independence_parents") else ""))),
+                     if parsed.get("independence_parents") else "") + (
+                     "; for a group, the changed files of its open PRs (line-merged files)" if parsed.get("line_merged_files") else ""))),
                 "https://github.com/%s/pulls?q=%s" % (parsed["repo"], urllib.parse.quote("is:pr is:open", safe="")))
     return None
 
@@ -473,6 +478,8 @@ STACK_PR_JQ = ('.[] | {n: .number, h: .head.ref, b: .base.ref, t: .title, u: .up
                'notes: [(.body // "") | split("\\n")[] | select(startswith("pc-independence-note:"))]} | tojson')
 
 
+FILES_JQ = '.[] | (.filename, (.previous_filename // empty)) | tojson'
+
 COMMENT_NOTE_JQ = '.[] | (.body // "") | split("\\n")[] | select(startswith("pc-independence-note:")) | tojson'
 
 
@@ -489,7 +496,7 @@ def _read_pr_lines(args, timeout, query, link, jq=STACK_PR_JQ):
     for line in proc.stdout.decode("utf-8", "replace").split("\n"):
         if not line.strip():
             continue
-        if jq is COMMENT_NOTE_JQ:
+        if jq is COMMENT_NOTE_JQ or jq is FILES_JQ:
             try:
                 text = json.loads(line)
             except ValueError:
@@ -603,29 +610,55 @@ def _note_verdict(pr, other, texts):
     return "conflict" if "conflict" in seen else "clean" if "clean" in seen else None
 
 
+PR_FILES_LIMIT = 3000  # GitHub lists at most this many files of a PR; a full list may be cut short, so it is unread
+
+
+def _pr_files(parsed, pr, query, link):
+    """The set of paths a PR changes (a rename counts both names); raises ReadFailed when the list may be cut short."""
+    files = set(_read_pr_lines(["/repos/%s/pulls/%d/files?per_page=100" % (parsed["repo"], pr["n"]), "--paginate"],
+                               check_timeout() * STACK_PAGES, query, link, FILES_JQ))
+    if len(files) >= PR_FILES_LIMIT:
+        raise ReadFailed("pull request %d lists %d files, the most GitHub returns" % (pr["n"], PR_FILES_LIMIT), query, link)
+    return files
+
+
+def _line_merged(path, entries):
+    """True when path is on the line-merged list: an entry with a slash is a whole repository path, any other entry a base name."""
+    return any(path == e if "/" in e else path.rsplit("/", 1)[-1] == e for e in entries)
+
+
 def _independent_group(parsed, group, cited, relations, query, link):
-    """True when every pair of this unstacked group's open PRs shares an exempt parent, has no blocks link, and both PRs carry a clean independence
-    note naming the other at both current heads. Comments are read only here, so a group outside the exempt parents costs no
-    extra read."""
-    exempt = set(parsed.get("independence_parents") or [])
-    if not exempt:
+    """True when every pair of this unstacked group's open PRs has no blocks link and is independent: either the files both PRs
+    change are all line-merged files (at least one, none other), or the pair shares an exempt parent and both PRs carry a clean
+    independence note naming the other at both current heads. Files and comments are read only here, and only when the check lists
+    line_merged_files or a pair needs notes, so a group outside both costs no extra read."""
+    exempt, merged = set(parsed.get("independence_parents") or []), parsed.get("line_merged_files") or []
+    if not exempt and not merged:
         return False
-    for i, a in enumerate(group):
-        for b in group[i + 1:]:
-            if not any(x != y and relations.get(x, {}).get("parent") in exempt
-                       and relations.get(x, {}).get("parent") == relations.get(y, {}).get("parent")
-                       for x in cited[a["n"]] for y in cited[b["n"]]):
-                return False
-            if any(y in relations.get(x, {}).get("blocks", ()) or x in relations.get(y, {}).get("blocks", ())
+    pairs = [(a, b) for i, a in enumerate(group) for b in group[i + 1:]]
+    if any(y in relations.get(x, {}).get("blocks", ()) or x in relations.get(y, {}).get("blocks", ())
+           for a, b in pairs for x in cited[a["n"]] for y in cited[b["n"]]):
+        return False
+    files, noted = {}, []
+    for a, b in pairs:
+        if merged:
+            for pr in (a, b):
+                if pr["n"] not in files:
+                    files[pr["n"]] = _pr_files(parsed, pr, query, link)
+            shared = files[a["n"]] & files[b["n"]]
+            if shared and all(_line_merged(f, merged) for f in shared):
+                continue
+        if not any(x != y and relations.get(x, {}).get("parent") in exempt
+                   and relations.get(x, {}).get("parent") == relations.get(y, {}).get("parent")
                    for x in cited[a["n"]] for y in cited[b["n"]]):
-                return False
+            return False
+        noted.append((a, b))
     texts = {}
-    for pr in group:
+    for pr in {p["n"]: p for pair in noted for p in pair}.values():
         comments = _read_pr_lines(["/repos/%s/issues/%d/comments?per_page=100" % (parsed["repo"], pr["n"]), "--paginate"],
                                   check_timeout() * STACK_PAGES, query, link, COMMENT_NOTE_JQ)
         texts[pr["n"]] = list(pr.get("notes") or []) + comments
-    return all(_note_verdict(a, b, texts[a["n"]]) == "clean" and _note_verdict(b, a, texts[b["n"]]) == "clean"
-               for i, a in enumerate(group) for b in group[i + 1:])
+    return all(_note_verdict(a, b, texts[a["n"]]) == "clean" and _note_verdict(b, a, texts[b["n"]]) == "clean" for a, b in noted)
 
 
 def _read_stack(parsed, now):
