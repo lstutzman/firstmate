@@ -44,7 +44,66 @@ function parseArguments(argv) {
 }
 
 function rawMentionsProtected(command) {
-  return /(?:^|[/\s'"`(])fm-watch(?:-(?:arm|checkpoint))?\.sh\b/.test(normalizeLineContinuations(command));
+  return /(?:^|[/\s'"`(])fm-watch(?:-(?:arm|checkpoint))?\.sh\b/.test(normalizeLineContinuations(stripDataHeredocBodies(command)));
+}
+
+// Raw-text fallback only: unsupported grammar or a lexer error leaves no token
+// stream, so drop the body of a quoted-delimiter heredoc whose command word is
+// cat or a non-shell interpreter, because that body is data. Anything else
+// (a shell, an unquoted delimiter, a pipe or substitution on the line, an
+// unterminated body) keeps its body in the scanned text.
+const HEREDOC_DATA_COMMANDS = /^(?:cat|python[0-9.]*|node|perl|ruby)$/;
+const HEREDOC_LINE = /^([^<]*?)<<(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)")(.*)$/;
+
+function heredocLineIsData(before, rest) {
+  if (/\$\(|`|<\(|>\(|[()]|<</.test(before) || /[|()`]|\$\(|<</.test(rest)) return false;
+  const chunk = before.split(/;|&&|\|\||&|\n/).at(-1).trim().split(/\s+/).filter(Boolean);
+  while (chunk.length > 0 && /^(?:then|do|else|!|time)$/.test(chunk[0])) chunk.shift();
+  return chunk.length > 0 && HEREDOC_DATA_COMMANDS.test(basename(chunk[0]));
+}
+
+// Fail closed: the line scan is only trusted while no earlier quote is still
+// open, no backslash, comment, backtick, parenthesis, or ${ or $[ expansion
+// could change how bash reads the quotes, no other heredoc is open, and no function could shadow the command word.
+const SHADOWABLE_COMMAND = /\bfunction\b|[A-Za-z0-9_]\s*\(\s*\)|\balias\b/;
+const QUOTE_UNSAFE = /[\\#`()]|\$[{[]/;
+
+function stripDataHeredocBodies(source) {
+  const lines = source.split("\n");
+  const kept = [];
+  let sawOtherHeredoc = false;
+  let sawUnsafe = false;
+  let openQuote = "";
+  for (let i = 0; i < lines.length; i += 1) {
+    kept.push(lines[i]);
+    if (QUOTE_UNSAFE.test(lines[i])) sawUnsafe = true;
+    const match = HEREDOC_LINE.exec(lines[i]);
+    const openerAt = match ? match[1].length : 0;
+    let quotedOpener = false;
+    for (let k = 0; k < lines[i].length; k += 1) {
+      if (k === openerAt && openQuote !== "") quotedOpener = true;
+      const char = lines[i][k];
+      if (openQuote === "" && (char === "'" || char === '"')) openQuote = char;
+      else if (char === openQuote) openQuote = "";
+    }
+    if (!match || sawOtherHeredoc || sawUnsafe || quotedOpener || openQuote !== "" || !heredocLineIsData(match[1], match[5])) {
+      if (/<<(?!<)/.test(lines[i])) sawOtherHeredoc = true;
+      continue;
+    }
+    const delimiter = match[3] || match[4];
+    let end = -1;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if ((match[2] ? lines[j].replace(/^\t+/, "") : lines[j]) === delimiter) {
+        end = j;
+        break;
+      }
+    }
+    if (end === -1) continue;
+    kept.push(lines[end]);
+    i = end;
+  }
+  const stripped = kept.join("\n");
+  return SHADOWABLE_COMMAND.test(stripped) ? source : stripped;
 }
 
 function rawMentionsBroadKill(command) {

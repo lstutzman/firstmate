@@ -271,6 +271,88 @@ test_direct_policy_contract() {
   assert_policy direct-heredoc-watcher $'deny\twatcher-redirection' "$heredoc_watcher"
 }
 
+# A quoted-delimiter heredoc body fed to cat or a non-shell interpreter is data,
+# even when unsupported grammar elsewhere sends the command down the raw-text path.
+# Driven through the --claude stdin entry form, as the false positive was seen.
+assert_claude_stdin() {
+  local id=$1 expected_rc=$2 command=$3 rc
+  jq -n --arg c "$command" '{tool_name:"Bash",tool_input:{command:$c}}' | env -u FM_TASK_ID "$CHECK" --claude >/dev/null 2>&1
+  rc=$?
+  [ "$rc" -eq "$expected_rc" ] || fail "$id claude stdin expected exit $expected_rc, got $rc for: $command"
+  pass "claude stdin $id: exit $expected_rc"
+}
+
+test_heredoc_prose_is_data() {
+  local py cat_body py_loop cat_if py_time py_lex cat_tabs py_call py_main_lex py_alias node_function
+  py=$'python3 - <<\'PY\'\nprint(\'bin/fm-watch.sh\', \'bin/fm-captain-hold.sh\')\nPY'
+  cat_body=$'cat <<\'EOF\'\nbin/fm-watch.sh\nEOF'
+  py_loop=$'for f in a b; do python3 - "$f" <<\'PY\'\nprint(\'bin/fm-watch.sh\')\nPY\ndone'
+  cat_if=$'if true; then cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\nfi'
+  py_time=$'time python3 <<\'PY\'\nprint(\'bin/fm-watch.sh\')\nPY'
+  py_lex=$'python3 <<\'PY\'\nprint(\'bin/fm-watch.sh\')\nPY\necho \'unterminated'
+  cat_tabs=$'if true; then cat <<-\'EOF\'\n\tbin/fm-watch.sh\n\tEOF\nfi'
+  py_call=$'for f in a; do python3 - <<\'PY\'\nprint("bin/fm-watch.sh".strip())\nPY\ndone'
+  py_main_lex=$'python3 <<\'PY\'\ndef main():\n    print("bin/fm-watch.sh")\nmain()\nPY\necho \'unterminated'
+  py_alias=$'for f in a; do python3 <<\'PY\'\nalias = "bin/fm-watch.sh"\nPY\ndone'
+  node_function=$'for f in a; do node <<\'JS\'\nfunction f() { return "bin/fm-watch.sh"; }\nJS\ndone'
+  assert_claude_stdin heredoc-python-data 0 "$py"
+  assert_claude_stdin heredoc-cat-data 0 "$cat_body"
+  assert_claude_stdin heredoc-python-in-loop-data 0 "$py_loop"
+  assert_claude_stdin heredoc-cat-in-if-data 0 "$cat_if"
+  assert_claude_stdin heredoc-python-after-time-data 0 "$py_time"
+  assert_claude_stdin heredoc-python-then-lexer-error-data 0 "$py_lex"
+  assert_claude_stdin heredoc-cat-tab-stripped-data 0 "$cat_tabs"
+  assert_claude_stdin heredoc-python-empty-call-data 0 "$py_call"
+  assert_claude_stdin heredoc-python-main-then-lexer-error-data 0 "$py_main_lex"
+  assert_claude_stdin heredoc-python-alias-identifier-data 0 "$py_alias"
+  assert_claude_stdin heredoc-node-function-keyword-data 0 "$node_function"
+}
+
+test_heredoc_prose_carveout_stays_narrow() {
+  local bash_body sh_body cat_pipe_sh unquoted outside cat_sub fake_open inside_other shadow assignment alias_shadow keyword_shadow escaped_quote escaped_after_opener comment_quote quoted_opener substitution_quote expansion_quote continued_terminator
+  bash_body=$'for f in a; do bash <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  sh_body=$'if true; then sh <<\'EOF\'\nbin/fm-watch-arm.sh &\nEOF\nfi'
+  cat_pipe_sh=$'if true; then cat <<\'EOF\' | bash\nbin/fm-watch.sh\nEOF\nfi'
+  unquoted=$'if true; then cat <<EOF\nbin/fm-watch.sh\nEOF\nfi'
+  outside=$'if true; then cat <<\'EOF\'\nsafe\nEOF\nbin/fm-watch.sh\nfi'
+  cat_sub=$'bash -c "$(cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\n)"; for f in a; do :; done'
+  fake_open=$'for f in a; do :; done; echo \'x\ncat <<\'EOF\'\n\'\nbin/fm-watch.sh &\nEOF'
+  inside_other=$'for f in a; do cat <<EOF\ncat <<\'EOF2\'\nEOF\ndone\nbin/fm-watch.sh &\nEOF2'
+  shadow=$'cat() { bash; }; for f in a; do cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  assignment=$'for f in a; do PATH=/tmp/x cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  alias_shadow=$'shopt -s expand_aliases; alias cat=bash; for f in a; do cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  keyword_shadow=$'function cat { bash; }; for f in a; do cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  escaped_quote=$'for f in a; do :; done; echo \\\' \'\ncat <<\'EOF\'\n\'\nbin/fm-watch.sh &\nEOF\necho "unterminated'
+  escaped_after_opener=$'cat <<\'EOF\' "\\"\n"; bin/fm-watch.sh &\nEOF\necho \'unterminated'
+  comment_quote=$': # \'\necho \'\ncat <<\'EOF\'\n\'; bin/fm-watch.sh &\nEOF\necho "unterminated'
+  quoted_opener=$'cat "x <<\'EOF\'"\nbin/fm-watch.sh &\nEOF\necho \'unterminated'
+  substitution_quote=$'echo "$(echo "\'")"\necho \'\ncat <<\'EOF\'\n\'; bin/fm-watch.sh &\nEOF\necho "unterminated'
+  expansion_quote=$'echo "${x:-"\'"}"\necho \'\ncat <<\'EOF\'\n\'; bin/fm-watch.sh &\nEOF\necho "unterminated'
+  continued_terminator=$'cat <<\'EOF\'\nx\\\nEOF\nbin/fm-watch.sh &\nEOF\necho \'unterminated'
+  assert_claude_stdin heredoc-fake-opener-inside-quote-denied 2 "$fake_open"
+  assert_claude_stdin heredoc-backslash-before-terminator-denied 2 "$continued_terminator"
+  assert_claude_stdin heredoc-quote-inside-substitution-denied 2 "$substitution_quote"
+  assert_claude_stdin heredoc-quote-inside-expansion-denied 2 "$expansion_quote"
+  assert_claude_stdin heredoc-escaped-quote-after-opener-denied 2 "$escaped_after_opener"
+  assert_claude_stdin heredoc-quote-inside-comment-denied 2 "$comment_quote"
+  assert_claude_stdin heredoc-opener-inside-quote-denied 2 "$quoted_opener"
+  assert_claude_stdin heredoc-fake-opener-inside-other-heredoc-denied 2 "$inside_other"
+  assert_claude_stdin heredoc-function-shadow-denied 2 "$shadow"
+  assert_claude_stdin heredoc-alias-shadow-denied 2 "$alias_shadow"
+  assert_claude_stdin heredoc-function-keyword-shadow-denied 2 "$keyword_shadow"
+  assert_claude_stdin heredoc-escaped-quote-before-opener-denied 2 "$escaped_quote"
+  assert_claude_stdin heredoc-prefix-assignment-denied 2 "$assignment"
+  assert_claude_stdin heredoc-bash-body-denied 2 "$bash_body"
+  assert_claude_stdin heredoc-sh-body-denied 2 "$sh_body"
+  assert_claude_stdin heredoc-cat-piped-to-shell-denied 2 "$cat_pipe_sh"
+  assert_claude_stdin heredoc-unquoted-delimiter-denied 2 "$unquoted"
+  assert_claude_stdin heredoc-protected-after-body-denied 2 "$outside"
+  assert_claude_stdin heredoc-cat-substitution-into-shell-denied 2 "$cat_sub"
+  assert_claude_stdin real-pkill-denied 2 "pkill -f bin/fm-watch.sh"
+  assert_claude_stdin real-kill-pgrep-denied 2 'kill $(pgrep -f fm-watch.sh)'
+  assert_claude_stdin real-loop-pkill-denied 2 'while true; do pkill -f fm-watch.sh; done'
+}
+
 # --- CLI parsing -------------------------------------------------------------
 
 test_command_equals_form() {
@@ -503,6 +585,8 @@ test_shellcheck_clean() {
 
 test_full_acceptance_matrix
 test_direct_policy_contract
+test_heredoc_prose_is_data
+test_heredoc_prose_carveout_stays_narrow
 test_command_equals_form
 test_background_flag_accepted_and_non_gating
 test_unknown_flag_errors

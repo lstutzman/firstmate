@@ -1,0 +1,354 @@
+#!/usr/bin/env bash
+# Behavior tests for bin/fm-remote-scratch.sh (FLEET-727): clearing a task's
+# scratch folder on other hosts and listing closed tasks' folders there.
+#
+# The "remote" is a local temp directory standing in for the host's home: a fake
+# ssh (fakebin/fakessh, passed as FM_SSH_BIN, never named ssh and ending in
+# /bin/bash by absolute path, so it cannot resolve back to itself) runs the
+# piped script with HOME set to that directory. The host name "down" refuses the
+# connection the way ssh does (exit 255).
+#
+# Matrix:
+#   mark   new folder                        -> created, marker written, host recorded once
+#   mark   another owner's marker            -> refused, marker unchanged, nothing recorded
+#   mark   existing unmarked folder          -> refused (empty or not), left unmarked
+#   mark   another home marks this one's     -> refused, the first marker stays
+#   clear  recorded host (mark round trip)   -> cleared without --host
+#   clear  no marker / another owner's marker-> kept with the reason, never deleted
+#   clear  landed repo                       -> cleared, siblings untouched
+#   clear  uncommitted / unpushed / stashed  -> kept with the reason, not removed
+#   clear  unreadable folder                 -> kept, reported
+#   clear  files that cannot be removed      -> kept, reported, exit 0
+#   clear  files owned by another user       -> kept, reported, nothing removed
+#   clear  unreachable host                  -> noted, exit 0, other hosts still done
+#   clear  unreachable then reachable        -> the second run clears (no sticky state)
+#   clear  other folder names                -> never touched (prefix, dot, slash, symlink)
+#   clear  no hosts configured               -> no ssh call at all
+#   sweep  closed tasks of this home         -> listed with size and verdict, deletes nothing
+#   sweep  unmarked / other-owner folders    -> listed with why they are never deleted
+#   sweep  unreachable host                  -> error exit, never an empty list
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+SCRIPT="$ROOT/bin/fm-remote-scratch.sh"
+TMP_ROOT=$(fm_test_tmproot fm-remote-scratch)
+
+# make_world <name>: a home (state, data, config), a remote home and the fake ssh.
+make_world() {
+  local w="$TMP_ROOT/$1"
+  mkdir -p "$w/state" "$w/data" "$w/config" "$w/remote/fm-scratch" "$w/fakebin"
+  : > "$w/ssh.log"
+  cat > "$w/fakebin/fakessh" <<'FAKE'
+#!/bin/bash
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o) shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+host=$1
+shift
+printf '%s %s\n' "$host" "$*" >> "$FAKE_SSH_LOG"
+if [ "$host" = down ]; then
+  echo "ssh: connect to host down port 22: Connection refused" >&2
+  exit 255
+fi
+shift # the word bash
+HOME="$FAKE_REMOTE_HOME" exec /bin/bash "$@"
+FAKE
+  chmod +x "$w/fakebin/fakessh"
+  printf '%s\n' "$w"
+}
+
+# run_script <world> <args...>: run the script in the world; stdout, stderr and the exit code are saved.
+run_script() {
+  local w=$1 rc=0
+  shift
+  FM_STATE_OVERRIDE="$w/state" FM_DATA_OVERRIDE="$w/data" FM_CONFIG_OVERRIDE="$w/config" \
+    FM_SSH_BIN="$w/fakebin/fakessh" FAKE_SSH_LOG="$w/ssh.log" FAKE_REMOTE_HOME="$w/remote" \
+    "$SCRIPT" "$@" > "$w/stdout" 2> "$w/stderr" < /dev/null || rc=$?
+  printf '%s\n' "$rc" > "$w/rc"
+}
+
+rc_of() { cat "$1/rc"; }
+
+# mark <world> <name>: mark the folder as this home's on host box through the
+# real mark command, then forget the host record so each test picks its hosts.
+mark() {
+  run_script "$1" mark "$2" box
+  assert_equals 0 "$(rc_of "$1")" "mark $2 must succeed: $(cat "$1/stderr")"
+  rm -f "$1/state/$2.remote-scratch-hosts"
+}
+
+# foreign_marker <world> <name>: a marker another home wrote.
+foreign_marker() {
+  mkdir -p "$1/remote/fm-scratch/$2"
+  printf 'home=elsewhere:/other/home\ntask=%s\n' "$2" > "$1/remote/fm-scratch/$2/.fm-scratch-owner"
+}
+
+# A repository with a pushed commit; clones of it have a remote-tracking branch.
+make_origin() {  # <world>
+  git init -q --bare --initial-branch=main "$1/origin.git"
+  git clone -q "$1/origin.git" "$1/seed" 2>/dev/null
+  git -C "$1/seed" -c user.email=t@t -c user.name=t commit -q --allow-empty -m seed
+  git -C "$1/seed" push -q origin HEAD:refs/heads/main 2>/dev/null
+}
+
+clone_into() {  # <world> <dir>
+  git clone -q "$1/origin.git" "$2" 2>/dev/null
+}
+
+test_clears_a_landed_folder_and_only_that_folder() {
+  local w; w=$(make_world landed)
+  make_origin "$w"
+  mkdir -p "$w/remote/fm-scratch/task-a-b" "$w/remote/fm-scratch/other"
+  mark "$w" task-a
+  clone_into "$w" "$w/remote/fm-scratch/task-a/repo"
+  printf 'log\n' > "$w/remote/fm-scratch/task-a/build.log"
+  printf 'keep\n' > "$w/remote/fm-scratch/task-a-b/keep.txt"
+  printf 'keep\n' > "$w/remote/fm-scratch/other/keep.txt"
+  run_script "$w" clear task-a --host box
+  assert_equals 0 "$(rc_of "$w")" "clear must exit 0"
+  assert_absent "$w/remote/fm-scratch/task-a" "a landed folder must be cleared"
+  assert_present "$w/remote/fm-scratch/task-a-b/keep.txt" "a folder that only starts with the task id must stay"
+  assert_present "$w/remote/fm-scratch/other/keep.txt" "an unrelated folder must stay"
+  assert_grep "remote scratch cleared: box:" "$w/stdout" "the clear must be reported"
+  pass "clear removes a landed folder and nothing else"
+}
+
+test_keeps_a_folder_with_uncommitted_unpushed_or_stashed_work() {
+  local w kind
+  for kind in uncommitted untracked unpushed stashed detached; do
+    w=$(make_world "work-$kind")
+    make_origin "$w"
+    mark "$w" task-a
+    clone_into "$w" "$w/remote/fm-scratch/task-a/repo"
+    local repo="$w/remote/fm-scratch/task-a/repo"
+    case $kind in
+      uncommitted) printf 'x\n' >> "$repo/f.txt"; git -C "$repo" add f.txt ;;
+      untracked) printf 'x\n' > "$repo/new.txt" ;;
+      unpushed) git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m local ;;
+      stashed)
+        printf 'x\n' > "$repo/s.txt"; git -C "$repo" add s.txt
+        git -C "$repo" -c user.email=t@t -c user.name=t stash push -q -m s
+        ;;
+      detached)
+        git -C "$repo" checkout -q --detach
+        git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m d
+        ;;
+    esac
+    run_script "$w" clear task-a --host box
+    assert_equals 0 "$(rc_of "$w")" "$kind: clear must exit 0"
+    assert_present "$repo/.git" "$kind: a folder with unlanded work must be kept"
+    assert_grep "kept: git repository" "$w/stderr" "$kind: the kept folder must be reported"
+  done
+  pass "clear keeps uncommitted, untracked, unpushed, stashed and detached work and says so"
+}
+
+test_keeps_and_reports_an_unreadable_folder() {
+  local w; w=$(make_world unreadable)
+  mark "$w" task-a
+  mkdir -p "$w/remote/fm-scratch/task-a/locked"
+  printf 'x\n' > "$w/remote/fm-scratch/task-a/locked/f"
+  chmod 000 "$w/remote/fm-scratch/task-a/locked"
+  run_script "$w" clear task-a --host box
+  chmod 755 "$w/remote/fm-scratch/task-a/locked"
+  assert_equals 0 "$(rc_of "$w")" "clear must exit 0"
+  assert_present "$w/remote/fm-scratch/task-a/locked/f" "an unreadable folder must be kept"
+  assert_grep "unreadable" "$w/stderr" "the unreadable folder must be reported"
+  pass "clear keeps and reports a folder it cannot read"
+}
+
+test_keeps_and_reports_files_that_cannot_be_removed() {
+  local w; w=$(make_world unremovable)
+  mark "$w" task-a
+  mkdir -p "$w/remote/fm-scratch/task-a/ro"
+  printf 'x\n' > "$w/remote/fm-scratch/task-a/ro/f"
+  chmod 555 "$w/remote/fm-scratch/task-a/ro"
+  run_script "$w" clear task-a --host box
+  chmod 755 "$w/remote/fm-scratch/task-a/ro"
+  assert_equals 0 "$(rc_of "$w")" "a failed removal must not fail the clear"
+  assert_present "$w/remote/fm-scratch/task-a/ro/f" "a file that cannot be removed must remain"
+  assert_grep "removal failed" "$w/stderr" "the failed removal must be reported"
+  pass "clear reports a removal it could not finish and exits 0"
+}
+
+test_an_unreachable_host_is_reported_and_never_blocks() {
+  local w; w=$(make_world unreachable)
+  mark "$w" task-a
+  printf 'x\n' > "$w/remote/fm-scratch/task-a/f"
+  run_script "$w" clear task-a --host down --host box
+  assert_equals 0 "$(rc_of "$w")" "an unreachable host must not fail the clear"
+  assert_grep "host unreachable" "$w/stderr" "the unreachable host must be reported"
+  assert_absent "$w/remote/fm-scratch/task-a" "the reachable host must still be cleared"
+  # Recovery: the failed host left nothing behind, and a later run on a good host works.
+  mark "$w" task-a
+  run_script "$w" clear task-a --host down
+  assert_present "$w/remote/fm-scratch/task-a" "an unreachable answer must never count as an empty or cleared host"
+  run_script "$w" clear task-a --host box
+  assert_absent "$w/remote/fm-scratch/task-a" "the same folder clears once the host answers"
+  pass "an unreachable host never blocks and is never read as a cleared one"
+}
+
+test_other_folder_names_are_never_touched() {
+  local w name; w=$(make_world names)
+  mkdir -p "$w/remote/fm-scratch/task-a" "$w/remote/fm-scratch/.hidden" "$w/outside"
+  printf 'keep\n' > "$w/remote/fm-scratch/.hidden/f"
+  printf 'keep\n' > "$w/outside/f"
+  ln -s "$w/outside" "$w/remote/fm-scratch/link-a"
+  for name in ../outside .hidden . .. 'a/b' link-a ''; do
+    run_script "$w" clear "$name" --host box
+  done
+  assert_present "$w/remote/fm-scratch/.hidden/f" "a dot folder must never be cleared"
+  assert_present "$w/outside/f" "a symlink or ../ name must never reach outside fm-scratch"
+  assert_present "$w/remote/fm-scratch/task-a" "an unnamed folder must stay"
+  [ -L "$w/remote/fm-scratch/link-a" ] || fail "a symlinked folder must stay"
+  pass "clear touches only the one folder named exactly the task id"
+}
+
+test_no_hosts_means_no_ssh_call() {
+  local w; w=$(make_world nohosts)
+  mark "$w" task-a
+  : > "$w/ssh.log"
+  run_script "$w" clear task-a
+  assert_equals 0 "$(rc_of "$w")" "clear with no hosts must exit 0"
+  [ ! -s "$w/ssh.log" ] || fail "no host configured must mean no ssh call"
+  assert_present "$w/remote/fm-scratch/task-a" "nothing may be cleared without a host"
+  printf '# gate hosts\n\nbox   # the gate host\n' > "$w/config/remote-scratch-hosts"
+  run_script "$w" clear task-a
+  assert_absent "$w/remote/fm-scratch/task-a" "a host in config/remote-scratch-hosts must be used"
+  assert_grep "box " "$w/ssh.log" "the configured host name must be the one ssh got"
+  pass "hosts come from config/remote-scratch-hosts, and none means nothing runs"
+}
+
+test_mark_writes_the_owner_marker_and_records_the_host_once() {
+  local w; w=$(make_world mark)
+  run_script "$w" mark task-a box
+  assert_equals 0 "$(rc_of "$w")" "mark must exit 0"
+  assert_grep "task=task-a" "$w/remote/fm-scratch/task-a/.fm-scratch-owner" "the marker must name the task"
+  assert_grep "remote scratch marked: box:" "$w/stdout" "the mark must be reported"
+  run_script "$w" mark task-a box
+  assert_equals 0 "$(rc_of "$w")" "marking again must succeed"
+  assert_equals box "$(cat "$w/state/task-a.remote-scratch-hosts")" "the host must be recorded exactly once"
+  printf 'x\n' > "$w/remote/fm-scratch/task-a/build.log"
+  run_script "$w" clear task-a
+  assert_absent "$w/remote/fm-scratch/task-a" "clear must use the host the task recorded"
+  assert_grep "remote scratch cleared: box:" "$w/stdout" "the clear must be reported"
+  run_script "$w" mark task-a down
+  assert_equals 1 "$(rc_of "$w")" "marking on an unreachable host must fail"
+  assert_no_grep down "$w/state/task-a.remote-scratch-hosts" "an unreachable host must not be recorded"
+  pass "mark writes the owner marker, records the host once, and clear uses that record"
+}
+
+test_unmarked_and_other_owner_folders_are_never_deleted() {
+  local w; w=$(make_world owners)
+  mkdir -p "$w/remote/fm-scratch/task-a"
+  printf 'x\n' > "$w/remote/fm-scratch/task-a/f"
+  foreign_marker "$w" task-b
+  printf 'x\n' > "$w/remote/fm-scratch/task-b/f"
+  run_script "$w" clear task-a --host box
+  assert_present "$w/remote/fm-scratch/task-a/f" "an unmarked folder must be kept"
+  assert_grep "kept: no owner marker" "$w/stderr" "the unmarked folder must be reported"
+  run_script "$w" clear task-b --host box
+  assert_present "$w/remote/fm-scratch/task-b/f" "another home's folder must be kept"
+  assert_grep "kept: marked by another home or task" "$w/stderr" "the other owner must be reported"
+  run_script "$w" mark task-b box
+  assert_equals 1 "$(rc_of "$w")" "mark must refuse another owner's folder"
+  assert_grep "home=elsewhere:/other/home" "$w/remote/fm-scratch/task-b/.fm-scratch-owner" "another owner's marker must stay"
+  [ ! -e "$w/state/task-b.remote-scratch-hosts" ] || fail "a refused mark must record no host"
+  mkdir -p "$w/remote/fm-scratch/task-e"
+  for name in task-a task-e; do
+    run_script "$w" mark "$name" box
+    assert_equals 1 "$(rc_of "$w")" "mark must refuse the existing unmarked folder $name"
+    assert_grep "without an owner marker" "$w/stderr" "the refused unmarked folder $name must be reported"
+    [ ! -e "$w/remote/fm-scratch/$name/.fm-scratch-owner" ] || fail "a refused mark must leave $name unmarked"
+    [ ! -e "$w/state/$name.remote-scratch-hosts" ] || fail "a refused mark must record no host for $name"
+  done
+  run_script "$w" clear task-e --host box
+  assert_present "$w/remote/fm-scratch/task-e" "an empty unmarked folder must be kept"
+  pass "an unmarked or other-owner folder is kept and reported, and mark never takes it over"
+}
+
+test_a_second_home_cannot_mark_a_folder_this_home_marked() {
+  local w; w=$(make_world second-home)
+  run_script "$w" mark task-a box
+  assert_equals 0 "$(rc_of "$w")" "the first mark must succeed"
+  cp "$w/remote/fm-scratch/task-a/.fm-scratch-owner" "$w/first-marker"
+  FM_HOME=/some/other/home run_script "$w" mark task-a box
+  assert_equals 1 "$(rc_of "$w")" "another home's mark must be refused"
+  assert_grep "already marked by another home or task" "$w/stderr" "the refusal must name the other owner"
+  cmp -s "$w/first-marker" "$w/remote/fm-scratch/task-a/.fm-scratch-owner" || fail "the first marker must stay unchanged"
+  FM_HOME=/some/other/home run_script "$w" clear task-a --host box
+  assert_present "$w/remote/fm-scratch/task-a/.fm-scratch-owner" "another home's clear must keep the folder"
+  run_script "$w" clear task-a --host box
+  assert_absent "$w/remote/fm-scratch/task-a" "the marking home's clear must clear the folder it created"
+  pass "a second home cannot mark or clear a folder the first home created and marked"
+}
+
+test_keeps_a_folder_holding_files_of_another_user() {
+  local w; w=$(make_world foreign-user)
+  mark "$w" task-a
+  printf 'x\n' > "$w/remote/fm-scratch/task-a/f"
+  FM_TEST_REMOTE_SCRATCH_UID=$(( $(id -u) + 1 )) run_script "$w" clear task-a --host box
+  assert_equals 0 "$(rc_of "$w")" "clear must exit 0"
+  assert_present "$w/remote/fm-scratch/task-a/f" "a folder with another user's files must be kept whole"
+  assert_grep "holds files owned by another user" "$w/stderr" "the other user's files must be reported"
+  assert_no_grep "removal failed" "$w/stderr" "no removal may be attempted"
+  pass "clear keeps a folder holding another user's files without starting a removal"
+}
+
+test_sweep_lists_closed_unmarked_and_other_owner_folders_and_deletes_nothing() {
+  local w; w=$(make_world sweep)
+  make_origin "$w"
+  mark "$w" closed-clean; mark "$w" closed-dirty; mark "$w" open-task
+  : > "$w/state/open-task.meta"
+  mkdir -p "$w/remote/fm-scratch/not-mine"
+  foreign_marker "$w" theirs
+  head -c 3000000 /dev/zero > "$w/remote/fm-scratch/closed-clean/blob"
+  clone_into "$w" "$w/remote/fm-scratch/closed-dirty/repo"
+  printf 'x\n' > "$w/remote/fm-scratch/closed-dirty/repo/new.txt"
+  printf 'x\n' > "$w/remote/fm-scratch/open-task/f"
+  printf 'x\n' > "$w/remote/fm-scratch/not-mine/f"
+  run_script "$w" sweep --host box
+  assert_equals 0 "$(rc_of "$w")" "sweep must exit 0"
+  grep -E $'^closed-clean\t[0-9]+\tclearable' "$w/stdout" >/dev/null || fail "a clean folder must show a size and verdict clearable: $(cat "$w/stdout")"
+  grep -E $'^closed-dirty\t[0-9]+\tkept\t' "$w/stdout" >/dev/null || fail "a dirty folder must show verdict kept: $(cat "$w/stdout")"
+  grep -E $'^not-mine\t[0-9]+\tunmarked\t.*never deleted' "$w/stdout" >/dev/null || fail "an unmarked folder must be listed as never deleted: $(cat "$w/stdout")"
+  grep -E $'^theirs\t[0-9]+\tother-owner\t.*never deleted' "$w/stdout" >/dev/null || fail "another owner's folder must be listed as never deleted: $(cat "$w/stdout")"
+  assert_no_grep "open-task" "$w/stdout" "this home's open task must not be listed"
+  assert_present "$w/remote/fm-scratch/closed-clean/blob" "sweep must delete nothing"
+  assert_present "$w/remote/fm-scratch/closed-dirty/repo/new.txt" "sweep must delete nothing"
+  assert_present "$w/remote/fm-scratch/not-mine/f" "sweep must delete nothing"
+  assert_grep "1 folder(s) of this home's open tasks skipped" "$w/stderr" "the open task must be counted"
+  run_script "$w" sweep
+  assert_grep "deepthought " "$w/ssh.log" "the default host must be deepthought"
+  pass "sweep lists closed, unmarked and other-owner folders with size and verdict and deletes nothing"
+}
+
+test_sweep_on_an_unreachable_host_is_an_error_not_an_empty_list() {
+  local w; w=$(make_world sweep-down)
+  mkdir -p "$w/data/closed-clean"
+  run_script "$w" sweep --host down
+  assert_equals 1 "$(rc_of "$w")" "an unreachable host must fail the sweep"
+  assert_grep "cannot list down:fm-scratch" "$w/stderr" "the failure must be named"
+  assert_no_grep "closed-clean" "$w/stdout" "no row may be invented"
+  pass "sweep treats an unanswered host as an error, never as an empty list"
+}
+
+fm_test_run \
+  test_clears_a_landed_folder_and_only_that_folder \
+  test_keeps_a_folder_with_uncommitted_unpushed_or_stashed_work \
+  test_keeps_and_reports_an_unreadable_folder \
+  test_keeps_and_reports_files_that_cannot_be_removed \
+  test_an_unreachable_host_is_reported_and_never_blocks \
+  test_other_folder_names_are_never_touched \
+  test_no_hosts_means_no_ssh_call \
+  test_mark_writes_the_owner_marker_and_records_the_host_once \
+  test_unmarked_and_other_owner_folders_are_never_deleted \
+  test_a_second_home_cannot_mark_a_folder_this_home_marked \
+  test_keeps_a_folder_holding_files_of_another_user \
+  test_sweep_lists_closed_unmarked_and_other_owner_folders_and_deletes_nothing \
+  test_sweep_on_an_unreachable_host_is_an_error_not_an_empty_list

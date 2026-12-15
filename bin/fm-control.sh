@@ -1544,6 +1544,11 @@ do_relaunch() {
   RELAUNCH_AGENT_CONFIRMED=1
   # The agent is back, so bin/fm-tree-park.sh's idle-stop record no longer holds.
   rm -f "$STATE/$ID.idle-stop" "$STATE/$ID.idle-stop-steer"
+  # A failed bin/fm-park.sh resume leaves a review-park record with resume_error=;
+  # the agent is back, so it no longer holds. A pending park record has none and
+  # stays for fm-park.sh resume to remove.
+  [ -z "$(fm_meta_get "$STATE/$ID.review-park" resume_error 2>/dev/null)" ] \
+    || rm -f "$STATE/$ID.review-park"
 
   journal_write complete ${CHECKPOINT_LINES[@]+"${CHECKPOINT_LINES[@]}"} "$note_line" "exit_result=$exit_result"
   RELAUNCH_ACTIVE=0

@@ -107,7 +107,7 @@ It is `overridden` by `firstmate` only when the profiles of the rule acted on do
 `corrected_decision` of an override is the one rule (or `default`) whose profiles hold the launched profile, or `null` when no rule or several rules hold it.
 Another profile of the same rule is not an override, because local-jev chooses only the rule.
 Any other status leaves the choice to firstmate: `abstain` for `ambiguous`, `timeout` for a request that timed out, and `fallback:firstmate` for `escalate` or another error.
-The task's record keeps the receipt id as `dispatch_receipt=`, and teardown writes the outcome: `landed` when its landed-work gate passed (which does not by itself prove a merge; `pr` names the pull request), `reported` for a scout, or `cancelled` for a forced cleanup.
+The task's record keeps the receipt id as `dispatch_receipt=`, and teardown writes the outcome: `landed` when its landed-work gate passed (which does not by itself prove a merge; `pr` names the pull request), `reported` for a scout, `cancelled` for a forced cleanup, or `unverified` for a ship whose backlog item teardown left open because its project is not a clone root, so landed work was not checked.
 Teardown cannot tell a misroute, so its `misroute` is always `false`; a cleanup that a later session start finishes writes no outcome.
 
 **Officers.**
