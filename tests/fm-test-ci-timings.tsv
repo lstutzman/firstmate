@@ -276,6 +276,7 @@ tests/fm-procevent-extension-errors.test.sh	95483
 tests/fm-procevent-quota.test.sh	19658
 tests/fm-procevent-when.test.sh	29376
 tests/fm-procevent.test.sh	370610
+tests/fm-progress.test.sh	12000
 tests/fm-progress-sweep.test.sh	22220
 tests/fm-project-capacity.test.sh	520788
 tests/fm-project-hooks.test.sh	5671

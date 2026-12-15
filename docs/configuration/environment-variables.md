@@ -71,6 +71,7 @@ FM_HEARTBEAT=600        # base seconds between heartbeat scans; no-change heartb
 FM_HEARTBEAT_MAX=7200   # heartbeat backoff cap
 FM_PROGRESS_SWEEP_TIMEOUT_SECS=20   # seconds bounding the whole heartbeat progress sweep in a home with config/progress-sweep; a cut sweep queues `check: progress-sweep failed`; invalid or zero values use 20
 FM_PROGRESS_GRACE_SECS=600   # seconds after the newest status-log, task-record, or steering-inbox write during which an In-flight item counts as progressing (grace) to bin/fm-progress-sweep.sh
+FM_PROGRESS_SECS=60   # seconds between the stderr progress lines bin/fm-lint.sh and bin/fm-test-run.sh print after their start line (bin/fm-progress-lib.sh); off prints neither; empty, zero, or non-numeric values use 60
 FM_INACTIVE_RECONCILE_SECS=900  # 60..1800-second watcher cadence and inactivity threshold; locked session start also requests an immediate scan in the deferred worker
 FM_INACTIVE_RECONCILE_BUDGET_SECS=10  # 1..30-second scan deadline; wedged-scan kill backstop follows one second later
 FM_CHECK_INTERVAL=300   # seconds between slow checks (authenticated merge polls, custom checks, or Relay dispatch)

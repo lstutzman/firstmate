@@ -295,6 +295,8 @@ esac
 . "$SCRIPT_DIR/fm-role-lib.sh"
 # shellcheck source=bin/fm-gate-files-lib.sh
 . "$SCRIPT_DIR/fm-gate-files-lib.sh"
+# shellcheck source=bin/fm-watch-thresholds-lib.sh
+. "$SCRIPT_DIR/fm-watch-thresholds-lib.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 
 # fm_linear_required <repo>: succeed when <repo> is Linear-required: the built-in
@@ -1225,6 +1227,8 @@ PR drain: $PR_DRAIN"
 [ -z "$NO_PR" ] || SETUP_BASE+="
 No PR: $NO_PR"
 SETUP_BASE+="
+Dispatched: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+Watcher clock: firstmate flags a possible wedge after $(fm_stale_escalate_secs)s with no pane change, and its out-of-session backstop rings after $(fm_backstop_stale_secs)s of watcher silence; a declared wait (rule 4) changes that cadence.
 After any restart or resume of this session, before other work, run \`$WT_ASSERT $ID\`; if it exits non-zero it prints the exact directory you belong in, so \`cd\` there and rerun it before continuing."
 
 if [ "$KIND" = scout ]; then
