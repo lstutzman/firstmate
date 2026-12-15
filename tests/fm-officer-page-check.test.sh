@@ -310,6 +310,30 @@ STATUS
   pass "fm-officer page-check: an open production action and an unanswered decision are not stale"
 }
 
+test_a_card_snoozed_to_a_future_date_is_not_resolved_stale() {
+  local home json k7 k8 pages
+  home=$(make_world snoozed-resolved)
+  pages="$TMP_ROOT/snoozed-resolved/pages"
+  k7="task-k-k7-$(printf 'task-k\0k7' | sha256sum | cut -c1-10)"
+  k8="task-k-k8-$(printf 'task-k\0k8' | sha256sum | cut -c1-10)"
+  cat >> "$home/state/task-k.status" <<STATUS
+needs-decision [at=$((E - 600))] [key=k7]: pick a tier
+resolved [key=k7] [at=$((E + 60))]: answered: Lee chose
+needs-decision [at=$((E - 600))] [key=k8]: pick a tier
+resolved [key=k8] [at=$((E + 60))]: answered: Lee chose
+STATUS
+  jq --arg k7 "$k7" --arg k8 "$k8" '.value.cards += [
+    {id: $k7, band: "later", question: "Which tier?", advice: "a", replies: ["a"], asked: "2026-10-31T08:00:00Z", state: "snoozed", until: "2026-12-01T00:00:00Z"},
+    {id: $k8, band: "later", question: "Which tier?", advice: "a", replies: ["a"], asked: "2026-10-31T08:00:00Z", state: "snoozed", until: "2026-10-28T00:00:00Z"}]' \
+    "$pages/_api_captains-log" > "$pages/log.tmp" && mv "$pages/log.tmp" "$pages/_api_captains-log"
+  officer snoozed-resolved run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$home/data/officers/page-check/$KEY.json"
+  assert_equals "$(printf '%s\n' "$k8:resolved" "$k8:snooze" | sort | paste -sd' ')" \
+    "$(jq -r --arg a "$k7" --arg b "$k8" '[.findings[] | select(.id | test("(" + $a + "|" + $b + "):")) | .id | sub("^stale-card:Captain.s Log:"; "")] | sort | join(" ")' "$json")" \
+    "a card snoozed to a future date is not stale even when its status line was answered elsewhere; the same card past its snooze still flags"
+  pass "fm-officer page-check: a card snoozed to a future date is not resolved-stale"
+}
+
 test_bosun_rules_and_unexpected_shapes() {
   local home d out json md
   home=$(make_world shapes)
@@ -1610,6 +1634,7 @@ test_registry_needs_an_https_app
 test_findings_of_every_kind
 test_a_new_hold_on_the_same_task_is_not_shown_after_done
 test_live_decisions_are_not_stale
+test_a_card_snoozed_to_a_future_date_is_not_resolved_stale
 test_bosun_rules_and_unexpected_shapes
 test_unchanged_pages_stay_quiet_until_the_reminder
 test_unreachable_app_is_a_finding_not_a_failed_run
