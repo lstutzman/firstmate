@@ -229,6 +229,31 @@ EOF2
   pass "flag on: a status line's named dependency is recorded, and lines without one carry no dep"
 }
 
+test_capture_records_audience_and_handoff_tags() {
+  local out
+  make_case on-tags on
+  {
+    printf 'needs-decision [key=a-main] [audience=main] [at=1790000000]: main settles this\n'
+    printf 'blocked [key=merge-handoff-9] [at=1790000001]: [handoff=slarti] https://example.test/pull/9 is ready to merge\n'
+    printf 'needs-decision [key=both] [audience=main] [handoff=slarti] [at=1790000002]: both tags in the head\n'
+    printf 'needs-decision [key=bad] [audience=bad value] [handoff=] [at=1790000003]: malformed tags\n'
+    printf 'working [at=1790000004]: no tags\n'
+  } > "$HOME_DIR/state/$TASK.status"
+  out=$(in_home "$ROOT/bin/fm-fleet-ledger.sh" capture 2>&1) || fail "capture failed: $out"
+  assert_equals "$(cat <<'EOF2'
+["main",null]
+[null,"slarti"]
+["main","slarti"]
+[null,null]
+[null,null]
+EOF2
+)" "$(ledger_rows '[.audience, .handoff]')" "ledger audience and handoff members"
+  assert_equals '[true,false,true,false,false]' \
+    "$(jq -cs 'map(has("audience"))' "$HOME_DIR/state/fleet-ledger.jsonl")" \
+    "audience is present only when the line names a well-formed one"
+  pass "flag on: a status line's audience and handoff tags are recorded, and lines without them carry neither"
+}
+
 test_worker_status_line_is_recorded_when_written() {
   local out
   make_case on-immediate on
@@ -422,6 +447,7 @@ test_dispatched_records_unknown_skills_when_unreadable
 test_flag_on_records_a_pr_merge_once
 test_flag_on_records_a_pr_registration
 test_capture_records_a_named_dependency
+test_capture_records_audience_and_handoff_tags
 test_worker_status_line_is_recorded_when_written
 test_worker_status_line_is_recorded_under_a_state_override
 test_worker_status_line_is_recorded_under_a_relative_config_override
