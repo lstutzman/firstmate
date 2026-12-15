@@ -93,6 +93,7 @@ Comments and heredoc bodies are ignored as execution syntax.
 An actual protected command with a heredoc still has a redirection and is denied.
 When unsupported grammar or a lexer error sends a command to the raw-text fallback, the fallback drops a heredoc body before it looks for a protected script name only if the delimiter is quoted, the command word is `cat`, `python`, `node`, `perl`, or `ruby`, and the heredoc line has no pipe, substitution, or second heredoc.
 A body fed to a shell, an unquoted-delimiter body, and a body whose heredoc is not closed stay in the scanned text and still deny.
+The fallback also keeps every body when the command defines a function or alias, when an earlier quote is unbalanced, when an earlier heredoc is not itself dropped, or when a variable assignment precedes the command word.
 
 ## Read-only loop exception
 

@@ -58,17 +58,28 @@ const HEREDOC_LINE = /^([^<]*?)<<(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za
 function heredocLineIsData(before, rest) {
   if (/\$\(|`|<\(|>\(|[()]|<</.test(before) || /[|()`]|\$\(|<</.test(rest)) return false;
   const chunk = before.split(/;|&&|\|\||&|\n/).at(-1).trim().split(/\s+/).filter(Boolean);
-  while (chunk.length > 0 && (/^(?:then|do|else|!|time)$/.test(chunk[0]) || /^[A-Za-z_][A-Za-z0-9_]*=\S*$/.test(chunk[0]))) chunk.shift();
+  while (chunk.length > 0 && /^(?:then|do|else|!|time)$/.test(chunk[0])) chunk.shift();
   return chunk.length > 0 && HEREDOC_DATA_COMMANDS.test(basename(chunk[0]));
 }
 
+// Fail closed: a quote-blind line scan is only trusted while every quote seen so
+// far is balanced, no other heredoc is open, and no function could shadow the
+// command word.
+const SHADOWABLE_COMMAND = /\bfunction\b|[A-Za-z0-9_]\s*\(\s*\)|\balias\b/;
+
 function stripDataHeredocBodies(source) {
+  if (SHADOWABLE_COMMAND.test(source)) return source;
   const lines = source.split("\n");
   const kept = [];
+  let sawOtherHeredoc = false;
   for (let i = 0; i < lines.length; i += 1) {
     kept.push(lines[i]);
     const match = HEREDOC_LINE.exec(lines[i]);
-    if (!match || !heredocLineIsData(match[1], match[5])) continue;
+    const quotesBalanced = (kept.join("\n").match(/'/g) || []).length % 2 === 0 && (kept.join("\n").match(/"/g) || []).length % 2 === 0;
+    if (!match || sawOtherHeredoc || !quotesBalanced || /\\/.test(match[1]) || !heredocLineIsData(match[1], match[5])) {
+      if (/<<(?!<)/.test(lines[i])) sawOtherHeredoc = true;
+      continue;
+    }
     const delimiter = match[3] || match[4];
     let end = -1;
     for (let j = i + 1; j < lines.length; j += 1) {

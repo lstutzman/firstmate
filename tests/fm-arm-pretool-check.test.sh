@@ -301,13 +301,21 @@ test_heredoc_prose_is_data() {
 }
 
 test_heredoc_prose_carveout_stays_narrow() {
-  local bash_body sh_body cat_pipe_sh unquoted outside cat_sub
+  local bash_body sh_body cat_pipe_sh unquoted outside cat_sub fake_open inside_other shadow assignment
   bash_body=$'for f in a; do bash <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
   sh_body=$'if true; then sh <<\'EOF\'\nbin/fm-watch-arm.sh &\nEOF\nfi'
   cat_pipe_sh=$'if true; then cat <<\'EOF\' | bash\nbin/fm-watch.sh\nEOF\nfi'
   unquoted=$'if true; then cat <<EOF\nbin/fm-watch.sh\nEOF\nfi'
   outside=$'if true; then cat <<\'EOF\'\nsafe\nEOF\nbin/fm-watch.sh\nfi'
   cat_sub=$'bash -c "$(cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\n)"; for f in a; do :; done'
+  fake_open=$'for f in a; do :; done; echo \'x\ncat <<\'EOF\'\n\'\nbin/fm-watch.sh &\nEOF'
+  inside_other=$'for f in a; do cat <<EOF\ncat <<\'EOF2\'\nEOF\ndone\nbin/fm-watch.sh &\nEOF2'
+  shadow=$'cat() { bash; }; for f in a; do cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  assignment=$'for f in a; do PATH=/tmp/x cat <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
+  assert_claude_stdin heredoc-fake-opener-inside-quote-denied 2 "$fake_open"
+  assert_claude_stdin heredoc-fake-opener-inside-other-heredoc-denied 2 "$inside_other"
+  assert_claude_stdin heredoc-function-shadow-denied 2 "$shadow"
+  assert_claude_stdin heredoc-prefix-assignment-denied 2 "$assignment"
   assert_claude_stdin heredoc-bash-body-denied 2 "$bash_body"
   assert_claude_stdin heredoc-sh-body-denied 2 "$sh_body"
   assert_claude_stdin heredoc-cat-piped-to-shell-denied 2 "$cat_pipe_sh"
