@@ -630,7 +630,8 @@ def _independent_group(parsed, group, cited, relations, query, link):
 
 def _read_stack(parsed, now):
     """(count, query, link, detail); raises ReadFailed. The count is the related groups holding two or more open PRs with no
-    stacked pair: no PR, open or closed inside the window, based on another group member's head branch."""
+    stacked pair: no PR, open or closed inside the window, based on another group member's head branch, less the groups
+    _independent_group exempts."""
     query, link = query_link(parsed, now)
     prs = _read_stack_prs(parsed, now, query, link)
     cited = {pr["n"]: _stack_issue_ids(pr, parsed["team"]) for pr in prs}
