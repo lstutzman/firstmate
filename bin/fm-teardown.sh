@@ -4709,9 +4709,11 @@ fi
 backlog_refresh_reminder
 # The dispatch's outcome receipt (docs/local-jev-receipts.md): landed means the
 # landed-work gate above passed, which does not by itself prove a merge.
+# unverified means teardown left the backlog item open because landed work could not be checked.
 if [ -n "$DISPATCH_RECEIPT" ] && [ "$KIND" != secondmate ] && command -v fm_jev_receipt >/dev/null 2>&1; then
   if [ "$FORCE" = --force ]; then dispatch_outcome=cancelled
   elif [ "$KIND" = scout ]; then dispatch_outcome=reported
+  elif [ "$BACKLOG_LEFT_OPEN" = 1 ]; then dispatch_outcome=unverified
   else dispatch_outcome=landed; fi
   fm_jev_receipt outcome "$(jq -cn --arg id "$DISPATCH_RECEIPT" --arg task "$ID" --arg outcome "$dispatch_outcome" \
     --arg kind "$KIND" --arg mode "$MODE" --arg pr "$PR_URL" '
