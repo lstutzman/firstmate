@@ -44,7 +44,7 @@ function parseArguments(argv) {
 }
 
 function rawMentionsProtected(command) {
-  return /(?:^|[/\s'"`(])fm-watch(?:-(?:arm|checkpoint))?\.sh\b/.test(stripDataHeredocBodies(normalizeLineContinuations(command)));
+  return /(?:^|[/\s'"`(])fm-watch(?:-(?:arm|checkpoint))?\.sh\b/.test(normalizeLineContinuations(stripDataHeredocBodies(command)));
 }
 
 // Raw-text fallback only: unsupported grammar or a lexer error leaves no token

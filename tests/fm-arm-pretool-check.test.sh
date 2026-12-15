@@ -309,7 +309,7 @@ test_heredoc_prose_is_data() {
 }
 
 test_heredoc_prose_carveout_stays_narrow() {
-  local bash_body sh_body cat_pipe_sh unquoted outside cat_sub fake_open inside_other shadow assignment alias_shadow keyword_shadow escaped_quote escaped_after_opener comment_quote quoted_opener substitution_quote expansion_quote
+  local bash_body sh_body cat_pipe_sh unquoted outside cat_sub fake_open inside_other shadow assignment alias_shadow keyword_shadow escaped_quote escaped_after_opener comment_quote quoted_opener substitution_quote expansion_quote continued_terminator
   bash_body=$'for f in a; do bash <<\'EOF\'\nbin/fm-watch.sh\nEOF\ndone'
   sh_body=$'if true; then sh <<\'EOF\'\nbin/fm-watch-arm.sh &\nEOF\nfi'
   cat_pipe_sh=$'if true; then cat <<\'EOF\' | bash\nbin/fm-watch.sh\nEOF\nfi'
@@ -328,7 +328,9 @@ test_heredoc_prose_carveout_stays_narrow() {
   quoted_opener=$'cat "x <<\'EOF\'"\nbin/fm-watch.sh &\nEOF\necho \'unterminated'
   substitution_quote=$'echo "$(echo "\'")"\necho \'\ncat <<\'EOF\'\n\'; bin/fm-watch.sh &\nEOF\necho "unterminated'
   expansion_quote=$'echo "${x:-"\'"}"\necho \'\ncat <<\'EOF\'\n\'; bin/fm-watch.sh &\nEOF\necho "unterminated'
+  continued_terminator=$'cat <<\'EOF\'\nx\\\nEOF\nbin/fm-watch.sh &\nEOF\necho \'unterminated'
   assert_claude_stdin heredoc-fake-opener-inside-quote-denied 2 "$fake_open"
+  assert_claude_stdin heredoc-backslash-before-terminator-denied 2 "$continued_terminator"
   assert_claude_stdin heredoc-quote-inside-substitution-denied 2 "$substitution_quote"
   assert_claude_stdin heredoc-quote-inside-expansion-denied 2 "$expansion_quote"
   assert_claude_stdin heredoc-escaped-quote-after-opener-denied 2 "$escaped_after_opener"
