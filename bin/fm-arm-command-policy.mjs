@@ -62,27 +62,31 @@ function heredocLineIsData(before, rest) {
   return chunk.length > 0 && HEREDOC_DATA_COMMANDS.test(basename(chunk[0]));
 }
 
-// Fail closed: a quote-blind line scan is only trusted while every quote seen so
-// far is balanced, no other heredoc is open, and no function could shadow the
-// command word.
+// Fail closed: the line scan is only trusted while no earlier quote is still
+// open, no backslash, comment, or backtick could change how bash reads the
+// quotes, no other heredoc is open, and no function could shadow the command word.
 const SHADOWABLE_COMMAND = /\bfunction\b|[A-Za-z0-9_]\s*\(\s*\)|\balias\b/;
+const QUOTE_UNSAFE = /[\\#`]/;
 
 function stripDataHeredocBodies(source) {
   const lines = source.split("\n");
   const kept = [];
   let sawOtherHeredoc = false;
-  let sawBackslash = false;
-  let singleQuotes = 0;
-  let doubleQuotes = 0;
+  let sawUnsafe = false;
+  let openQuote = "";
   for (let i = 0; i < lines.length; i += 1) {
     kept.push(lines[i]);
-    singleQuotes += (lines[i].match(/'/g) || []).length;
-    doubleQuotes += (lines[i].match(/"/g) || []).length;
+    if (QUOTE_UNSAFE.test(lines[i])) sawUnsafe = true;
     const match = HEREDOC_LINE.exec(lines[i]);
-    const quotesBalanced = singleQuotes % 2 === 0 && doubleQuotes % 2 === 0;
-    const trusted = match && !sawOtherHeredoc && !sawBackslash && quotesBalanced && !/\\/.test(match[1]) && heredocLineIsData(match[1], match[5]);
-    if (/\\/.test(lines[i])) sawBackslash = true;
-    if (!trusted) {
+    const openerAt = match ? match[1].length : 0;
+    let quotedOpener = false;
+    for (let k = 0; k < lines[i].length; k += 1) {
+      if (k === openerAt && openQuote !== "") quotedOpener = true;
+      const char = lines[i][k];
+      if (openQuote === "" && (char === "'" || char === '"')) openQuote = char;
+      else if (char === openQuote) openQuote = "";
+    }
+    if (!match || sawOtherHeredoc || sawUnsafe || quotedOpener || openQuote !== "" || !heredocLineIsData(match[1], match[5])) {
       if (/<<(?!<)/.test(lines[i])) sawOtherHeredoc = true;
       continue;
     }
