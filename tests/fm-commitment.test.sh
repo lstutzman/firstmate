@@ -413,6 +413,7 @@ printf '%s\n' "\$*" >> "$dir/gh.calls"
 [ ! -e "$dir/gh-fail" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
 case "\$*" in
   */issues/*/comments*) jq -Rc . "$dir/comments-\$(printf '%s' "\$*" | sed 's|.*/issues/\([0-9]*\)/comments.*|\1|').txt" 2>/dev/null || true ;;
+  */pulls/*/files*) [ ! -e "$dir/files-fail" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }; jq -Rc 'split("\\t")' "$dir/files-\$(printf '%s' "\$*" | sed 's|.*/pulls/\([0-9]*\)/files.*|\1|').txt" 2>/dev/null || true ;;
   *state=closed*page=1\ *) cat "$dir/closed.jsonl" 2>/dev/null || true ;;
   *state=closed*) ;;
   *) cat "$dir/pulls.jsonl" ;;
@@ -602,8 +603,58 @@ SERVER
   done
   rules_json "$file" '[rule(1, checks=[{"id": "c", "kind": "gh", "repo": "o/r", "q": "is:pr", "max": 0, "independence_parents": ["PC-100"]}])]'
   FM_HOME="$(new_home stack-bad3)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "independence_parents was accepted on a gh check"
+  # line-merged files: overlap confined to files assemble-pile merges line by line is independent with no note and no exempt parent
+  rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0, "line_merged_files": ["ui-text-seed.lock.txt", "docs/pile.txt"]}])]'
+  home=$(new_home stack-linemerged)
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "a line_merged_files check was refused"
+  { pr 13 'feat: three (PC-3)' fm/three staging "$now" "" "$sha_a"; pr 14 'feat: seven (PC-7)' fm/seven staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
+  printf 'a/one.cs\nsrc/ui-text-seed.lock.txt\n' > "$dir/files-13.txt"
+  printf 'b/two.cs\nsrc/ui-text-seed.lock.txt\ndocs/pile.txt\n' > "$dir/files-14.txt"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "overlap only in a line-merged base name is independent with no note"
+  printf 'a/one.cs\ndocs/pile.txt\n' > "$dir/files-13.txt"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "overlap only in a line-merged repository path is independent"
+  printf 'a/one.cs\nother/pile.txt\n' > "$dir/files-13.txt"
+  printf 'b/two.cs\ndocs/pile.txt\n' > "$dir/files-14.txt"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a path entry does not match the same base name elsewhere"
+  printf 'a/one.cs\nsrc/ui-text-seed.lock.txt\nshared/x.cs\n' > "$dir/files-13.txt"
+  printf 'b/two.cs\nsrc/ui-text-seed.lock.txt\nshared/x.cs\n' > "$dir/files-14.txt"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "one extra shared file keeps the pair red"
+  printf 'a/one.cs\n' > "$dir/files-13.txt"
+  printf 'b/two.cs\n' > "$dir/files-14.txt"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "no shared file at all is not line-merged overlap and stays red"
+  printf 'a/one.cs\nui-text-seed.lock.txt\n' > "$dir/files-15.txt"
+  printf 'b/two.cs\nui-text-seed.lock.txt\n' > "$dir/files-16.txt"
+  { pr 15 'feat: eight (PC-8)' fm/eight staging "$now" "" "$sha_a"; pr 16 'feat: six (PC-6)' fm/six staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocks link keeps a line-merged-only pair red"
+  printf 'a/one.cs\nui-text-seed.lock.txt\n' > "$dir/files-13.txt"
+  printf 'b/two.cs\nui-text-seed.lock.txt\n' > "$dir/files-14.txt"
+  { pr 13 'feat: three (PC-3)' fm/three staging "$now" "" "$sha_a"; pr 14 'feat: seven (PC-7)' fm/seven staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
+  : > "$dir/files-fail"
+  assert_equals "amber" "$(jq -r '.[0].colour' <<<"$(verdict)")" "an unreadable file list is amber, never a pass"
+  rm -f "$dir/files-fail"
+  printf 'a/one.cs\tshared/x.cs\nui-text-seed.lock.txt\n' > "$dir/files-13.txt"
+  printf 'b/two.cs\nshared/x.cs\nui-text-seed.lock.txt\n' > "$dir/files-14.txt"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a rename's old name counts as a shared file"
+  { for i in $(seq 1600); do printf 'new/%d.cs\told/%d.cs\n' "$i" "$i"; done; printf 'ui-text-seed.lock.txt\n'; } > "$dir/files-13.txt"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "1601 listed files, 1600 of them renames, is a full list"
+  { for i in $(seq 2999); do printf 'a/%d.cs\n' "$i"; done; printf 'ui-text-seed.lock.txt\n'; } > "$dir/files-13.txt"
+  assert_equals "amber" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a list of 3000 files may be cut short and is amber"
+  # with both exemptions, a pair that overlaps elsewhere still needs its notes
+  rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0, "independence_parents": ["PC-100"], "line_merged_files": ["ui-text-seed.lock.txt"]}])]'
+  home=$(new_home stack-both)
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "both exemptions were refused"
+  printf 'shared/x.cs\nui-text-seed.lock.txt\n' > "$dir/files-11.txt"
+  printf 'shared/x.cs\nui-text-seed.lock.txt\n' > "$dir/files-12.txt"
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a" "$note_a"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b" "$note_b"; } > "$dir/pulls.jsonl"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a pair overlapping beyond the line-merged files is still green with its notes"
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "that pair without notes stays red"
+  for bad in '"line_merged_files": "x"' '"line_merged_files": []' '"line_merged_files": ["x", "x"]' '"line_merged_files": [""]' '"line_merged_files": ["/abs"]' '"line_merged_files": [1]'; do
+    rules_json "$file" "[rule(1, checks=[{\"id\": \"c\", \"kind\": \"stack\", \"repo\": \"o/r\", \"team\": \"PC\", \"max\": 0, $bad}])]"
+    FM_HOME="$(new_home stack-bad4)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "a malformed line_merged_files was accepted: $bad"
+  done
   kill "$STACK_SERVER_PID" 2>/dev/null || true
-  pass "a stack check is red for a related group of open PRs with none stacked (green when each unstacked pair under an exempt parent carries clean independence notes at both current heads), green for a stacked pair, a recently closed stacked member or no related PRs, and amber when GitHub or Linear cannot be read"
+  pass "a stack check is red for a related group of open PRs with none stacked (green when each unstacked pair under an exempt parent carries clean independence notes at both current heads), green when the only files two PRs share are line-merged files, green for a stacked pair, a recently closed stacked member or no related PRs, and amber when GitHub or Linear cannot be read"
 }
 
 test_a_legacy_row_is_never_green_because_a_file_exists() {

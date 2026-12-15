@@ -34,9 +34,12 @@
      "team": "PC",
      "window_hours": 48,
      "max": 0,
-     "label": "Groups of related open PropertyCompass2 PRs (a shared Linear parent or a blocked-by link) where no PR in the group, open or closed in the last 48 hours, is based on another's branch",
+     "label": "Groups of related open PropertyCompass2 PRs (a shared Linear parent or a blocked-by link) where no PR in the group, open or closed in the last 48 hours, is based on another's branch. Overlap only in line_merged_files (files PropertyCompass2 assemble-pile.py merges line by line; list named by main 2026-12-15, kept in step by hand, never read from that script here) needs no note",
      "independence_parents": [
       "PC-4952"
+     ],
+     "line_merged_files": [
+      "ui-text-seed.lock.txt"
      ]
     }
    ],
