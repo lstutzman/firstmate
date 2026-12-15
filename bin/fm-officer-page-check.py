@@ -26,7 +26,9 @@ it). It acts on nothing itself.
                  whose case-insensitive regex is matched against the card's
                  words. Other lines of the file are ignored; a file with no
                  rule line is a coverage note, since the check then covers nothing.
-  stale-card     a shown card that is past its snooze date, unanswered for
+  stale-card     a shown card that is past its snooze date (a card snoozed to a
+                 future date is hidden from Lee and gets no stale-card finding
+                 until its snooze ends), unanswered for
                  --stale-days (a pinned card or one in the Later band, which
                  cl-keeper parks on purpose, is never aged), already answered, names a merged or closed PR
                  (read with `gh-axi api GET`, at most MAX_PR_LOOKUPS a run), or
@@ -385,6 +387,8 @@ def card_findings(log, rules, settled, known_closed, now, stale_days, coverage, 
                                    "standing rule %s settles it: %s" % (rid, friction.scrub(rule_text, 120)),
                                    "cl-keeper: close the card citing the rule", "low"))
         asked = friction.epoch_of(c.get("reasked")) or friction.epoch_of(c.get("asked"))
+        until = friction.epoch_of(c.get("until"))
+        hidden = c.get("state") == "snoozed" and until is not None and until > now  # snoozed to a future date: hidden from Lee, never stale
         done_at, done_text = settled.get(cid, (None, ""))
         if cid in known_closed:
             out.append(finding("shown-after-done", page, cid, title,
@@ -398,10 +402,9 @@ def card_findings(log, rules, settled, known_closed, now, stale_days, coverage, 
                                        time.strftime("%Y-%m-%d %H:%MZ", time.gmtime(done_at)),
                                        time.strftime("%Y-%m-%d %H:%MZ", time.gmtime(asked))),
                                    "cl-keeper: close the card; fix the source that re-raises it"))
-            elif answered:
+            elif answered and not hidden:
                 out.append(finding("stale-card", page, cid + ":resolved", title, "its status line was resolved elsewhere",
                                    "cl-keeper: close the card", "low"))
-        until = friction.epoch_of(c.get("until"))
         if c.get("state") == "snoozed" and until is not None and until < now:
             out.append(finding("stale-card", page, cid + ":snooze", title, "snooze ended %d day(s) ago" % ((now - until) // 86400),
                                "cl-keeper: re-ask or close", "low"))
@@ -410,7 +413,7 @@ def card_findings(log, rules, settled, known_closed, now, stale_days, coverage, 
                                "cl-keeper: close or re-word", "low"))
         if c.get("state") == "asked" and c.get("answer"):
             out.append(finding("stale-card", page, cid + ":answered", title, "already answered but still shown", "cl-keeper: close", "low"))
-        for repo, number in PR_RE.findall(text):
+        for repo, number in ([] if hidden else PR_RE.findall(text)):
             state = pr_state(repo, number, cache, budget)
             if state == "merged" and not asks_about_pr(c):
                 continue
