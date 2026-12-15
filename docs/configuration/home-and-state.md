@@ -193,6 +193,17 @@ Each opted-in archival prunes owned logs older than 30 completed days by mtime; 
 Age-based retention works independently of the selected backlog backend and keeps histories available for a predictable audit period.
 [`architecture.md`](../architecture.md#task-status-archives) describes archive locations and isolation from live state; [`bin/fm-teardown.sh`](../../bin/fm-teardown.sh) owns the mechanics.
 
+## Remote scratch hosts (config/remote-scratch-hosts)
+
+The optional local, gitignored `config/remote-scratch-hosts` file lists the ssh hosts or aliases, one per line, where this home's tasks leave scratch, for example `deepthought`. Blank lines and `#` comments are ignored.
+It is off by default: without the file, teardown clears only this host's `~/fm-scratch/<task-id>`, as before.
+With it, after the local step `bin/fm-teardown.sh` runs `bin/fm-remote-scratch.sh clear <task-id>`, which clears `~/fm-scratch/<task-id>` on each listed host over `ssh -o BatchMode=yes` with the same landed-work guard as the local step.
+A folder with uncommitted, untracked, unpushed or stashed git work, one git or `find` cannot read, or one holding files owned by another user is kept and reported; an unreachable host is reported; neither fails or blocks the teardown.
+Only the one folder named exactly the task id is touched, and a `--force` teardown clears no remote scratch.
+Hosts are probed at teardown rather than recorded per task because overflow runs and gate-host steering live outside this repository.
+`bin/fm-remote-scratch.sh sweep [--host <host>]` is the list-only companion: it prints this home's closed tasks' folders on one host (default `deepthought`) with size and the guard's verdict, and deletes nothing.
+The file is a home-local preference and is not inherited by secondmate homes. [`bin/fm-remote-scratch.sh`](../../bin/fm-remote-scratch.sh) owns the contract.
+
 ## Record hygiene report (config/record-hygiene)
 
 The optional local, gitignored `config/record-hygiene` presence flag opts this home into reporting its own inconsistent task records.

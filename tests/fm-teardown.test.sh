@@ -3742,6 +3742,57 @@ test_teardown_clears_only_the_task_scratch_folder() {
   pass "teardown clears only the landed task's own scratch folder and keeps dirty git work, symlinks, and forced cases"
 }
 
+# FLEET-727: teardown also clears the task's scratch on the hosts named in
+# config/remote-scratch-hosts. bin/fm-remote-scratch.sh owns the contract and
+# tests/fm-remote-scratch.test.sh covers it; this proves the teardown wiring.
+# The fake ssh runs the piped script locally with HOME set to <case>/remote; the
+# host name "down" refuses the connection.
+make_remote_scratch_case() {  # <name>
+  local case_dir
+  case_dir=$(make_landed_scratch_case "$1")
+  mkdir -p "$case_dir/remote/fm-scratch/task-x1" "$case_dir/remote/fm-scratch/task-x2"
+  printf 'junk\n' > "$case_dir/remote/fm-scratch/task-x1/junk.txt"
+  printf 'sibling\n' > "$case_dir/remote/fm-scratch/task-x2/keep.txt"
+  printf '%s\n' '#!/bin/bash' \
+    'while [ $# -gt 0 ]; do case $1 in -o) shift 2 ;; --) shift; break ;; *) break ;; esac; done' \
+    'host=$1; shift; echo "$host" >> "$FAKE_SSH_LOG"' \
+    '[ "$host" = down ] && exit 255' \
+    'shift; HOME="$FAKE_REMOTE_HOME" exec /bin/bash "$@"' > "$case_dir/fakessh"
+  chmod +x "$case_dir/fakessh"
+  : > "$case_dir/ssh.log"
+  printf '%s\n' "$case_dir"
+}
+
+run_remote_scratch_teardown() {  # <case-dir> [extra args...]
+  local case_dir=$1
+  shift
+  FM_SSH_BIN="$case_dir/fakessh" FAKE_SSH_LOG="$case_dir/ssh.log" FAKE_REMOTE_HOME="$case_dir/remote" \
+    run_scratch_teardown "$case_dir" "$@"
+}
+
+test_teardown_clears_scratch_on_configured_remote_hosts() {
+  local case_dir
+
+  case_dir=$(make_remote_scratch_case remote-scratch-none)
+  run_remote_scratch_teardown "$case_dir"
+  [ ! -s "$case_dir/ssh.log" ] || fail "without config/remote-scratch-hosts teardown must not call ssh"
+  assert_present "$case_dir/remote/fm-scratch/task-x1/junk.txt" "without a configured host the remote folder must stay"
+
+  case_dir=$(make_remote_scratch_case remote-scratch-hosts)
+  printf '%s\n' down box > "$case_dir/config/remote-scratch-hosts"
+  run_remote_scratch_teardown "$case_dir"
+  assert_absent "$case_dir/remote/fm-scratch/task-x1" "teardown must clear the task's scratch on a configured host"
+  assert_grep sibling "$case_dir/remote/fm-scratch/task-x2/keep.txt" "teardown must keep a sibling task's remote scratch"
+  assert_grep "host unreachable" "$case_dir/stderr" "an unreachable host must be reported, not fatal"
+  assert_grep "remote scratch cleared: box:" "$case_dir/stdout" "the remote clear must be reported"
+
+  case_dir=$(make_remote_scratch_case remote-scratch-force)
+  printf '%s\n' box > "$case_dir/config/remote-scratch-hosts"
+  run_remote_scratch_teardown "$case_dir" --force
+  assert_present "$case_dir/remote/fm-scratch/task-x1/junk.txt" "--force must not clear remote scratch"
+  pass "teardown clears task scratch on configured remote hosts, reports an unreachable one, and skips it under --force"
+}
+
 test_local_only_force_overrides_unpushed() {
   local case_dir rc
   case_dir=$(make_case force-override)
@@ -7493,6 +7544,7 @@ test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
 test_teardown_clears_only_the_task_scratch_folder
+test_teardown_clears_scratch_on_configured_remote_hosts
 test_local_only_landed_check_uses_recorded_base_branch
 test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
 test_landed_on_other_origin_branch_with_stale_refs_allows
