@@ -412,6 +412,7 @@ test_a_stack_check_is_red_for_related_open_prs_with_none_stacked() {
 printf '%s\n' "\$*" >> "$dir/gh.calls"
 [ ! -e "$dir/gh-fail" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
 case "\$*" in
+  */issues/*/comments*) jq -Rc . "$dir/comments-\$(printf '%s' "\$*" | sed 's|.*/issues/\([0-9]*\)/comments.*|\1|').txt" 2>/dev/null || true ;;
   *state=closed*page=1\ *) cat "$dir/closed.jsonl" 2>/dev/null || true ;;
   *state=closed*) ;;
   *) cat "$dir/pulls.jsonl" ;;
@@ -464,9 +465,11 @@ SERVER
   port=$(cat "$dir/port") || fail "the stub Linear server did not start"
   rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0}])]'
   FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the fixture rules were refused"
-  pr() {  # <number> <title> <head> <base> <updated> [closed]: one pull request line as the GitHub read returns it
-    jq -nc --argjson n "$1" --arg t "$2" --arg h "$3" --arg b "$4" --arg u "$5" --arg c "${6:-}" \
-      '{n: $n, h: $h, b: $b, t: $t, u: $u, c: (if $c == "" then null else $c end), body: ""}'
+  pr() {  # <number> <title> <head> <base> <updated> [closed] [sha] [note...]: one pull request line as the GitHub read returns it
+    local n=$1 t=$2 h=$3 b=$4 u=$5 c=${6:-} sha=${7:-}
+    shift $(( $# < 7 ? $# : 7 ))
+    jq -nc --argjson n "$n" --arg t "$t" --arg h "$h" --arg b "$b" --arg u "$u" --arg c "$c" --arg s "$sha" '$ARGS.positional as $notes |
+      {n: $n, h: $h, b: $b, t: $t, u: $u, c: (if $c == "" then null else $c end), body: "", s: $s, notes: $notes}' --args "$@"
   }
   verdict() {  # the rule's colour and result for the current stubs
     FM_HOME="$home" PATH="$fakebin:$PATH" FM_TEST_SEAM=1 FM_COMMITMENT_LINEAR_URL="http://127.0.0.1:$port/graphql" bash "$COMMIT" check --json 2>&1
@@ -530,8 +533,77 @@ SERVER
     rules_json "$file" "[rule(1, checks=[{\"id\": \"c\", $bad}])]"
     FM_HOME="$(new_home stack-bad)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "a malformed stack check was accepted: $bad"
   done
+
+  # independence notes: an opt-in exemption for the children of a named parent
+  local sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb sha_c=cccccccccccccccccccccccccccccccccccccccc
+  local note_a note_b
+  printf '{"PC-1":{"parent":"PC-100"},"PC-2":{"parent":"PC-100"},"PC-3":{"parent":"PC-200"},"PC-6":{"parent":"PC-100"},"PC-7":{"parent":"PC-200"},"PC-8":{"blocks":["PC-6"]},"PC-9":{"parent":"PC-100","blocks":["PC-10"]},"PC-10":{"parent":"PC-100"}}' > "$dir/linear.json"
+  rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0, "independence_parents": ["PC-100"]}])]'
+  FM_HOME="$(new_home stack-exempt)" bash "$COMMIT" seed --file "$file" >/dev/null || fail "an independence_parents check was refused"
+  home=$(new_home stack-exempt2)
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null
+  note_a="pc-independence-note: other=12 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
+  note_b="pc-independence-note: other=11 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a" "$note_a"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b" "$note_b"; } > "$dir/pulls.jsonl"
+  out=$(verdict)
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$out")" "an unstacked pair under an exempt parent, each with a clean note at both heads, is green"
+  # a note on only one side, a conflict, or a stale SHA leaves the pair red
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a" "$note_a"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a note on one side only stays red"
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a pair with no note stays red"
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a" "$note_a"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b" "${note_b/clean/conflict}"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a note recording a conflict stays red"
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_c" "$note_a"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b" "$note_b"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a note whose SHA no longer matches either head stays red"
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a" "pc-independence-note: other=12 head=abc other-head=def merge-tree=clean"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b" "$note_b"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "an abbreviated SHA under seven characters is no note"
+  # a note in a PR comment counts, and a comment is read only for a group under an exempt parent
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
+  printf 'looks good\n%s\n' "$note_a" > "$dir/comments-11.txt"
+  printf '%s\n' "$note_b" > "$dir/comments-12.txt"
+  : > "$dir/gh.calls"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "notes in PR comments cover the pair"
+  assert_contains "$(cat "$dir/gh.calls")" "/repos/o/r/issues/11/comments" "the comments of an exempt group are read"
+  printf '%s\n' "${note_b/clean/conflict}" >> "$dir/comments-12.txt"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a conflict note at the current heads beats a clean one"
+  rm -f "$dir"/comments-*.txt
+  # a pair under a non-exempt parent stays red even with notes, and reads no comments
+  { pr 13 'feat: three (PC-3)' fm/three staging "$now" "" "$sha_a" "pc-independence-note: other=14 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
+    pr 14 'feat: seven (PC-7)' fm/seven staging "$now" "" "$sha_b" "pc-independence-note: other=13 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"; } > "$dir/pulls.jsonl"
+  : > "$dir/gh.calls"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a pair under a non-exempt parent stays red even with notes"
+  assert_no_grep 'comments' "$dir/gh.calls" "no comment is read for a group outside the exempt parents"
+  # a pair related by a blocks link, not the exempt parent, stays red even with notes
+  { pr 15 'feat: eight (PC-8)' fm/eight staging "$now" "" "$sha_a" "pc-independence-note: other=16 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
+    pr 16 'feat: six (PC-6)' fm/six staging "$now" "" "$sha_b" "pc-independence-note: other=15 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocked-by pair is not independent lanes, so notes do not cover it"
+  { pr 18 'feat: nine (PC-9)' fm/nine staging "$now" "" "$sha_a" "pc-independence-note: other=19 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
+    pr 19 'feat: ten (PC-10)' fm/ten staging "$now" "" "$sha_b" "pc-independence-note: other=18 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocks link between two children of the exempt parent stays red even with notes"
+  # three PRs: green only when every unstacked pair is covered
+  n3() { printf 'pc-independence-note: other=%s head=%s other-head=%s merge-tree=clean' "$1" "$2" "$3"; }
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a" "$(n3 12 "${sha_a:0:12}" "${sha_b:0:12}")" "$(n3 17 "${sha_a:0:12}" "${sha_c:0:12}")"
+    pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b" "$(n3 11 "${sha_b:0:12}" "${sha_a:0:12}")" "$(n3 17 "${sha_b:0:12}" "${sha_c:0:12}")"
+    pr 17 'feat: six (PC-6)' fm/six2 staging "$now" "" "$sha_c" "$(n3 11 "${sha_c:0:12}" "${sha_a:0:12}")" "$(n3 12 "${sha_c:0:12}" "${sha_b:0:12}")"; } > "$dir/pulls.jsonl"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a group of three passes when every pair is covered"
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a" "$(n3 12 "${sha_a:0:12}" "${sha_b:0:12}")" "$(n3 17 "${sha_a:0:12}" "${sha_c:0:12}")"
+    pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b" "$(n3 11 "${sha_b:0:12}" "${sha_a:0:12}")" "$(n3 17 "${sha_b:0:12}" "${sha_c:0:12}")"
+    pr 17 'feat: six (PC-6)' fm/six2 staging "$now" "" "$sha_c" "$(n3 11 "${sha_c:0:12}" "${sha_a:0:12}")"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a group of three with one pair uncovered stays red"
+  # a failed comment read is amber, never a pass
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
+  : > "$dir/gh-fail"
+  assert_equals "amber" "$(jq -r '.[0].colour' <<<"$(verdict)")" "an unreadable GitHub is amber under an exempt parent too"
+  rm -f "$dir/gh-fail"
+  for bad in '"independence_parents": "PC-100"' '"independence_parents": ["pc-100"]' '"independence_parents": []' '"independence_parents": ["PC-100", "PC-100"]'; do
+    rules_json "$file" "[rule(1, checks=[{\"id\": \"c\", \"kind\": \"stack\", \"repo\": \"o/r\", \"team\": \"PC\", \"max\": 0, $bad}])]"
+    FM_HOME="$(new_home stack-bad2)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "a malformed independence_parents was accepted: $bad"
+  done
+  rules_json "$file" '[rule(1, checks=[{"id": "c", "kind": "gh", "repo": "o/r", "q": "is:pr", "max": 0, "independence_parents": ["PC-100"]}])]'
+  FM_HOME="$(new_home stack-bad3)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "independence_parents was accepted on a gh check"
   kill "$STACK_SERVER_PID" 2>/dev/null || true
-  pass "a stack check is red for a related group of open PRs with none stacked, green for a stacked pair, a recently closed stacked member or no related PRs, and amber when GitHub or Linear cannot be read"
+  pass "a stack check is red for a related group of open PRs with none stacked (green when each unstacked pair under an exempt parent carries clean independence notes at both current heads), green for a stacked pair, a recently closed stacked member or no related PRs, and amber when GitHub or Linear cannot be read"
 }
 
 test_a_legacy_row_is_never_green_because_a_file_exists() {

@@ -23,7 +23,7 @@
    "owner_note": "dispatching homes (Navigator, Slarti); Slarti lands stacks",
    "commitment": "Stacked PRs are the default: dependent work branches from its unmerged parent",
    "lee_words": "Lee, 2026-10-13: \"Stacked PRs are the default\". 2026-10-28: \"respect my standing rule that we will use stacked PRs as much as possible\". 2026-11-17: \"Use stacking, if there is a problem in one of them, remove it and continue with the rest of the stack\".",
-   "source": "captain-shared.md 'Codex and PR landing'; PropertyCompass2 sdlc.md:88",
+   "source": "captain-shared.md 'Codex and PR landing'; PropertyCompass2 sdlc.md:88; exemption: main decision on Navigator key l10n-lane-stacking, 2026-12-15 (corr 96a850e4808d6008)",
    "enforcement": "none",
    "refusal": "None. Dispatch can stack (https://github.com/lstutzman/firstmate/pull/547, FLEET-698): fm-brief.sh --stacked-on <parent-branch> with fm-spawn.sh --base-branch starts a ship on an unmerged PR on its parent's branch, and AGENTS.md says such a ship dispatches stacked. Nothing refuses an unstacked dispatch, so the stack outcome check below rates the row.",
    "checks": [
@@ -34,9 +34,13 @@
      "team": "PC",
      "window_hours": 48,
      "max": 0,
-     "label": "Groups of related open PropertyCompass2 PRs (a shared Linear parent or a blocked-by link) where no PR in the group, open or closed in the last 48 hours, is based on another's branch"
+     "label": "Groups of related open PropertyCompass2 PRs (a shared Linear parent or a blocked-by link) where no PR in the group, open or closed in the last 48 hours, is based on another's branch",
+     "independence_parents": [
+      "PC-4952"
+     ]
     }
-   ]
+   ],
+   "correction": "2026-12-15 exemption, main decision on Navigator key l10n-lane-stacking (corr 96a850e4808d6008): open children of epic PC-4952 (independent lanes SPA, API, email, PDFs, Razor) need not stack when both PRs of a pair carry, at the start of a line in the PR body or a PR comment, 'pc-independence-note: other=<other PR number> head=<this head SHA> other-head=<other head SHA> merge-tree=clean' (SHAs 7 to 40 hex characters, prefixes of both current heads; merge-tree=conflict records a conflict). A missing, one-sided, conflict or stale-SHA note leaves the pair red; blocked-by pairs and other parents get no exemption; three or more PRs need every pair covered. Refresh both notes after any push. Only the check below reads this; it never runs git merge-tree."
   },
   {
    "id": "rule-03-linear-item",
