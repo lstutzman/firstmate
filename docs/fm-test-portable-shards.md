@@ -20,8 +20,12 @@ The 2026-12-04 upstream sync adopted upstream's median hints (main CI runs 47097
 `tests/fm-mail-check.test.sh` carries upstream's 24500 ms, its measured sample plus the budget timeouts its new `.env` cases wait out, pending a refresh from green CI.
 Every other value stays this fork's own measurement.
 
-The current portable serial hints use the slowest successful `duration_ms` per script from four full main CI runs on `lstutzman/firstmate` (47516926315, 47646100196, 47829719653, 48080845652), covering all 397 serial members.
-The 21 serial shards have a maximum modeled total of 1220810 ms, set by `tests/fm-watch-triage.test.sh`.
+The current portable serial hints use the mean successful `duration_ms` per script from fifteen pull-request CI runs on `lstutzman/firstmate` (49392394575, 49393267241, 49395760897, 49427316523, 49437749223, 49453699857, 49461718108, 49485865840, 49487179384, 49517656524, 49518873862, 49527224413, 49619631795, 49622827563, 49630066086), covering all 405 serial members; four members that had no hint now have one.
+The slowest-of-runs figure used before would sum to 1279 s per shard, above the 1260 s packing budget, so the mean is the packing weight and the budget is unchanged.
+The earlier hints (four main runs, 2026-12-05 to 2026-12-08) had drifted: the slowest of the 21 serial jobs ran 22.1 to 25.8 minutes (mean 23.2) while the model said 20.3, and the slowest shard's script time averaged 1365 s in a replay of those fifteen runs.
+The 21 serial shards now model 1069 s each (every shard within a second), and the same replay puts the slowest shard at 1224 s mean, 1307 s worst; holding each run out of its own hints gives 1232 s mean and 1318 s worst.
+That is about 140 s less wall time, with the same 21 shards and no workflow change; a 22nd shard would save about 50 s more and needs the `ci.yml` matrix edited.
+`tests/fm-watch-triage.test.sh` (970 s median, 1275 s slowest) still sets the floor.
 The portable parallel hints retain their previous values so the Pi typecheck stays in parallel shard 3, which has its required prerequisite check.
 
 The earlier 2026-12-05 portable serial refresh used twelve green runs on `lstutzman/firstmate` (47447627249, 47447581652, 47377862941, 47365347512, 47348165805, 47342596512, 47337375723, 47336954670, 47333406709, 47326824250, 47323975759, 47265184673), covering all 387 serial members at the time.
