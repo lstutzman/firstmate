@@ -78,29 +78,37 @@ test_test_runner_prints_start_and_progress_lines() {
   # The fixture runs until the runner's own stderr shows a progress line.
   printf '#!/usr/bin/env bash\nn=0\nuntil grep -q "still running" "$FM_PROGRESS_FIXTURE_ERR"; do\n  n=$((n + 1)); [ "$n" -le 600 ] || exit 3\n  sleep 0.1\ndone\necho "ok - slow fixture"\n' >"$tree/tests/slow.test.sh"
   chmod +x "$tree/tests/slow.test.sh"
+  # Fixture timing hints: one hinted script (7000 ms), so the start line must say
+  # about 7s and 0 without a hint.
+  printf 'path\tduration_ms\ntests/slow.test.sh\t7000\n' >"$tree/tests/fm-test-ci-timings.tsv"
   (cd "$tree" && FM_PROGRESS_FIXTURE_ERR="$err" FM_PROGRESS_SECS=1 bin/fm-test-run.sh tests/slow.test.sh) >"$TMP_ROOT/runner.out" 2>"$err"
   rc=$?
   expect_code 0 "$rc" "runner fixture run failed: $(cat "$err")"
-  grep -Eq "^fm-test-run.sh: started .* expected runtime about [0-9]+s of recorded CI time for 1 scripts" "$err" || fail "runner printed no start line with an expected runtime"
+  grep -Eq "^fm-test-run.sh: started .* expected runtime about 7s of recorded CI time for 1 scripts \(serial total, 1 job\(s\), 0 without a hint\)" "$err" || fail "runner printed no start line with an expected runtime"
   grep -Eq "^fm-test-run.sh: still running, [0-9]+s elapsed, .*; 0 of 1 scripts finished" "$err" || fail "runner printed no progress line"
   pass "fm-test-run.sh: start line with the expected runtime, progress lines while a script runs"
 }
 
 test_lint_prints_start_and_progress_lines() {
-  local tree="$TMP_ROOT/lint" err="$TMP_ROOT/lint.err" rc
-  mkdir -p "$tree/bin" "$tree/fake"
+  local tree="$TMP_ROOT/lint" err="$TMP_ROOT/lint.err" real rc
+  real=$(command -v shellcheck) || { pass "fm-lint.sh progress: skipped, ShellCheck not on PATH"; return 0; }
+  mkdir -p "$tree/bin" "$tree/shim"
   cp "$ROOT/bin/fm-lint.sh" "$ROOT/bin/fm-progress-lib.sh" "$tree/bin/"
   cp "$ROOT/bin/fm-timeout-lib.sh" "$tree/bin/" 2>/dev/null || true
   printf '#!/usr/bin/env bash\necho ok\n' >"$tree/tests-target.sh"
-  # Explicit path run: fm-lint.sh must announce itself before any root finishes.
-  (cd "$tree" && FM_PROGRESS_SECS=1 FM_LINT_ROOT_CGROUP_MIB=off bin/fm-lint.sh tests-target.sh) >"$TMP_ROOT/lint.out" 2>"$err"
+  # A ShellCheck shim that holds the one root open until lint's stderr shows a
+  # progress line, then runs the real ShellCheck.
+  printf '#!/usr/bin/env bash\nif [ "${1:-}" != --version ]; then\n  n=0\n  until grep -q "still running" "$FM_PROGRESS_FIXTURE_ERR"; do\n    n=$((n + 1)); [ "$n" -le 600 ] || exit 3\n    sleep 0.1\n  done\nfi\nexec "%s" "$@"\n' "$real" >"$tree/shim/shellcheck"
+  chmod +x "$tree/shim/shellcheck"
+  (cd "$tree" && env -u FM_LINT_CACHE_DIR PATH="$tree/shim:$PATH" FM_PROGRESS_FIXTURE_ERR="$err" FM_PROGRESS_SECS=1 FM_LINT_ROOT_CGROUP_MIB=off bin/fm-lint.sh tests-target.sh) >"$TMP_ROOT/lint.out" 2>"$err"
   rc=$?
   case "$rc" in
     0|1) ;;
     *) fail "lint fixture run exited $rc: $(cat "$err")" ;;
   esac
   grep -Eq "^fm-lint.sh: started .* expected runtime up to [0-9]+ minutes for the full set on [0-9]+ workers \(this run: 1 roots\)" "$err" || fail "lint printed no start line with an expected runtime"
-  pass "fm-lint.sh: prints a start line with the expected runtime"
+  grep -Eq "^fm-lint.sh: still running, [0-9]+s elapsed, .*; 0 of 1 roots finished\$" "$err" || fail "lint printed no progress line with its roots count: $(cat "$err")"
+  pass "fm-lint.sh: start line with the expected runtime, progress lines while a root runs"
 }
 
 test_library_prints_start_line_then_progress_lines
