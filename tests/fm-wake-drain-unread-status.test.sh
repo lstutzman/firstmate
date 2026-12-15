@@ -284,6 +284,9 @@ test_pending_reply_resolution_surfaces_once() {
   if grep -F 'OPEN DECISIONS' "$out" >/dev/null; then
     fail "the pending-reply resolution did not close its open decision: $(cat "$out")"
   fi
+  if grep -F 'WARNING: that resolved line closes nothing' "$out" >/dev/null; then
+    fail "a valid pending-reply close raised the closes-nothing warning: $(cat "$out")"
+  fi
 
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "second drain after pending-reply presentation failed"
   if grep -F 'pending-reply-resolved:' "$out" >/dev/null; then
@@ -318,7 +321,7 @@ test_hand_written_resolve_on_a_reserved_key_warns_once() {
     || fail "no warning for the hand-written reserved-key resolve: $(cat "$out")"
   grep -F -e '--resolve-key' "$out" >/dev/null \
     || fail "the warning did not name the sanctioned close path: $(cat "$out")"
-  grep -F "OPEN DECISIONS" "$out" >/dev/null \
+  grep -F "task6 [key=$key] blocked: pending-reply-missed:" "$out" >/dev/null \
     || fail "the rejected resolve must leave the decision open: $(cat "$out")"
 
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "second drain failed"
