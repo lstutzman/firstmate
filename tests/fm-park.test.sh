@@ -652,6 +652,32 @@ test_hung_pending_check_ends_within_the_tick() {
   pass "a hung agent check on a pending park ends within the tick, and the next tick resumes and settles it"
 }
 
+test_pending_tick_saves_the_lane_it_never_reached_when_the_second_rolls() {
+  local w out
+  w=$(make_world park-pending-roll "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  kill_park_during_stop "$w"
+  cp "$w/state/lane.meta" "$w/state/lane2.meta"
+  cp "$w/state/lane.review-park" "$w/state/lane2.review-park"
+  # A clock that moves one second per read, so the second always rolls over
+  # between the parked-lane deadline being set and the first lane check.
+  cat > "$w/fakebin/date" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  +%s) n=\$(cat "$w/clock" 2>/dev/null || /bin/date +%s); n=\$(( n + 1 )); printf '%s\\n' "\$n" > "$w/clock"; printf '%s\\n' "\$n" ;;
+  *) exec /bin/date "\$@" ;;
+esac
+SH
+  chmod +x "$w/fakebin/date"
+  out=$(FM_PARK_TICK_SECS=2 run_park "$w" tick 2>&1)
+  [ -z "$out" ] && [ ! -e "$w/control.log" ] || fail "pending-roll: tick acted: $out"
+  grep -qx 'pending=1' "$w/state/lane.review-park" || fail "pending-roll: a lane past the deadline was settled"
+  grep -qx 'pending=1' "$w/state/lane2.review-park" || fail "pending-roll: an unvisited pending record was settled"
+  [ "$(cat "$w/state/.review-park-tick-next" 2>/dev/null)" = lane2 ] \
+    || fail "pending-roll: the tick did not move on to the lane after the one it visited ($(cat "$w/state/.review-park-tick-next" 2>/dev/null))"
+  pass "a tick whose parked-lane deadline passes before the first check still advances the cursor past the first lane"
+}
+
 test_failed_park_record_write_leaves_the_agent_running() {
   local w out rc=0
   w=$(make_world park-record-fail "$GH_URL")
@@ -1361,6 +1387,7 @@ fm_test_run \
   test_park_does_not_hold_metadata_lock_through_control_exit \
   test_interrupted_park_reads_as_parking_and_the_tick_settles_it \
   test_hung_pending_check_ends_within_the_tick \
+  test_pending_tick_saves_the_lane_it_never_reached_when_the_second_rolls \
   test_failed_park_record_write_leaves_the_agent_running \
   test_park_preflight_refusals_leave_the_agent_running \
   test_park_refuses_a_declared_wait_for_the_workers_own_job \
