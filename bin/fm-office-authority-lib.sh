@@ -349,9 +349,16 @@ fm_office_admission_carry() {
 # hash to what the record pins (the master's digest), copying it when it differs, even when the
 # record itself is unchanged. Sets FM_OFFICE_ERROR and returns 1 on any failure; the caller then
 # leaves the previously published record in place.
+# fm_office_admission_stale_rules <office-id> <path>: the one line that names an office's <name>.rules
+# copy the master no longer has (the digest would still read it) and its manual repair.
+fm_office_admission_stale_rules() {
+  printf 'office %s holds %s, which the master no longer has: remove or move aside that file in the office home, then re-run the push' "$1" "$2"
+}
+
 fm_office_admission_carry_record() {
-  local rec=$1 src=$2 dest=$3 oh=$4 merge p name want got
+  local rec=$1 src=$2 dest=$3 oh=$4 merge p name want got id
   FM_OFFICE_ERROR=
+  id=$(sed -n 's/^id=//p' "$rec" | head -n 1)
   merge=$(sed -n 's/^merge=//p' "$rec" | head -n 1)
   { [ -n "$merge" ] && [ "$merge" != none ]; } || return 0
   for p in ${merge//,/ }; do
@@ -359,6 +366,11 @@ fm_office_admission_carry_record() {
     want=
     [ -z "$name" ] || want=$(fm_office_admission_digest "$src" "$name" "$oh") || want=
     [ -n "$want" ] || { FM_OFFICE_ERROR="cannot read the master admission config for merge project $p under $src/admission"; return 1; }
+    if [ ! -e "$src/admission/$name.rules" ] && [ ! -L "$src/admission/$name.rules" ] \
+      && { [ -e "$dest/admission/$name.rules" ] || [ -L "$dest/admission/$name.rules" ]; }; then
+      FM_OFFICE_ERROR=$(fm_office_admission_stale_rules "$id" "$dest/admission/$name.rules")
+      return 1
+    fi
     got=$(fm_office_admission_digest "$dest" "$name") || got=
     [ "$got" != "$want" ] || continue
     fm_office_admission_carry "$src" "$dest" "$name" "$oh" \

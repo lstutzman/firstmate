@@ -415,6 +415,30 @@ test_failed_admission_copy_keeps_the_old_pin() {
   pass "a failed admission copy leaves the old record and pin, and the next valid push recovers"
 }
 
+test_stale_office_rules_keep_the_old_pin() {
+  local m old rec out rc=0
+  m=$(admission_world admission-stale-rules)
+  assert_equals 0 "$(push_office "$m")" "first push"
+  old=$(pin "$m")
+  rec=$(cat "$m/navigator/config/office-authority")
+  # The master drops its rules file; the office's copy would still be hashed by the gate.
+  printf 'command=/x/fm-reserved-classify.sh\nclasses=authority\n' > "$m/config/admission/fm"
+  mv "$m/config/admission/fm.rules" "$m/fm.rules.moved"
+  out=$(bash -c '. "$1/bin/fm-config-inherit-lib.sh"
+    propagate_secondmate_inheritance "$2" "$2/navigator" "$2/config" "$2/data" navigator' _ "$ROOT" "$m" 2>&1 >/dev/null) || rc=$?
+  assert_not_equals 0 "$rc" "the push fails while the office holds a rules file the master dropped"
+  assert_contains "$out" "office navigator holds $m/navigator/config/admission/fm.rules, which the master no longer has: remove or move aside that file in the office home, then re-run the push" "naming the office, the stale file and the repair"
+  assert_equals "$rec" "$(cat "$m/navigator/config/office-authority")" "the old record is kept"
+  assert_equals "$old" "$(pin "$m")" "with its old pin"
+  assert_contains "$(cat "$m/navigator/config/admission/fm")" "--rules" "the office's config is not overwritten before the refusal"
+  assert_equals "bin/** authority" "$(cat "$m/navigator/config/admission/fm.rules")" "and its rules file is never removed"
+  mv "$m/navigator/config/admission/fm.rules" "$m/navigator/fm.rules.aside"
+  assert_equals 0 "$(push_office "$m")" "the push succeeds once the stale file is moved aside"
+  assert_equals "fm:$(office_digest "$m")" "$(pin "$m")" "and the new pin matches the office copy"
+  assert_not_equals "$old" "$(pin "$m")" "past the old pin"
+  pass "a rules file the master dropped blocks the push with the repair named, and keeps the old pin"
+}
+
 test_homes_that_are_not_offices
 test_inconsistent_signals_refuse
 test_unpublished_or_unproven_record_refuses
@@ -434,3 +458,4 @@ test_propagation_publishes_per_destination
 test_push_carries_admission_files_with_the_pin
 test_push_heals_a_stale_copy_under_an_unchanged_record
 test_failed_admission_copy_keeps_the_old_pin
+test_stale_office_rules_keep_the_old_pin

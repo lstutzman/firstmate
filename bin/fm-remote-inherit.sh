@@ -5,6 +5,7 @@
 #   fm-remote-inherit.sh put <allowlisted-relative-path> <bytes> <sha256> <generation> < stdin
 #   fm-remote-inherit.sh absent <allowlisted-relative-path> 0 <empty-sha256> <generation>
 #   fm-remote-inherit.sh generation
+#   fm-remote-inherit.sh admission-rules <name>
 #
 # Only the inherited-material allowlist is writable or removable. Writes are
 # atomic ordinary-file replacements. data/captain-shared.md is read-only and is
@@ -13,6 +14,8 @@
 # compose the home's own lines below it through fm_brief_include_compose in
 # bin/fm-config-inherit-lib.sh, which owns that rule.
 # config/admission/<name> and <name>.rules are also accepted by put, for an office home only.
+# The admission-rules query (office home only, read-only) prints "present" or "absent" for
+# config/admission/<name>.rules, so a sender never pins a digest the office's copy cannot match.
 # The generation query prints the maximum committed generation across this code
 # root's allowlist, or zero when no records exist. It locks and validates each
 # record and refuses unsafe, unreadable, or malformed state.
@@ -117,6 +120,17 @@ EOF
 if [ "$#" -eq 1 ] && [ "$1" = generation ]; then
   generation_max
   exit $?
+fi
+
+if [ "$#" -eq 2 ] && [ "$1" = admission-rules ]; then
+  case "$2" in *.rules) die "path is not an office's admission copy: $2" ;; esac
+  admission_rel "config/admission/$2" || die "path is not an office's admission copy: $2"
+  if [ -e "$FM_HOME/config/admission/$2.rules" ] || [ -L "$FM_HOME/config/admission/$2.rules" ]; then
+    printf 'present\n'
+  else
+    printf 'absent\n'
+  fi
+  exit 0
 fi
 
 [ "$#" -eq 5 ] || usage

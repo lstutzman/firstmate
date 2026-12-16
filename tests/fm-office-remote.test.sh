@@ -325,6 +325,37 @@ test_publish_carries_admission_files_before_the_pin() {
   pass 'a remote publish carries the admission config and rules before the pin, and a failed or refused copy keeps the old pin'
 }
 
+test_stale_remote_rules_keep_the_old_pin() {
+  local w old rec rc out
+  w=$(admission_world admission-stale-rules)
+  publish "$w" >/dev/null || fail "first publish failed"
+  old=$(remote_pin "$w")
+  rec=$(cat "$w/remote-nav/config/office-authority")
+  # The master drops its rules file; the remote office's copy would still be hashed by the gate.
+  printf 'command=/x/fm-reserved-classify.sh\nclasses=authority\n' > "$w/config/admission/fm"
+  mv "$w/config/admission/fm.rules" "$w/fm.rules.moved"
+  rc=0; out=$(publish "$w" 2>&1) || rc=$?
+  assert_not_equals 0 "$rc" "publish fails while the remote office holds a rules file the master dropped: $out"
+  assert_contains "$out" "office nav holds $w/remote-nav/config/admission/fm.rules, which the master no longer has: remove or move aside that file in the office home, then re-run the push" "naming the office, the stale file and the repair"
+  assert_not_contains "$out" "office nav: pushed" "and never reports pushed"
+  assert_equals "$rec" "$(cat "$w/remote-nav/config/office-authority")" "the old record is kept"
+  assert_equals "$old" "$(remote_pin "$w")" "with its old pin"
+  assert_equals "bin/** authority" "$(cat "$w/remote-nav/config/admission/fm.rules")" "the remote rules file is never removed"
+
+  # An office that cannot answer the query fails closed the same way.
+  rm -f "$w/remote-nav/.fm-office"
+  rc=0; out=$(publish "$w" 2>&1) || rc=$?
+  assert_not_equals 0 "$rc" "publish fails when the office cannot be asked: $out"
+  assert_equals "$old" "$(remote_pin "$w")" "and keeps the old pin"
+  printf 'nav\n' > "$w/remote-nav/.fm-office"
+
+  mv "$w/remote-nav/config/admission/fm.rules" "$w/remote-nav/fm.rules.aside"
+  publish "$w" >/dev/null || fail "publish after the stale file was moved aside failed"
+  assert_equals "fm:$(remote_digest "$w")" "$(remote_pin "$w")" "the new pin matches the remote office's copy"
+  assert_not_equals "$old" "$(remote_pin "$w")" "past the old pin"
+  pass 'a remote rules file the master dropped blocks the publish with the repair named, and keeps the old pin'
+}
+
 test_publish_reaches_the_remote_home
 test_remote_checks_read_the_carried_copy
 test_sweep_pushes_only_what_changed
@@ -334,3 +365,4 @@ test_oversized_feed_drops_only_the_oversized_lane
 test_unbuildable_feed_is_recorded_for_the_alarm
 test_officer_run_sends_its_digest_to_a_remote_office
 test_publish_carries_admission_files_before_the_pin
+test_stale_remote_rules_keep_the_old_pin

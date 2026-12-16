@@ -74,6 +74,7 @@ if printf '%s\n' "$ITEMS" | grep -Fxq config/office-authority; then
   if fm_office_inherit_payload "$CONFIG" "$DATA" "$ID" "" "$TMP/office-authority.pre" "$REMOTE_HOME" && [ -f "$TMP/office-authority.pre" ]; then
     ADMISSION_MERGE=$(sed -n 's/^merge=//p' "$TMP/office-authority.pre" | head -n 1)
     ADMISSION_ITEMS=
+    ADMISSION_STALE=
     if [ -n "$ADMISSION_MERGE" ] && [ "$ADMISSION_MERGE" != none ]; then
       for name in ${ADMISSION_MERGE//,/ }; do
         # A project name that is not a plain config name was already refused by the payload.
@@ -86,6 +87,17 @@ if printf '%s\n' "$ITEMS" | grep -Fxq config/office-authority; then
         if [ -f "$CONFIG/admission/$name.rules" ]; then
           ADMISSION_ITEMS="${ADMISSION_ITEMS}config/admission/$name.rules
 "
+        elif [ ! -L "$CONFIG/admission/$name.rules" ]; then
+          held=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-inherit.sh admission-rules "$name" 2>/dev/null) || held=
+          if [ "$held" != absent ]; then
+            if [ "$held" = present ]; then
+              printf 'error: %s\n' "$(fm_office_admission_stale_rules "$ID" "$REMOTE_HOME/config/admission/$name.rules")" >&2
+            else
+              printf 'error: office %s: cannot confirm that %s is absent, so the pin is not sent: make sure that file is gone from the office home, then re-run the push\n' "$ID" "$REMOTE_HOME/config/admission/$name.rules" >&2
+            fi
+            FAILED=1
+            ADMISSION_STALE=1
+          fi
         fi
       done
     fi
@@ -94,6 +106,9 @@ if printf '%s\n' "$ITEMS" | grep -Fxq config/office-authority; then
         [ "$rel" != config/office-authority ] || printf '%s' "$ADMISSION_ITEMS"
         printf '%s\n' "$rel"
       done)
+    fi
+    if [ -n "$ADMISSION_STALE" ]; then
+      ITEMS=$(printf '%s\n' "$ITEMS" | grep -Fvx config/office-authority) || ITEMS=
     fi
   fi
 fi
