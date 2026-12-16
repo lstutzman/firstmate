@@ -73,7 +73,11 @@
 # its feed (below) are sent through the ordinary remote inherit push
 # (bin/fm-remote-inherit-push.sh) restricted to those two items, under the route's
 # transaction lock and with the next generation; the remote home's gates then
-# trust the record exactly as a local office's do. publish also arms feed-sweep
+# trust the record exactly as a local office's do. Before the record is published, every
+# convergence point also copies the master config/admission/<project> (with @OFFICE_HOME@
+# expanded) and <project>.rules of each merge project into the office's config/admission, so the
+# pin and the office's copy always match (fm_office_admission_carry_record, and the remote push's
+# serial admission puts); a failed copy leaves the old record and pin and is an error. publish also arms feed-sweep
 # in this home (arm-feed). publish refuses in a second-mate home. It prints one
 # line, "office <id>: <pushed|unchanged|error> [reason]", and exits non-zero on
 # an error; on a local route an error leaves the previously published record and

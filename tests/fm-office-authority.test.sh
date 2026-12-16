@@ -327,6 +327,118 @@ test_propagation_publishes_per_destination() {
   pass "every convergence point publishes an office its own record and leaves a plain second mate untouched"
 }
 
+# admission_world <name>: a main home whose navigator office merges project "fm", with a master admission
+# config (an @OFFICE_HOME@ template) and rules, and an office home bound to it (admission=fm).
+admission_world() {
+  local m="$TMP_ROOT/$1"
+  mkdir -p "$m/data" "$m/config/admission"
+  printf '# Offices\n\n%s\n' "${NAV_LINE/dispatch: PropertyCompass2; merge: none/dispatch: PropertyCompass2,fm; merge: fm}" > "$m/data/offices.md"
+  fm_write_office_home "$m/navigator" navigator
+  printf '%s\n' '## Projects' '- fm [direct-PR admission=fm] - fixture (added 2026-01-01)' > "$m/navigator/data/projects.md"
+  printf 'command=/x/fm-reserved-classify.sh --rules @OFFICE_HOME@/config/admission/fm.rules\nclasses=authority\n' > "$m/config/admission/fm"
+  printf 'bin/** authority\n' > "$m/config/admission/fm.rules"
+  printf '%s\n' "$m"
+}
+
+# push_office <main>: propagate to the navigator home; prints the exit status.
+push_office() {
+  local rc=0
+  bash -c '. "$1/bin/fm-config-inherit-lib.sh"
+    propagate_secondmate_inheritance "$2" "$2/navigator" "$2/config" "$2/data" navigator' _ "$ROOT" "$1" >/dev/null 2>&1 || rc=$?
+  printf '%s\n' "$rc"
+}
+
+pin() { sed -n 's/^admission-sha256=//p' "$1/navigator/config/office-authority"; }
+office_digest() { bash -c '. "$1"; fm_office_admission_digest "$2/navigator/config" fm' _ "$LIB" "$1"; }
+
+test_push_carries_admission_files_with_the_pin() {
+  local m old
+  m=$(admission_world admission-carry)
+  assert_equals 0 "$(push_office "$m")" "first push"
+  assert_contains "$(cat "$m/navigator/config/admission/fm")" "--rules $m/navigator/config/admission/fm.rules" "the office copy has @OFFICE_HOME@ expanded"
+  assert_not_contains "$(cat "$m/navigator/config/admission/fm")" "@OFFICE_HOME@" "no template token is left in the office copy"
+  assert_equals "fm:$(office_digest "$m")" "$(pin "$m")" "the pin matches what fm_office_admission_digest reads from the office copy"
+  assert_equals "0|navigator|" "$(resolve "$m/navigator")" "the office loads its record"
+  old=$(pin "$m")
+  printf 'AGENTS.md authority\n' >> "$m/config/admission/fm.rules"
+  assert_equals 0 "$(push_office "$m")" "push after a master rules change"
+  assert_equals "$(cat "$m/config/admission/fm.rules")" "$(cat "$m/navigator/config/admission/fm.rules")" "the rules file reached the office"
+  assert_not_equals "$old" "$(pin "$m")" "the pin moved"
+  assert_equals "fm:$(office_digest "$m")" "$(pin "$m")" "the new pin matches the office copy"
+  pass "a master admission rules change reaches the office's config and rules files together with the pin"
+}
+
+test_push_heals_a_stale_copy_under_an_unchanged_record() {
+  local m
+  m=$(admission_world admission-heal)
+  push_office "$m" >/dev/null
+  printf 'stale\n' > "$m/navigator/config/admission/fm.rules"
+  assert_not_equals "fm:$(office_digest "$m")" "$(pin "$m")" "the stale copy no longer matches the pin"
+  assert_equals 0 "$(push_office "$m")" "push with an unchanged record"
+  assert_equals "bin/** authority" "$(cat "$m/navigator/config/admission/fm.rules")" "the stale rules file is replaced"
+  assert_equals "fm:$(office_digest "$m")" "$(pin "$m")" "the office copy matches the pin again"
+  pass "a stale office copy is healed even when the published record is unchanged"
+}
+
+test_failed_admission_copy_keeps_the_old_pin() {
+  local m old rec
+  m=$(admission_world admission-fail)
+  push_office "$m" >/dev/null
+  old=$(pin "$m")
+  rec=$(cat "$m/navigator/config/office-authority")
+  # An unreadable master rules file: the push errors and the old record stays (stale input, then valid input).
+  printf 'AGENTS.md authority\n' >> "$m/config/admission/fm.rules"
+  chmod 000 "$m/config/admission/fm.rules"
+  if [ -r "$m/config/admission/fm.rules" ]; then
+    chmod 644 "$m/config/admission/fm.rules"
+    printf 'unreadable master rules cannot be simulated here (running as a user that reads mode 000)\n'
+  else
+    assert_equals 1 "$(push_office "$m")" "push with an unreadable master rules file"
+    assert_equals "$rec" "$(cat "$m/navigator/config/office-authority")" "the old record is kept"
+    assert_equals "$old" "$(pin "$m")" "and its pin"
+    chmod 644 "$m/config/admission/fm.rules"
+  fi
+  # A destination that cannot be written: the copy fails after the master reads fine.
+  chmod 555 "$m/navigator/config/admission"
+  if [ -w "$m/navigator/config/admission" ]; then
+    chmod 755 "$m/navigator/config/admission"
+  else
+    assert_equals 1 "$(push_office "$m")" "push into an unwritable admission directory"
+    assert_equals "$rec" "$(cat "$m/navigator/config/office-authority")" "the old record is kept when the copy fails"
+    assert_equals "$old" "$(pin "$m")" "with its old pin"
+    assert_not_contains "$(cat "$m/navigator/config/admission/fm.rules")" "AGENTS.md" "and the old rules file"
+    chmod 755 "$m/navigator/config/admission"
+  fi
+  assert_equals 0 "$(push_office "$m")" "recovery once the input is valid"
+  assert_equals "fm:$(office_digest "$m")" "$(pin "$m")" "the pin matches the copied files after recovery"
+  assert_not_equals "$old" "$(pin "$m")" "and has advanced past the old pin"
+  pass "a failed admission copy leaves the old record and pin, and the next valid push recovers"
+}
+
+test_stale_office_rules_keep_the_old_pin() {
+  local m old rec out rc=0
+  m=$(admission_world admission-stale-rules)
+  assert_equals 0 "$(push_office "$m")" "first push"
+  old=$(pin "$m")
+  rec=$(cat "$m/navigator/config/office-authority")
+  # The master drops its rules file; the office's copy would still be hashed by the gate.
+  printf 'command=/x/fm-reserved-classify.sh\nclasses=authority\n' > "$m/config/admission/fm"
+  mv "$m/config/admission/fm.rules" "$m/fm.rules.moved"
+  out=$(bash -c '. "$1/bin/fm-config-inherit-lib.sh"
+    propagate_secondmate_inheritance "$2" "$2/navigator" "$2/config" "$2/data" navigator' _ "$ROOT" "$m" 2>&1 >/dev/null) || rc=$?
+  assert_not_equals 0 "$rc" "the push fails while the office holds a rules file the master dropped"
+  assert_contains "$out" "office navigator holds $m/navigator/config/admission/fm.rules, which the master no longer has: remove or move aside that file in the office home, then re-run the push" "naming the office, the stale file and the repair"
+  assert_equals "$rec" "$(cat "$m/navigator/config/office-authority")" "the old record is kept"
+  assert_equals "$old" "$(pin "$m")" "with its old pin"
+  assert_contains "$(cat "$m/navigator/config/admission/fm")" "--rules" "the office's config is not overwritten before the refusal"
+  assert_equals "bin/** authority" "$(cat "$m/navigator/config/admission/fm.rules")" "and its rules file is never removed"
+  mv "$m/navigator/config/admission/fm.rules" "$m/navigator/fm.rules.aside"
+  assert_equals 0 "$(push_office "$m")" "the push succeeds once the stale file is moved aside"
+  assert_equals "fm:$(office_digest "$m")" "$(pin "$m")" "and the new pin matches the office copy"
+  assert_not_equals "$old" "$(pin "$m")" "past the old pin"
+  pass "a rules file the master dropped blocks the push with the repair named, and keeps the old pin"
+}
+
 test_homes_that_are_not_offices
 test_inconsistent_signals_refuse
 test_unpublished_or_unproven_record_refuses
@@ -343,3 +455,7 @@ test_parked_ready_branch_counts_on_any_doubt
 test_payload_resolves_only_the_destination
 test_payload_errors
 test_propagation_publishes_per_destination
+test_push_carries_admission_files_with_the_pin
+test_push_heals_a_stale_copy_under_an_unchanged_record
+test_failed_admission_copy_keeps_the_old_pin
+test_stale_office_rules_keep_the_old_pin

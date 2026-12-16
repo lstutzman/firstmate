@@ -315,6 +315,72 @@ fm_office_admission_digest() {  # <config-dir> <name> [<office-home>]
   printf '%s' "$listing" | fm_role_sha256_stdin
 }
 
+# fm_office_admission_carry <src-config-dir> <dest-config-dir> <name> <office-home>: copy the
+# master admission config <name> (expanded to <office-home>, as fm_office_admission_expand does)
+# and its .rules file, when it has one, into <dest-config-dir>/admission. Both files are staged
+# beside their destinations first, so a failed write leaves the destination as it was. Never
+# deletes a destination file. bin/fm-home-seed.sh (seed) and the office authority push share it.
+fm_office_admission_carry() {
+  local src=$1/admission dest=$2/admission name=$3 oh=$4 cfg_tmp='' rules_tmp='' ok=1
+  fm_office_name_ok "$name" || return 1
+  case "$name" in .*) return 1 ;; esac
+  [ -f "$src/$name" ] && [ ! -L "$src/$name" ] && [ -r "$src/$name" ] || return 1
+  if [ -e "$src/$name.rules" ] || [ -L "$src/$name.rules" ]; then
+    [ -f "$src/$name.rules" ] && [ ! -L "$src/$name.rules" ] && [ -r "$src/$name.rules" ] || return 1
+    rules_tmp=x
+  fi
+  [ ! -L "$dest" ] && mkdir -p "$dest" || return 1
+  cfg_tmp=$(mktemp "$dest/.$name.XXXXXX") || return 1
+  fm_office_admission_expand "$oh" < "$src/$name" > "$cfg_tmp" || ok=0
+  if [ -n "$rules_tmp" ]; then
+    rules_tmp=$(mktemp "$dest/.$name.rules.XXXXXX") || { rm -f "$cfg_tmp"; return 1; }
+    cp "$src/$name.rules" "$rules_tmp" || ok=0
+  fi
+  if [ "$ok" = 1 ]; then
+    [ -z "$rules_tmp" ] || mv -f -- "$rules_tmp" "$dest/$name.rules" || ok=0
+    [ "$ok" = 0 ] || mv -f -- "$cfg_tmp" "$dest/$name" || ok=0
+  fi
+  [ "$ok" = 1 ] || rm -f "$cfg_tmp" "$rules_tmp"
+  [ "$ok" = 1 ]
+}
+
+# fm_office_admission_carry_record <record> <src-config-dir> <dest-config-dir> <office-home>: for each
+# merge project of the authority <record>, make the office's admission copy in <dest-config-dir>
+# hash to what the record pins (the master's digest), copying it when it differs, even when the
+# record itself is unchanged. Sets FM_OFFICE_ERROR and returns 1 on any failure; the caller then
+# leaves the previously published record in place.
+# fm_office_admission_stale_rules <office-id> <path>: the one line that names an office's <name>.rules
+# copy the master no longer has (the digest would still read it) and its manual repair.
+fm_office_admission_stale_rules() {
+  printf 'office %s holds %s, which the master no longer has: remove or move aside that file in the office home, then re-run the push' "$1" "$2"
+}
+
+fm_office_admission_carry_record() {
+  local rec=$1 src=$2 dest=$3 oh=$4 merge p name want got id
+  FM_OFFICE_ERROR=
+  id=$(sed -n 's/^id=//p' "$rec" | head -n 1)
+  merge=$(sed -n 's/^merge=//p' "$rec" | head -n 1)
+  { [ -n "$merge" ] && [ "$merge" != none ]; } || return 0
+  for p in ${merge//,/ }; do
+    name=$(fm_office_project_token "$oh/data/projects.md" "$p" admission)
+    want=
+    [ -z "$name" ] || want=$(fm_office_admission_digest "$src" "$name" "$oh") || want=
+    [ -n "$want" ] || { FM_OFFICE_ERROR="cannot read the master admission config for merge project $p under $src/admission"; return 1; }
+    if [ ! -e "$src/admission/$name.rules" ] && [ ! -L "$src/admission/$name.rules" ] \
+      && { [ -e "$dest/admission/$name.rules" ] || [ -L "$dest/admission/$name.rules" ]; }; then
+      FM_OFFICE_ERROR=$(fm_office_admission_stale_rules "$id" "$dest/admission/$name.rules")
+      return 1
+    fi
+    got=$(fm_office_admission_digest "$dest" "$name") || got=
+    [ "$got" != "$want" ] || continue
+    fm_office_admission_carry "$src" "$dest" "$name" "$oh" \
+      || { FM_OFFICE_ERROR="cannot copy admission config $name to $dest/admission"; return 1; }
+    got=$(fm_office_admission_digest "$dest" "$name") || got=
+    [ "$got" = "$want" ] \
+      || { FM_OFFICE_ERROR="the office's admission copy of $name still differs from the master after the copy"; return 1; }
+  done
+}
+
 fm_office_authority_load() {  # <config-dir> <office-id>
   local file=$1/office-authority receipt=$1/.fm-inherit-office-authority.generation want=$2
   FM_OFFICE_ID=

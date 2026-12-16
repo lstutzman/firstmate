@@ -64,6 +64,54 @@ EMPTY_HASH=$(sha256_file "$EMPTY") || die "cannot hash empty inheritance payload
 FAILED=
 
 ITEMS=$(fm_config_inherit_items)
+# An office that merges a project is sent that project's admission config and rules before its
+# authority record, so the pin the record carries never gets ahead of the copy it names. The names
+# come from the record this push would send (bin/fm-office-authority-lib.sh); a remote seed names
+# the config after the project.
+if printf '%s\n' "$ITEMS" | grep -Fxq config/office-authority; then
+  ADMISSION_STAGE="$TMP/admission-stage"
+  mkdir -p "$ADMISSION_STAGE"
+  if fm_office_inherit_payload "$CONFIG" "$DATA" "$ID" "" "$TMP/office-authority.pre" "$REMOTE_HOME" && [ -f "$TMP/office-authority.pre" ]; then
+    ADMISSION_MERGE=$(sed -n 's/^merge=//p' "$TMP/office-authority.pre" | head -n 1)
+    ADMISSION_ITEMS=
+    ADMISSION_STALE=
+    if [ -n "$ADMISSION_MERGE" ] && [ "$ADMISSION_MERGE" != none ]; then
+      for name in ${ADMISSION_MERGE//,/ }; do
+        # A project name that is not a plain config name was already refused by the payload.
+        if ! fm_office_admission_expand "$REMOTE_HOME" < "$CONFIG/admission/$name" > "$ADMISSION_STAGE/$name"; then
+          printf 'error: config/admission/%s: cannot stage the admission config\n' "$name" >&2
+          FAILED=1
+        fi
+        ADMISSION_ITEMS="${ADMISSION_ITEMS}config/admission/$name
+"
+        if [ -f "$CONFIG/admission/$name.rules" ]; then
+          ADMISSION_ITEMS="${ADMISSION_ITEMS}config/admission/$name.rules
+"
+        elif [ ! -L "$CONFIG/admission/$name.rules" ]; then
+          held=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-inherit.sh admission-rules "$name" 2>/dev/null) || held=
+          if [ "$held" != absent ]; then
+            if [ "$held" = present ]; then
+              printf 'error: %s\n' "$(fm_office_admission_stale_rules "$ID" "$REMOTE_HOME/config/admission/$name.rules")" >&2
+            else
+              printf 'error: office %s: cannot confirm that %s is absent, so the pin is not sent: make sure that file is gone from the office home, then re-run the push\n' "$ID" "$REMOTE_HOME/config/admission/$name.rules" >&2
+            fi
+            FAILED=1
+            ADMISSION_STALE=1
+          fi
+        fi
+      done
+    fi
+    if [ -n "$ADMISSION_ITEMS" ]; then
+      ITEMS=$(printf '%s\n' "$ITEMS" | while IFS= read -r rel; do
+        [ "$rel" != config/office-authority ] || printf '%s' "$ADMISSION_ITEMS"
+        printf '%s\n' "$rel"
+      done)
+    fi
+    if [ -n "$ADMISSION_STALE" ]; then
+      ITEMS=$(printf '%s\n' "$ITEMS" | grep -Fvx config/office-authority) || ITEMS=
+    fi
+  fi
+fi
 # Phase 1 is local: every item is classified, validated, and snapshotted in
 # allowlist order before anything is sent, so a refusal here leaves the remote
 # home untouched. PLAN holds one record per item: skip, put, or absent.
@@ -114,6 +162,8 @@ while IFS= read -r rel; do
         rm -f -- "$source"
       fi
       ;;
+    config/admission/*.rules) source="$CONFIG/${rel#config/}" ;;
+    config/admission/*) source="$ADMISSION_STAGE/${rel#config/admission/}" ;;
     config/*) source="$CONFIG/${rel#config/}" ;;
     data/*) source="$DATA/${rel#data/}" ;;
   esac
@@ -206,7 +256,10 @@ while [ "$next" -le "$N" ] || [ "$running" -gt 0 ]; do
     fi
     i=$((i + 1))
   done
-  if [ "$stop" -eq 0 ] && [ "$next" -le "$N" ] && [ "$running" -lt "$JOBS" ]; then
+  # The authority record waits for every item before it, and is never started after a failure.
+  barrier=0
+  if [ "$next" -le "$N" ] && [ "$running" -gt 0 ] && [ "$(cat "$TMP/item.$next.rel")" = config/office-authority ]; then barrier=1; fi
+  if [ "$stop" -eq 0 ] && [ "$barrier" -eq 0 ] && [ "$next" -le "$N" ] && [ "$running" -lt "$JOBS" ]; then
     launched=$next
     if [ "$(cut -d' ' -f1 "$TMP/item.$next.plan")" = skip ]; then
       printf '0\n' > "$TMP/item.$next.rc"

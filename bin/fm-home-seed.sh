@@ -1058,11 +1058,8 @@ seed_office_files() {  # <id> <home> [<expansion-home>]
   for p in ${OFFICE_MERGE//,/ }; do
     set_project_token "$home/data/projects.md" "$p" admission "$p" || return 1
     seed_office_backup "$home/config/admission/$p" || return 1
-    fm_office_admission_expand "$oh" < "$CONFIG/admission/$p" > "$home/config/admission/$p" || return 1
-    if [ -f "$CONFIG/admission/$p.rules" ]; then
-      seed_office_backup "$home/config/admission/$p.rules" || return 1
-      cp "$CONFIG/admission/$p.rules" "$home/config/admission/$p.rules" || return 1
-    fi
+    [ ! -f "$CONFIG/admission/$p.rules" ] || seed_office_backup "$home/config/admission/$p.rules" || return 1
+    fm_office_admission_carry "$CONFIG" "$home/config" "$p" "$oh" || return 1
   done
   seed_office_backup "$home/$OFFICE_MARKER" || return 1
   printf '%s\n' "$id" > "$home/$OFFICE_MARKER.tmp.$$" || return 1
