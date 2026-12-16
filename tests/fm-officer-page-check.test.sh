@@ -1613,15 +1613,20 @@ test_daily_linear_sample_reports_only_incomplete_new_items() {
   {"identifier":"FLEET-1","createdAt":"2026-10-31T12:00:00Z","priority":0,"description":"Location unknown: no stack trace","estimate":null,"team":{"key":"FLEET","issueEstimationType":"notUsed"}},
   {"identifier":"PC-2","createdAt":"2026-10-31T12:00:00Z","priority":2,"description":"Location: ","estimate":null,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
   {"identifier":"PC-3","createdAt":"2026-10-31T12:00:00Z","priority":3,"description":"Code location: bin/example.py:42","estimate":0,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
+  {"identifier":"PC-6","createdAt":"2026-10-31T12:00:00Z","priority":3,"description":"Review finding.\n\n* **File:** `scripts/ci/classify-diff.test.sh`\n* **Lines:** 12-20","estimate":0,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
+  {"identifier":"PC-7","createdAt":"2026-10-31T12:00:00Z","priority":3,"description":"Review finding.\n\n* **File:** \n* **Lines:** 12-20","estimate":0,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
+  {"identifier":"PC-8","createdAt":"2026-10-31T12:00:00Z","priority":3,"description":"Review finding with no location line.","estimate":0,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
   {"identifier":"PC-4","createdAt":"2026-10-29T12:00:00Z","priority":0,"description":"","estimate":null,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
   {"identifier":"OTHER-5","createdAt":"2026-10-31T12:00:00Z","priority":0,"description":"","estimate":null,"team":{"key":"OTHER","issueEstimationType":"fibonacci"}}
 ]
 JSON
   officer linearsample run page-check --date "$KEY" >/dev/null || fail "run must succeed"
   json="$home/data/officers/page-check/$KEY.json"
-  assert_equals 'linear-new-item-incomplete:Linear:FLEET-1 linear-new-item-incomplete:Linear:PC-2' "$(ids "$json" linear-new-item-incomplete)" "only incomplete recent FLEET and PC items are reported"
+  assert_equals 'linear-new-item-incomplete:Linear:FLEET-1 linear-new-item-incomplete:Linear:PC-2 linear-new-item-incomplete:Linear:PC-7 linear-new-item-incomplete:Linear:PC-8' "$(ids "$json" linear-new-item-incomplete)" "only incomplete recent FLEET and PC items are reported"
   assert_equals 'Missing priority
-Missing code location, estimate' "$(jq -r '.findings[] | select(.kind == "linear-new-item-incomplete") | .evidence' "$json")" "name the missing fields and honor disabled estimates"
+Missing code location, estimate
+Missing code location
+Missing code location' "$(jq -r '.findings[] | select(.kind == "linear-new-item-incomplete") | .evidence' "$json")" "name the missing fields and honor disabled estimates"
   assert_equals 1 "$(jq '.linear_calls' "$json")" "charge one read to the existing budget"
   officer linearsample run page-check --date 2026-10-31T16 >/dev/null || fail "later slot must run"
   assert_equals 1 "$(wc -l < "$TMP_ROOT/linearsample/fakebin/linear-reads" | tr -d ' ')" "only one sample each day"
