@@ -611,29 +611,29 @@ test_deferred_brief_retries_past_the_age_limit() {
   done
   # Never deferred: a 31-minute-old brief is refused for its age (the capacity check passes first for task-c below).
   rm "$home/state/live-a.meta"
-  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  out=$(FM_TEST_BRIEF_AGE='' spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
   assert_contains "$out" "brief for task-c was written 31 minutes ago" "a never-deferred stale brief was not refused"
   # Deferred at capacity, then the place frees and the unchanged brief retries.
   write_live "$home" live-a "$case_dir/project"
   rc=0
-  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-a "$case_dir/unused") || rc=$?
+  out=$(FM_TEST_BRIEF_AGE='' spawn_ship "$case_dir" task-a "$case_dir/unused") || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "the spawn was not deferred: $out"
   assert_not_contains "$out" "was written" "the deferral ran the age check"
   rm "$home/state/live-a.meta"
   rc=0
-  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-a) || rc=$?
+  out=$(FM_TEST_BRIEF_AGE='' spawn_ship "$case_dir" task-a) || rc=$?
   assert_not_contains "$out" "was written" "the retry of a deferred, unchanged brief was refused for its age: $out"
   [ -f "$home/state/task-a.meta" ] || fail "the retried spawn wrote no task record: $out"
   # Deferred, then edited: the age check applies again.
   rm "$home/state/task-a.meta"
   write_live "$home" live-a "$case_dir/project"
   rc=0
-  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-b "$case_dir/unused") || rc=$?
+  out=$(FM_TEST_BRIEF_AGE='' spawn_ship "$case_dir" task-b "$case_dir/unused") || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "the second spawn was not deferred: $out"
   printf 'edited\n' >> "$home/data/task-b/brief.md"
   rm "$home/state/live-a.meta"
   rc=0
-  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-b) || rc=$?
+  out=$(FM_TEST_BRIEF_AGE='' spawn_ship "$case_dir" task-b) || rc=$?
   assert_contains "$out" "brief for task-b was written 31 minutes ago" "an edited, once-deferred brief skipped the age check: $out"
   pass "a capacity-deferred brief retries past the age limit unchanged, and is checked once edited"
 }
@@ -648,15 +648,15 @@ test_launched_deferred_brief_is_checked_again() {
   declare_capacity "$home" "project 1"
   write_live "$home" live-a "$case_dir/project"
   printf '\n# Setup\nDispatched: %s\n' "$old" >> "$home/data/task-a/brief.md"
-  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-a "$case_dir/unused") || rc=$?
+  out=$(FM_TEST_BRIEF_AGE='' spawn_ship "$case_dir" task-a "$case_dir/unused") || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "the spawn was not deferred: $out"
   rm "$home/state/live-a.meta"
   rc=0
-  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-a) || rc=$?
+  out=$(FM_TEST_BRIEF_AGE='' spawn_ship "$case_dir" task-a) || rc=$?
   [ -f "$home/state/task-a.meta" ] || fail "the retried spawn wrote no task record: $out"
   rm "$home/state/task-a.meta"
   rc=0
-  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-a "$case_dir/unused") || rc=$?
+  out=$(FM_TEST_BRIEF_AGE='' spawn_ship "$case_dir" task-a "$case_dir/unused") || rc=$?
   assert_contains "$out" "brief for task-a was written 31 minutes ago" "a re-run of a launched, once-deferred brief skipped the age check: $out"
   [ ! -f "$home/state/task-a.meta" ] || fail "the refused re-run wrote a task record: $out"
   pass "a deferred brief that has launched is checked for its age again"
@@ -671,11 +671,11 @@ test_landing_lag_deferred_brief_retries_past_the_age_limit() {
   register_landing_lag "$home" 24
   printf '\n# Setup\nDispatched: %s\n' "$old" >> "$home/data/task-c/brief.md"
   write_ready "$home" ready-a "$case_dir/project" 1 30
-  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  out=$(FM_TEST_BRIEF_AGE='' spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "the lagging spawn was not deferred: $out"
   rm "$home/state/ready-a.meta"
   rc=0
-  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-c) || rc=$?
+  out=$(FM_TEST_BRIEF_AGE='' spawn_ship "$case_dir" task-c) || rc=$?
   assert_not_contains "$out" "was written" "the retry after a landing-lag deferral was refused for its age: $out"
   [ -f "$home/state/task-c.meta" ] || fail "the retried spawn wrote no task record: $out"
   pass "a landing-lag-deferred brief retries past the age limit"
