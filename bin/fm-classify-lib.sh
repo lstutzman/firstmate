@@ -406,6 +406,33 @@ status_is_paused_or_captain_held() {  # <status-line>
   status_is_paused "$line" || status_is_captain_held "$line"
 }
 
+# 0 when the worker's newest own declaration in <status-file> is a [wait=job]
+# pause. The overdue alert the supervisor writes for the lane (blocked
+# [key=paused-overdue-<id>]), its answer, and captain-held lines are not the
+# worker's declarations and are read past. An unreadable log counts as a job
+# wait, so no caller stops work it could not rule out.
+status_job_wait_declared() {  # <status-file> <id>
+  local f=$1 id=$2 line verb key tmp rc=1
+  [ -f "$f" ] || return 1
+  tmp=$(mktemp "${TMPDIR:-/tmp}/fm-job-wait.XXXXXX") || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    status_line_verb "$line" verb
+    case "$verb" in
+      "$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT") continue ;;
+      blocked)
+        _fm_decision_key "$line" "" key || key=
+        [ "$key" != "paused-overdue-$id" ] || continue
+        ;;
+    esac
+    printf '%s\n' "$line"
+  done < "$f" > "$tmp" || rc=0
+  if [ "$rc" -ne 0 ] && status_is_job_wait "$(status_declared_wait_line "$tmp")"; then
+    rc=0
+  fi
+  rm -f -- "$tmp"
+  return "$rc"
+}
+
 # The status line that holds a crew in a declared wait, or nothing when it is in
 # none. Supervisors decide the wait from this line, never from the raw latest
 # event: a resolved line is also how firstmate answers a decision (fm-send

@@ -260,24 +260,10 @@ agent_idle() {  # <id>
   case "$verdict" in idle\ *) return 0 ;; *) return 1 ;; esac
 }
 
-# 0 when the worker's newest own declaration is a [wait=job] pause. The overdue
-# alert the supervisor writes for the lane, its answer, and captain-held lines
-# are not the worker's declarations and are read past.
+# 0 when the worker's newest own declaration is a [wait=job] pause
+# (status_job_wait_declared owns which lines are read past).
 job_wait_declared() {  # <id>
-  local id=$1 line verb key tmp=$PARK_TMP/job-wait
-  [ -f "$STATE/$id.status" ] || return 1
-  while IFS= read -r line || [ -n "$line" ]; do
-    status_line_verb "$line" verb
-    case "$verb" in
-      "$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT") continue ;;
-      blocked)
-        _fm_decision_key "$line" "" key || key=
-        [ "$key" != "paused-overdue-$id" ] || continue
-        ;;
-    esac
-    printf '%s\n' "$line"
-  done < "$STATE/$id.status" > "$tmp" || return 0
-  status_is_job_wait "$(status_declared_wait_line "$tmp")"
+  status_job_wait_declared "$STATE/$1.status" "$1"
 }
 
 # An idle agent with no instruction waiting for it and no declared wait for its

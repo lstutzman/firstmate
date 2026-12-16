@@ -95,6 +95,13 @@ case "${1:-}" in
     else
       printf '%s\n' "$payload" >> "$D/keys"
       case "$payload" in
+        Enter)
+          # With the picker open, its confirming Enter stops the agent.
+          if [ -f "$D/picker-screen" ]; then
+            printf 'zsh' > "$D/command"
+            rm -f "$D/picker-screen"
+          fi
+          ;;
         C-u)
           # A composer clear empties the modelled composer unless the test
           # models one whose text survives the key.
@@ -149,6 +156,8 @@ case "${1:-}" in
         printf '%s' "$((left - 1))" > "$D/redraw-reads"
       fi
     fi
+    # A picker-screen file models an agent parked on the exit picker.
+    if [ -f "$D/picker-screen" ]; then cat "$D/picker-screen"; exit 0; fi
     if [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
     else
@@ -564,6 +573,49 @@ test_direct_spawn_relaunch_drops_the_park_record() {
   [ ! -e "$dir/home/state/rl51.control-parked" ] \
     || fail "a worker relaunched directly through fm-spawn must not stay parked"
   pass "fm-spawn --relaunch: the replacement agent is not left parked"
+}
+
+# A worker whose newest status line is not `paused [wait=job]` declared no job
+# of its own, so a background task it still holds is a leftover: relaunch
+# confirms the exit picker. A declared job wait keeps the refusal, and the
+# failed stop reports its concrete reason instead of rolling back silently.
+test_relaunch_stops_leftover_background_work_unless_a_job_wait_is_declared() {
+  local dir out rc
+  dir=$(new_case bg-leftover rl44)
+  add_ship_task "$dir" rl44 claude
+  cp "$ROOT/tests/fixtures/claude-2.1.341-exit-picker.txt" "$dir/fake/picker-screen"
+  printf 'paused [cause=policy] [dep=pr/o/r/1]: waiting on the merge word\n' > "$dir/home/state/rl44.status"
+  out=$(run_control "$dir" rl44 relaunch --note "carry the captain's answer"); rc=$?
+  expect_code 0 "$rc" "a leftover background task must not fail the relaunch"$'\n'"$out"
+  assert_contains "$(journal_field "$dir" rl44 exit_result)" "background-tasks=stopped" \
+    "the picker should have been confirmed"
+
+  dir=$(new_case bg-job-wait rl45)
+  add_ship_task "$dir" rl45 claude
+  cp "$ROOT/tests/fixtures/claude-2.1.341-exit-picker.txt" "$dir/fake/picker-screen"
+  printf 'paused [wait=job]: build-free checks running\n' > "$dir/home/state/rl45.status"
+  out=$(run_control "$dir" rl45 relaunch --note "carry the captain's answer"); rc=$?
+  expect_code 1 "$rc" "a declared job wait keeps the refusal"$'\n'"$out"
+  assert_contains "$out" "blocked on a prompt: Claude background-task exit picker" \
+    "the failed stop should report its concrete reason"
+  assert_contains "$out" "refused for the reason above" "the rollback should point at that reason"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the old agent must keep running"
+  [ ! -s "$dir/fake/keys" ] || fail "nothing may be sent into a job-wait worker's picker"
+
+  # Lines the parent appends after the job wait (a captain-held transfer, the
+  # lane's overdue alert, a resolved answer) are not the worker's declarations.
+  dir=$(new_case bg-job-wait-parent rl46)
+  add_ship_task "$dir" rl46 claude
+  cp "$ROOT/tests/fixtures/claude-2.1.341-exit-picker.txt" "$dir/fake/picker-screen"
+  printf '%s\n' 'paused [wait=job]: build-free checks running' \
+    'captain-held [key=merge-word]: tracked by sample-call' \
+    'blocked [key=paused-overdue-rl46]: pause overdue' \
+    'resolved [key=merge-word]: the captain answered' > "$dir/home/state/rl46.status"
+  out=$(run_control "$dir" rl46 relaunch --note "carry the captain's answer"); rc=$?
+  expect_code 1 "$rc" "a job wait followed by parent-written lines keeps the refusal"$'\n'"$out"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the job-wait worker must keep running"
+  [ ! -s "$dir/fake/keys" ] || fail "parent-written lines must not make relaunch stop the worker's own job"
+  pass "fm-control relaunch: leftover background work is stopped unless the worker declared a job wait"
 }
 
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text() {
@@ -4098,6 +4150,7 @@ test_relaunch_drops_a_review_park_record_that_carries_resume_error
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
 test_relaunch_drops_the_park_record
 test_direct_spawn_relaunch_drops_the_park_record
+test_relaunch_stops_leftover_background_work_unless_a_job_wait_is_declared
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_discard_composer_clears_pending_text_before_exit
 test_discard_composer_refuses_what_it_cannot_clear
