@@ -310,7 +310,8 @@
 #   the count). A relaunch, a scout, a secondmate and a production hotfix ship
 #   (--base-branch main, which adds no drift from staging) are never held, nor is a
 #   ship declaring a PR-drain exemption class (fm-pr-drain.py branch-exempt; one
-#   `branch-cap: exempt (<class>)` line on stderr), and an unreadable source warns
+#   `branch-cap: exempt (<class>) at <n> of <cap>` line on stderr, `?` where unread, no count
+#   for an unlisted project), and an unreadable source warns
 #   by name and launches.
 #   PR drain (bin/fm-pr-drain.py owns the state and the accepted classes), CI
 #   slots (config/ci-slots) never hold a ship start, and no cap on open PRs
@@ -4886,13 +4887,18 @@ SPAWN_BRANCH_CAP_READ=0
 # list) is not held by the cap; a security or cve ship whose Linear item does not qualify
 # is, whatever the drain state.
 SPAWN_BRANCH_EXEMPT=
+SPAWN_BRANCH_EXEMPT_LISTED=0
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && [ -n "${SPAWN_DRAIN_CLASS:-}" ] && [ -z "$SPAWN_SECURITY_UNPROVEN" ] &&
   python3 "$FM_ROOT/bin/fm-pr-drain.py" branch-exempt "$SPAWN_DRAIN_CLASS"; then
   SPAWN_BRANCH_EXEMPT=$SPAWN_DRAIN_CLASS
-  if [ "$SPAWN_DRAIN_CLASS" = lee-explicit ]; then
-    echo "branch-cap: exempt (lee-explicit) task $ID" >&2
-  else
-    echo "branch-cap: exempt ($SPAWN_DRAIN_CLASS)" >&2
+  # The exempt line logs the count too (printed at the admission below); the read is
+  # best effort and never holds or refuses the start. Only a listed project is counted.
+  if [ "$BASE_BRANCH_SET" -eq 0 ] || [ "$BASE_BRANCH" != main ]; then
+    SPAWN_BRANCH_LISTED=$(FM_HOME=$FM_HOME FM_CONFIG_OVERRIDE=$CONFIG "$FM_ROOT/bin/fm-project-mode.sh" --pr-drain-projects "$(basename "$PROJ_ABS")" 2>/dev/null) || SPAWN_BRANCH_LISTED=
+    if [ "$SPAWN_BRANCH_LISTED" = listed ]; then
+      SPAWN_BRANCH_EXEMPT_LISTED=1
+      fm_project_branch_prs "$PROJ_ABS" && SPAWN_BRANCH_CAP_READ=1
+    fi
   fi
 fi
 if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && [ -z "$SPAWN_BRANCH_EXEMPT" ] && { [ "$BASE_BRANCH_SET" -eq 0 ] || [ "$BASE_BRANCH" != main ]; }; then
@@ -4993,7 +4999,25 @@ fi
 # a production hotfix ship (--base-branch main, which never reads the cap above)
 # are never held. The task records are counted here,
 # under the project lock; the GitHub read was made before the lock.
-if [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
+if [ -n "$SPAWN_BRANCH_EXEMPT" ]; then
+  # An exempt start is never held: print "at <n> of <cap>", with ? for what cannot be read.
+  SPAWN_EXEMPT_N='?'
+  SPAWN_EXEMPT_CAP=${FM_BRANCH_CAP:-?}
+  if [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
+    SPAWN_BRANCH_LOCK=${SPAWN_TREEHOUSE_PROJECT_LOCK:-}
+    [ -n "$SPAWN_BRANCH_LOCK" ] || SPAWN_BRANCH_LOCK=$(fm_treehouse_project_lock_path "$PROJ_ABS" 2>/dev/null) || SPAWN_BRANCH_LOCK=
+    if [ -n "$SPAWN_BRANCH_LOCK" ] && fm_project_branch_records "$SPAWN_BRANCH_LOCK" "$PROJ_ABS" "$STATE" "$ID" && [ -z "$FM_BRANCH_UNREAD" ]; then
+      SPAWN_EXEMPT_N=$FM_BRANCH_TOTAL
+    fi
+  fi
+  SPAWN_EXEMPT_AT=
+  [ "$SPAWN_BRANCH_EXEMPT_LISTED" -eq 1 ] && SPAWN_EXEMPT_AT=" at $SPAWN_EXEMPT_N of $SPAWN_EXEMPT_CAP"
+  if [ "$SPAWN_BRANCH_EXEMPT" = lee-explicit ]; then
+    echo "branch-cap: exempt (lee-explicit)$SPAWN_EXEMPT_AT task $ID" >&2
+  else
+    echo "branch-cap: exempt ($SPAWN_BRANCH_EXEMPT)$SPAWN_EXEMPT_AT" >&2
+  fi
+elif [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
   SPAWN_BRANCH_LOCK=${SPAWN_TREEHOUSE_PROJECT_LOCK:-}
   [ -n "$SPAWN_BRANCH_LOCK" ] || SPAWN_BRANCH_LOCK=$(fm_treehouse_project_lock_path "$PROJ_ABS" 2>/dev/null) || SPAWN_BRANCH_LOCK=
   if [ -z "$SPAWN_BRANCH_LOCK" ]; then

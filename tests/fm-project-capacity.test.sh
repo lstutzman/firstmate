@@ -1866,7 +1866,7 @@ test_branch_cap_holds_an_exempt_ship_but_never_a_relaunch_a_scout_or_another_pro
 }
 
 test_branch_cap_admits_ships_declaring_an_exempt_drain_class() {
-  local case_dir home out rc=0 class before worktrees reader
+  local case_dir home out rc=0 class before worktrees reader count=16
   case_dir=$(make_case branch-cap-classes task-x task-l)
   home="$case_dir/home"
   drain_gh "$case_dir" 9
@@ -1895,11 +1895,13 @@ test_branch_cap_admits_ships_declaring_an_exempt_drain_class() {
     out=$(spawn_ship "$case_dir" "e-$class") || rc=$?
     expect_code 0 "$rc" "a $class ship was held at the branch cap: $out"
     assert_contains "$out" "spawned e-$class" "a $class ship did not launch at the branch cap"
+    # 9 open PRs and 7 live ships, plus one in-flight branch for each exempt ship launched before.
     if [ "$class" = lee-explicit ]; then
-      assert_contains "$out" "branch-cap: exempt (lee-explicit) task e-$class" "a lee-explicit exemption was not logged with its task id"
+      assert_contains "$out" "branch-cap: exempt (lee-explicit) at $count of 16 task e-$class" "a lee-explicit exemption was not logged with its count and task id"
     else
-      assert_contains "$out" "branch-cap: exempt ($class)" "a $class exemption was not logged"
+      assert_contains "$out" "branch-cap: exempt ($class) at $count of 16" "a $class exemption was not logged with its count"
     fi
+    count=$((count + 1))
   done
   # A lee-explicit declaration with no quoted, timestamped word is still refused at spawn.
   write_brief "$home" e-bare
@@ -1920,7 +1922,17 @@ test_branch_cap_admits_ships_declaring_an_exempt_drain_class() {
   out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-l "$case_dir/project" \
     --mode no-mistakes --yolo off --landing-exempt) || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "a --landing-exempt ship was admitted past the branch cap: $out"
-  pass "a ship declaring an exemption class starts at the branch cap; bare lee-explicit, landing jobs, --landing-exempt and ordinary ships do not"
+  # With GitHub unreadable, the exempt ship still launches and logs ? for the count.
+  drain_gh "$case_dir" fail
+  write_brief "$home" e-unread
+  printf 'PR drain: sdlc-fix\n' >> "$home/data/e-unread/brief.md"
+  add_item "$home" e-unread
+  rc=0
+  out=$(spawn_ship "$case_dir" e-unread) || rc=$?
+  expect_code 0 "$rc" "an exempt ship was held when GitHub could not be read: $out"
+  assert_contains "$out" "spawned e-unread" "an exempt ship did not launch when GitHub could not be read"
+  assert_contains "$out" "branch-cap: exempt (sdlc-fix) at ? of 16" "an exempt ship did not log ? for an unread count: $out"
+  pass "a ship declaring an exemption class starts at the branch cap and logs the count; bare lee-explicit, landing jobs, --landing-exempt and ordinary ships do not"
 }
 
 test_branch_cap_holds_an_unqualified_security_or_cve_ship_whatever_the_drain_state() {
