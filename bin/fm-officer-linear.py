@@ -426,7 +426,7 @@ class Linear:
 
 
 
-LOCATION_LINE = re.compile(r"^[^\S\r\n]*(?:[-*] +)?(?:\*\*)?(?:code )?location(?: unknown)?:(?:\*\*)?[^\S\r\n]*[^\s*][^\r\n]*$", re.I | re.M)
+LOCATION_LINE = re.compile(r"^[^\S\r\n]*(?:[-*] +)?(?:\*\*)?(?:(?:code )?location(?: unknown)?|file):(?:\*\*)?[^\S\r\n]*[^\s*][^\r\n]*$", re.I | re.M)
 
 
 def has_location(body):
