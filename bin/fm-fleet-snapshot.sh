@@ -20,6 +20,8 @@
 #   roots: resolved root/config/data/state/projects directories.
 #   backlog: {path,present,records[]} where records are ordered as written in
 #     data/backlog.md and cover In flight, Queued, and Done.
+#     A structured row's state is its section, except that a checked `[x]` row is
+#     done wherever it sits, as tasks-axi reads it.
 #     Canonical tasks-axi rows are structured; free-form non-empty lines in
 #     those sections are preserved as unstructured records.
 #     Structured rows preserve captain-hold metadata such as hold_kind,
@@ -581,7 +583,7 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
         else
           ($m.rest) as $rest
           | {order:$order,
-             state:$section,
+             state:(if ($m.check | test("[xX]")) then "done" else $section end),
              structured:true,
              id:($m.id | trim),
              checked:($m.check | test("[xX]")),
