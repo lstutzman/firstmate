@@ -1749,6 +1749,36 @@ test_home_summary_stream_rows() {
   pass "home-summary stream rows carry band, startable and live for every in-flight or queued row"
 }
 
+# A row checked off in place under Queued or In flight is finished, as tasks-axi reads it, so the stream never offers it
+# as startable to the top-stream guard; an open top row beside it stays startable, so the guard still refuses on it.
+test_home_summary_stream_rows_skip_checked() {
+  local home fakebin out
+  home=$(make_home summary-stream-checked)
+  fakebin=$(make_fakebin "$home")
+  # A missing backlog is unknown, never an authoritative empty stream.
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '.valid == false and .invalidity.kind == "missing_backlog" and .state == "unknown"' >/dev/null \
+    || fail "a missing backlog must make the summary invalid, not an empty stream: $out"
+  {
+    printf '## In flight\n'
+    printf -- '- [x] top-flight-done - Top finished in place (repo: alpha) (kind: ship) (merged 2026-12-16)\n  band: 0\n'
+    printf '\n## Queued\n'
+    printf -- '- [x] top-merged - Top merged (repo: alpha) (kind: ship) (priority: 0) (merged 2026-12-16)\n  band: 0\n'
+    printf -- '- [x] scout-reported - Scout reported data/scout-reported/report.md (repo: alpha) (kind: scout) (reported 2026-12-16)\n'
+    printf -- '- [ ] after-merged - Waits on the merged row (repo: alpha) (kind: ship) blocked-by: top-merged - stacks on it\n'
+    printf -- '- [ ] top-open - Top open (repo: alpha) (kind: ship) (since 2026-12-02)\n  band: 0\n'
+    printf '\n## Done\n'
+  } > "$home/data/backlog.md"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '(.stream.rows | map({(.id): .}) | add) as $r
+    | .stream.total == 2 and ($r | has("top-merged") | not) and ($r | has("scout-reported") | not)
+    and ($r | has("top-flight-done") | not)
+    and $r["top-open"].startable == true and $r["after-merged"].startable == true
+    and ([.queued[].id] | index("top-merged") == null and index("scout-reported") == null)' >/dev/null \
+    || fail "checked rows must leave the stream and the queue, and an open top row must stay startable: $out"
+  pass "home-summary stream rows skip rows checked off in place and keep an open top row startable"
+}
+
 # Past 400 stream rows the surface keeps the first 400 and says it is truncated, so the alarm never reads a cut list as whole.
 test_home_summary_stream_rows_truncate() {
   local home fakebin out i
@@ -2069,6 +2099,7 @@ fm_test_run \
   test_home_summary_child_holds_count_survives_truncation \
   test_home_summary_queue_counts_survive_truncation \
   test_home_summary_stream_rows \
+  test_home_summary_stream_rows_skip_checked \
   test_home_summary_stream_rows_truncate \
   test_home_summary_pipeline_handoff_done_is_live_work \
   test_home_summary_active_run_makes_done_or_failed_not_terminal \
