@@ -59,8 +59,9 @@ HERDR_LAB_SESSION=$("$HERDR_LAB_HELPER" name fm-herdr-launcher-ws) || {
 }
 export HERDR_SESSION="$HERDR_LAB_SESSION"
 # This suite does not source tests/lib.sh; arm its seam so fm-spawn's batch-overlap check
-# (bin/fm-batch-overlap.sh) does not refuse the fixture ships for want of a review verdict.
-export FM_TEST_SEAM=1 FM_TEST_BATCH_OVERLAP=off
+# (bin/fm-batch-overlap.sh) does not refuse the fixture ships for want of a review verdict, and its
+# brief-age check does not refuse their hand-written, unstamped briefs.
+export FM_TEST_SEAM=1 FM_TEST_BATCH_OVERLAP=off FM_TEST_BRIEF_AGE=off
 
 WORKTREES=()
 CLEANED=0
@@ -753,7 +754,7 @@ WS_PRIMARY_DUP_TABS_BEFORE=$(tab_labels_of_workspace "$WS_PRIMARY_DUP")
 cat > "$TMP_ROOT/spawn-in-pane.sh" <<SPAWN
 #!/usr/bin/env bash
 set -u
-FM_TEST_SEAM=1 FM_TEST_BATCH_OVERLAP=off FM_SPAWN_NO_GUARD=1 FM_HOME="$PRIMARY_HOME" FM_ROOT_OVERRIDE="$ROOT" \\
+FM_TEST_SEAM=1 FM_TEST_BATCH_OVERLAP=off FM_TEST_BRIEF_AGE=off FM_SPAWN_NO_GUARD=1 FM_HOME="$PRIMARY_HOME" FM_ROOT_OVERRIDE="$ROOT" \\
   "$ROOT/bin/fm-spawn.sh" dupC "$PROJ" "sh -c 'echo launcher-ws-ok'" --mode no-mistakes --yolo off --backend herdr \\
   > "$TMP_ROOT/dupC.out" 2> "$TMP_ROOT/dupC.err"
 echo \$? > "$TMP_ROOT/dupC.rc"
