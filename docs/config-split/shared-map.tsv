@@ -43,6 +43,7 @@ h2	supervision.md	Pi supervision branch
 h2	supervision.md	Pi supervision branch model and effort
 h2	supervision.md	Supervision host
 h2	supervision.md	Codex native Stop park
+h2	supervision.md	Away standing-order dispatch
 h2	supervision.md	Warm-cache compaction
 h2	supervision.md	Waiting worker spends no turns
 h2	supervision.md	Freshness gate
@@ -65,6 +66,7 @@ h2	away-and-alarms.md	Pause ceiling
 h2	away-and-alarms.md	Superseded declared-wait wake
 h2	away-and-alarms.md	Silent paused rechecks
 h2	away-and-alarms.md	Finished-and-parked stale alarm bound
+h2	away-and-alarms.md	Control park stale alarm bound
 h2	dispatch.md	Crew dispatch profiles
 h2	dispatch.md	Typed dispatch resolution
 h2	capacity.md	Lane capacity

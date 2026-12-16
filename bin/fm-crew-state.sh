@@ -387,7 +387,8 @@ note_says_ready_for_no_mistakes() {  # <status-line>
 
 emit_ship_status_done() {  # [extra-detail]
   local extra=${1:-} reason
-  if reason=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
+  if reason=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" \
+    "$LOG_LINE" "$STATE" "$ID" "$META" '' "${FM_CREW_STATE_PINNED_META_COPY:-}"); then
     # A no-mistakes ship's pre-validation done: is the handoff to the pipeline,
     # not a finished task, while the daemon still reports a live run on this
     # branch: lead with the marker so inventory checks read it as live work.
@@ -1709,7 +1710,8 @@ if [ "$KIND" != secondmate ]; then
             || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
             emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
           fi
-          if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
+          if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" \
+            "$LOG_LINE" "$STATE" "$ID" "$META" '' "${FM_CREW_STATE_PINNED_META_COPY:-}"); then
             emit "done" status-log "$(status_line_note "$LOG_LINE")${SEP}harness state unavailable ($BUSY_VERDICT)"
           fi
           emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}done claim refused: $DONE_REFUSAL"

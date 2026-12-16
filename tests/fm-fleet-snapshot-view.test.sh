@@ -2011,8 +2011,51 @@ PY_STATUS
   pass 'large status text and aggregated decisions serialize without argument limits'
 }
 
+test_home_summary_pending_landing() {
+  local home fakebin repo head id out
+  home=$(make_home pending-landing)
+  fakebin=$(make_fakebin "$home")
+  repo=$home/projects/alpha
+  fm_git_init_commit "$repo"
+  git -C "$repo" checkout -qb topic
+  git -C "$repo" -c user.name=Tests -c user.email=tests@example.invalid commit -qm topic --allow-empty
+  head=$(git -C "$repo" rev-parse HEAD)
+  printf '## In flight\n' > "$home/data/backlog.md"
+  for id in review local-ship; do
+    printf -- '- [ ] %s - Awaiting merge (repo: alpha) (kind: ship) (since 2026-07-11)\n' "$id" >> "$home/data/backlog.md"
+    fm_write_meta "$home/state/$id.meta" "window=firstmate:fm-$id" "worktree=$repo" \
+      "project=$repo" "harness=claude" "kind=ship"
+    record_claude_idle "$home/state" "$id"
+    printf 'done: complete\n' > "$home/state/$id.status"
+  done
+  # Legacy records: no spawn_gen, so only the pinned private copy keeps the
+  # first pinning observation on the same task generation.
+  printf 'mode=no-mistakes\npr=https://github.com/example/alpha/pull/42\n' >> "$home/state/review.meta"
+  printf 'done: ready in branch topic\n' > "$home/state/local-ship.status"
+  printf 'mode=local-only\nbranch=topic\n' >> "$home/state/local-ship.meta"
+  PATH="$fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-home-summary-refresh.sh" \
+    || fail "first home summary publication failed"
+  out=$(<"$home/state/home-summary.json")
+  [ "$(sed -n 's/^local_done_head=//p' "$home/state/local-ship.meta")" = "$head" ] \
+    || fail "first publication should record the topic commit"
+  # The fork keeps its own exemptions: a meta PR without an armed merge poll and
+  # an unlanded local-only branch both still flag terminal_in_flight.
+  printf '%s' "$out" | jq -e '
+    .valid == false and .invalidity == {kind:"terminal_in_flight",ids:["review","local-ship"]}
+      and any(.endpoints[]; .id == "local-ship" and .state == "done")
+  ' >/dev/null || fail "the pinning observation lost the task generation or a fork exemption changed: $out"
+
+  printf 'failed: stopped\n' > "$home/state/review.status"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .invalidity.kind == "terminal_in_flight" and (.reason | contains("review=failed"))
+  ' >/dev/null || fail "a recorded PR must not suppress a failure: $out"
+  pass "a summary that pins a local done head keeps the task generation and the fork's inventory verdict"
+}
+
 fm_test_run \
   test_snapshot_handles_large_status_fields \
+  test_home_summary_pending_landing \
   test_empty_fleet_json \
   test_fixture_snapshot_json \
   test_home_summary_lists_ships_for_cross_host_capacity \
