@@ -127,7 +127,8 @@ change to every home as a notice with no corr and no reply expected (FLEET-662; 
 count and bounds, so a home with no parked ship work for that repository posts nothing). The drain-off line names the count
 that released the latch, from bin/fm-pr-drain.py crossing (the read that flipped the drain record records its own count and
 time; FLEET-789), apart from the count now, because a poll can see the count back above the lift point after a release
-between polls; with no such record it names the lift point and says the release count was not recorded.
+between polls; with no such record, or one older than the alarm's first on read of that drain, it names the lift point and says
+the release count was not recorded.
 /tmp file quota (FLEET-662): when config/tmp-quota-limit holds the machine's per-user /tmp file limit (one positive integer;
 no file, no check), each poll reads `df --output=iused /tmp` (the inode count, one statfs, never a walk of /tmp; GNU df rejects
 `-i` together with `--output`, and a host whose df fails keeps the previous state) and announces only a change: one line when the count reaches 60% of the limit and one
@@ -212,6 +213,7 @@ with truncated or malformed rows, or a home missing from the registry raises top
 top-stream finding rather than resolving it.
 Every timer poll also puts each clone's count in the RUN-RESULT summary (`; branch cap <owner/repo> <n>/<cap> (open=.. parked=.. in_flight=..)`, `+` after n when a source was unread), so the cap is visible below it too.
 """
+import calendar
 import csv
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -1525,9 +1527,10 @@ def retired_parked_keys(path):
 OPEN_CEILING_BELOW_DRAIN = 1
 
 
-def release_text(repo, count, bounds, now):
+def release_text(repo, count, bounds, now, on_since=None):
     """`released at <n> eligible open PRs (<time>); now <count>` from the drain's crossing record (FLEET-789), or, when no
-    off crossing is recorded or it cannot be read, the lift point and `count not recorded`; never a count it did not read."""
+    off crossing is recorded, it cannot be read, or it is older than on_since (the alarm's first on read of this drain), the
+    lift point and `count not recorded`; never a count it did not read."""
     try:
         words = run(['python3', BIN / 'fm-pr-drain.py', 'crossing', repo], 5).split()
     except (ValueError, OSError, subprocess.SubprocessError):
@@ -1537,7 +1540,7 @@ def release_text(repo, count, bounds, now):
             at = time.strptime(words[4], '%Y-%m-%dT%H:%M:%SZ')
         except ValueError:
             at = None
-        if at:
+        if at and (on_since is None or calendar.timegm(at) >= on_since):
             day = '' if time.strftime('%Y-%m-%d', at) == time.strftime('%Y-%m-%d', time.gmtime(now)) else time.strftime('%Y-%m-%d ', at)
             return f'released at {words[3]} eligible open PRs ({day}{time.strftime("%H:%MZ", at)}); now {count}'
     lift = f'{bounds[1]} or fewer eligible open PRs' if bounds else 'the lift point'
@@ -2042,7 +2045,7 @@ def check(channel):
             when = f'since {at}' if crossed else f'seen ON at {at}'
             released = None
             if side == 'off' and why != '(drain off by config/pr-drain-off)' and not why.startswith('(not in config/pr-drain-projects'):
-                released = release_text(repo, count, bounds, now)
+                released = release_text(repo, count, bounds, now, stored.get('drain_first_on', {}).get(repo, [None])[0])
             if side == 'on':
                 relay = (f'PR drain ON, {when}: {repo} {tripped}; the latch holds it on until the count is {lift}. '
                          f'Only exempt work and PR landing run there until then. '

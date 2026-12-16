@@ -2645,6 +2645,8 @@ pass 'the drain-on notice names the tripping count when it differs from the coun
 drain 'on o/r 9'
 run_alarm timer >/dev/null
 run_alarm check >/dev/null
+jq --argjson day "$(( $(date +%s) / 86400 * 86400 ))" '.drain_first_on["o/r"][0] = $day' "$HOME_FIX/state/.fleet-alarm.json" \
+  > "$HOME_FIX/state/.fleet-alarm.json.new" && mv "$HOME_FIX/state/.fleet-alarm.json.new" "$HOME_FIX/state/.fleet-alarm.json"
 crossing "crossing o/r off 6 $(date -u +%Y-%m-%d)T12:12:01Z"
 drain 'off o/r 7'
 out=$(run_alarm check)
@@ -2656,9 +2658,11 @@ case "$out" in *'has 7 eligible'*|*'(6 or fewer)'*) fail "a drain-off notice at 
 run_alarm timer >/dev/null
 assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'PR drain off: o/r released at 6 eligible open PRs (12:12Z); now 7' \
   'the timer drain-off line must name the release count and the count now'
-# A crossing record from another day carries its date.
+# A crossing record from another day carries its date. The alarm's first on read is backdated before it.
 drain 'on o/r 9'
 run_alarm check >/dev/null
+jq '.drain_first_on["o/r"][0] = 1767225600' "$HOME_FIX/state/.fleet-alarm.json" > "$HOME_FIX/state/.fleet-alarm.json.new" \
+  && mv "$HOME_FIX/state/.fleet-alarm.json.new" "$HOME_FIX/state/.fleet-alarm.json"
 crossing 'crossing o/r off 5 2026-01-02T03:04:05Z'
 drain 'off o/r 7'
 assert_contains "$(run_alarm check)" 'PR drain off: o/r released at 5 eligible open PRs (2026-01-02 03:04Z); now 7' \
@@ -2670,6 +2674,14 @@ crossing "crossing o/r on 9 $(date -u +%Y-%m-%d)T10:07:00Z"
 drain 'off o/r 7'
 assert_contains "$(run_alarm check)" 'PR drain off: o/r released at 6 or fewer eligible open PRs (count not recorded); now 7' \
   'an on crossing record was read as the release count'
+# An off crossing older than the alarm's first on read closed an earlier drain (a reader that wrote no crossing turned
+# this one off), so it is not this release's count.
+drain 'on o/r 9'
+run_alarm check >/dev/null
+crossing 'crossing o/r off 6 2026-01-02T03:04:05Z'
+drain 'off o/r 7'
+assert_contains "$(run_alarm check)" 'PR drain off: o/r released at 6 or fewer eligible open PRs (count not recorded); now 7' \
+  'an off crossing older than the drain-on was read as the release count'
 crossing ''
 pass 'the drain-off notice names the count that released the latch and the count now, and names a missing release count as not recorded'
 
