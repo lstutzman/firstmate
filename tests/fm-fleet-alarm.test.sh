@@ -2690,6 +2690,24 @@ jq -e '.drain_first_on["o/r"] == null' "$HOME_FIX/state/.fleet-alarm.json" >/dev
   || fail 'the first on read must be dropped once every channel has announced the drain off'
 crossing ''
 pass 'the drain-off notice names the count that released the latch and the count now, and names a missing release count as not recorded'
+# A new drain-on cycle starts its own first on read, even while a channel that lagged still has the last cycle announced on.
+drain 'on o/r 9'
+run_alarm check >/dev/null
+run_alarm timer >/dev/null
+jq '.drain_first_on["o/r"][0] = 1767230580' "$HOME_FIX/state/.fleet-alarm.json" > "$HOME_FIX/state/.fleet-alarm.json.new" \
+  && mv "$HOME_FIX/state/.fleet-alarm.json.new" "$HOME_FIX/state/.fleet-alarm.json"
+drain 'off o/r 5'
+run_alarm check >/dev/null
+drain 'on o/r 9'
+out=$(run_alarm check)
+assert_match "$out" 'PR drain on, since [0-9][0-9]:[0-9][0-9]Z: o/r has 9 eligible open PRs' 'a second drain-on cycle must be announced'
+case "$out" in *'since 01:23Z'*) fail "a second drain-on cycle carried the first cycle's on time: $out" ;; esac
+drain 'off o/r 5'
+run_alarm check >/dev/null
+run_alarm timer >/dev/null
+jq -e '.drain_first_on["o/r"] == null' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null \
+  || fail 'the first on read must be dropped once every channel has announced the second cycle off'
+pass 'a drain-on cycle after one a channel never saw end starts its own first on read'
 
 # Another reader latched the drain on at 8 between polls; the alarm's first on read is 7, so it names the start point.
 drain 'on o/r 7'

@@ -2011,11 +2011,14 @@ def check(channel):
         # names the count that turned the drain on, not only the lower count it is sent at.
         peaks = {repo: peak for repo, peak in stored.get('drain_peak', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
         # The alarm's own first on observation of each repo and the count it read then, kept while the drain stays on or
-        # any channel has not yet announced it off (the latch may have set it earlier).
+        # any channel has not yet announced it off (the latch may have set it earlier). The first off read closes it by
+        # adding its time, and the next on read starts a new one.
         first_on = dict(stored.get('drain_first_on', {}))
         for repo, (side, count, why) in drain.items():
-            if side == 'on':
-                first_on.setdefault(repo, [int(now), int(count) if count.isdigit() and not why else 0])
+            if side == 'on' and len(first_on.get(repo, ())) != 2:
+                first_on[repo] = [int(now), int(count) if count.isdigit() and not why else 0]
+            elif side == 'off' and len(first_on.get(repo, ())) == 2:
+                first_on[repo] = [*first_on[repo], int(now)]
             if side == 'on' and count.isdigit():
                 peaks[repo] = max(peaks.get(repo, 0), int(count))
         for repo, (side, count, why) in sorted(drain.items()):
@@ -2039,7 +2042,7 @@ def check(channel):
             else:
                 tripped = f'has {count} eligible open PRs'
             # 'since' only when this alarm's first on read was already at the start point; otherwise the latch may have set it earlier.
-            first_at, first_count = first_on.get(repo, [int(now), 0])
+            first_at, first_count = first_on.get(repo, [int(now), 0])[:2]
             at = time.strftime('%H:%MZ', time.gmtime(first_at))
             crossed = bool(bounds) and first_count >= int(bounds[0])
             when = f'since {at}' if crossed else f'seen ON at {at}'
