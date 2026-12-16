@@ -1537,7 +1537,7 @@ record_note() {
 }
 
 do_relaunch() {
-  local exit_result state note_line last_status_line
+  local exit_result state note_line
   local -a spawn_args
 
   require_state_verified_backend relaunch
@@ -1582,12 +1582,11 @@ do_relaunch() {
   journal_write noted ${CHECKPOINT_LINES[@]+"${CHECKPOINT_LINES[@]}"} "$note_line"
 
   journal_write stopping ${CHECKPOINT_LINES[@]+"${CHECKPOINT_LINES[@]}"} "$note_line"
-  # A worker whose newest status line is not `paused [wait=job]` declared no
-  # job of its own, so a background task it still holds is a leftover and the
-  # exit picker may stop it. A declared job wait keeps the refusal.
+  # A worker whose newest own declaration is not `paused [wait=job]` declared
+  # no job of its own, so a background task it still holds is a leftover and
+  # the exit picker may stop it. A declared job wait keeps the refusal.
   _fm_wake_require_classify
-  last_status_line=$(tail -n 1 "$STATE/$ID.status" 2>/dev/null || true)
-  if ! status_is_job_wait "$last_status_line"; then
+  if ! status_job_wait_declared "$STATE/$ID.status" "$ID"; then
     STOP_BACKGROUND=1
   fi
   RELAUNCH_STOP_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-control-stop.XXXXXX") \

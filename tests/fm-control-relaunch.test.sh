@@ -601,6 +601,20 @@ test_relaunch_stops_leftover_background_work_unless_a_job_wait_is_declared() {
   assert_contains "$out" "refused for the reason above" "the rollback should point at that reason"
   [ "$(cat "$dir/fake/command")" = claude ] || fail "the old agent must keep running"
   [ ! -s "$dir/fake/keys" ] || fail "nothing may be sent into a job-wait worker's picker"
+
+  # Lines the parent appends after the job wait (a captain-held transfer, the
+  # lane's overdue alert, a resolved answer) are not the worker's declarations.
+  dir=$(new_case bg-job-wait-parent rl46)
+  add_ship_task "$dir" rl46 claude
+  cp "$ROOT/tests/fixtures/claude-2.1.341-exit-picker.txt" "$dir/fake/picker-screen"
+  printf '%s\n' 'paused [wait=job]: build-free checks running' \
+    'captain-held [key=merge-word]: tracked by sample-call' \
+    'blocked [key=paused-overdue-rl46]: pause overdue' \
+    'resolved [key=merge-word]: the captain answered' > "$dir/home/state/rl46.status"
+  out=$(run_control "$dir" rl46 relaunch --note "carry the captain's answer"); rc=$?
+  expect_code 1 "$rc" "a job wait followed by parent-written lines keeps the refusal"$'\n'"$out"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "the job-wait worker must keep running"
+  [ ! -s "$dir/fake/keys" ] || fail "parent-written lines must not make relaunch stop the worker's own job"
   pass "fm-control relaunch: leftover background work is stopped unless the worker declared a job wait"
 }
 

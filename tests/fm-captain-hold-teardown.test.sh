@@ -1784,6 +1784,8 @@ test_complete_accepts_an_entry_carried_by_another_origin() {
   fi
   assert_grep "still has open captain decisions" "$home/own.err" "the open decision was not kept with its origin"
   assert_no_grep "second hold\|hold a task for" "$home/own.err" "the refusal advised a second hold"
+  assert_grep "carried by $other) is closed with fm-send.sh $id --resolve-key" "$home/own.err" \
+    "the refusal did not point first at closing the key the carried call covers"
   : > "$home/state/$id.status"
   printf 'done: report complete\n' > "$home/state/$id.status"
   # A call that is not durably held is still refused.
