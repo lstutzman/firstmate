@@ -5001,7 +5001,7 @@ fi
 # under the project lock; the GitHub read was made before the lock.
 if [ -n "$SPAWN_BRANCH_EXEMPT" ]; then
   # An exempt start is never held: print "at <n> of <cap>", with ? for what cannot be read.
-  SPAWN_EXEMPT_N=?
+  SPAWN_EXEMPT_N='?'
   SPAWN_EXEMPT_CAP=${FM_BRANCH_CAP:-?}
   if [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
     SPAWN_BRANCH_LOCK=${SPAWN_TREEHOUSE_PROJECT_LOCK:-}
