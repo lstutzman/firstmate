@@ -310,7 +310,8 @@
 #   the count). A relaunch, a scout, a secondmate and a production hotfix ship
 #   (--base-branch main, which adds no drift from staging) are never held, nor is a
 #   ship declaring a PR-drain exemption class (fm-pr-drain.py branch-exempt; one
-#   `branch-cap: exempt (<class>) at <n> of <cap>` line on stderr, `?` where unread), and an unreadable source warns
+#   `branch-cap: exempt (<class>) at <n> of <cap>` line on stderr, `?` where unread, no count
+#   for an unlisted project), and an unreadable source warns
 #   by name and launches.
 #   PR drain (bin/fm-pr-drain.py owns the state and the accepted classes), CI
 #   slots (config/ci-slots) never hold a ship start, and no cap on open PRs
