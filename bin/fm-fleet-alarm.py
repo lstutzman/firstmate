@@ -124,7 +124,11 @@ read failed or found GitHub unreadable is named at the end of the timer's RUN-RE
 wake; timer appends a `working [key=pr-drain-<owner>-<repo>]` line on drain-on and a `resolved`
 line with the same key on drain-off to state/fleet-alarm.status, each asking main to relay the
 change to every home as a notice with no corr and no reply expected (FLEET-662; the line carries the relay text, with the live
-count and bounds, so a home with no parked ship work for that repository posts nothing).
+count and bounds, so a home with no parked ship work for that repository posts nothing). The drain-off line names the count
+that released the latch, from bin/fm-pr-drain.py crossing (the read that flipped the drain record records its own count and
+time; FLEET-789), apart from the count now, because a poll can see the count back above the lift point after a release
+between polls; with no such record, or one older than the alarm's first on read of that drain, it names the lift point and says
+the release count was not recorded.
 /tmp file quota (FLEET-662): when config/tmp-quota-limit holds the machine's per-user /tmp file limit (one positive integer;
 no file, no check), each poll reads `df --output=iused /tmp` (the inode count, one statfs, never a walk of /tmp; GNU df rejects
 `-i` together with `--output`, and a host whose df fails keeps the previous state) and announces only a change: one line when the count reaches 60% of the limit and one
@@ -209,6 +213,7 @@ with truncated or malformed rows, or a home missing from the registry raises top
 top-stream finding rather than resolving it.
 Every timer poll also puts each clone's count in the RUN-RESULT summary (`; branch cap <owner/repo> <n>/<cap> (open=.. parked=.. in_flight=..)`, `+` after n when a source was unread), so the cap is visible below it too.
 """
+import calendar
 import csv
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -1522,6 +1527,26 @@ def retired_parked_keys(path):
 OPEN_CEILING_BELOW_DRAIN = 1
 
 
+def release_text(repo, count, bounds, now, on_since=None):
+    """`released at <n> eligible open PRs (<time>); now <count>` from the drain's crossing record (FLEET-789), or, when no
+    off crossing is recorded, it cannot be read, or it is older than on_since (the alarm's first on read of this drain), the
+    lift point and `count not recorded`; never a count it did not read."""
+    try:
+        words = run(['python3', BIN / 'fm-pr-drain.py', 'crossing', repo], 5).split()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        words = []
+    if len(words) == 5 and words[:3] == ['crossing', repo, 'off'] and words[3].isdigit():
+        try:
+            at = time.strptime(words[4], '%Y-%m-%dT%H:%M:%SZ')
+        except ValueError:
+            at = None
+        if at and (on_since is None or calendar.timegm(at) >= on_since):
+            day = '' if time.strftime('%Y-%m-%d', at) == time.strftime('%Y-%m-%d', time.gmtime(now)) else time.strftime('%Y-%m-%d ', at)
+            return f'released at {words[3]} eligible open PRs ({day}{time.strftime("%H:%MZ", at)}); now {count}'
+    lift = f'{bounds[1]} or fewer eligible open PRs' if bounds else 'the lift point'
+    return f'released at {lift} (count not recorded); now {count}'
+
+
 def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
     """Advance branch findings from a complete poll and return (key, opens, text, target) changes."""
     repo, threshold, count, rows, partial, ahead = (obs[k] for k in ('repo', 'threshold', 'count', 'rows', 'partial', 'ahead'))
@@ -1985,12 +2010,15 @@ def check(channel):
         # The highest count seen while the drain is on, shared by every channel, so an ON notice that a later poll sends
         # names the count that turned the drain on, not only the lower count it is sent at.
         peaks = {repo: peak for repo, peak in stored.get('drain_peak', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
-        # The alarm's own first on observation of each repo and the count it read then, kept while the drain stays on
-        # (the latch may have set it earlier).
-        first_on = {repo: seen for repo, seen in stored.get('drain_first_on', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
+        # The alarm's own first on observation of each repo and the count it read then, kept while the drain stays on or
+        # any channel has not yet announced it off (the latch may have set it earlier). The first off read closes it by
+        # adding its time, and the next on read starts a new one.
+        first_on = dict(stored.get('drain_first_on', {}))
         for repo, (side, count, why) in drain.items():
-            if side == 'on':
-                first_on.setdefault(repo, [int(now), int(count) if count.isdigit() and not why else 0])
+            if side == 'on' and len(first_on.get(repo, ())) != 2:
+                first_on[repo] = [int(now), int(count) if count.isdigit() and not why else 0]
+            elif side == 'off' and len(first_on.get(repo, ())) == 2:
+                first_on[repo] = [*first_on[repo], int(now)]
             if side == 'on' and count.isdigit():
                 peaks[repo] = max(peaks.get(repo, 0), int(count))
         for repo, (side, count, why) in sorted(drain.items()):
@@ -2014,23 +2042,26 @@ def check(channel):
             else:
                 tripped = f'has {count} eligible open PRs'
             # 'since' only when this alarm's first on read was already at the start point; otherwise the latch may have set it earlier.
-            first_at, first_count = first_on.get(repo, [int(now), 0])
+            first_at, first_count = first_on.get(repo, [int(now), 0])[:2]
             at = time.strftime('%H:%MZ', time.gmtime(first_at))
             crossed = bool(bounds) and first_count >= int(bounds[0])
             when = f'since {at}' if crossed else f'seen ON at {at}'
+            released = None
+            if side == 'off' and why != '(drain off by config/pr-drain-off)' and not why.startswith('(not in config/pr-drain-projects'):
+                released = release_text(repo, count, bounds, now, first_on.get(repo, [None])[0])
             if side == 'on':
                 relay = (f'PR drain ON, {when}: {repo} {tripped}; the latch holds it on until the count is {lift}. '
                          f'Only exempt work and PR landing run there until then. '
                          f'No reply needed; homes with parked {repo} branches act on it.')
             else:
-                relay = (f'PR drain OFF: {repo} has {count} eligible open PRs. Ordinary ship work may resume there. '
+                relay = (f'PR drain OFF: {repo} {released or f"has {count} eligible open PRs"}. Ordinary ship work may resume there. '
                          'No reply needed.')
-            changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}{f", {when}" if side == "on" else ""}: {repo} {tripped if side == "on" else f"has {count} eligible open PRs"} '
-                            + (f'(on at {start}{"; " + why[1:-1] if why.startswith("(") else ""}); only exempt work and PR '
+            changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}{f", {when}" if side == "on" else ""}: {repo} '
+                            + (f'{tripped} (on at {start}{"; " + why[1:-1] if why.startswith("(") else ""}); only exempt work and PR '
                                f'landing may run there until it is {lift}'
-                               if side == 'on' else '(switched off by config/pr-drain-off)' if why == '(drain off by config/pr-drain-off)'
-                               else '(no longer in config/pr-drain-projects)' if why.startswith('(not in config/pr-drain-projects')
-                               else f'({lift})')
+                               if side == 'on' else released if released
+                               else f'has {count} eligible open PRs (switched off by config/pr-drain-off)' if why == '(drain off by config/pr-drain-off)'
+                               else f'has {count} eligible open PRs (no longer in config/pr-drain-projects)')
                             + ('' if side == 'on' else '; ordinary ship work may resume there')
                             + f'; main: relay drain-{side} to every home as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "{relay}"'))
         # CI slots: announce only a change between over (open PRs P above the slots S) and within.
@@ -2185,7 +2216,8 @@ def check(channel):
                        'suspect': {**stored.get('suspect', {}), channel: suspect},
                        'drain': {**stored.get('drain', {}), channel: announced},
                        'drain_peak': peaks,
-                       'drain_first_on': first_on,
+                       'drain_first_on': {repo: seen for repo, seen in first_on.items() if drain.get(repo, ('on',))[0] == 'on'
+                                          or any(said.get(repo) == 'on' for said in {**stored.get('drain', {}), channel: announced}.values())},
                        'ci_slots': {**stored.get('ci_slots', {}), channel: slots_announced},
                        'branch_cap': {**stored.get('branch_cap', {}), channel: branches_announced},
                        'stuck': {**stored.get('stuck', {}), channel: stuck_state}, 'stuck_ahead': ahead_cache,

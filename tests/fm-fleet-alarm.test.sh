@@ -2557,10 +2557,14 @@ cat > "$BIN_FIX/fm-pr-drain.py" <<'PY'
 import os, sys
 if sys.argv[1:] == ['thresholds']:
     print('start 8 lift 6')
+elif sys.argv[1:2] == ['crossing']:
+    path = os.path.join(os.environ['FM_HOME'], 'crossing-state')
+    print(open(path).read().strip() if os.path.exists(path) else f'unrecorded {sys.argv[2]} no crossing record')
 else:
     print(open(os.path.join(os.environ['FM_HOME'], 'drain-state')).read().strip())
 PY
 drain() { printf '%s\n' "$1" > "$HOME_FIX/drain-state"; }
+crossing() { if [ -n "$1" ]; then printf '%s\n' "$1" > "$HOME_FIX/crossing-state"; else rm -f "$HOME_FIX/crossing-state"; fi; }
 drain 'off o/r 3'
 [ -z "$(run_alarm check)" ] || fail 'a repository out of drain must be silent'
 drain 'on o/r 8'
@@ -2572,8 +2576,10 @@ for state in 'on o/r 19' 'on o/r 1' 'unknown o/r GitHub unreadable: HTTP 502'; d
   [ -z "$out" ] || fail "a poll in the same drain state must be quiet ($state): $out"
 done
 drain 'off o/r 6'
-assert_contains "$(run_alarm check)" 'PR drain off: o/r has 6 eligible open PRs (6 or fewer); ordinary ship work may resume there' \
-  'falling to 6 eligible open PRs must announce drain-off at the lift point'
+out=$(run_alarm check)
+assert_contains "$out" 'PR drain off: o/r released at 6 or fewer eligible open PRs (count not recorded); now 6; ordinary ship work may resume there' \
+  'a drain-off with no crossing record must name the lift point, not a release count it never saw'
+case "$out" in *'(6 or fewer)'*) fail "a drain-off notice must not tag the count now with the lift point: $out" ;; esac
 drain 'off o/r 0'
 [ -z "$(run_alarm check)" ] || fail 'a second poll out of drain must be quiet'
 pass 'check announces drain-on and drain-off once each, and an unknown read keeps the state'
@@ -2609,10 +2615,10 @@ case "$lines" in
 esac
 drain 'off o/r 0'
 run_alarm timer >/dev/null
-tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\] \[key=pr-drain-o-r\]: PR drain off: o/r has 0 eligible open PRs' \
+tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -Fq 'PR drain off: o/r released at 6 or fewer eligible open PRs (count not recorded); now 0' \
   || fail 'the timer must resolve the drain key with one drain-off line'
 pass 'timer writes one keyed line per drain transition, independent of the check channel'
-assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "PR drain OFF: o/r has 0 eligible open PRs. Ordinary ship work may resume there. No reply needed."' \
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "PR drain OFF: o/r released at 6 or fewer eligible open PRs (count not recorded); now 0. Ordinary ship work may resume there. No reply needed."' \
   'the drain-off line must carry the no-reply relay text'
 pass 'drain lines ask main for a relay notice with no corr and no reply expected'
 
@@ -2631,8 +2637,77 @@ assert_match "$out" 'PR drain ON, since [0-9][0-9]:[0-9][0-9]Z: o/r reached 8 el
 drain 'off o/r 6'
 run_alarm timer >/dev/null
 out=$(run_alarm check)
-assert_contains "$out" 'PR drain off: o/r has 6 eligible open PRs (6 or fewer)' 'the drain-off text is unchanged'
+assert_contains "$out" 'PR drain off: o/r released at 6 or fewer eligible open PRs (count not recorded); now 6' 'the drain-off text changed'
 pass 'the drain-on notice names the tripping count when it differs from the count now'
+
+# FLEET-789: the drain-off notice names the count that released the latch and the count now, separately. The latch
+# released at 6 between polls and the count is back at 7 when the alarm reads it.
+drain 'on o/r 9'
+run_alarm timer >/dev/null
+run_alarm check >/dev/null
+jq --argjson day "$(( $(date +%s) / 86400 * 86400 ))" '.drain_first_on["o/r"][0] = $day' "$HOME_FIX/state/.fleet-alarm.json" \
+  > "$HOME_FIX/state/.fleet-alarm.json.new" && mv "$HOME_FIX/state/.fleet-alarm.json.new" "$HOME_FIX/state/.fleet-alarm.json"
+crossing "crossing o/r off 6 $(date -u +%Y-%m-%d)T12:12:01Z"
+drain 'off o/r 7'
+out=$(run_alarm check)
+assert_contains "$out" 'PR drain off: o/r released at 6 eligible open PRs (12:12Z); now 7; ordinary ship work may resume there' \
+  'a drain-off notice must name the release count and the count now'
+assert_contains "$out" '--notice "PR drain OFF: o/r released at 6 eligible open PRs (12:12Z); now 7. Ordinary ship work may resume there. No reply needed."' \
+  'the drain-off relay text must name the release count and the count now'
+case "$out" in *'has 7 eligible'*|*'(6 or fewer)'*) fail "a drain-off notice at 7 must not read as a release at 7: $out" ;; esac
+run_alarm timer >/dev/null
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'PR drain off: o/r released at 6 eligible open PRs (12:12Z); now 7' \
+  'the timer drain-off line must name the release count and the count now'
+# A crossing record from another day carries its date. The alarm's first on read is backdated before it.
+drain 'on o/r 9'
+run_alarm check >/dev/null
+jq '.drain_first_on["o/r"][0] = 1767225600' "$HOME_FIX/state/.fleet-alarm.json" > "$HOME_FIX/state/.fleet-alarm.json.new" \
+  && mv "$HOME_FIX/state/.fleet-alarm.json.new" "$HOME_FIX/state/.fleet-alarm.json"
+crossing 'crossing o/r off 5 2026-01-02T03:04:05Z'
+drain 'off o/r 7'
+assert_contains "$(run_alarm check)" 'PR drain off: o/r released at 5 eligible open PRs (2026-01-02 03:04Z); now 7' \
+  'a release recorded on another day must carry its date'
+# A crossing record whose side is on (an older reader wrote off without it) is not a release count.
+drain 'on o/r 9'
+run_alarm check >/dev/null
+crossing "crossing o/r on 9 $(date -u +%Y-%m-%d)T10:07:00Z"
+drain 'off o/r 7'
+assert_contains "$(run_alarm check)" 'PR drain off: o/r released at 6 or fewer eligible open PRs (count not recorded); now 7' \
+  'an on crossing record was read as the release count'
+# An off crossing older than the alarm's first on read closed an earlier drain (a reader that wrote no crossing turned
+# this one off), so it is not this release's count.
+drain 'on o/r 9'
+run_alarm check >/dev/null
+run_alarm timer >/dev/null
+crossing 'crossing o/r off 6 2026-01-02T03:04:05Z'
+drain 'off o/r 7'
+assert_contains "$(run_alarm check)" 'PR drain off: o/r released at 6 or fewer eligible open PRs (count not recorded); now 7' \
+  'an off crossing older than the drain-on was read as the release count'
+run_alarm timer >/dev/null
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'PR drain off: o/r released at 6 or fewer eligible open PRs (count not recorded); now 7' \
+  'the second channel to announce the drain off read an off crossing older than the drain-on as the release count'
+jq -e '.drain_first_on["o/r"] == null' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null \
+  || fail 'the first on read must be dropped once every channel has announced the drain off'
+crossing ''
+pass 'the drain-off notice names the count that released the latch and the count now, and names a missing release count as not recorded'
+# A new drain-on cycle starts its own first on read, even while a channel that lagged still has the last cycle announced on.
+drain 'on o/r 9'
+run_alarm check >/dev/null
+run_alarm timer >/dev/null
+jq '.drain_first_on["o/r"][0] = 1767230580' "$HOME_FIX/state/.fleet-alarm.json" > "$HOME_FIX/state/.fleet-alarm.json.new" \
+  && mv "$HOME_FIX/state/.fleet-alarm.json.new" "$HOME_FIX/state/.fleet-alarm.json"
+drain 'off o/r 5'
+run_alarm check >/dev/null
+drain 'on o/r 9'
+out=$(run_alarm check)
+assert_match "$out" 'PR drain on, since [0-9][0-9]:[0-9][0-9]Z: o/r has 9 eligible open PRs' 'a second drain-on cycle must be announced'
+case "$out" in *'since 01:23Z'*) fail "a second drain-on cycle carried the first cycle's on time: $out" ;; esac
+drain 'off o/r 5'
+run_alarm check >/dev/null
+run_alarm timer >/dev/null
+jq -e '.drain_first_on["o/r"] == null' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null \
+  || fail 'the first on read must be dropped once every channel has announced the second cycle off'
+pass 'a drain-on cycle after one a channel never saw end starts its own first on read'
 
 # Another reader latched the drain on at 8 between polls; the alarm's first on read is 7, so it names the start point.
 drain 'on o/r 7'
@@ -2733,8 +2808,12 @@ cp "$ROOT/bin/fm-pr-drain.py" "$BIN_FIX/fm-pr-drain.py"
 mkdir -p "$TMP_ROOT/hyst-bin"
 cat > "$TMP_ROOT/hyst-bin/gh" <<'SH'
 #!/usr/bin/env bash
-# The drain record, the label fm-pr-drain that GitHub holds: written by `label create`, read by `api repos/o/h/labels/...`.
-label="$(dirname "$FAKE_HYST_COUNT")/hyst-label.json"
+# The drain record (label fm-pr-drain) and the crossing record (label fm-pr-drain-crossing) that GitHub holds, one file per
+# label: written by `label create`, read by `api repos/o/h/labels/<name>`.
+case "$1 $2" in
+  'label create') label="$(dirname "$FAKE_HYST_COUNT")/hyst-label-$3.json" ;;
+  'api repos/'*) label="$(dirname "$FAKE_HYST_COUNT")/hyst-label-${2##*/}.json" ;;
+esac
 case "$1 $2" in
   'label create')
     shift 3
@@ -2767,7 +2846,7 @@ lines=$(tail -n +"$((before + 1))" "$HOME_FIX/state/fleet-alarm.status" | grep '
 [ "$(printf '%s\n' "$lines" | grep -c '^working ')" -eq 1 ] || fail "6, 7, 8, 7, 7, 6, 7 must write one drain-on line: $lines"
 [ "$(printf '%s\n' "$lines" | grep -c '^resolved ')" -eq 1 ] || fail "6, 7, 8, 7, 7, 6, 7 must write one drain-off line: $lines"
 case "$lines" in
-  *'working '*'PR drain on, since '*'Z: o/h has 8 eligible open PRs (on at 8 or more)'*'until it is 6 or fewer'*'resolved '*'PR drain off: o/h has 6 eligible open PRs (6 or fewer)'*) ;;
+  *'working '*'PR drain on, since '*'Z: o/h has 8 eligible open PRs (on at 8 or more)'*'until it is 6 or fewer'*'resolved '*'PR drain off: o/h released at 6 eligible open PRs ('[0-9][0-9]:[0-9][0-9]'Z); now 6;'*) ;;
   *) fail "the drain lines must switch on at 8 and off at 6: $lines" ;;
 esac
 mv "$HOME_FIX/projects/h" "$TMP_ROOT/projects-h-done"

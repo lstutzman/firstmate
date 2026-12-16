@@ -4,6 +4,7 @@
 Usage: fm-pr-drain.py state <project-dir> [<project-name>]
        fm-pr-drain.py open <project-dir>
        fm-pr-drain.py gate <project-dir> [<project-name> [<task-id>]]
+       fm-pr-drain.py crossing <owner/repo>
        fm-pr-drain.py thresholds
        fm-pr-drain.py promotion-head
        fm-pr-drain.py branch-cap
@@ -48,6 +49,14 @@ GitHub error, or a description other than `on` or `off`) a count between the bou
 nothing: a missing record is never taken as `off`. A record that cannot be written leaves the answer of that read
 unchanged. Only a listed, not switched-off project with a readable count touches the record. FM_PR_DRAIN_TIMEOUT (default
 20) bounds each read in seconds.
+The read that writes the drain record first writes the crossing record (FLEET-789): a second repository label,
+`fm-pr-drain-crossing` (CROSSING_LABEL), whose description is `<side> <count> <UTC time>`, that read's own side, eligible
+count and time, so an `off` crossing names the count that released the drain. It is a separate label because code from
+before it reads any drain-record description other than `on` or `off` as unreadable. A failed crossing write never stops
+the drain-record write; the next crossing writes both again.
+crossing <owner/repo> prints that record as one line (bin/fm-fleet-alarm.py's OFF notice reads it):
+  crossing <owner/repo> <side> <count> <time>   the last crossing a read recorded
+  unrecorded <owner/repo> <why>                 no crossing record, or GitHub or its description could not be read
 When the home's config/pr-drain-off also lists a listed project (same format and inheritance), state prints
 `off <owner/repo> <n> (drain off by config/pr-drain-off)`: Lee, main chat, 2026-11-26T14:29:24Z: "pr drain: go with (a) -
 switch the drain off for PropertyCompass2 now and amend the rule by PR so only the CI-slot gate holds PRs". A malformed
@@ -133,6 +142,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 
 BIN = os.path.dirname(os.path.abspath(__file__))
@@ -146,6 +156,11 @@ PROMOTION_HEAD = 'staging'
 # home on every machine reads and writes the same record.
 DRAIN_LABEL = 'fm-pr-drain'
 DRAIN_LABEL_COLOR = 'BFD4F2'
+# The crossing record (FLEET-789): `<side> <count> <time>` of the read that last wrote the drain record. A label of its own,
+# because older code reads a drain-record description other than `on` or `off` as unreadable.
+CROSSING_LABEL = 'fm-pr-drain-crossing'
+CROSSING = re.compile(r'^(on|off) ([0-9]+) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$')
+REPO = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 # The one hold signal: the label a holding home sets on a PR it holds (Wednesday pile, waiting for the captain's word) and
 # removes when the hold ends. The PR uses no CI slot, so it leaves the slot counts; every home reads it from GitHub.
 HELD_LABEL = 'held'
@@ -497,22 +512,35 @@ def drain_gh(*argv):
     return result.returncode, result.stdout, result.stderr
 
 
-def read_record(repo):
-    """The side the drain record on GitHub holds for repo: ('on' | 'off' | None, why-unreadable | None).
-    None with no reason is a missing record (the label does not exist); a reason names a record that could not be read."""
-    where = f'drain record (label {DRAIN_LABEL} on {repo})'
+def read_label(repo, label, valid, wanted):
+    """The description of repository label `label` on GitHub: (description | None, why-unreadable | None). None with no
+    reason is a missing label; a reason names a label that could not be read or whose description fails valid()."""
+    where = f'{"drain" if label == DRAIN_LABEL else "crossing"} record (label {label} on {repo})'
     try:
-        code, out, err = drain_gh('api', f'repos/{repo}/labels/{DRAIN_LABEL}')
+        code, out, err = drain_gh('api', f'repos/{repo}/labels/{label}')
         if code:
             if 'HTTP 404' in err:
                 return None, None
             raise ValueError((err.strip().splitlines() or ['gh failed'])[0][:120])
-        side = json.loads(out).get('description')
-        if side not in ('on', 'off'):
-            raise ValueError(f'description is {side!r}, not on or off')
-        return side, None
+        description = json.loads(out).get('description')
+        if not isinstance(description, str) or not valid(description):
+            raise ValueError(f'description is {description!r}, not {wanted}')
+        return description, None
     except (ValueError, AttributeError, OSError, subprocess.TimeoutExpired) as error:
         return None, f'{where} is unreadable: {error}'.replace('\n', ' ')[:160]
+
+
+def read_record(repo):
+    """The side the drain record on GitHub holds for repo: ('on' | 'off' | None, why-unreadable | None)."""
+    return read_label(repo, DRAIN_LABEL, lambda d: d in ('on', 'off'), 'on or off')
+
+
+def crossing(repo):
+    """The crossing record of repo as one line: `crossing <repo> <side> <count> <time>` or `unrecorded <repo> <why>`."""
+    found, broken = read_label(repo, CROSSING_LABEL, CROSSING.match, '<side> <count> <time>')
+    if found:
+        return f'crossing {repo} {found}'
+    return f'unrecorded {repo} {broken or f"no crossing record (label {CROSSING_LABEL} on {repo})"}'
 
 
 def latch(repo, count):
@@ -524,12 +552,15 @@ def latch(repo, count):
             return recorded, ''
         return 'on', f' ({broken or "no drain record for " + repo}; held until {LIFT} or fewer)'
     if recorded != side:
-        # A write that fails leaves this read's answer unchanged; the next crossing read writes again.
-        try:
-            drain_gh('label', 'create', DRAIN_LABEL, '-R', repo, '--description', side, '--color', DRAIN_LABEL_COLOR,
-                     '--force')
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        # The crossing record first, so whenever this code flips the drain record the crossing record already holds this read. A write that fails
+        # leaves this read's answer unchanged; the next crossing read writes both again.
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        for label, description in ((CROSSING_LABEL, f'{side} {count} {stamp}'), (DRAIN_LABEL, side)):
+            try:
+                drain_gh('label', 'create', label, '-R', repo, '--description', description, '--color', DRAIN_LABEL_COLOR,
+                         '--force')
+            except (OSError, subprocess.TimeoutExpired):
+                pass
     return side, ''
 
 
@@ -611,6 +642,8 @@ if __name__ == '__main__':
         verdict = gate(sys.argv[2], sys.argv[3] if len(sys.argv) >= 4 else os.path.basename(os.path.abspath(sys.argv[2])), task)
         print(verdict)
         sys.exit(1 if verdict.startswith('hold ') else 0)
+    elif len(sys.argv) == 3 and sys.argv[1] == 'crossing' and REPO.match(sys.argv[2]):
+        print(crossing(sys.argv[2]))
     elif len(sys.argv) == 2 and sys.argv[1] == 'thresholds':
         print(f'start {THRESHOLD} lift {LIFT}')
     elif len(sys.argv) == 2 and sys.argv[1] == 'promotion-head':
