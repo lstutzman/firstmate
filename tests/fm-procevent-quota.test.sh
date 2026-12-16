@@ -245,6 +245,26 @@ printf '%s\n' "$out" | grep -qx 'status: error' \
   || fail "exit 1 with invalid output did not error: $out"
 ok "exit 1 with a valid snapshot is a read; invalid output still errors"
 
+# Both timed and untimed polls must scope reads: a named provider requests only
+# itself, and the aggregate requests the fleet's named default list.
+for timeout in timed untimed; do
+  timeout_args=()
+  [ "$timeout" = untimed ] || timeout_args=(--timeout 1)
+  : > "$QUOTA_AXI_ARGV_LOG"
+  out=$(QUOTA_AXI_COUNT="$LAB/args-$timeout.count" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" poll --provider claude ${timeout_args[@]+"${timeout_args[@]}"} --threshold 100)
+  printf '%s\n' "$out" | grep -qx 'status: low' || fail "$timeout claude poll did not report low quota: $out"
+  [ "$(cat "$QUOTA_AXI_ARGV_LOG")" = '--json --provider claude' ] \
+    || fail "$timeout provider poll did not request only claude: $(cat "$QUOTA_AXI_ARGV_LOG")"
+  : > "$QUOTA_AXI_ARGV_LOG"
+  out=$(QUOTA_AXI_EXHAUSTED_DETAIL=1 QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" \
+    "$BIN/fm-procevent-quota.sh" poll --provider '' ${timeout_args[@]+"${timeout_args[@]}"})
+  printf '%s\n' "$out" | grep -qx 'status: exhausted' || fail "$timeout aggregate poll did not report exhaustion: $out"
+  [ "$(cat "$QUOTA_AXI_ARGV_LOG")" = '--json --provider claude,codex,grok,kimi,cursor,muse' ] \
+    || fail "$timeout aggregate poll read the wrong providers: $(cat "$QUOTA_AXI_ARGV_LOG")"
+done
+ok "timed and untimed polls scope named providers and keep the aggregate's named list"
+
 out=$(QUOTA_AXI_COUNT="$COUNT" PATH="$FAKEBIN:$PATH" "$BIN/fm-procevent-quota.sh" poll --interval 0.01 --threshold 10 --provider codex --timeout 1)
 printf '%s\n' "$out" | grep -qx 'status: exhausted' || fail "provider watch did not report exhaustion"
 printf '%s\n' "$out" | grep -qx 'condition_polls: 2' || fail "provider watch did not wait through the healthy poll"
