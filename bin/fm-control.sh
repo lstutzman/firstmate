@@ -59,8 +59,10 @@
 #              (never a different row, never Escape, never any other dialog),
 #              which stops the agent's background tasks along with the agent,
 #              and then proves the agent gone as usual. Use it only to close a
-#              FINISHED agent; never to stop live work, and relaunch never
-#              passes it. An endpoint that reads
+#              FINISHED agent; never to stop live work. Relaunch passes it
+#              itself only when the task's newest status line is not
+#              `paused [wait=job]`, which is the one line that declares a
+#              background job of the worker's own. An endpoint that reads
 #              `missing` (or, on Rex, `unreadable`, which is how a stopped Rex
 #              server reads without starting it) is put through the control
 #              plane's per-backend absence
@@ -320,6 +322,7 @@ CONTROL_LOCK=
 CONTROL_LOCK_HELD=0
 RELAUNCH_ACTIVE=0
 RELAUNCH_PHASE=start
+RELAUNCH_STOP_ERR=
 
 control_cleanup() {
   local status=$?
@@ -327,6 +330,7 @@ control_cleanup() {
      && declare -F relaunch_rollback >/dev/null 2>&1; then
     relaunch_rollback || true
   fi
+  [ -z "$RELAUNCH_STOP_ERR" ] || rm -f -- "$RELAUNCH_STOP_ERR"
   # Remove the dialog file while the lock is still held: once it is released,
   # the next lifecycle command for this task writes the same path.
   if [ -n "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
@@ -1241,6 +1245,12 @@ relaunch_rollback() {
       ;;
     stopping)
       state=$(agent_state 2>/dev/null || printf unknown)
+      # The stop's own refusal is the concrete reason; show it before the
+      # rollback summary instead of rolling back silently.
+      if [ -n "$RELAUNCH_STOP_ERR" ] && [ -s "$RELAUNCH_STOP_ERR" ]; then
+        cat "$RELAUNCH_STOP_ERR" >&2
+        echo "error: the stop of $ID's agent was refused for the reason above" >&2
+      fi
       case "$state" in
         alive)
           if [ -n "$RELAUNCH_BRIEF" ] && [ -f "$BRIEF_PRIOR" ]; then
@@ -1527,7 +1537,7 @@ record_note() {
 }
 
 do_relaunch() {
-  local exit_result state note_line
+  local exit_result state note_line last_status_line
   local -a spawn_args
 
   require_state_verified_backend relaunch
@@ -1572,7 +1582,20 @@ do_relaunch() {
   journal_write noted ${CHECKPOINT_LINES[@]+"${CHECKPOINT_LINES[@]}"} "$note_line"
 
   journal_write stopping ${CHECKPOINT_LINES[@]+"${CHECKPOINT_LINES[@]}"} "$note_line"
-  exit_result=$(do_exit)
+  # A worker whose newest status line is not `paused [wait=job]` declared no
+  # job of its own, so a background task it still holds is a leftover and the
+  # exit picker may stop it. A declared job wait keeps the refusal.
+  _fm_wake_require_classify
+  last_status_line=$(tail -n 1 "$STATE/$ID.status" 2>/dev/null || true)
+  if ! status_is_job_wait "$last_status_line"; then
+    STOP_BACKGROUND=1
+  fi
+  RELAUNCH_STOP_ERR=$(mktemp "${TMPDIR:-/tmp}/fm-control-stop.XXXXXX") \
+    || die "could not stage the stop diagnostics for $ID"
+  exit_result=$(do_exit 2>"$RELAUNCH_STOP_ERR")
+  cat "$RELAUNCH_STOP_ERR" >&2
+  rm -f -- "$RELAUNCH_STOP_ERR"
+  RELAUNCH_STOP_ERR=
   journal_write exited ${CHECKPOINT_LINES[@]+"${CHECKPOINT_LINES[@]}"} "$note_line" "exit_result=$exit_result"
 
   # The launch owner (fm-spawn --relaunch) clears the previous incarnation's

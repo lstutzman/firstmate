@@ -229,9 +229,11 @@
 # has no unresolved captain call, and is refused while the origin still has an
 # open keyed status decision. With a non-empty inventory, every listed task is
 # verified durable (docs/captain-hold-lifecycle.md owns the inventory checks),
-# is never the origin itself, and, when `hold --origin` recorded one, was held
-# for this origin; a hold with no recorded origin is accepted on durability
-# alone and named in the output,
+# is never the origin itself, and, when `hold --origin` recorded another origin,
+# counts as carried there (named `carried by <origin>` in the output, never
+# held a second time, and never given this origin's keyed status decisions); a
+# hold with no recorded origin is accepted on durability alone and named in
+# the output,
 # the inventory is unioned idempotently into the metadata, and every still-open
 # keyed status decision is transferred to its durable owner with a
 # `captain-held [key=...]` status close naming the inventory. Later review
@@ -239,7 +241,7 @@
 # surviving report and tasks without recreating task state.
 # `verify` is read-only and is called by scout teardown, so teardown cannot
 # erase a source before this gate has succeeded: every recorded inventory
-# entry must still satisfy the same durability and origin checks as `complete`,
+# entry must still satisfy the same durability check as `complete`,
 # and no keyed status decision may be open.
 # `complete` and `verify` also read an entry that markdown Done retention moved
 # into the configured Done archive, where it counts only through a recorded
@@ -1361,8 +1363,11 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
   if [ -n "$stored" ]; then
     if [ -n "$origin" ] && [ "$origin" != "$BINDING_ANY" ]; then
       stored_id=$(task_identity "$stored") || exit $?
+      # A durable call held for another origin is carried there: it counts
+      # for this origin and is named, never held a second time.
       if [ "$stored_id" != "$origin_id" ]; then
-        fail "captain-held task $id was held for origin $stored, not $origin; hold a task for $origin or list the right one"
+        printf '%s %s carried=%s\n' "$id" "$how" "$stored"
+        return 0
       fi
     fi
     origin_state=recorded
@@ -2806,7 +2811,7 @@ reconcile_note() {
 
 command_complete() {
   local origin=${1:-} meta previous='' supplied='' keys='' entry key status_file open has_meta=0 transfer_rc transfers=() resolved
-  local resolved_how attested_by_prefix='' origin_state unrecorded_origin='' tmp
+  local resolved_how attested_by_prefix='' origin_state unrecorded_origin='' carried_by='' own_keys='' tmp
   [ "$#" -ge 2 ] || { usage >&2; exit 2; }
   validate_slug origin-id "$origin"
   shift
@@ -2845,6 +2850,11 @@ command_complete() {
       if [ "$origin_state" = unrecorded ]; then
         unrecorded_origin="${unrecorded_origin}${unrecorded_origin:+ }$resolved"
       fi
+      if [ "${origin_state#carried=}" != "$origin_state" ]; then
+        carried_by="${carried_by}${carried_by:+ }$resolved carried by ${origin_state#carried=}"
+      else
+        own_keys="${own_keys}${own_keys:+,}$entry"
+      fi
       if [ "$resolved_how" = migrated-prefix ]; then
         attested_by_prefix="${attested_by_prefix}${attested_by_prefix:+ }$entry=$resolved"
       fi
@@ -2855,8 +2865,8 @@ EOF
 
   status_file="$STATE/$origin.status"
   open=$(status_open_decisions "$status_file")
-  if [ -n "$open" ] && [ -z "$keys" ]; then
-    fail "origin $origin still has open captain decisions in its status stream; hold a captain task for what remains, or answer them, before attesting --none"
+  if [ -n "$open" ] && [ -z "$own_keys" ]; then
+    fail "origin $origin still has open captain decisions in its status stream; hold a captain task of its own for them (a call held for another origin keeps its own decisions), or answer them, before attesting"
   fi
 
   if [ "$has_meta" = 1 ]; then
@@ -2882,10 +2892,10 @@ EOF
     # written by the turn that just reviewed the inventory, so they go through
     # ONE guarded self-announced append (bin/fm-wake-lib.sh) and do not wake
     # this same session; an append failure still fails this command loudly.
-    if [ -n "$keys" ]; then
+    if [ -n "$own_keys" ]; then
       while IFS=$'\t' read -r key _verb _summary; do
         [ -n "$key" ] || continue
-        transfers+=("captain-held [key=$key]: tracked by $keys")
+        transfers+=("captain-held [key=$key]: tracked by $own_keys")
       done <<EOF
 $open
 EOF
@@ -2898,7 +2908,7 @@ EOF
   fi
   printf 'complete: %s captain-call inventory reviewed%s%s%s\n' "$origin" "${keys:+ ($keys)}" \
     "${attested_by_prefix:+ [attested through the configured prefix: $attested_by_prefix]}" \
-    "${unrecorded_origin:+ [no recorded origin on: $unrecorded_origin; not checked against $origin]}"
+    "${unrecorded_origin:+ [no recorded origin on: $unrecorded_origin; not checked against $origin]}${carried_by:+ [$carried_by]}"
 }
 
 command_verify() {

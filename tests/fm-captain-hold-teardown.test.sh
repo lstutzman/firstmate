@@ -1753,10 +1753,11 @@ test_origin_is_never_its_own_inventory_entry() {
   pass "complete refuses the origin as its own captain-call inventory"
 }
 
-# `hold --origin` records which origin a call was held for, and `complete`
-# refuses a task held for a different origin. A hold recorded before that
+# `hold --origin` records which origin a call was held for. `complete` counts a
+# durable task held for a different origin as carried there (named, never held
+# twice), and a non-durable one is still refused. A hold recorded before that
 # record existed, or without --origin, still verifies and is flagged.
-test_complete_refuses_an_entry_held_for_another_origin() {
+test_complete_accepts_an_entry_carried_by_another_origin() {
   local home id other o out
   home=$(make_home origin-mismatch)
   id=sample-first-review
@@ -1771,13 +1772,26 @@ test_complete_refuses_an_entry_held_for_another_origin() {
   run_captain "$home" hold sample-other-call --title "Call for the second review" \
     --reason "captain must decide" --repo sample --origin "$other" >/dev/null \
     || fail "could not hold the call recorded for the second review"
-  if run_captain "$home" complete "$id" sample-other-call > "$home/mismatch.out" 2> "$home/mismatch.err"; then
-    fail "complete accepted an entry held for a different origin"
+  out=$(run_captain "$home" complete "$id" sample-other-call 2> "$home/carried.err") \
+    || fail "complete refused a durable entry carried by another origin: $(cat "$home/carried.err")"
+  assert_contains "$out" "sample-other-call carried by $other" "the carried entry was not named"
+  run_captain "$home" verify "$id" >/dev/null \
+    || fail "verify refused a durable entry carried by another origin"
+  # A keyed status decision never moves to an entry another origin carries.
+  printf 'needs-decision [key=own-call]: the first review has its own call\n' >> "$home/state/$id.status"
+  if run_captain "$home" complete "$id" sample-other-call > "$home/own.out" 2> "$home/own.err"; then
+    fail "complete moved an open decision onto an entry another origin carries"
   fi
-  assert_grep "was held for origin $other, not $id" "$home/mismatch.err" \
-    "the refusal does not name both origins"
-  assert_no_grep "decisions_reviewed=1" "$home/state/$id.meta" \
-    "the refused completion recorded an inventory attestation"
+  assert_grep "still has open captain decisions" "$home/own.err" "the open decision was not kept with its origin"
+  assert_no_grep "second hold\|hold a task for" "$home/own.err" "the refusal advised a second hold"
+  : > "$home/state/$id.status"
+  printf 'done: report complete\n' > "$home/state/$id.status"
+  # A call that is not durably held is still refused.
+  tasks_in "$home" add sample-plain-call "Not held" --kind captain --repo sample >/dev/null \
+    || fail "could not create the plain call"
+  if run_captain "$home" complete "$id" sample-plain-call > "$home/plain.out" 2> "$home/plain.err"; then
+    fail "complete accepted a task that is not captain-held"
+  fi
 
   run_captain "$home" hold sample-own-call --title "Call for the first review" \
     --reason "captain must decide" --repo sample --origin "$id" >/dev/null \
@@ -1795,7 +1809,7 @@ test_complete_refuses_an_entry_held_for_another_origin() {
     || fail "complete refused an older hold with no recorded origin"
   assert_contains "$out" "no recorded origin on: sample-old-call" \
     "an older hold with no recorded origin was not flagged"
-  pass "complete refuses an entry held for another origin and flags one with none recorded"
+  pass "complete names an entry carried by another origin and flags one with none recorded"
 }
 
 test_hold_origins_follow_backend_holds() {
@@ -1918,12 +1932,21 @@ SH
           > "$home/unrelated.out" 2> "$home/unrelated.err"; then
           fail "$timing origin $failure failure satisfied an unrelated inventory"
         fi
-        if run_captain "$home" complete origin-b "$id" > "$home/complete.out" 2> "$home/complete.err"; then
-          fail "$phase $timing origin $failure failure satisfied completion for B"
-        fi
-        printf 'decisions_reviewed=1\ndecision_keys=%s\n' "$id" >> "$home/state/origin-b.meta"
-        if run_captain "$home" verify origin-b > "$home/verify.out" 2> "$home/verify.err"; then
-          fail "$phase $timing origin $failure failure verified an inventory for B"
+        if [ "$phase" != new ]; then
+          # A's call stays durable (held or answered), so B counts it as carried by A.
+          out=$(run_captain "$home" complete origin-b "$id") \
+            || fail "$phase $timing origin $failure failure refused a call carried by A"
+          assert_contains "$out" "$id carried by origin-a" "B did not name the call as carried by A"
+          run_captain "$home" verify origin-b >/dev/null \
+            || fail "$phase $timing origin $failure failure did not verify a call carried by A"
+        else
+          if run_captain "$home" complete origin-b "$id" > "$home/complete.out" 2> "$home/complete.err"; then
+            fail "$phase $timing origin $failure failure satisfied completion for B"
+          fi
+          printf 'decisions_reviewed=1\ndecision_keys=%s\n' "$id" >> "$home/state/origin-b.meta"
+          if run_captain "$home" verify origin-b > "$home/verify.out" 2> "$home/verify.err"; then
+            fail "$phase $timing origin $failure failure verified an inventory for B"
+          fi
         fi
         if [ "$phase" != new ]; then
           run_captain "$home" complete origin-a "$id" >/dev/null \
@@ -1950,16 +1973,16 @@ SH
       run_captain "$home" complete origin-b "$id" >/dev/null \
         || fail "a successful hold could not complete B"
       run_captain "$home" verify origin-b >/dev/null || fail "a successful hold could not verify B"
-      if run_captain "$home" complete origin-a "$id" >/dev/null 2> "$home/old-origin.err"; then
-        fail "a successful reassociation still certified A"
-      fi
+      out=$(run_captain "$home" complete origin-a "$id") \
+        || fail "a successful reassociation refused A's call, now carried by B"
+      assert_contains "$out" "$id carried by origin-b" "A did not name the call as carried by B"
     done
   done
   pass "new, active, and released holds publish origins after backend success with and without deferral"
 }
 
 test_interrupted_origin_move_does_not_inherit_the_previous_answer() {
-  local home id=sample-moved-call shown phase failure o rc until_args=()
+  local out home id=sample-moved-call shown phase failure o rc until_args=()
   for phase in active expired released-replay released-done; do
     for failure in refused interrupted; do
       home=$(make_home "interrupted-origin-move-$phase-$failure")
@@ -2036,15 +2059,26 @@ SH
       fi
       rm "$home/fakebin/tasks-axi"
 
-      if run_captain "$home" complete origin-b "$id" > "$home/complete.out" 2> "$home/complete.err"; then
-        fail "complete accepted the previous call for B"
-      fi
-      assert_no_grep "decisions_reviewed=1" "$home/state/origin-b.meta" \
-        "the refused completion recorded an attestation for B"
-      printf 'decisions_reviewed=1\ndecision_keys=%s\n' "$id" >> "$home/state/origin-b.meta"
-      if run_captain "$home" verify origin-b > "$home/verify.out" 2> "$home/verify.err"; then
-        fail "verify accepted the previous call for B"
-      fi
+      case "$phase" in
+        released-*)
+          if run_captain "$home" complete origin-b "$id" > "$home/complete.out" 2> "$home/complete.err"; then
+            fail "complete accepted the incomplete released call for B"
+          fi
+          assert_no_grep "decisions_reviewed=1" "$home/state/origin-b.meta" \
+            "the refused completion recorded an attestation for B"
+          printf 'decisions_reviewed=1\ndecision_keys=%s\n' "$id" >> "$home/state/origin-b.meta"
+          if run_captain "$home" verify origin-b > "$home/verify.out" 2> "$home/verify.err"; then
+            fail "verify accepted the incomplete released call for B"
+          fi
+          ;;
+        *)
+          # A's call is still durable, so B counts it as carried by A.
+          out=$(run_captain "$home" complete origin-b "$id") \
+            || fail "complete refused A's durable call carried for B"
+          assert_contains "$out" "$id carried by origin-a" "B did not name the call as carried by A"
+          run_captain "$home" verify origin-b >/dev/null || fail "verify refused A's durable call carried for B"
+          ;;
+      esac
       case "$phase" in
         released-*)
           if run_captain "$home" complete origin-a "$id" >/dev/null 2> "$home/incomplete.err"; then
@@ -2062,14 +2096,11 @@ SH
           fi
           shown=$(tasks_in "$home" show "$id" --full)
           assert_contains "$shown" 'Captain hold origin: origin-a' "the subsequent transition changed A's association"
-          if run_captain "$home" complete origin-b "$id" >/dev/null 2> "$home/transition-complete.err"; then
-            fail "$phase certified B after a failed move"
-          fi
-          assert_grep "was held for origin origin-a, not origin-b" "$home/transition-complete.err" \
-            "the transition did not refuse B on origin provenance"
-          if run_captain "$home" verify origin-b >/dev/null 2> "$home/transition-verify.err"; then
-            fail "$phase verified B after a failed move"
-          fi
+          # The released call is durable for A again, so B counts it as carried.
+          out=$(run_captain "$home" complete origin-b "$id") \
+            || fail "$phase refused A's durable released call carried for B"
+          assert_contains "$out" "$id carried by origin-a" "$phase did not name the call as carried by A"
+          run_captain "$home" verify origin-b >/dev/null || fail "$phase could not verify the call carried for B"
           ;;
       esac
       run_captain "$home" complete origin-a "$id" >/dev/null || fail "the surviving call could not complete A"
@@ -2133,7 +2164,7 @@ test_historical_self_inventory_has_workable_repair() {
 }
 
 test_inventory_compares_backend_identities() {
-  local home origin entry shown before
+  local out home origin entry shown before
   home=$(make_home backend-identities)
   run_captain "$home" hold fm-o --title "Origin" --reason "Choose" >/dev/null \
     || fail "could not create the canonical origin"
@@ -2187,14 +2218,11 @@ SH
   done
   for origin in fm-other other; do
     write_origin_meta "$home" "$origin"
-    if run_captain "$home" complete "$origin" call > "$home/other.out" 2> "$home/other.err"; then
-      fail "complete accepted another origin through $origin"
-    fi
-    assert_grep "was held for origin o, not $origin" "$home/other.err" "the alias mismatch was not identified"
-    printf 'decisions_reviewed=1\ndecision_keys=call\n' >> "$home/state/$origin.meta"
-    if run_captain "$home" verify "$origin" >/dev/null 2> "$home/other-verify.err"; then
-      fail "verify accepted another origin through $origin"
-    fi
+    out=$(run_captain "$home" complete "$origin" call 2> "$home/other.err") \
+      || fail "complete refused a call carried by another origin through $origin"
+    assert_contains "$out" "fm-call carried by o" "the alias carried call was not named"
+    run_captain "$home" verify "$origin" >/dev/null \
+      || fail "verify refused a call carried by another origin through $origin"
   done
   : > "$home/fail-identity"
   before=$(cat "$home/state/o.meta")
@@ -2352,7 +2380,7 @@ test_interrupted_origin_move_does_not_inherit_the_previous_answer
 test_historical_self_inventory_has_workable_repair
 test_inventory_compares_backend_identities
 test_origin_is_never_its_own_inventory_entry
-test_complete_refuses_an_entry_held_for_another_origin
+test_complete_accepts_an_entry_carried_by_another_origin
 test_hold_decodes_a_bare_scalar_body_without_the_nonref_default
 test_retained_body_keeps_its_utf8_bytes
 test_teardown_never_closes_a_captain_held_task
