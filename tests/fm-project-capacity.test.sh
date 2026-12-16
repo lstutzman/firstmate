@@ -1896,10 +1896,16 @@ test_branch_cap_admits_ships_declaring_an_exempt_drain_class() {
     expect_code 0 "$rc" "a $class ship was held at the branch cap: $out"
     assert_contains "$out" "spawned e-$class" "a $class ship did not launch at the branch cap"
     if [ "$class" = lee-explicit ]; then
-      assert_contains "$out" "branch-cap: exempt (lee-explicit) task e-$class" "a lee-explicit exemption was not logged with its task id"
+      assert_contains "$out" "branch-cap: exempt (lee-explicit) at " "a lee-explicit exemption was not logged with its count"
+      assert_contains "$out" " of 16 task e-$class" "a lee-explicit exemption was not logged with its cap and task id"
     else
-      assert_contains "$out" "branch-cap: exempt ($class)" "a $class exemption was not logged"
+      assert_contains "$out" "branch-cap: exempt ($class) at " "a $class exemption was not logged with its count"
+      assert_contains "$out" " of 16" "a $class exemption was not logged with its cap"
     fi
+    case "$out" in
+      *"branch-cap: exempt ($class) at "[0-9]*" of 16"* | *"branch-cap: exempt (lee-explicit) at "[0-9]*" of 16 task e-"*) ;;
+      *) fail "a $class exemption did not log a numeric count at the cap: $out" ;;
+    esac
   done
   # A lee-explicit declaration with no quoted, timestamped word is still refused at spawn.
   write_brief "$home" e-bare

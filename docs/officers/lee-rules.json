@@ -102,7 +102,7 @@
    "rule": 6,
    "owner": "quartermaster",
    "owner_note": "Quartermaster owns the code; dispatching homes",
-   "commitment": "PropertyCompass2 working branches stay at or below 2 x the PR threshold (16)",
+   "commitment": "PropertyCompass2 working branches stay at or below 2 x the PR threshold (16); PR-drain exempt classes may start past 16",
    "lee_words": "Lee, main chat, 2026-12-06T13:55:34Z: \"Limit the number of working branches on PC2 to 2X the available PR slots - ~16.\"",
    "source": "captain-shared.md; bin/fm-pr-drain.py branch-cap",
    "enforcement": "repo:bin/fm-spawn.sh#contains=at or above its cap of",
