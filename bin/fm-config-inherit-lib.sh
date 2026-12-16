@@ -945,6 +945,15 @@ propagate_inheritable_config() {  # <src-config> <dest-config> [src-home] [dest-
         continue
       fi
       src="$role_stage/$item"
+      # The pin names the master's admission digest, so the office's copy must hash the same
+      # before the record is published; a failed copy leaves the old record and pin.
+      if [ -f "$src" ] && ! fm_office_admission_carry_record "$src" "$src_config" "$dest_config" "${dest_config%/*}"; then
+        reason=${FM_OFFICE_ERROR:-"cannot carry the admission config"}
+        warn_inheritable_config_error "$item" "$dest" "$reason"
+        record_inheritable_config_result "$item" error "$reason"
+        rc=1
+        continue
+      fi
     fi
     if ! source_present=$(fm_config_source_present "$src"); then
       reason="cannot inspect primary source"

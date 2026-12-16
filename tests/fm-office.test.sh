@@ -331,8 +331,9 @@ test_local_edits_refuse_until_republished() {
   out=$(ensure "$w")
   assert_contains "$out" "admission config fm in $w/quartermaster/config differs from the master copy" "ensure sees an office-local admission edit"
   publish "$w" quartermaster >/dev/null
-  assert_contains "$(ensure "$w")" "admission config fm in" "republishing does not bless an office-local admission edit"
-  pass 'a local record edit refuses until republished, and an office-local admission edit stays reported'
+  assert_equals "" "$(ensure "$w")" "republishing restores the master admission copy over an office-local edit"
+  assert_no_grep "bin/** none" "$w/quartermaster/config/admission/fm.rules" "the office-local edit is gone"
+  pass 'a local record edit refuses until republished, and republishing restores an office-local admission edit from the master'
 }
 
 test_refused_publish_preserves_authority() {

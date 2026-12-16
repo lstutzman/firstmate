@@ -12,6 +12,7 @@
 # config/brief-include.md is a base, never a whole file: put and absent both
 # compose the home's own lines below it through fm_brief_include_compose in
 # bin/fm-config-inherit-lib.sh, which owns that rule.
+# config/admission/<name> and <name>.rules are also accepted by put, for an office home only.
 # The generation query prints the maximum committed generation across this code
 # root's allowlist, or zero when no records exist. It locks and validates each
 # record and refuses unsafe, unreadable, or malformed state.
@@ -34,6 +35,17 @@ file_link_count() {
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'; else sha256sum "$1" | awk '{print $1}'; fi
 }
+# An office's admission copy (config/admission/<name> or <name>.rules, the files
+# bin/fm-office.sh publish pins by digest): put only, and only into a home that
+# carries the .fm-office marker. Never removed here.
+admission_rel() {
+  local name=${1#config/admission/}
+  [ "$name" != "$1" ] || return 1
+  name=${name%.rules}
+  fm_office_name_ok "$name" || return 1
+  case "$name" in .*) return 1 ;; esac
+  [ -f "$FM_HOME/.fm-office" ] && [ ! -L "$FM_HOME/.fm-office" ]
+}
 # Writable set, derived from the ONE declared inherited-material owner
 # (FM_INHERITABLE_CONFIG in bin/fm-config-inherit-lib.sh), so this code root's
 # receiver and sender cannot drift silently. This runs under the remote
@@ -42,6 +54,7 @@ sha256_file() {
 # revision must match it or the transfer fails closed.
 allowed() {
   local candidate
+  admission_rel "$1" && return 0
   while IFS= read -r candidate; do
     [ "$candidate" = "$1" ] && return 0
   done <<EOF
@@ -127,7 +140,8 @@ PARENT="$HOME_REAL/$(dirname "$REL")"
 [ ! -L "$PARENT" ] || die "inherited destination parent is a symlink"
 mkdir -p "$PARENT" || die "cannot create inherited destination parent"
 PARENT_REAL=$(CDPATH='' cd -- "$PARENT" && pwd -P)
-case "$PARENT_REAL" in "$HOME_REAL/config"|"$HOME_REAL/data") ;; *) die "inherited destination escapes FM_HOME" ;; esac
+case "$PARENT_REAL" in "$HOME_REAL/config"|"$HOME_REAL/data"|"$HOME_REAL/config/admission") ;; *) die "inherited destination escapes FM_HOME" ;; esac
+[ -w "$PARENT_REAL" ] || die "inherited destination parent is not writable"
 DEST="$PARENT_REAL/$(basename "$REL")"
 [ ! -L "$DEST" ] || die "inherited destination is a symlink"
 if [ -e "$DEST" ]; then
@@ -236,6 +250,7 @@ case "$COMMAND" in
     check_generation
     ;;
   absent)
+    ! admission_rel "$REL" || die "an office's admission copy is never removed"
     [ "$EXPECTED_BYTES" -eq 0 ] || die "absent inheritance has a nonzero payload commitment"
     EMPTY=$(umask 077; mktemp "$PARENT_REAL/.inherit-empty.XXXXXX") || die "cannot stage empty inheritance commitment"
     : > "$EMPTY"

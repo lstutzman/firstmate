@@ -263,6 +263,68 @@ test_officer_run_sends_its_digest_to_a_remote_office() {
   pass 'an officer run sends its new digest to a remote office at once'
 }
 
+# admission_world <name>: a world whose remote office merges project "fm" through a master admission template.
+admission_world() {
+  local w
+  w=$(world "$1")
+  printf '# Offices\n\n%s\n' "${LINE/dispatch: PropertyCompass2; merge: none/dispatch: PropertyCompass2,fm; merge: fm}" > "$w/data/offices.md"
+  mkdir -p "$w/config/admission"
+  printf 'command=/x/fm-reserved-classify.sh --rules @OFFICE_HOME@/config/admission/fm.rules\nclasses=authority\n' > "$w/config/admission/fm"
+  printf 'bin/** authority\n' > "$w/config/admission/fm.rules"
+  printf '%s\n' "$w"
+}
+remote_pin() { sed -n 's/^admission-sha256=//p' "$1/remote-nav/config/office-authority"; }
+remote_digest() { bash -c '. "$1/bin/fm-office-authority-lib.sh"; fm_office_admission_digest "$2/remote-nav/config" fm' _ "$ROOT" "$1"; }
+
+test_publish_carries_admission_files_before_the_pin() {
+  local w old rec rc out
+  w=$(admission_world admission)
+  publish "$w" >/dev/null || fail "publish failed"
+  assert_contains "$(cat "$w/remote-nav/config/admission/fm")" "--rules $w/remote-nav/config/admission/fm.rules" "the remote copy has @OFFICE_HOME@ expanded to the remote home"
+  assert_no_grep "@OFFICE_HOME@" "$w/remote-nav/config/admission/fm" "no template token reaches the remote home"
+  assert_equals "bin/** authority" "$(cat "$w/remote-nav/config/admission/fm.rules")" "the rules file is carried"
+  assert_equals "fm:$(remote_digest "$w")" "$(remote_pin "$w")" "the pin matches the remote office's own copy"
+  old=$(remote_pin "$w")
+  rec=$(cat "$w/remote-nav/config/office-authority")
+
+  # A master rules change reaches the remote office together with the pin.
+  printf 'AGENTS.md authority\n' >> "$w/config/admission/fm.rules"
+  publish "$w" >/dev/null || fail "publish after a rules change failed"
+  assert_equals "$(cat "$w/config/admission/fm.rules")" "$(cat "$w/remote-nav/config/admission/fm.rules")" "the changed rules file is carried"
+  assert_not_equals "$old" "$(remote_pin "$w")" "the pin moved"
+  assert_equals "fm:$(remote_digest "$w")" "$(remote_pin "$w")" "and matches the carried files"
+
+  # A copy that cannot be written leaves the old record and pin, and publish says so.
+  old=$(remote_pin "$w")
+  rec=$(cat "$w/remote-nav/config/office-authority")
+  printf 'unlisted authority\n' >> "$w/config/admission/fm.rules"
+  chmod 555 "$w/remote-nav/config/admission"
+  if [ -w "$w/remote-nav/config/admission" ]; then
+    chmod 755 "$w/remote-nav/config/admission"
+  else
+    rc=0; out=$(publish "$w" 2>&1) || rc=$?
+    assert_not_equals 0 "$rc" "publish must fail when the admission copy cannot be written: $out"
+    assert_equals "$rec" "$(cat "$w/remote-nav/config/office-authority")" "the old record is kept"
+    assert_equals "$old" "$(remote_pin "$w")" "with its old pin"
+    chmod 755 "$w/remote-nav/config/admission"
+  fi
+  publish "$w" >/dev/null || fail "publish after the failure failed"
+  assert_equals "fm:$(remote_digest "$w")" "$(remote_pin "$w")" "a later valid publish recovers: the pin matches the carried files"
+  assert_not_equals "$old" "$(remote_pin "$w")" "and has moved past the old pin"
+  assert_equals "0|nav|" "$(resolve "$w/remote-nav")" "the remote office loads its record"
+
+  # An old receiver refuses the admission path; the pin stays.
+  old=$(remote_pin "$w")
+  printf 'more authority\n' >> "$w/config/admission/fm.rules"
+  rm -f "$w/remote-nav/.fm-office"
+  rc=0; out=$(publish "$w" 2>&1) || rc=$?
+  assert_not_equals 0 "$rc" "a receiver that refuses admission paths fails the publish: $out"
+  assert_equals "$old" "$(remote_pin "$w")" "and keeps the old pin"
+  assert_contains "$out" "not inherited material" "naming the refusal"
+  printf 'nav\n' > "$w/remote-nav/.fm-office"
+  pass 'a remote publish carries the admission config and rules before the pin, and a failed or refused copy keeps the old pin'
+}
+
 test_publish_reaches_the_remote_home
 test_remote_checks_read_the_carried_copy
 test_sweep_pushes_only_what_changed
@@ -271,3 +333,4 @@ test_stale_or_absent_copy_is_silent
 test_oversized_feed_drops_only_the_oversized_lane
 test_unbuildable_feed_is_recorded_for_the_alarm
 test_officer_run_sends_its_digest_to_a_remote_office
+test_publish_carries_admission_files_before_the_pin
