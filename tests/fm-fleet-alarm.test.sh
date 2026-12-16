@@ -2678,10 +2678,16 @@ assert_contains "$(run_alarm check)" 'PR drain off: o/r released at 6 or fewer e
 # this one off), so it is not this release's count.
 drain 'on o/r 9'
 run_alarm check >/dev/null
+run_alarm timer >/dev/null
 crossing 'crossing o/r off 6 2026-01-02T03:04:05Z'
 drain 'off o/r 7'
 assert_contains "$(run_alarm check)" 'PR drain off: o/r released at 6 or fewer eligible open PRs (count not recorded); now 7' \
   'an off crossing older than the drain-on was read as the release count'
+run_alarm timer >/dev/null
+assert_contains "$(tail -n 1 "$HOME_FIX/state/fleet-alarm.status")" 'PR drain off: o/r released at 6 or fewer eligible open PRs (count not recorded); now 7' \
+  'the second channel to announce the drain off read an off crossing older than the drain-on as the release count'
+jq -e '.drain_first_on["o/r"] == null' "$HOME_FIX/state/.fleet-alarm.json" >/dev/null \
+  || fail 'the first on read must be dropped once every channel has announced the drain off'
 crossing ''
 pass 'the drain-off notice names the count that released the latch and the count now, and names a missing release count as not recorded'
 

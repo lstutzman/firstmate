@@ -2010,9 +2010,9 @@ def check(channel):
         # The highest count seen while the drain is on, shared by every channel, so an ON notice that a later poll sends
         # names the count that turned the drain on, not only the lower count it is sent at.
         peaks = {repo: peak for repo, peak in stored.get('drain_peak', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
-        # The alarm's own first on observation of each repo and the count it read then, kept while the drain stays on
-        # (the latch may have set it earlier).
-        first_on = {repo: seen for repo, seen in stored.get('drain_first_on', {}).items() if drain.get(repo, ('on',))[0] == 'on'}
+        # The alarm's own first on observation of each repo and the count it read then, kept while the drain stays on or
+        # any channel has not yet announced it off (the latch may have set it earlier).
+        first_on = dict(stored.get('drain_first_on', {}))
         for repo, (side, count, why) in drain.items():
             if side == 'on':
                 first_on.setdefault(repo, [int(now), int(count) if count.isdigit() and not why else 0])
@@ -2045,7 +2045,7 @@ def check(channel):
             when = f'since {at}' if crossed else f'seen ON at {at}'
             released = None
             if side == 'off' and why != '(drain off by config/pr-drain-off)' and not why.startswith('(not in config/pr-drain-projects'):
-                released = release_text(repo, count, bounds, now, stored.get('drain_first_on', {}).get(repo, [None])[0])
+                released = release_text(repo, count, bounds, now, first_on.get(repo, [None])[0])
             if side == 'on':
                 relay = (f'PR drain ON, {when}: {repo} {tripped}; the latch holds it on until the count is {lift}. '
                          f'Only exempt work and PR landing run there until then. '
@@ -2213,7 +2213,8 @@ def check(channel):
                        'suspect': {**stored.get('suspect', {}), channel: suspect},
                        'drain': {**stored.get('drain', {}), channel: announced},
                        'drain_peak': peaks,
-                       'drain_first_on': first_on,
+                       'drain_first_on': {repo: seen for repo, seen in first_on.items() if drain.get(repo, ('on',))[0] == 'on'
+                                          or any(said.get(repo) == 'on' for said in {**stored.get('drain', {}), channel: announced}.values())},
                        'ci_slots': {**stored.get('ci_slots', {}), channel: slots_announced},
                        'branch_cap': {**stored.get('branch_cap', {}), channel: branches_announced},
                        'stuck': {**stored.get('stuck', {}), channel: stuck_state}, 'stuck_ahead': ahead_cache,
