@@ -596,6 +596,67 @@ test_failed_spawn_after_admission_holds_no_place() {
   pass "a spawn that fails after admission leaves no record and holds no place"
 }
 
+# A capacity deferral is an intended retry, often after the brief's 30-minute age limit: the deferral records the
+# brief's hash, so the retry of that same unchanged brief spawns without --reuse-brief (FLEET-793). An edited
+# brief, or one that was never deferred, still gets the age check.
+test_deferred_brief_retries_past_the_age_limit() {
+  local case_dir home out rc=0 old
+  old=$(date -u -d '@'"$(($(date +%s) - 1860))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$(($(date +%s) - 1860))" +%Y-%m-%dT%H:%M:%SZ)
+  case_dir=$(make_case deferred-age task-a task-b task-c)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 1"
+  write_live "$home" live-a "$case_dir/project"
+  for id in task-a task-b task-c; do
+    printf '\n# Setup\nDispatched: %s\n' "$old" >> "$home/data/$id/brief.md"
+  done
+  # Never deferred: a 31-minute-old brief is refused for its age (the capacity check passes first for task-c below).
+  rm "$home/state/live-a.meta"
+  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  assert_contains "$out" "brief for task-c was written 31 minutes ago" "a never-deferred stale brief was not refused"
+  # Deferred at capacity, then the place frees and the unchanged brief retries.
+  write_live "$home" live-a "$case_dir/project"
+  rc=0
+  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-a "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "the spawn was not deferred: $out"
+  assert_not_contains "$out" "was written" "the deferral ran the age check"
+  rm "$home/state/live-a.meta"
+  rc=0
+  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-a) || rc=$?
+  assert_not_contains "$out" "was written" "the retry of a deferred, unchanged brief was refused for its age: $out"
+  [ -f "$home/state/task-a.meta" ] || fail "the retried spawn wrote no task record: $out"
+  # Deferred, then edited: the age check applies again.
+  rm "$home/state/task-a.meta"
+  write_live "$home" live-a "$case_dir/project"
+  rc=0
+  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-b "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "the second spawn was not deferred: $out"
+  printf 'edited\n' >> "$home/data/task-b/brief.md"
+  rm "$home/state/live-a.meta"
+  rc=0
+  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-b) || rc=$?
+  assert_contains "$out" "brief for task-b was written 31 minutes ago" "an edited, once-deferred brief skipped the age check: $out"
+  pass "a capacity-deferred brief retries past the age limit unchanged, and is checked once edited"
+}
+
+# The landing-lag deferral (not a capacity one) records the brief too.
+test_landing_lag_deferred_brief_retries_past_the_age_limit() {
+  local case_dir home out rc=0 old
+  old=$(date -u -d '@'"$(($(date +%s) - 1860))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$(($(date +%s) - 1860))" +%Y-%m-%dT%H:%M:%SZ)
+  case_dir=$(make_case lag-age task-c)
+  home="$case_dir/home"
+  register_landing_lag "$home" 24
+  printf '\n# Setup\nDispatched: %s\n' "$old" >> "$home/data/task-c/brief.md"
+  write_ready "$home" ready-a "$case_dir/project" 1 30
+  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "the lagging spawn was not deferred: $out"
+  rm "$home/state/ready-a.meta"
+  rc=0
+  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-c) || rc=$?
+  assert_not_contains "$out" "was written" "the retry after a landing-lag deferral was refused for its age: $out"
+  [ -f "$home/state/task-c.meta" ] || fail "the retried spawn wrote no task record: $out"
+  pass "a landing-lag-deferred brief retries past the age limit"
+}
+
 test_unreadable_declaration_refuses_every_spawn() {
   local case_dir home out rc label body before worktrees
   case_dir=$(make_case unreadable task-c)
@@ -2186,6 +2247,8 @@ test_capacity_is_shared_by_every_local_home
 test_unreadable_holders_refuse_admission
 test_concurrent_spawns_cannot_both_take_the_last_place
 test_failed_spawn_after_admission_holds_no_place
+test_deferred_brief_retries_past_the_age_limit
+test_landing_lag_deferred_brief_retries_past_the_age_limit
 test_unreadable_declaration_refuses_every_spawn
 test_batch_reports_a_deferred_pair
 test_orca_spawn_is_admitted_under_the_shared_project_lock
