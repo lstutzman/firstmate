@@ -104,5 +104,5 @@ After a merge the office performed itself, append the landed outcome with the PR
 
 Provision an office only through [`docs/office-provisioning.md`](../../../docs/office-provisioning.md).
 After editing an office's `data/offices.md` line, republish its authority with `bin/fm-office.sh publish <id>`.
-After editing a master admission config or rules file in `config/admission/`, re-run that office's `bin/fm-home-seed.sh ... --office <id>`, which copies both into the office home, and then publish, because the published pin reads the office's own copy of the rules.
+After editing a master admission config or rules file in `config/admission/`, republish with `bin/fm-office.sh publish <id>`: every office authority push copies both into the office home, with `@OFFICE_HOME@` expanded, before it publishes the new pin. If you remove a master rules file, also remove the office's copy by hand; the push refuses to pin while the office still holds it.
 Route in-scope work to an office the same way as to any second mate, and relay each captain answer to an office's keyed call with `bin/fm-send.sh --resolve-key`.
