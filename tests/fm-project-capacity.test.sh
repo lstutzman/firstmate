@@ -638,6 +638,30 @@ test_deferred_brief_retries_past_the_age_limit() {
   pass "a capacity-deferred brief retries past the age limit unchanged, and is checked once edited"
 }
 
+# A deferral's hash covers only the pending retry: once that retry launches, a later re-run of the same old brief
+# (the FLEET-793 incident: fm-brief refused 'already exists' and the chain spawned anyway) is refused for its age.
+test_launched_deferred_brief_is_checked_again() {
+  local case_dir home out rc=0 old
+  old=$(date -u -d '@'"$(($(date +%s) - 1860))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$(($(date +%s) - 1860))" +%Y-%m-%dT%H:%M:%SZ)
+  case_dir=$(make_case deferred-relaunch task-a)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 1"
+  write_live "$home" live-a "$case_dir/project"
+  printf '\n# Setup\nDispatched: %s\n' "$old" >> "$home/data/task-a/brief.md"
+  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-a "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "the spawn was not deferred: $out"
+  rm "$home/state/live-a.meta"
+  rc=0
+  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-a) || rc=$?
+  [ -f "$home/state/task-a.meta" ] || fail "the retried spawn wrote no task record: $out"
+  rm "$home/state/task-a.meta"
+  rc=0
+  out=$(FM_TEST_BRIEF_AGE= spawn_ship "$case_dir" task-a "$case_dir/unused") || rc=$?
+  assert_contains "$out" "brief for task-a was written 31 minutes ago" "a re-run of a launched, once-deferred brief skipped the age check: $out"
+  [ ! -f "$home/state/task-a.meta" ] || fail "the refused re-run wrote a task record: $out"
+  pass "a deferred brief that has launched is checked for its age again"
+}
+
 # The landing-lag deferral (not a capacity one) records the brief too.
 test_landing_lag_deferred_brief_retries_past_the_age_limit() {
   local case_dir home out rc=0 old
@@ -2249,6 +2273,7 @@ test_concurrent_spawns_cannot_both_take_the_last_place
 test_failed_spawn_after_admission_holds_no_place
 test_deferred_brief_retries_past_the_age_limit
 test_landing_lag_deferred_brief_retries_past_the_age_limit
+test_launched_deferred_brief_is_checked_again
 test_unreadable_declaration_refuses_every_spawn
 test_batch_reports_a_deferred_pair
 test_orca_spawn_is_admitted_under_the_shared_project_lock

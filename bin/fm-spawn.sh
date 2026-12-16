@@ -37,7 +37,8 @@
 #   that check; a relaunch and a secondmate spawn never run it, and a batch
 #   passes --reuse-brief on to every pair.
 #   Every exit-75 deferral records the brief's hash (data/<task>/.deferred-brief-sha), so a
-#   later retry of that same unchanged brief passes the check at any age.
+#   later retry of that same unchanged brief passes the check at any age; a spawn that
+#   launches removes the record, so a later re-run of that brief is checked again.
 #   When config/herdr-lifecycle-spawn-guard exists, a brief naming
 #   bin/fm-herdr-lab.sh or a listed Herdr session/server lifecycle command must
 #   carry the Herdr isolation contract emitted by bin/fm-brief.sh --herdr-lab;
@@ -9695,4 +9696,5 @@ fi
 if [ "$BACKEND" = rex ] && [ "$HARNESS" = claude ] && rex_claude_resume_enabled; then
   record_claude_session_id "$T" "$WT" "$STATE/$ID.meta" || true
 fi
+rm -f -- "$DATA/$ID/.deferred-brief-sha" 2>/dev/null || true
 echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"
