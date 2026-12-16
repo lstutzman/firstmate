@@ -124,7 +124,10 @@ read failed or found GitHub unreadable is named at the end of the timer's RUN-RE
 wake; timer appends a `working [key=pr-drain-<owner>-<repo>]` line on drain-on and a `resolved`
 line with the same key on drain-off to state/fleet-alarm.status, each asking main to relay the
 change to every home as a notice with no corr and no reply expected (FLEET-662; the line carries the relay text, with the live
-count and bounds, so a home with no parked ship work for that repository posts nothing).
+count and bounds, so a home with no parked ship work for that repository posts nothing). The drain-off line names the count
+that released the latch, from bin/fm-pr-drain.py crossing (the read that flipped the drain record records its own count and
+time; FLEET-789), apart from the count now, because a poll can see the count back above the lift point after a release
+between polls; with no such record it names the lift point and says the release count was not recorded.
 /tmp file quota (FLEET-662): when config/tmp-quota-limit holds the machine's per-user /tmp file limit (one positive integer;
 no file, no check), each poll reads `df --output=iused /tmp` (the inode count, one statfs, never a walk of /tmp; GNU df rejects
 `-i` together with `--output`, and a host whose df fails keeps the previous state) and announces only a change: one line when the count reaches 60% of the limit and one
@@ -1522,6 +1525,25 @@ def retired_parked_keys(path):
 OPEN_CEILING_BELOW_DRAIN = 1
 
 
+def release_text(repo, count, bounds, now):
+    """`released at <n> eligible open PRs (<time>); now <count>` from the drain's crossing record (FLEET-789), or, when no
+    off crossing is recorded or it cannot be read, the lift point and `count not recorded`; never a count it did not read."""
+    try:
+        words = run(['python3', BIN / 'fm-pr-drain.py', 'crossing', repo], 5).split()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        words = []
+    if len(words) == 5 and words[:3] == ['crossing', repo, 'off'] and words[3].isdigit():
+        try:
+            at = time.strptime(words[4], '%Y-%m-%dT%H:%M:%SZ')
+        except ValueError:
+            at = None
+        if at:
+            day = '' if time.strftime('%Y-%m-%d', at) == time.strftime('%Y-%m-%d', time.gmtime(now)) else time.strftime('%Y-%m-%d ', at)
+            return f'released at {words[3]} eligible open PRs ({day}{time.strftime("%H:%MZ", at)}); now {count}'
+    lift = f'{bounds[1]} or fewer eligible open PRs' if bounds else 'the lift point'
+    return f'released at {lift} (count not recorded); now {count}'
+
+
 def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
     """Advance branch findings from a complete poll and return (key, opens, text, target) changes."""
     repo, threshold, count, rows, partial, ahead = (obs[k] for k in ('repo', 'threshold', 'count', 'rows', 'partial', 'ahead'))
@@ -2018,19 +2040,22 @@ def check(channel):
             at = time.strftime('%H:%MZ', time.gmtime(first_at))
             crossed = bool(bounds) and first_count >= int(bounds[0])
             when = f'since {at}' if crossed else f'seen ON at {at}'
+            released = None
+            if side == 'off' and why != '(drain off by config/pr-drain-off)' and not why.startswith('(not in config/pr-drain-projects'):
+                released = release_text(repo, count, bounds, now)
             if side == 'on':
                 relay = (f'PR drain ON, {when}: {repo} {tripped}; the latch holds it on until the count is {lift}. '
                          f'Only exempt work and PR landing run there until then. '
                          f'No reply needed; homes with parked {repo} branches act on it.')
             else:
-                relay = (f'PR drain OFF: {repo} has {count} eligible open PRs. Ordinary ship work may resume there. '
+                relay = (f'PR drain OFF: {repo} {released or f"has {count} eligible open PRs"}. Ordinary ship work may resume there. '
                          'No reply needed.')
-            changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}{f", {when}" if side == "on" else ""}: {repo} {tripped if side == "on" else f"has {count} eligible open PRs"} '
-                            + (f'(on at {start}{"; " + why[1:-1] if why.startswith("(") else ""}); only exempt work and PR '
+            changes.append((f'pr-drain-{repo}', side == 'on', f'PR drain {side}{f", {when}" if side == "on" else ""}: {repo} '
+                            + (f'{tripped} (on at {start}{"; " + why[1:-1] if why.startswith("(") else ""}); only exempt work and PR '
                                f'landing may run there until it is {lift}'
-                               if side == 'on' else '(switched off by config/pr-drain-off)' if why == '(drain off by config/pr-drain-off)'
-                               else '(no longer in config/pr-drain-projects)' if why.startswith('(not in config/pr-drain-projects')
-                               else f'({lift})')
+                               if side == 'on' else released if released
+                               else f'has {count} eligible open PRs (switched off by config/pr-drain-off)' if why == '(drain off by config/pr-drain-off)'
+                               else f'has {count} eligible open PRs (no longer in config/pr-drain-projects)')
                             + ('' if side == 'on' else '; ordinary ship work may resume there')
                             + f'; main: relay drain-{side} to every home as a notice with no corr and no reply expected, by running fm-send.sh <home> --notice "{relay}"'))
         # CI slots: announce only a change between over (open PRs P above the slots S) and within.

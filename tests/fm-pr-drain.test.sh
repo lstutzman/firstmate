@@ -6,6 +6,7 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+assert_match() { printf '%s' "$1" | grep -Eq -- "$2" || fail "${3:-no match}: wanted /$2/ in: $1"; }
 
 TMP_ROOT=$(fm_test_tmproot fm-pr-drain)
 DRAIN="$ROOT/bin/fm-pr-drain.py"
@@ -15,6 +16,8 @@ mkdir -p "$GHDATA"
 cat > "$FAKEBIN/gh" <<'SH'
 #!/usr/bin/env bash
 [ -z "${FAKE_GH_FAIL:-}" ] || { echo "HTTP 502: bad gateway" >&2; exit 1; }
+# Each repository label is its own record: fm-pr-drain (the drain record) in label.json, any other label in label-<name>.json.
+label_file() { if [ "$1" = fm-pr-drain ]; then echo "$FAKE_GH_DATA/label.json"; else echo "$FAKE_GH_DATA/label-$1.json"; fi; }
 if [ "${1:-}" = api ] && [ "${2#repos/}" != "${2:-}" ]; then
   # The drain record, the repository label fm-pr-drain, which GitHub (here label.json) holds for every machine.
   case ${FAKE_GH_LABEL_FAIL:-} in
@@ -22,8 +25,9 @@ if [ "${1:-}" = api ] && [ "${2#repos/}" != "${2:-}" ]; then
     403) echo "HTTP 403: Resource not accessible by personal access token" >&2; exit 1 ;;
     *) echo "HTTP 502: bad gateway" >&2; exit 1 ;;
   esac
-  [ -e "$FAKE_GH_DATA/label.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-  cat "$FAKE_GH_DATA/label.json"
+  file=$(label_file "${2##*/}")
+  [ -e "$file" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+  cat "$file"
   exit 0
 fi
 if [ "${1:-} ${2:-}" = "label create" ]; then
@@ -31,7 +35,7 @@ if [ "${1:-} ${2:-}" = "label create" ]; then
   name=$3 description=
   while [ $# -gt 0 ]; do case $1 in --description) description=$2 ;; esac; shift; done
   python3 -I -c 'import json, sys; json.dump({"name": sys.argv[1], "description": sys.argv[2]}, open(sys.argv[3], "w"))' \
-    "$name" "$description" "$FAKE_GH_DATA/label.json"
+    "$name" "$description" "$(label_file "$name")"
   exit 0
 fi
 if [ "${1:-}" = api ]; then
@@ -740,6 +744,48 @@ test_two_machines_read_one_drain_record() {
   pass "every home on every machine reads and updates one drain record on GitHub, so a home that missed a crossing still reads its side at 7"
 }
 
+crossing_seed() {  # <description>: the crossing record a poll starts from
+  python3 -I -c 'import json, sys; json.dump({"name": "fm-pr-drain-crossing", "description": sys.argv[1]}, open(sys.argv[2], "w"))' \
+    "$1" "$GHDATA/label-fm-pr-drain-crossing.json"
+}
+crossing_clear() { rm -f "$GHDATA/label-fm-pr-drain-crossing.json"; }
+
+test_the_crossing_record_names_the_count_that_released_the_drain() {
+  # FLEET-789: the read that flips the drain record also records its own count and time in a second label, which older
+  # code never reads, so the OFF notice can name the count that released the latch apart from the count now.
+  local out stamp='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
+  latch_seed off
+  crossing_clear
+  open_prs 7 0
+  out=$("$DRAIN" crossing o/r)
+  assert_equals "unrecorded o/r no crossing record (label fm-pr-drain-crossing on o/r)" "$out" "a missing crossing record was not named"
+  open_prs 9 0
+  assert_equals "on o/r 9" "$(state_r)" "9 eligible PRs did not read on"
+  assert_match "$("$DRAIN" crossing o/r)" "^crossing o/r on 9 $stamp\$" "the crossing at 9 did not record its side, count and time"
+  open_prs 7 0
+  assert_equals "on o/r 7" "$(state_r)" "7 eligible PRs lifted a drain that was on"
+  assert_match "$("$DRAIN" crossing o/r)" "^crossing o/r on 9 " "a read at 7 rewrote the crossing record"
+  open_prs 6 0
+  assert_equals "off o/r 6" "$(state_r)" "6 eligible PRs did not lift the drain"
+  assert_match "$("$DRAIN" crossing o/r)" "^crossing o/r off 6 $stamp\$" "the release at 6 did not record its count"
+  # Reads after the release, up or down, keep the count that released it.
+  for n in 7 4; do
+    open_prs "$n" 0
+    assert_equals "off o/r $n" "$(state_r)" "$n eligible PRs changed a drain that was off"
+    assert_match "$("$DRAIN" crossing o/r)" "^crossing o/r off 6 " "a read at $n after the release rewrote its count"
+  done
+  assert_equals off "$(latch_side)" "the crossing record changed the drain record's format"
+  # An unreadable or malformed crossing record is named, never read as a count.
+  out=$(FAKE_GH_LABEL_FAIL=1 "$DRAIN" crossing o/r)
+  assert_equals "unrecorded o/r crossing record (label fm-pr-drain-crossing on o/r) is unreadable: HTTP 502: bad gateway" "$out" \
+    "an unreadable crossing record was not named"
+  crossing_seed 'off six'
+  assert_contains "$("$DRAIN" crossing o/r)" "unrecorded o/r crossing record (label fm-pr-drain-crossing on o/r) is unreadable: description is 'off six'" \
+    "a malformed crossing record was read as a count"
+  assert_contains "$("$DRAIN" crossing 'bad repo' 2>&1)" "Usage:" "a malformed repository was accepted"
+  pass "the read that releases the drain records its count and time apart from the drain record, and later reads keep it"
+}
+
 test_a_machine_without_label_access_never_reads_the_drain_off() {
   # A machine with no gh login reads unknown, as before this record moved to GitHub; a machine whose token can read the
   # PR list but neither read nor write the label holds 7 on with a note, whatever side the record holds, and writes nothing.
@@ -949,6 +995,7 @@ fm_test_run \
   test_drain_starts_at_eight_and_lifts_only_at_six \
   test_a_missing_or_unreadable_record_never_opens_the_drain_at_seven \
   test_two_machines_read_one_drain_record \
+  test_the_crossing_record_names_the_count_that_released_the_drain \
   test_a_machine_without_label_access_never_reads_the_drain_off \
   test_drain_applies_only_to_listed_projects \
   test_non_github_origin_is_not_applicable \
