@@ -72,7 +72,8 @@ A stopped agent whose pane still shows the dialog text is not refused.
 With the flag, once the screen is that picker and its selected row is "Exit and stop tasks", `exit` confirms it with one Enter, which stops the agent's background tasks along with the agent, and then proves the agent gone the same way an ordinary exit does; a stop reports `stopped background-tasks=stopped`.
 The flag answers the picker whether it was already open or the typed exit command opened it, including a picker that renders after the submit returned.
 It re-reads the viewport and re-runs the recorded picker match immediately before the Enter, so a different selected row, a screen that changed, or any other dialog is still refused, with no Escape and no option typed.
-It applies to `exit` only, is refused on any other verb, and `relaunch` never passes it because a relaunch replaces live work.
+It applies to `exit` only and is refused on any other verb.
+`relaunch` sets it itself unless the worker's newest own status declaration is `paused [wait=job]`, the one line that declares a background job of its own; lines the supervisor writes (`captain-held`, the lane's `paused-overdue-<id>` alert, a `resolved` close) are read past, and an unreadable status log keeps the refusal ([`status_job_wait_declared`](../bin/fm-classify-lib.sh) owns the read).
 Without the flag nothing changes: `exit` refuses and names the flag.
 Use it only when the work is finished; stopping the tasks is its whole effect.
 `bin/fm-teardown.sh` does not use `exit` (it closes the endpoint itself once its landed-work test passes), so the flag is for a supervisor closing a finished agent through the control plane.
@@ -213,6 +214,7 @@ The worktree and the task's records are unaffected either way.
 ### Failure and rollback
 
 - A refusal **before** the agent is stopped leaves the durable record and the instructions byte-identical.
+- A stop that `exit` refuses prints that refusal before the rollback summary, so the reason is never silent.
 - A launch failure **after** the agent is stopped restores the prior durable record, keeps the progress note so a later recovery still has it, marks the journal `failed:launching`, and reports plainly that no agent is running and where the work is preserved.
 - If the launch owner already published the new record but no running agent can be confirmed, the new record is kept: the task is recorded on the new harness with no agent confirmed, which is exactly what recovery reconciles.
   Rewriting it back to the old harness would be a second, worse inaccuracy.
