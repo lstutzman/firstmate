@@ -64,6 +64,10 @@ export FM_TEST_HOLD_SHAPE=off
 # unsets it to drive the real refusal.
 export FM_TEST_BATCH_OVERLAP=off
 
+# Suites that hand-write a brief.md carry no Dispatched stamp, which bin/fm-spawn.sh refuses on a fresh
+# spawn; the seam above switches that check off. tests/fm-spawn-brief-age.test.sh unsets it.
+export FM_TEST_BRIEF_AGE=off
+
 # Launch-wiring suites spawn ship tasks on every adapter; the production table
 # (bin/fm-harness-safety-lib.sh) refuses a ship on a harness with no wired safety
 # hooks, so the suite applies a permissive table. tests/fm-spawn-harness-safety.test.sh

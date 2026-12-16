@@ -49,8 +49,9 @@ command -v treehouse >/dev/null 2>&1 || { echo "skip: treehouse not found (requi
 
 export FM_GATE_REFUSE_BYPASS=1
 # This suite does not source tests/lib.sh; arm its seam so fm-spawn's batch-overlap check
-# (bin/fm-batch-overlap.sh) does not refuse the fixture ships for want of a review verdict.
-export FM_TEST_SEAM=1 FM_TEST_BATCH_OVERLAP=off
+# (bin/fm-batch-overlap.sh) does not refuse the fixture ships for want of a review verdict, and its
+# brief-age check does not refuse their hand-written, unstamped briefs.
+export FM_TEST_SEAM=1 FM_TEST_BATCH_OVERLAP=off FM_TEST_BRIEF_AGE=off
 
 # shellcheck source=tests/herdr-test-safety.sh
 . "$ROOT/tests/herdr-test-safety.sh"

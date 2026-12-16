@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--landing-exempt] [--top-stream-override <reason>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--landing-exempt] [--reuse-brief] [--top-stream-override <reason>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
@@ -30,6 +30,15 @@
 #   ship or scout spawn also refuses leftover `{TASK}` / `{FIRSTMATE_SPEC}`
 #   placeholders, an empty Task, an incomplete pair of Task subsections, or a
 #   `## Captain's intent` line opening with a Captain label or address.
+#   A fresh ship or scout spawn also refuses a brief whose `Dispatched:` stamp
+#   (bin/fm-brief.sh writes it) is missing, unparseable or more than 30 minutes
+#   old: "brief for <task> was written <N> minutes ago; scaffold a new task id,
+#   or pass --reuse-brief for a deliberate respawn". --reuse-brief skips only
+#   that check; a relaunch and a secondmate spawn never run it, and a batch
+#   passes --reuse-brief on to every pair.
+#   Every exit-75 deferral records the brief's hash (data/<task>/.deferred-brief-sha), so a
+#   later retry of that same unchanged brief passes the check at any age; a spawn that
+#   launches removes the record, so a later re-run of that brief is checked again.
 #   When config/herdr-lifecycle-spawn-guard exists, a brief naming
 #   bin/fm-herdr-lab.sh or a listed Herdr session/server lifecycle command must
 #   carry the Herdr isolation contract emitted by bin/fm-brief.sh --herdr-lab;
@@ -1173,8 +1182,19 @@ TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
 RELAUNCH=0
+REUSE_BRIEF=0
 LANDING_EXEMPT=0
 TOP_STREAM_OVERRIDE=
+# A capacity deferral leaves the brief in place for a later, intended retry, so it records the brief's hash;
+# the brief age check passes a retry of that same unchanged brief and still refuses an edited or never-deferred one.
+brief_hash() {  # <file>
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 -- "$1" | awk '{print $1}'
+  else sha256sum -- "$1" | awk '{print $1}'; fi
+}
+note_brief_deferred() {
+  [ -f "${BRIEF:-}" ] && [ -d "$DATA/$ID" ] || return 0
+  brief_hash "$BRIEF" > "$DATA/$ID/.deferred-brief-sha" 2>/dev/null || true
+}
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
 HERDR_RESUME_LOCK_WAIT=0
@@ -1261,6 +1281,7 @@ for a in "$@"; do
     KIND_SET=1
     ;;
   --relaunch) RELAUNCH=1 ;;
+  --reuse-brief) REUSE_BRIEF=1 ;;
   --landing-exempt) LANDING_EXEMPT=1 ;;
   --top-stream-override) want_value='top-stream-override' ;;
   --top-stream-override=*) TOP_STREAM_OVERRIDE=${a#--top-stream-override=} ;;
@@ -2539,6 +2560,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   [ "$BASE_BRANCH_SET" -eq 0 ] || shared_args+=(--base-branch "$BASE_BRANCH")
   [ "$HERDR_RESUME_LOCK_WAIT" -eq 0 ] || shared_args+=(--herdr-resume-lock-wait)
   [ "$LANDING_EXEMPT" -eq 0 ] || shared_args+=(--landing-exempt)
+  [ "$REUSE_BRIEF" -eq 0 ] || shared_args+=(--reuse-brief)
   [ -z "$TOP_STREAM_OVERRIDE" ] || shared_args+=(--top-stream-override "$TOP_STREAM_OVERRIDE")
   [ "$ACCOUNT_SET" -eq 0 ] || shared_args+=(--account "$ACCOUNT_ARG")
   for pair in "${POS[@]}"; do
@@ -4792,6 +4814,7 @@ if [ -n "$FM_OFFICE_ID" ]; then
       [ "$FM_OFFICE_LANDING" -eq 0 ] || SPAWN_OFFICE_LANDING=", while $FM_OFFICE_LANDING landing task(s) hold no place ($FM_OFFICE_LANDING_IDS)"
       [ "$FM_OFFICE_PARKED" -eq 0 ] || SPAWN_OFFICE_LANDING="$SPAWN_OFFICE_LANDING, while $FM_OFFICE_PARKED parked ready branch(es) hold no place ($FM_OFFICE_PARKED_IDS)"
       echo "deferred: office $FM_OFFICE_ID runs at most $FM_OFFICE_WIP task(s) at once (its authority record's wip=) and $FM_OFFICE_LIVE are live ($FM_OFFICE_LIVE_IDS)$SPAWN_OFFICE_LANDING; task $ID was not launched and its backlog item stays queued - dispatch it again once one of them is cleaned up or its PR is handed to its merger" >&2
+      note_brief_deferred
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
     fi
   fi
@@ -4963,6 +4986,7 @@ if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
   fi
   if [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -ge "$SPAWN_PROJECT_CAPACITY" ]; then
     echo "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); task $ID was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR or is cleaned up" >&2
+    note_brief_deferred
     exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
   fi
 fi
@@ -4985,6 +5009,7 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && [ "$LANDING_EXEMPT" -eq 0 ]; t
       echo "warning: landing lag for project $(basename "$PROJ_ABS") is unknown: $FM_PROJECT_CAPACITY_ERROR; launching task $ID anyway" >&2
     elif [ -n "$FM_PROJECT_LANDING_AGE" ] && [ "$FM_PROJECT_LANDING_AGE" -gt $((SPAWN_LANDING_LAG * 3600)) ]; then
       echo "deferred: project $(basename "$PROJ_ABS") lets a ready PR wait $SPAWN_LANDING_LAG hour(s) to land (landing-lag=$SPAWN_LANDING_LAG in $DATA/projects.md), and $FM_PROJECT_LANDING_PR (task $FM_PROJECT_LANDING_TASK) has waited $((FM_PROJECT_LANDING_AGE / 3600)) hour(s); task $ID was not launched and its backlog item stays queued - dispatch it again once that PR lands or its task is cleaned up, or pass --landing-exempt for a fix or landing work" >&2
+      note_brief_deferred
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
     elif [ "$FM_PROJECT_LANDING_UNTIMED_COUNT" -gt 0 ]; then
       echo "warning: landing lag for project $(basename "$PROJ_ABS") is unknown: $FM_PROJECT_LANDING_UNTIMED_COUNT ready PR(s) have an unknown wait ($FM_PROJECT_LANDING_UNTIMED); launching task $ID anyway" >&2
@@ -5026,6 +5051,7 @@ elif [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
     fm_project_branch_records "$SPAWN_BRANCH_LOCK" "$PROJ_ABS" "$STATE" "$ID"
     if [ "$FM_BRANCH_TOTAL" -ge "$FM_BRANCH_CAP" ]; then
       echo "deferred: project $(basename "$PROJ_ABS") has $FM_BRANCH_TOTAL working branches, at or above its cap of $FM_BRANCH_CAP (2 x the PR cap): ${FM_BRANCH_OPEN:-unread} open PRs, $FM_BRANCH_PARKED parked branches with no PR (${FM_BRANCH_PARKED_IDS:-none}) and $FM_BRANCH_INFLIGHT ships in flight (${FM_BRANCH_INFLIGHT_IDS:-none})${FM_BRANCH_UNREAD:+; not read: $FM_BRANCH_UNREAD}; task $ID was not launched and its backlog item stays queued - dispatch it again once a PR lands or a branch is cleaned up" >&2
+      note_brief_deferred
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
     elif [ -n "$FM_BRANCH_UNREAD" ]; then
       echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: $FM_BRANCH_UNREAD; $FM_BRANCH_TOTAL of $FM_BRANCH_CAP working branches counted; launching task $ID anyway" >&2
@@ -5048,6 +5074,7 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
   SPAWN_LANE_ADMISSION_LOCK="$SPAWN_LANE_ROOT/state/.lane-admission.lock"
   if ! fm_lock_acquire_wait_max "$SPAWN_LANE_ADMISSION_LOCK" 120; then
     echo "deferred: another spawn on this machine held the lane admission lock for 120 s; task $ID was not launched and its backlog item stays queued - dispatch it again" >&2
+    note_brief_deferred
     exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
   fi
   SPAWN_LANE_ADMISSION_LOCK_HELD=1
@@ -5058,6 +5085,7 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
     0) ;;
     75)
       echo "deferred: task $ID was not launched and its backlog item stays queued - dispatch it again once this machine's lane capacity admits another lane" >&2
+      note_brief_deferred
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
       ;;
     *)
@@ -5092,6 +5120,28 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   if ADDRESS_LINE=$(fm_brief_intent_address_line "$BRIEF"); then
     echo "error: $BRIEF ## Captain's intent has an operator-address line: $ADDRESS_LINE; write the captain's actual words without a Captain label or address before spawn, since the heading already records provenance" >&2
     exit 1
+  fi
+  # A fresh spawn launches the brief as it stands, so a stamp older than 30
+  # minutes (a future stamp counts as fresh) means the brief was written for an
+  # earlier dispatch (fm-brief.sh refuses an existing brief; a `;` chain can
+  # spawn anyway). A relaunch re-renders its own stored brief on purpose.
+  # A suite whose fixtures hand-write briefs switches the check off with FM_TEST_BRIEF_AGE=off under
+  # FM_TEST_SEAM=1 (tests/lib.sh); tests/fm-spawn-brief-age.test.sh unsets it.
+  if [ "$RELAUNCH" -eq 0 ] && [ "$REUSE_BRIEF" -eq 0 ] &&
+    ! { [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_TEST_BRIEF_AGE:-}" = off ]; } &&
+    ! { [ -s "$DATA/$ID/.deferred-brief-sha" ] && [ "$(cat "$DATA/$ID/.deferred-brief-sha")" = "$(brief_hash "$BRIEF")" ]; }; then
+    BRIEF_STAMP=$(grep '^Dispatched: ' -- "$BRIEF" | tail -n 1)
+    BRIEF_STAMP=${BRIEF_STAMP#Dispatched: }
+    BRIEF_STAMP_EPOCH=$(fm_utc_iso_to_epoch "$BRIEF_STAMP" 2>/dev/null) || BRIEF_STAMP_EPOCH=
+    if [ -z "$BRIEF_STAMP_EPOCH" ]; then
+      echo "error: $BRIEF has no parseable 'Dispatched: <UTC time>' stamp (fm-brief.sh writes one); scaffold a new task id, or pass --reuse-brief for a deliberate respawn" >&2
+      exit 1
+    fi
+    BRIEF_AGE_SECS=$(($(date +%s) - BRIEF_STAMP_EPOCH))
+    if [ "$BRIEF_AGE_SECS" -gt 1800 ]; then
+      echo "error: brief for $ID was written $((BRIEF_AGE_SECS / 60)) minutes ago; scaffold a new task id, or pass --reuse-brief for a deliberate respawn" >&2
+      exit 1
+    fi
   fi
   if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
     if fm_brief_task_heading_present "$BRIEF" "## Captain's intent"; then
@@ -9646,4 +9696,5 @@ fi
 if [ "$BACKEND" = rex ] && [ "$HARNESS" = claude ] && rex_claude_resume_enabled; then
   record_claude_session_id "$T" "$WT" "$STATE/$ID.meta" || true
 fi
+rm -f -- "$DATA/$ID/.deferred-brief-sha" 2>/dev/null || true
 echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"
