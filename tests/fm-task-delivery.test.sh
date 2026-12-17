@@ -613,6 +613,40 @@ test_promotion_carries_the_linked_issue() {
   pass "fm-promote: --closes reaches the delivered Definition of done and the task record"
 }
 
+# FLEET-834: promotion takes --pr-drain like fm-brief.sh, so a promoted ship
+# keeps the class fm-pr-drain.py reads from its brief.
+test_promotion_carries_the_pr_drain_class() {
+  local home id meta brief out
+  home="$TMP_ROOT/promote-drain/home"
+  id=promote-drain-d1
+  meta="$home/state/$id.meta"
+  mkdir -p "$home/state"
+  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\nproject=/tmp/fixture-project\n' "$id" > "$meta"
+  FM_HOME="$home" "$BRIEF" "$id" fixture-project --scout >/dev/null 2>&1 \
+    || fail "pr-drain promotion scout brief should scaffold"
+  fill_brief_subsections "$home/data/$id/brief.md" \
+    "Promote the drain-class fixture." "Carry over only the fix."
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" \
+    --mode no-mistakes --yolo off --pr-drain not-a-class 2>&1) \
+    && fail "an unknown --pr-drain class should refuse"
+  assert_contains "$out" "--pr-drain must be an exemption class" "the refusal should name the valid classes"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" \
+    --mode no-mistakes --yolo off --pr-drain security 2>&1) \
+    && fail "a security --pr-drain class needs a Linear proof promote cannot check"
+  grep -qx 'kind=scout' "$meta" || fail "a refused promotion changed the task record"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" \
+    --mode no-mistakes --yolo off --pr-drain lee-explicit >/dev/null 2>&1 \
+    || fail "no-mistakes promotion with --pr-drain lee-explicit should succeed"
+  brief="$home/data/$id/brief.md"
+  grep -qx 'PR drain: lee-explicit' "$brief" \
+    || fail "the promoted brief does not carry the PR drain class line"
+  grep -qx 'PR drain: lee-explicit' "$home/data/$id/ship-instructions.md" \
+    || fail "the ship instructions do not carry the PR drain class line"
+  [ "$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import importlib.util as u; s=u.spec_from_file_location("d", sys.argv[1]+"/fm-pr-drain.py"); m=u.module_from_spec(s); s.loader.exec_module(m); print(m.task_drain_class(sys.argv[2]))' "$ROOT/bin" "$id")" = lee-explicit ] \
+    || fail "fm-pr-drain.py does not read the promoted task's class"
+  pass "fm-promote: --pr-drain validates its class and reaches the brief fm-pr-drain.py reads"
+}
+
 # The promotion instructions embed the branch in the `git checkout -b` command
 # the worker executes, so a ref-format-valid metacharacter prefix must stay
 # literal there, exactly as it does in a generated ship brief.
@@ -2339,6 +2373,7 @@ test_promote_refuses_a_symlinked_task_record
 test_promotion_delivers_the_real_definition_of_done
 test_promotion_persists_the_selected_ship_branch
 test_promotion_carries_the_linked_issue
+test_promotion_carries_the_pr_drain_class
 test_promotion_branch_command_is_shell_safe
 test_local_merge_uses_the_recorded_ship_branch
 test_local_merge_office_never_lands_inside_its_record
