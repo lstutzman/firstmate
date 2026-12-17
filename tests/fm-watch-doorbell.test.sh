@@ -500,6 +500,63 @@ PY
   pass "Grok legacy registration authorizes only a marker"
 }
 
+test_secondmate_charter_append_and_report_helper_ring_doorbell() {
+  local dir="$TMP_ROOT/secondmate-doorbell" home parent mate charter_cmd rc corr=c44897ee2db4326b
+  home="$dir/home"
+  mkdir -p "$home/state" "$home/config" "$home/data"
+
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" FM_DATA_OVERRIDE="$home/data" \
+    FM_SECONDMATE_CHARTER="doorbell charter" "$ROOT/bin/fm-brief.sh" sm-bell --secondmate --no-projects >/dev/null \
+    || fail "fm-brief.sh --secondmate failed"
+  # shellcheck disable=SC2016 # The backticks match literal Markdown in brief.md.
+  charter_cmd=$(sed -n '/^# Escalation to main firstmate$/,/^States:/s/^   `\(echo .*\)`$/\1/p' "$home/data/sm-bell/brief.md")
+  [ -n "$charter_cmd" ] || fail "could not extract the charter's escalation append from brief.md"
+  charter_cmd=${charter_cmd//'{state}'/working}
+  charter_cmd=${charter_cmd//'<epoch>'/1700000000}
+  charter_cmd=${charter_cmd//'{one short line}'/charter check}
+
+  "$BASH" -c "$charter_cmd" || fail "charter append failed when default-off"
+  assert_contains "$(cat "$home/state/sm-bell.status")" "working [at=1700000000]: charter check" \
+    "charter append did not write its line"
+  assert_absent "$home/state/.watch-doorbell" "default-off charter append must not write .watch-doorbell"
+
+  FM_WATCH_FAST_WAKE=1 "$BASH" -c "$charter_cmd" || fail "charter append failed with FM_WATCH_FAST_WAKE=1"
+  assert_present "$home/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=1 must ring doorbell from the charter append"
+
+  rm -f "$home/state/.watch-doorbell"
+  : > "$home/config/watch-fast-wake"
+  FM_WATCH_FAST_WAKE=0 "$BASH" -c "$charter_cmd" || fail "charter append failed with FM_WATCH_FAST_WAKE=0"
+  assert_absent "$home/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=0 must suppress the charter doorbell even with config/watch-fast-wake"
+  pass "secondmate charter escalation append rings the doorbell only when fast wake is on"
+
+  parent="$dir/parent"
+  mate="$parent/mate"
+  mkdir -p "$parent/state" "$parent/config" "$mate/state"
+  printf 'pinned\n' > "$mate/.fm-secondmate-home"
+  cat > "$mate/.fm-secondmate-parent" <<EOF
+schema=fm-secondmate-parent.v1
+route=local
+parent_home=$parent
+EOF
+  FM_HOME="$mate" "$ROOT/bin/fm-secondmate-report.sh" "done" "$corr" "report off" \
+    || fail "report helper failed when default-off"
+  assert_absent "$parent/state/.watch-doorbell" "default-off report helper must not ring the parent doorbell"
+
+  FM_WATCH_FAST_WAKE=1 FM_HOME="$mate" "$ROOT/bin/fm-secondmate-report.sh" "done" "$corr" "report on" \
+    || fail "report helper failed with FM_WATCH_FAST_WAKE=1"
+  assert_contains "$(cat "$parent/state/pinned.status")" "report on" "report helper did not append its line"
+  assert_present "$parent/state/.watch-doorbell" "FM_WATCH_FAST_WAKE=1 must ring the parent doorbell from the report helper"
+
+  rm -f "$parent/state/pinned.status"
+  ln -s "$dir/elsewhere.status" "$parent/state/pinned.status"
+  rc=0
+  FM_WATCH_FAST_WAKE=1 FM_HOME="$mate" "$ROOT/bin/fm-secondmate-report.sh" "done" "$corr" "report refused" \
+    >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "report helper exited 0 although the parent channel refused the append"
+  assert_absent "$dir/elsewhere.status" "report helper wrote through a symlinked parent channel"
+  pass "secondmate report helper rings the parent doorbell and fails when its append is refused"
+}
+
 test_kimi_legacy_registration_only_touches_marker() {
   local dir="$TMP_ROOT/kimi-legacy" token=fm.123456789012
   mkdir -p "$dir/.kimi-code" "$dir/workspace" "$dir/mate/state" "$dir/mate/bin"
@@ -562,5 +619,6 @@ test_push_event_wait_interrupts_without_cap_failure
 test_herdr_live_stream_breaks_out_only_on_dirty_signals
 test_pre_wait_usr1_between_second_token_check_and_wait
 test_env_override_without_flag_file_across_generated_commands
+test_secondmate_charter_append_and_report_helper_ring_doorbell
 test_kimi_legacy_registration_only_touches_marker
 test_pi_and_omp_marker_rings_after_idle
