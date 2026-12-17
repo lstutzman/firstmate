@@ -62,9 +62,9 @@
      "id": "merged-prs-without-item",
      "kind": "gh",
      "repo": "lstutzman/PropertyCompass2",
-     "q": "is:pr is:merged merged:>={-7d} -author:app/dependabot NOT PC in:title,body",
+     "q": "is:pr is:merged merged:>={-7d} -author:app/dependabot -head:feature/release-cut NOT PC in:title,body",
      "max": 0,
-     "label": "PropertyCompass2 PRs merged in the last 7 days that mention no PC item (Dependabot excluded); GitHub keyword search, so a PR that says only the word PC counts as citing"
+     "label": "PropertyCompass2 PRs merged in the last 7 days that mention no PC item (Dependabot excluded; release-cut PRs, head branch feature/release-cut-*, excluded because they carry no code change); GitHub keyword search, so a PR that says only the word PC counts as citing"
     }
    ]
   },
