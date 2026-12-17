@@ -266,6 +266,48 @@ test_signal_without_annotation_reads_the_newest_status_line() {
   pass "with no annotation the newest status line is judged"
 }
 
+# FLEET-851: a turn that ends inside a declared job wait the watcher owns needs no supervisor
+# (the watcher steers the worker at the marker; the stale path surfaces once --until passes).
+# Without a matching state/<id>.job-wait record the wait is the PC-5950 failure, and the
+# turn-ended row is how the supervisor sees it, so it stays ACTION.
+test_turn_ended_inside_a_watched_job_wait_folds_and_every_other_case_wakes() {
+  local d state out rc wait='paused [wait=job] [at=1794000000]: run on Deep Thought; until 2099-01-01T00:00Z'
+  d=$(make_case turnend-jobwait); state="$d/state"
+  printf '%s\n' "$wait" > "$state/w4.status"
+  printf 'at=1794000000\nlog=/x/proof.log\nmarker=DONE\nhost=deepthought\n' > "$state/w4.job-wait"
+  rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
+  assert_equals 0 "$rc" "a turn end inside a watched, unexpired job wait is no-action"
+  assert_contains "$out" "no-action - turn ended inside a watched job wait" "the fold names its reason"
+
+  # (b) no record: the watcher owns nothing (PC-5950)
+  /usr/bin/trash "$state/w4.job-wait"
+  rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
+  assert_contains "$out" "ACTION - turn-ended row" "a job wait with no .job-wait record still wakes"
+
+  # (c) a record for an earlier declaration
+  printf 'at=1793999999\nlog=/x/proof.log\nmarker=DONE\n' > "$state/w4.job-wait"
+  rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
+  assert_contains "$out" "ACTION - turn-ended row" "a .job-wait whose at= differs from the newest wait line still wakes"
+
+  # (d) the clearing time has passed
+  printf 'at=1794000000\nlog=/x/proof.log\nmarker=DONE\n' > "$state/w4.job-wait"
+  printf 'paused [wait=job] [at=1794000000]: run on Deep Thought; until 2020-01-01T00:00Z\n' > "$state/w4.status"
+  rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
+  assert_contains "$out" "ACTION - turn-ended row" "an expired --until still wakes"
+
+  # (e) the newest line is not a job wait
+  local line
+  for line in 'done: PR https://github.com/o/r/pull/12 checks green' \
+    'needs-decision [key=k]: pick one' \
+    'blocked [cause=tool]: stuck' \
+    'paused [cause=external]: waiting on CI'; do
+    printf '%s\n%s\n' "$wait" "$line" > "$state/w4.status"
+    rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
+    assert_contains "$out" "ACTION - turn-ended row" "a newest line that is not a job wait still wakes: $line"
+  done
+  pass "a turn end folds only inside an unexpired job wait whose .job-wait at= matches the newest wait line"
+}
+
 test_signal_refusals() {
   local d state out rc
   d=$(make_case sig-refuse); state="$d/state"
@@ -1176,6 +1218,7 @@ test_a_job_count_of_one_gives_the_same_lines
 test_a_job_that_dies_without_a_verdict_still_counts_as_action
 test_no_classifier_child_outlives_the_classifier
 test_signal_on_an_unread_pause_needs_action
+test_turn_ended_inside_a_watched_job_wait_folds_and_every_other_case_wakes
 test_signal_refusals
 test_stale_on_a_declared_pause
 test_merge_landed
