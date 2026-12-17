@@ -73,28 +73,16 @@ wait_for_triage_line() {  # <state> <pid> <needle>
   reap "$pid"
 }
 
-file_mtime() {
-  if [ "$(uname)" = Darwin ]; then stat -f %m "$1" 2>/dev/null; else stat -c %Y "$1" 2>/dev/null; fi
-}
-
-wait_poll_cycle() {  # <state> <pid> [limit-ticks]
-  local state=$1 pid=$2 limit=${3:-300} beat first now i=0
-  beat="$state/.last-watcher-beat"
-  rm -f "$beat"
-  first=""
-  while [ "$i" -lt "$limit" ]; do
-    kill -0 "$pid" 2>/dev/null || return 1
-    first=$(file_mtime "$beat")
-    [ -n "$first" ] && break
-    sleep 0.1
-    i=$((i + 1))
-  done
-  while [ "$i" -lt "$limit" ]; do
-    kill -0 "$pid" 2>/dev/null || return 1
-    now=$(file_mtime "$beat")
-    if [ -n "$now" ] && [ "$now" != "$first" ]; then
-      return 0
-    fi
+# wait_pane_captures <count-file> <pid> <n>: 0 once the fake tmux has served n
+# capture-pane calls (FM_FAKE_TMUX_CAPTURE_COUNT_FILE) while the watcher is
+# alive, 1 if it exits first or does not get there within the 120 s hang bound.
+wait_pane_captures() {
+  local file=$1 pid=$2 want=$3 i=0 have
+  while [ "$i" -lt 1200 ]; do
+    have=$(cat "$file" 2>/dev/null || true)
+    case "$have" in ''|*[!0-9]*) have=0 ;; esac
+    [ "$have" -lt "$want" ] || return 0
+    is_live_non_zombie "$pid" || return 1
     sleep 0.1
     i=$((i + 1))
   done
@@ -142,22 +130,27 @@ mark_status_seen() {
 # reaches the wedge path, drain the resulting wake, and return the state dir.
 prime_and_ack() {
   local dir=$1 max=$2
-  local state fakebin out capture_file window key sig pid
+  local state fakebin out capture_file window key sig pid count_file
   state="$dir/state"; fakebin="$dir/fakebin"
   out="$dir/watch.out"; capture_file="$dir/pane.txt"
   window="test:fm-wedge-cap-$(basename "$dir" | sed -e 's/^wedge-cap-//' )"
   key=$(watch_window_key "$window")
   export FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)'
+  count_file="$dir/.prime-captures"; : > "$count_file"
 
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS="$max" \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
-    reap "$pid"; fail "priming watch failed: $(cat "$out")"
-  fi
+  # The watcher captures the pane once per poll, before it classifies it, so the
+  # second capture proves the first poll ran to its end. The beacon cannot say
+  # that: it is touched twice at the top of a poll, and a pair straddling a
+  # second boundary ends a beacon wait before the scan ran.
+  wait_pane_captures "$count_file" "$pid" 2 \
+    || { reap "$pid"; fail "priming watch failed: $(cat "$out")"; }
   reap "$pid"
   ack_stopped_cycle "$state" || fail "priming ack failed"
 }
@@ -198,15 +191,17 @@ poll_wedge_round() {
 # at the threshold instead.
 poll_capped_wedge_round() {  # <dir> <max> <extra-env> <exit|absorb>
   local dir=$1 max=$2 extra_env=$3 mode=$4
-  local state fakebin out capture_file window key pid
+  local state fakebin out capture_file window key pid count_file
   state="$dir/state"; fakebin="$dir/fakebin"
   out="$dir/watch.out"; capture_file="$dir/pane.txt"
   window="test:fm-wedge-cap-$(basename "$dir" | sed -e 's/^wedge-cap-//' )"
   key=$(watch_window_key "$window")
+  count_file="$dir/.poll-captures"; : > "$count_file"
   echo $(( $(date +%s) - 500 )) > "$state/.stale-since-$key"
   : > "$out"
   # shellcheck disable=SC2086
   env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_STALE_ESCALATE_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=1 \
@@ -218,7 +213,8 @@ poll_capped_wedge_round() {  # <dir> <max> <extra-env> <exit|absorb>
     wait_for_exit "$pid" 100 || { reap "$pid"; return 1; }
     return 0
   fi
-  wait_poll_cycle "$state" "$pid" 200 || { reap "$pid"; return 1; }
+  # One whole poll: the second capture proves the first poll ran to its end.
+  wait_pane_captures "$count_file" "$pid" 2 || { reap "$pid"; return 1; }
   reap "$pid"
   return 0
 }
@@ -258,15 +254,17 @@ inventory_calls() {  # <log>
 # does - leaving <dir>/watch.out for the caller to read.
 hold_capped_polls() {  # <dir> <max> <stale-secs> <timer-age-secs> <cycles> [extra-env]
   local dir=$1 max=$2 stale_secs=$3 timer_age=$4 cycles=$5 extra_env=${6-}
-  local state fakebin out capture_file window key pid i
+  local state fakebin out capture_file window key pid count_file
   state="$dir/state"; fakebin="$dir/fakebin"
   out="$dir/watch.out"; capture_file="$dir/pane.txt"
   window="test:fm-wedge-cap-$(basename "$dir" | sed -e 's/^wedge-cap-//' )"
   key=$(watch_window_key "$window")
+  count_file="$dir/.poll-captures"; : > "$count_file"
   echo $(( $(date +%s) - timer_age )) > "$state/.stale-since-$key"
   : > "$out"
   # shellcheck disable=SC2086
   env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_FAKE_TMUX_CURRENT_COMMAND=grok FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=$stale_secs FM_POLL=1 FM_SIGNAL_GRACE=1 \
@@ -274,11 +272,9 @@ hold_capped_polls() {  # <dir> <max> <stale-secs> <timer-age-secs> <cycles> [ext
     PATH="$fakebin:$PATH" $extra_env \
     "$WATCH" > "$out" &
   pid=$!
-  i=1
-  while [ "$i" -le "$cycles" ]; do
-    wait_poll_cycle "$state" "$pid" 200 || { reap "$pid"; return 1; }
-    i=$((i + 1))
-  done
+  # <cycles> whole polls: the watcher captures the pane once per poll before it
+  # classifies it, so capture <cycles>+1 proves the first <cycles> polls ended.
+  wait_pane_captures "$count_file" "$pid" $((cycles + 1)) || { reap "$pid"; return 1; }
   reap "$pid"
   return 0
 }
@@ -309,15 +305,17 @@ test_wedge_cap_disabled_by_default() {
   export FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)'
   # Drive five wedge polls. Each must escape (escalation n, no PERMANENTLY-WEDGED),
   # and no cap marker may ever appear.
-  local fakebin n
+  local fakebin n count_file
   fakebin="$dir/fakebin"
+  count_file="$dir/.poll-captures"; : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_pane_captures "$count_file" "$pid" 2; then
     reap "$pid"; fail "priming watch failed (default-config cap path): $(cat "$out")"
   fi
   reap "$pid"
@@ -412,7 +410,9 @@ test_wedge_cap_silences_subsequent_polls_for_same_hash() {
     i=$((i + 1))
     echo $(( $(date +%s) - 500 )) > "$state/.stale-since-$key"
     : > "$out"
+    local count_file; count_file="$dir/.poll-captures"; : > "$count_file"
     PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+      FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
       FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
       FM_STALE_ESCALATE_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=1 \
       FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS="$max" \
@@ -422,7 +422,7 @@ test_wedge_cap_silences_subsequent_polls_for_same_hash() {
     # window-scoped marker and returns 0 without waking; the watcher keeps
     # polling until the next event. A watcher that exited with a wake of its own
     # fails this rather than passing quietly.
-    if ! wait_poll_cycle "$state" "$pid" 200; then
+    if ! wait_pane_captures "$count_file" "$pid" 2; then
       reap "$pid"
       fail "post-cap poll $i did not stay alive and silent: $(cat "$out")"
     fi
@@ -454,13 +454,15 @@ test_wedge_cap_window_marker_silences_hash_churning_busy_pane() {
   printf '1\n' > "$state/.count-$key"
   export FM_FAKE_CREW_STATE='state: working · source: pane · harness busy'
 
+  local count_file; count_file="$dir/.poll-captures"; : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS=3 \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_pane_captures "$count_file" "$pid" 2; then
     reap "$pid"; fail "priming watch failed (churning pane): $(cat "$out")"
   fi
   reap "$pid"
@@ -500,7 +502,9 @@ test_wedge_cap_window_marker_silences_hash_churning_busy_pane() {
     # reach wedge_timer_check and the cap marker below would go unexercised.
     printf '%s' "$(hash_text "churning wedged pane iteration $i fresh content")" > "$state/.stale-$key"
     : > "$out"
+    local count_file; count_file="$dir/.poll-captures"; : > "$count_file"
     PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+      FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
       FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
       FM_STALE_ESCALATE_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=1 \
       FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS=$max FM_CAP_HORIZON_SECS=86400 \
@@ -508,9 +512,9 @@ test_wedge_cap_window_marker_silences_hash_churning_busy_pane() {
     pid=$!
     # A post-cap poll on a churning pane short-circuits on the window-scoped
     # marker at the top of wedge_timer_check and returns 0 without waking;
-    # the watcher keeps polling. wait_poll_cycle confirms it is alive AND
+    # the watcher keeps polling. wait_pane_captures confirms it is alive AND
     # did not publish a wake.
-    if ! wait_poll_cycle "$state" "$pid" 200; then
+    if ! wait_pane_captures "$count_file" "$pid" 2; then
       reap "$pid"; fail "post-cap churn poll $i watcher did not stay alive"
     fi
     # Stop the still-running watcher before grepping its output.
@@ -560,7 +564,7 @@ test_wedge_cap_expires_after_horizon() {
 
   # Within the (long) horizon, a fresh stale hash in the same window is silent:
   # the window-scoped marker silences wedge_timer_check without firing a wake,
-  # so the watcher stays alive. wait_poll_cycle confirms both.
+  # so the watcher stays alive. wait_pane_captures confirms both.
   printf 'idle wedged content fresh hash' > "$capture_file"
   new_hash=$(hash_text "idle wedged content fresh hash")
   printf '%s' "$new_hash" > "$state/.hash-$key"
@@ -572,13 +576,15 @@ test_wedge_cap_expires_after_horizon() {
   printf '%s' "$new_hash" > "$state/.stale-$key"
   echo $(( $(date +%s) - 500 )) > "$state/.stale-since-$key"
   : > "$out"
+  local count_file; count_file="$dir/.poll-captures"; : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS=$max FM_CAP_HORIZON_SECS=86400 \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid" 200; then
+  if ! wait_pane_captures "$count_file" "$pid" 2; then
     reap "$pid"; fail "fresh-hash poll within horizon: watcher did not stay alive: $(cat "$out")"
   fi
   reap "$pid"
@@ -596,13 +602,15 @@ test_wedge_cap_expires_after_horizon() {
   # the marker consult instead of waiting out the threshold.
   echo $(( $(date +%s) - 500 )) > "$state/.stale-since-$key"
   : > "$out"
+  local count_file; count_file="$dir/.poll-captures"; : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS=$max FM_CAP_HORIZON_SECS=99999999999999999999 \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid" 200; then
+  if ! wait_pane_captures "$count_file" "$pid" 2; then
     reap "$pid"; fail "fresh-hash poll with an unusable horizon: watcher did not stay alive: $(cat "$out")"
   fi
   reap "$pid"
@@ -709,7 +717,10 @@ test_wedge_cap_validates_invalid_overrides() {
 
   # Non-integer FM_WEDGE_MAX_ESCALATIONS falls back to 0 (cap disabled) and
   # the watcher must NOT fire PERMANENTLY-WEDGED across repeated wedges.
+  local count_file
+  count_file="$dir/.poll-captures"; : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_WEDGE_MAX_ESCALATIONS=garbage FM_CAP_HORIZON_SECS=86400 FM_ROLLBACK_SENTINEL_TTL_SECS=3600 \
@@ -717,7 +728,7 @@ test_wedge_cap_validates_invalid_overrides() {
     "$WATCH" > "$out" &
   local pid
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_pane_captures "$count_file" "$pid" 2; then
     reap "$pid"; fail "priming watch (garbage override) failed"
   fi
   reap "$pid"
@@ -1049,7 +1060,7 @@ test_wedge_cap_unwritable_counter_reset_fails_safe() {
     pass "a refused escalation-counter reset fails safe instead of carrying a saturated counter (skipped as root)"
     return 0
   fi
-  local dir state out capture_file window key pane_hash sig fakebin max pid round_status sentinel real_rm queue_before
+  local dir state out capture_file window key pane_hash sig fakebin max pid round_status sentinel real_rm queue_before count_file
   dir=$(make_case wedge-cap-reset-fail); state="$dir/state"; capture_file="$dir/pane.txt"
   out="$dir/watch.out"; fakebin="$dir/fakebin"
   window="test:fm-wedge-cap-reset-fail"
@@ -1118,14 +1129,16 @@ SHIM
   queue_before=$(cat "$state/.wake-queue" 2>/dev/null || true)
   echo $(( $(date +%s) - 500 )) > "$state/.stale-since-$key"
   : > "$out"
+  count_file="$dir/.poll-captures"; : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS=$max FM_ROLLBACK_SENTINEL_TTL_SECS=3600 \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid" 200; then
+  if ! wait_pane_captures "$count_file" "$pid" 2; then
     reap "$pid"; fail "the poll after a failed counter reset did not settle on the sentinel: $(cat "$out")"
   fi
   reap "$pid"
@@ -1144,7 +1157,7 @@ SHIM
 # it, so the cap marker goes and a pane that wedges again escalates normally
 # instead of staying silent until the horizon elapses.
 test_wedge_cap_releases_after_genuine_recovery() {
-  local dir state out capture_file window key pane_hash sig pid fakebin max n
+  local dir state out capture_file window key pane_hash sig pid fakebin max n count_file
   dir=$(make_case wedge-cap-recovery); state="$dir/state"; capture_file="$dir/pane.txt"
   out="$dir/watch.out"; fakebin="$dir/fakebin"
   window="test:fm-wedge-cap-recovery"
@@ -1174,13 +1187,15 @@ test_wedge_cap_releases_after_genuine_recovery() {
   printf 'crew resumed, work rendering again' > "$capture_file"
   : > "$state/fm-wedge-cap-recovery.turn-ended"
   : > "$out"
+  count_file="$dir/.poll-captures"; : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS="$max" \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_pane_captures "$count_file" "$pid" 2; then
     reap "$pid"; fail "resume poll failed: $(cat "$out")"
   fi
   reap "$pid"
@@ -1431,7 +1446,7 @@ test_wedge_cap_reports_gone_endpoint_while_capped() {
 # must not silence the next episode's own wake - while a rollback that keeps
 # re-firing the cap inside one episode still publishes no second row (case 10).
 test_wedge_cap_new_episode_publishes_its_own_terminal_wake() {
-  local dir state out capture_file window key pane_hash sig pid fakebin max post_hash terminal_rows
+  local dir state out capture_file window key pane_hash sig pid fakebin max post_hash terminal_rows count_file
   dir=$(make_case wedge-cap-new-episode); state="$dir/state"; capture_file="$dir/pane.txt"
   out="$dir/watch.out"; fakebin="$dir/fakebin"
   window="test:fm-wedge-cap-new-episode"
@@ -1463,14 +1478,16 @@ test_wedge_cap_new_episode_publishes_its_own_terminal_wake() {
   printf 'crew resumed, work rendering again' > "$capture_file"
   : > "$state/wedge-cap-new-episode.turn-ended"
   : > "$out"
+  count_file="$dir/.poll-captures"; : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS="$max" \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_pane_captures "$count_file" "$pid" 2; then
     reap "$pid"; fail "resume poll failed: $(cat "$out")"
   fi
   reap "$pid"
@@ -1728,7 +1745,10 @@ drive_first_sight_release() {  # <route>
   export FM_FAKE_CREW_STATE="$route_verdict"
   [ "$away_record" -eq 0 ] || date +%s > "$state/.afk"
   : > "$out"
+  local count_file
+  count_file="$dir/.poll-captures"; : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
@@ -1741,7 +1761,7 @@ drive_first_sight_release() {  # <route>
     grep -F "stale: $window" "$out" >/dev/null \
       || { reap "$pid"; fail "the $route first-sight poll did not surface the render: $(cat "$out")"; }
   else
-    wait_poll_cycle "$state" "$pid" 200 \
+    wait_pane_captures "$count_file" "$pid" 2 \
       || { reap "$pid"; fail "the $route first-sight poll did not survive its cycle: $(cat "$out")"; }
   fi
   reap "$pid"
@@ -1761,14 +1781,16 @@ drive_first_sight_release() {  # <route>
   printf '1\n' > "$state/.count-$key"
   export FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)'
   : > "$out"
+  : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS=1 \
     "$WATCH" > "$out" &
   pid=$!
-  wait_poll_cycle "$state" "$pid" 200 \
+  wait_pane_captures "$count_file" "$pid" 2 \
     || { reap "$pid"; fail "the fresh episode after the $route route did not survive its cycle: $(cat "$out")"; }
   reap "$pid"
   ack_stopped_cycle "$state" || true
@@ -1949,7 +1971,9 @@ test_wedge_cap_reports_gone_endpoint_on_terminal_override_route() {
   # The window stays on the ladder's own cadence after that: the death is
   # delivered once, not once per poll, and no terminal wake is re-published.
   : > "$out"
+  local count_file; count_file="$dir/.poll-captures"; : > "$count_file"
   env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_FAKE_TMUX_CURRENT_COMMAND=bash FM_FAKE_TMUX_WINDOWS=someone-elses-window \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_WATCH_HANDLING_SUCCESSOR=1 \
@@ -1960,7 +1984,7 @@ test_wedge_cap_reports_gone_endpoint_on_terminal_override_route() {
   pid=$!
   round=1
   while [ "$round" -le 2 ]; do
-    wait_poll_cycle "$state" "$pid" 300 \
+    wait_pane_captures "$count_file" "$pid" 3 \
       || { reap "$pid"; fail "capped poll $round surfaced a wake: $(cat "$out")"; }
     round=$((round + 1))
   done
