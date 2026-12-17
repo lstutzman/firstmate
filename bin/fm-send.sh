@@ -195,9 +195,9 @@
 # or captain-relay only when the caller passes --answerer captain-relay (before
 # the message) because the message relays the captain's quoted words. Any other
 # value is refused, and --answerer without --resolve-key is refused. The answerer
-# labels status-log closes only: a key answered through its captain-held task
-# (below) closes through fm-captain-hold.sh answers, which records no answerer,
-# so an explicit --answerer on such a key prints a stderr note and still sends.
+# labels status-log closes, and a key answered through its captain-held task
+# (below) needs an explicit --answerer: without one the send is refused (exit 4,
+# nothing sent), and fm-captain-hold.sh answers records it in its --source.
 # A reserved key
 # (pending-reply-* today; bin/fm-classify-lib.sh's reserved-key guard) is
 # closed with the owning library's vocabulary note
@@ -1109,6 +1109,20 @@ if [ -n "$RESOLVE_KEYS" ]; then
     } >&2
     exit 4
   fi
+  # A key that a captain-held task owns is a captain call, and this send is
+  # recorded as its answer, so the sender must say who answered (FLEET-829).
+  if [ -n "$RESOLVE_HOLD_KEYS" ] && [ "$RESOLVE_ANSWERER_SET" -eq 0 ]; then
+    {
+      echo "error: --resolve-key names captain-held task '$RESOLVE_HOLD_KEYS' on $RESOLVE_TASK_ID, and a send to it is recorded as the captain's answer. If this message relays the captain's words, resend with --answerer captain-relay. If firstmate decided under the away posture, resend with --answerer firstmate. If it only steers the worker, resend without --resolve-key. Nothing was sent."
+      resolve_resend_prefix="$(fm_send_resend_env)$(fm_send_resend_exe)"
+      resolve_quoted_message=$(fm_send_quoted_message "$@")
+      printf '    %s %s%s --answerer captain-relay %s\n' \
+        "$resolve_resend_prefix" "$RESOLVE_TASK_ID" "$resolve_resend_args" "$resolve_quoted_message"
+      printf '    %s %s %s   # deliver without closing anything\n' \
+        "$resolve_resend_prefix" "$RESOLVE_TASK_ID" "$resolve_quoted_message"
+    } >&2
+    exit 4
+  fi
   if [ -n "$resolve_wait_keys" ]; then
     echo "note: --resolve-key '$resolve_wait_keys' names a paused wait in $RESOLVE_STATUS_FILE, not a decision; delivering the message as ordinary steering and closing nothing for it." >&2
     for k in $RESOLVE_KEYS; do
@@ -1118,9 +1132,6 @@ if [ -n "$RESOLVE_KEYS" ]; then
       esac
     done
     RESOLVE_KEYS=$resolve_kept_keys
-  fi
-  if [ "$RESOLVE_ANSWERER_SET" -eq 1 ] && [ -n "$RESOLVE_HOLD_KEYS" ]; then
-    echo "note: --answerer $RESOLVE_ANSWERER is not recorded on captain-held task answers ($RESOLVE_HOLD_KEYS); fm-captain-hold.sh closes them without an answerer." >&2
   fi
   # The decision-answer partition (the header's "Answering a decision"
   # contract): a key that is an open needs-decision, or already a captain-held
@@ -1223,7 +1234,7 @@ fm_send_feed_resolved_holds() { # <answer-text>
     lines="${lines}${k}"$'\t'"${note}"$'\t'$'\n'
   done
   if ! printf '%s' "$lines" | "$SCRIPT_DIR/fm-captain-hold.sh" answers \
-    --source "a firstmate answer sent to $RESOLVE_TASK_ID" >/dev/null 2>&1; then
+    --source "a $RESOLVE_ANSWERER answer sent to $RESOLVE_TASK_ID" >/dev/null 2>&1; then
     echo "error: the answer was delivered to $T, but this captain-held task could not be closed: ${RESOLVE_HOLD_KEYS}. Close it with fm-captain-hold.sh answer - do not resend the answer." >&2
     return 1
   fi

@@ -2808,15 +2808,29 @@ exit 0
 SH
   chmod +x "$fb/tmux"
 
+  # A captain-held key takes no answer without an explicit --answerer: the
+  # refusal sends nothing and leaves the call open (FLEET-829).
+  : > "$home/send.log"
+  if env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key chat-choice "go with option A" \
+    >/dev/null 2>"$home/chat-choice-bare.err"; then
+    fail "an answer to a captain-held key was accepted without --answerer"
+  fi
+  assert_grep "captain-held" "$home/chat-choice-bare.err" "the refusal did not name the captain-held key"
+  assert_grep "--answerer" "$home/chat-choice-bare.err" "the refusal did not name --answerer"
+  [ ! -e "$home/state/$id.inbox/001.msg" ] || fail "a refused hold answer still reached the worker's inbox"
+  show=$(tasks_in "$home" show "$id-decision-chat-choice" --full)
+  assert_contains "$show" "state: queued" "a refused hold answer closed the call"
+
   : > "$home/send.log"
   env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
-    "$ROOT/bin/fm-send.sh" "$id" --resolve-key chat-choice "go with option A" >/dev/null 2>"$home/chat-choice.err" \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key chat-choice --answerer firstmate "go with option A" \
+    >/dev/null 2>"$home/chat-choice.err" \
     || fail "an answer to a transferred legacy decision was refused by the chat channel"
-  if grep -F 'not recorded on captain-held task answers' "$home/chat-choice.err" >/dev/null; then
-    fail "a hold answer without --answerer printed the answerer note"
-  fi
   # The answer rides fm-send's durable inbox plane: the record carries the
   # text while the typed channel carries only the doorbell.
   grep -qF "go with option A" "$home/state/$id.inbox/001.msg" \
@@ -2832,13 +2846,11 @@ SH
     "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-followup --answerer captain-relay "B" \
     >/dev/null 2>"$home/chat-followup.err" \
     || fail "an answer keyed by a task id was refused by the chat channel"
-  assert_grep "answerer captain-relay is not recorded on captain-held task answers (sample-chat-followup)" \
-    "$home/chat-followup.err" "an explicit --answerer on a hold key must say the hold records no answerer"
   show=$(tasks_in "$home" show sample-chat-followup --full)
   assert_contains "$show" "state: done" "a chat answer left the task-id call open"
   assert_contains "$show" "Resolution mode: answered" "the chat-answered call did not record its close path"
   assert_contains "$show" "Answer: B" "the chat-answered call lost the captain answer"
-  assert_contains "$show" "answer sent to $id" "the chat-answered call lost its channel provenance"
+  assert_contains "$show" "a captain-relay answer sent to $id" "the chat-answered call lost its answerer and channel provenance"
   case "$show" in
     *"Selected answer:"*) fail "default chat intake added an opt-in resolution field" ;;
   esac
@@ -2848,7 +2860,7 @@ SH
   env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
-    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-reconcile reconcile >/dev/null 2>&1
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-reconcile --answerer firstmate reconcile >/dev/null 2>&1
   set -e
   show=$(tasks_in "$home" show sample-chat-reconcile --full)
   assert_contains "$show" "state: queued" "a chat reconcile answer closed the call"
@@ -2878,7 +2890,7 @@ SH
   if env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
-    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-opt-in A \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-opt-in --answerer firstmate A \
     > "$home/opt-in-chat.out" 2> "$home/opt-in-chat.err"; then
     fail "opt-in chat intake closed a call with a bare option"
   fi
@@ -2888,7 +2900,7 @@ SH
   env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
-    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-opt-in "A: Off until checks pass." >/dev/null 2>&1 \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-opt-in --answerer firstmate "A: Off until checks pass." >/dev/null 2>&1 \
     || fail "opt-in chat intake refused the option words"
   show=$(tasks_in "$home" show sample-chat-opt-in --full)
   assert_contains "$show" "Selected answer: A: Off until checks pass." "chat lost the selected answer"
