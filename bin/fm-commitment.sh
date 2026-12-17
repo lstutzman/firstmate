@@ -75,7 +75,6 @@
 #                            children of one shared Linear parent (any parent), has no blocks link, and both PRs carry a
 #                            line 'pc-independence-note: other=<n> head=<sha> other-head=<sha> merge-tree=clean' (PR body or
 #                            comment) whose SHAs prefix both current heads; any conflict note at those heads keeps it counted.
-#                            independence_parents is still accepted in a rules file but ignored.
 #                            line_merged_files (optional, distinct names or repository paths; a name with a slash is a whole path, any
 #                            other a base name) leaves out an unstacked group when every pair of its open PRs has no blocks link and
 #                            shares at least one changed file and only files on that list (GET /repos/<repo>/pulls/<n>/files, paginated,

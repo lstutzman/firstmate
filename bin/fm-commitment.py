@@ -277,9 +277,8 @@ REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+\Z")
 TEAM_RE = re.compile(r"[A-Z][A-Z0-9]{1,9}\Z")
 DATE_TOKEN_RE = re.compile(r"\{-(\d{1,3})d\}")
 GIT_READS = ("rev-list", "log", "ls-files", "for-each-ref")
-# independence_parents is accepted and ignored: a note under any shared parent now exempts a pair (older rules files still load).
 CHECK_KEYS = {"gh": {"repo", "q"}, "linear": {"team", "filter"}, "git": {"args"}, "backlog": {"home", "regex"},
-              "stack": {"repo", "team", "window_hours", "independence_parents", "line_merged_files"}}
+              "stack": {"repo", "team", "window_hours", "line_merged_files"}}
 LINEAR_URL = "https://api.linear.app/graphql"
 LINEAR_QUERY = ("query($filter: IssueFilter){ organization { urlKey } "
                 "issues(filter: $filter, first: 250){ nodes { identifier } pageInfo { hasNextPage } } }")

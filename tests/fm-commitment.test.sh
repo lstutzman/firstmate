@@ -550,7 +550,7 @@ SERVER
   local note_a note_b
   printf '{"PC-1":{"parent":"PC-100"},"PC-2":{"parent":"PC-100"},"PC-3":{"parent":"PC-200"},"PC-6":{"parent":"PC-100"},"PC-7":{"parent":"PC-200"},"PC-8":{"blocks":["PC-6"]},"PC-9":{"parent":"PC-100","blocks":["PC-10"]},"PC-10":{"parent":"PC-100"},"PC-11":{"parent":"PC-200","blocks":["PC-12"]},"PC-12":{"parent":"PC-200"}}' > "$dir/linear.json"
   rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0, "independence_parents": ["PC-100"]}])]'
-  FM_HOME="$(new_home stack-exempt)" bash "$COMMIT" seed --file "$file" >/dev/null || fail "an old config with independence_parents was refused"
+  FM_HOME="$(new_home stack-exempt)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "a stack check with independence_parents was accepted"
   rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0}])]'
   home=$(new_home stack-exempt2)
   FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null
