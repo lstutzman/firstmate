@@ -486,6 +486,15 @@ fm_brief_include_drop_base_runs() {
   ' "$1" "$2" >"$3"
 }
 
+# fm_brief_include_trim_sep <work-dir>
+# Drop the one newline that separated a stripped <work>/prefix without a final
+# newline from the own lines in <work>/own.
+fm_brief_include_trim_sep() {
+  [ "$(tail -c 1 "$1/prefix" | wc -l | tr -d ' ')" = 0 ] || return 0
+  [ "$(head -c 1 "$1/own" | wc -l | tr -d ' ')" = 1 ] || return 0
+  tail -c +2 "$1/own" >"$1/own.trim" && mv -f "$1/own.trim" "$1/own"
+}
+
 # fm_brief_include_compose <base-file-or-empty> <dest> <prior-bytes> <prior-sha256> <out>
 # Write the composed brief include to <out>: the base bytes, then the home's own
 # lines from <dest>, less any whole copy of the base inside them
@@ -511,11 +520,7 @@ fm_brief_include_compose() {
       cp "$base" "$work/prefix" || status=1
     fi
     tail -c +"$((strip + 1))" "$dest" >"$work/own" || status=1
-    if [ "$status" -eq 0 ] && [ "$strip" -gt 0 ] \
-      && [ "$(tail -c 1 "$work/prefix" | wc -l | tr -d ' ')" = 0 ] \
-      && [ "$(head -c 1 "$work/own" | wc -l | tr -d ' ')" = 1 ]; then
-      tail -c +2 "$work/own" >"$work/own.trim" && mv -f "$work/own.trim" "$work/own" || status=1
-    fi
+    [ "$status" -ne 0 ] || [ "$strip" -eq 0 ] || fm_brief_include_trim_sep "$work" || status=1
     # Heal a file that repeats the base: drop a whole copy of the prior base
     # (known by its bytes and sha256) from the start of the own lines, and every
     # whole copy of the current base. Any other line is the home's own.
@@ -523,7 +528,8 @@ fm_brief_include_compose() {
       && head -c "$strip" "$work/own" >"$work/prefix" 2>/dev/null \
       && [ "$(LC_ALL=C wc -c <"$work/prefix" | tr -d ' ')" = "$strip" ] \
       && [ "$(fm_inherit_sha256 "$work/prefix")" = "$prior_sha" ]; do
-      tail -c +"$((strip + 1))" "$work/own" >"$work/own.heal" && mv -f "$work/own.heal" "$work/own" || status=1
+      { tail -c +"$((strip + 1))" "$work/own" >"$work/own.heal" && mv -f "$work/own.heal" "$work/own" \
+        && fm_brief_include_trim_sep "$work"; } || status=1
     done
     if [ "$status" -eq 0 ] && [ "$base_bytes" -gt 0 ] && [ -s "$work/own" ]; then
       fm_brief_include_drop_base_runs "$base" "$work/own" "$work/own.heal" \

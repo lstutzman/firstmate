@@ -240,6 +240,17 @@ test_compose_heals_a_repeated_prior_base() {
   pass "compose drops a repeated copy of the prior base when its bytes are proven"
 }
 
+test_compose_heals_a_repeated_base_without_trailing_newline() {
+  local d="$TMP_ROOT/heal-no-newline" sha
+  mkdir -p "$d"
+  printf '%s' "a" > "$d/base"
+  printf '%s\n' "a" "a" "own" > "$d/dest"
+  sha=$(fm_inherit_sha256 "$d/base")
+  compose_into "$d/base" "$d/dest" 1 "$sha" "$d/out"
+  expect_bytes "$d/out" $'a\nown\n' "a repeated base without a trailing newline left a stray blank line"
+  pass "compose heals a repeated base that has no trailing newline"
+}
+
 test_compose_keeps_an_unproven_older_base_as_own_lines() {
   local d="$TMP_ROOT/keep-old"
   mkdir -p "$d"
@@ -323,6 +334,7 @@ test_remote_failed_publish_keeps_the_old_base_recognised
 test_compose_is_idempotent_across_repeats_and_base_changes
 test_compose_heals_a_file_with_the_base_repeated
 test_compose_heals_a_repeated_prior_base
+test_compose_heals_a_repeated_base_without_trailing_newline
 test_compose_keeps_an_unproven_older_base_as_own_lines
 test_compose_keeps_own_lines_that_repeat_a_line
 test_overlapping_local_pushes_do_not_duplicate_the_base
