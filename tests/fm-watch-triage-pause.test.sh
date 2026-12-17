@@ -2009,10 +2009,10 @@ test_plain_pause_keeps_the_long_cadence() {
 # names its log and marker (state/<task>.job-wait, written by fm-status.sh
 # --wait-log) lets the watcher see the marker and steer the worker itself,
 # within minutes of the job ending instead of at the 1800 s cadence.
-job_done_steer_case() {  # <name> <log-text> <sidecar-at-offset> -> dir
+job_done_steer_case() {  # <name> <log-text> <sidecar-at-offset> [status-suffix] -> dir
   local dir state at
   at=$(date +%s)
-  dir=$(bg_job_paused_case "$1" "paused [wait=job] [at=$at]: Deep Thought run; resumes when run4.log ends with == done")
+  dir=$(bg_job_paused_case "$1" "paused [wait=job] [at=$at]: Deep Thought run; resumes when run4.log ends with == done${4:-}")
   state="$dir/state"
   printf '%s\n' "$2" > "$dir/run4.log"
   printf 'at=%s\nlog=%s\nmarker=%s\n' "$(( at + $3 ))" "$dir/run4.log" '== done' > "$state/parked.job-wait"
@@ -2043,6 +2043,23 @@ test_finished_job_wait_steers_the_worker() {
   [ "$(grep -c '^parked ' "$dir/send.log" 2>/dev/null || echo 0)" -eq 1 ] \
     || fail "a finished job wait did not steer the worker exactly once: $(cat "$dir/send.log" 2>/dev/null)"
   pass "a [wait=job] pause whose named log already ends with its marker steers the worker once"
+}
+
+# The brief's form carries until (start plus the job's timeout); a finished job
+# must still steer before that time, not sleep until it.
+test_finished_dated_job_wait_steers_the_worker() {
+  local dir
+  dir=$(job_done_steer_case job-done-dated-steer $'compiling\n== done' 0 \
+    "; until $(iso_utc_at "$(( $(date +%s) + 7200 ))")")
+  # A dated pause is absorbed before its declared time, so no round surfaces.
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
+    || fail "a dated job wait surfaced before its declared time"
+  sleep 1
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
+    || fail "a dated job wait surfaced before its declared time"
+  [ "$(grep -c '^parked ' "$dir/send.log" 2>/dev/null || echo 0)" -eq 1 ] \
+    || fail "a finished dated job wait did not steer the worker exactly once: $(cat "$dir/send.log" 2>/dev/null)"
+  pass "a dated [wait=job] pause whose named log already ends with its marker steers the worker before its declared time"
 }
 
 test_running_job_wait_does_not_steer() {
@@ -2535,6 +2552,7 @@ fm_test_run \
   test_dated_job_wait_keeps_its_declared_time \
   test_plain_pause_keeps_the_long_cadence \
   test_finished_job_wait_steers_the_worker \
+  test_finished_dated_job_wait_steers_the_worker \
   test_running_job_wait_does_not_steer \
   test_stale_job_wait_record_is_not_authoritative \
   test_control_park_bound_is_off_without_the_switch \
