@@ -20,8 +20,9 @@
 #   1  at least one enabled hook is not trusted; prints one "<key> <status>"
 #      line per such hook (status is untrusted, modified, or an unknown value).
 #      Codex lists no project hooks for a folder its CODEX_HOME does not trust,
-#      so a <dir>/.codex/hooks.json with no project-source hook in the reply
-#      prints "<dir>/.codex/hooks.json project-untrusted".
+#      so a <dir>/.codex/hooks.json that declares a hook handler but has no
+#      project-source hook in the reply prints
+#      "<dir>/.codex/hooks.json project-untrusted".
 #   2  the inventory could not be read (codex missing, timeout, an error
 #      response, a hook load error, or malformed output); prints one reason line.
 # A disabled hook never runs and is not counted.
@@ -31,7 +32,7 @@
 set -u
 
 if [ "$#" -ne 1 ] || [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
   [ "$#" -eq 1 ] && exit 0
   exit 2
 fi
@@ -158,8 +159,19 @@ for entry in entries:
         status = hook.get("trustStatus")
         if status not in ("trusted", "managed"):
             blocking.append("%s %s" % (hook["key"], status or "unknown"))
+
+
+def declares_handlers(path):
+    try:
+        with open(path) as handle:
+            events = json.load(handle).get("hooks")
+        return any(group.get("hooks") for groups in events.values() for group in groups)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return True
+
+
 project_hooks = os.path.join(directory, ".codex", "hooks.json")
-if os.path.isfile(project_hooks) and not project_listed:
+if not project_listed and os.path.isfile(project_hooks) and declares_handlers(project_hooks):
     blocking.append("%s project-untrusted" % project_hooks)
 if blocking:
     print("\n".join(blocking))

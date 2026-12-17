@@ -118,10 +118,15 @@ spawn ship-project-listed "$project_listed" --mode no-mistakes --yolo off
 [ "$rc" -eq 0 ] || fail "a codex ship whose trusted project hooks Codex listed was refused: $(cat "$TMP_ROOT/ship-project-listed.out")"
 launch=$(fm_test_launch_unframe "$(cat "$TMP_ROOT/ship-project-listed.launch")")
 assert_not_contains "$launch" '--disable hooks' 'a codex ship with listed, trusted project hooks must launch with hooks on'
+printf '%s\n' '{"hooks":{}}' > "$proj/.codex/hooks.json"
+spawn ship-project-empty "$trusted" --mode no-mistakes --yolo off
+[ "$rc" -eq 0 ] || fail "a codex ship whose project hooks file declares no hooks was refused: $(cat "$TMP_ROOT/ship-project-empty.out")"
+launch=$(fm_test_launch_unframe "$(cat "$TMP_ROOT/ship-project-empty.launch")")
+assert_not_contains "$launch" '--disable hooks' 'a codex ship with an empty project hooks file must launch with hooks on'
 trash_dir="$TMP_ROOT/removed-project-hooks"
 mkdir -p "$trash_dir"
 mv "$proj/.codex" "$trash_dir/"
-pass 'a project hooks file Codex does not list refuses a codex ship; listed and trusted, it launches with hooks on'
+pass 'a project hooks file Codex does not list refuses a codex ship; listed and trusted, or declaring no hooks, it launches with hooks on'
 
 # A recorded codex ship whose agent exited, relaunched against an untrusted
 # inventory, is refused with its pane unlaunched and its task record
