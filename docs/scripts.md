@@ -116,7 +116,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-lee-step.sh`         | Render a command the captain must run by hand: `bash` when `config/lee-step-host` names the target, else `ssh -t`, with the cause no agent can run it; a sudo step needs `--no-recipe <why>` |
 | `fm-worktree-assert.sh`  | Refuse, naming the exact directory, unless the current directory is the worktree a task record names (a restored worker's first check) |
 | `fm-pending-reply-lib.sh` | Parent-owned secondmate pending-reply expectations, recovery, and keyed escalation lifecycle |
-| `fm-secondmate-report.sh` | Helper that resolves the parent channel itself and appends a correlated status or document-pointer report, or a merger's PR return to its owner home (`--pr-return`), with opt-in child results ([configuration](configuration.md#correlated-reply-child-state-configreply-child-state)) |
+| `fm-secondmate-report.sh` | Helper that resolves the parent channel itself and appends a correlated status or document-pointer report, or a merger's PR return to its owner home (`--pr-return`), with opt-in child results ([configuration](configuration/secondmates-and-offices.md#correlated-reply-child-state-configreply-child-state)) |
 | `fm-extension.mjs`       | Bind, inspect, verify, and strictly invoke trusted external process-event adapter packages |
 | `fm-extension-launch-barrier.mjs` | Publish one exact static core-owned invocation group before package code runs |
 | `fm-t3-mcp.mjs`          | T3 Code `/mcp` client: captain-run sign-in, capability gate, and the thread verbs the t3code adapter calls (docs/t3code-backend.md) |
@@ -131,9 +131,10 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-gate-files-lib.sh`   | Own the gate-file list shape that `fm-gate-grant.sh` records and `fm-brief.sh --gate-files` accepts |
 | `fm-gate-refuse-lib.sh`  | Shared gate-context lifecycle boundary for real and lab homes                      |
 | `fm-watch-arm.sh`        | Verified home-scoped watcher arm wrapper with loud cycle endings and bounded lifecycle ledger |
-| `fm-codex-stop-park.sh`  | Register native Codex sessions under the [Stop park configuration](configuration.md#codex-native-stop-park-configcodex-stop-park) and park supervision in the asynchronous Stop hook, delivering wakes through the native thread queue |
+| `fm-codex-stop-park.sh`  | Register native Codex sessions under the [Stop park configuration](configuration/supervision.md#codex-native-stop-park-configcodex-stop-park) and park supervision in the asynchronous Stop hook, delivering wakes through the native thread queue |
 | `fm-watch-checkpoint.sh` | Run one bounded foreground watcher checkpoint for Codex-style supervision            |
 | `fm-watch.sh`            | Singleton-safe watcher: absorb benign wakes, detect stalled local-secondmate wake queues, and exit on actionable ones |
+| `fm-watch-doorbell.sh`   | Shared producer helper for [fast watcher wake](configuration/away-and-alarms.md#fast-watcher-wake-configwatch-fast-wake) |
 | `fm-watch-key-lib.sh`    | Shared per-window watcher marker identity for the watcher and away daemon             |
 | `fm-inactive-reconcile.sh` | Reconcile long-inactive direct crewmate terminal outcomes without forge access |
 | `fm-retention.sh`        | Daily archive pass: handled process-event sequences older than 72 h are copied into `state/archive/` and their results emptied; settled resolved pending-reply records older than 7 days are archived there and removed; its header owns the rules |

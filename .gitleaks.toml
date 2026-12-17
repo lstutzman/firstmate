@@ -71,6 +71,13 @@ condition = "AND"
 paths = ['''^tests/fm-agy-primary\.test\.sh$''']
 regexes = ['''^0123456789abcdef0123456789abcdef$''']
 
+[[allowlists]]
+description = "canary: tests/fm-watch-doorbell.test.sh kimi legacy fixture token"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/fm-watch-doorbell\.test\.sh$''']
+regexes = ['''^fm\.123456789012$''']
+
 # NOT a false positive. Commit 4d572468 (2026-09-20, an upstream evidence
 # commit on the no-mistakes/evidence branch) holds a Lavish board URL with an
 # artifact_load_token query parameter in this one file. History is not

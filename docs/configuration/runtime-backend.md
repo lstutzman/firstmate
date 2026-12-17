@@ -167,3 +167,7 @@ tern uses one home-tagged session named `fm-<hometag>` (or `FM_TERN_SESSION` in 
 The caller-facing endpoint is `<session-id>:<block-id>`; tab titles are `fm-<hometag>-<id>`; ids are 64-bit integers and must keep full precision.
 Test cleanup must use the guarded path in [`docs/tern-backend.md`](../tern-backend.md#current-operation-and-safety) and only sessions named `fm-test-*`.
 `config/backend` is inherited into secondmate homes under the primary-authoritative contract owned by [`secondmate-provisioning`](../../.agents/skills/secondmate-provisioning/SKILL.md).
+
+### hc spaces
+
+For `config/hc-spaces`, see [Herdr.app spaces](../hc-backend.md#herdrapp-spaces), which owns accepted values, defaults, space ids, local scope, the `FM_HC_SPACE` override, and limits.

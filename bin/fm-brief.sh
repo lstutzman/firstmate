@@ -297,6 +297,8 @@ esac
 . "$SCRIPT_DIR/fm-gate-files-lib.sh"
 # shellcheck source=bin/fm-watch-thresholds-lib.sh
 . "$SCRIPT_DIR/fm-watch-thresholds-lib.sh"
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 
 # fm_linear_required <repo>: succeed when <repo> is Linear-required: the built-in
@@ -879,11 +881,13 @@ shell_quote() {
 }
 
 STATUS_FILE=$(shell_quote "$STATE/$ID.status")
+DOORBELL_APPEND=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE" "$CONFIG")
 # The worker's status command: the plain append always carries the line, then
-# the opt-in fleet ledger (docs/fleet-ledger.md) records it at once, costing one
-# file test when the flag is absent. A host without that flag, such as a remote
-# second mate's, runs only the append; the watcher capture is the backstop.
-STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
+# the opt-in fleet ledger (docs/fleet-ledger.md) records it at once and the
+# opt-in fast-wake doorbell (docs/configuration/away-and-alarms.md "Fast watcher wake") rings the watcher, each
+# paying zero forks when disabled. A host without either option, such as a remote
+# second mate's, runs only the append; the watcher poll and backstop capture remain authoritative.
+STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; } && $DOORBELL_APPEND"
 # The crewmate's status command (bin/fm-status.sh): it stamps the time, checks the line against
 # bin/fm-classify-lib.sh and appends it, then tells the opt-in fleet ledger. Secondmate charters
 # keep the plain append above.

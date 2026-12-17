@@ -1030,7 +1030,7 @@ The Herdr adapter subscribes before reconciling current levels, buffers edges du
 The watcher maps the pane back to the task and skips these:
 
 - With `config/orphan-terminal-alarms` set, leftover endpoints that no surviving task record owns, such as a retired task's window.
-  The edge is only logged, because there is no worker to recover; see [configuration](configuration.md#orphan-terminal-alarms-configorphan-terminal-alarms).
+  The edge is only logged, because there is no worker to recover; see [configuration](configuration/supervision.md#orphan-terminal-alarms-configorphan-terminal-alarms).
 - Secondmate endpoints.
 - Declared `paused:` waits, because the worker's declared wait already accounts for its quiet.
   It is left to the watcher's own bounded pause cadence.
@@ -1040,7 +1040,7 @@ The watcher maps the pane back to the task and skips these:
 ### Polling fallback
 
 The push path only shortens latency.
-Polling runs every cycle and remains the permanent fallback when any of these is unavailable:
+Polling remains the permanent fallback when any of these is unavailable:
 
 - Protocol 16.
 - The event schema.
@@ -1050,6 +1050,7 @@ Polling runs every cycle and remains the permanent fallback when any of these is
 - Repeated reader execution.
 
 There is still one watcher process; the event reader is a bounded child of that watcher.
+See [fast watcher wake](configuration/away-and-alarms.md#fast-watcher-wake-configwatch-fast-wake) for early rescans from completion edges.
 
 `tests/fm-backend-herdr-eventwait-smoke.test.sh`, `tests/fm-transition-lib.test.sh`, and `tests/fm-supervision-events.test.sh` cover capability, subscribe-then-reconcile ordering, dedupe, exemptions, and polling fallback.
 

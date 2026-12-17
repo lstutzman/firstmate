@@ -354,6 +354,25 @@ With the flag absent no pause is ever overdue, no such decision opens, and decla
 The flag is a home-local supervision preference and is not inherited by secondmate homes.
 `bin/fm-classify-lib.sh`'s `status_pause_is_overdue` owns the thresholds, and `bin/fm-watch.sh`'s `pause_overdue_reconcile` and `bin/fm-supervise-daemon.sh`'s `reconcile_overdue_pause` own when the decision closes.
 
+## Fast watcher wake (config/watch-fast-wake)
+
+Fast wake is off by default.
+Enable it by creating `watch-fast-wake` in the home's effective configuration directory with `touch "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/watch-fast-wake"`.
+The flag is gitignored and each secondmate home sets its own flag.
+`FM_WATCH_FAST_WAKE=1` forces fast wake on and `FM_WATCH_FAST_WAKE=0` forces it off for the process that receives the setting, so an environment-only opt-in must reach the watcher and the processes that publish its notifications.
+With the override unset, removing the flag restores the default polling and signal-grace behavior.
+
+When enabled, an inbox arrival from `fm-inbox.sh` or a crew completion from a status writer or turn-end hook that supports fast wake can interrupt an idle watcher in under a second.
+The watcher then checks its durable queue and local signals using the usual wake classification.
+A brief settle window lets related status and turn-end signals travel together.
+An unsettled task can stay pending while another task's ready completion or queued inbox work surfaces.
+`FM_POLL` remains the fallback for writes that do not notify the watcher, and `FM_SIGNAL_GRACE` still supplies the wait budget for unsettled signals.
+The doorbell requires no additional dependencies on macOS or Linux.
+
+During an opted-in Herdr or Rex native transition wait, a watched `idle` or `done` edge can end the wait early if the local signal scan finds a change.
+The edge itself only prompts a rescan.
+See [the shared doorbell helper](../../bin/fm-watch-doorbell.sh) for token publication and watcher identity checks, and [the watcher](../../bin/fm-watch.sh) for wait and settling rules.
+
 ## Finished-and-parked stale alarm bound (config/finished-parked-stale-bound)
 
 The optional local, gitignored `config/finished-parked-stale-bound` presence flag opts this home into a bound on the stuck-worker alarm for a lane that is finished and parked.
