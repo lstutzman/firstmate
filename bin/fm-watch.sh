@@ -589,6 +589,10 @@ PAUSE_RESURFACE_SECS=${FM_PAUSE_RESURFACE_SECS:-$FM_PAUSE_RESURFACE_SECS_DEFAULT
 # background job, which can end with no status line, so it uses this short
 # cadence in place of PAUSE_RESURFACE_SECS.
 JOB_WAIT_RECHECK_SECS=${FM_JOB_WAIT_RECHECK_SECS:-1800}
+# A `[wait=job]` pause that also named its log and done marker (fm-status.sh
+# --wait-log/--wait-marker, record state/<task>.job-wait) is checked this often
+# for a log that already ends with the marker; see job_wait_steer_if_done.
+JOB_WAIT_CHECK_SECS=${FM_JOB_WAIT_CHECK_SECS:-120}
 # A declared wait that names WHEN it clears (`paused: ... until <UTC ISO 8601>`,
 # status_paused_until in fm-classify-lib.sh) is condition-aware: it is not
 # rechecked before that time, and it is rechecked once as soon as that time
@@ -2832,6 +2836,56 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
 # answer it awaits. Only those verbs take their own wording; a caller that reached
 # the bounded cadence off pause tracking alone, with no declaring verb left on the
 # log, keeps the external-wait wording it always had.
+# A worker paused on its own job, with a turn that ended and no background task
+# to wake it, sleeps after the job ends (FLEET-798: PC-4313 slept 3 h 28 min).
+# When the pause declared its log and marker, read the log's tail (locally, or
+# over ssh when the record names a host) and, once its last non-empty line holds
+# the marker, steer the worker once per declaration. The record counts only when
+# its at= equals the newest wait line's at=, so an earlier declaration's log is
+# never read; an unreadable log or host counts as not finished and is retried
+# at the next check. A declaration with no named log is not covered.
+job_wait_steer_if_done() {  # <task>
+  local task=$1 rec check sent
+  local last at log marker host rest tail_out last_line
+  rec="$STATE/$task.job-wait"; check="$STATE/.job-wait-check-$task"; sent="$STATE/.job-wait-steered-$task"
+  [ -f "$rec" ] || return 0
+  last=$(status_wait_line "$STATE/$task.status")
+  at=$(status_line_at_epoch "$last") || return 0
+  [ "$(fm_meta_get "$rec" at)" = "$at" ] || return 0
+  [ "$(cat "$sent" 2>/dev/null || true)" != "$at" ] || return 0
+  [ "$(age_of "$check")" -ge "$JOB_WAIT_CHECK_SECS" ] || return 0
+  date +%s > "$check"
+  log=$(fm_meta_get "$rec" log); marker=$(fm_meta_get "$rec" marker); host=$(fm_meta_get "$rec" host)
+  [ -n "$log" ] && [ -n "$marker" ] || return 0
+  # The path reaches a remote shell, so only plain path characters pass; the same set fm-status.sh enforces.
+  case "$log" in *[!A-Za-z0-9._/+~-]*) return 0 ;; esac
+  [ ! -L "$check" ] && [ ! -L "$sent" ] || return 0
+  # shellcheck disable=SC2088 # a worker names its log with a literal leading ~/
+  case "$log" in "~/"*) rest=${log#"~/"} ;; *) rest='' ;; esac
+  if [ -n "$host" ]; then
+    case "$host" in -* | *[!A-Za-z0-9._@-]*) return 0 ;; esac
+    if [ -n "$rest" ]; then
+      tail_out=$(timeout 20 ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$host" "tail -n 20 -- ~/$(printf '%q' "$rest")" 2>/dev/null </dev/null) || return 0
+    else
+      tail_out=$(timeout 20 ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$host" "tail -n 20 -- $(printf '%q' "$log")" 2>/dev/null </dev/null) || return 0
+    fi
+  else
+    [ -z "$rest" ] || log="$HOME/$rest"
+    tail_out=$(tail -n 20 -- "$log" 2>/dev/null) || return 0
+  fi
+  last_line=$(printf '%s\n' "$tail_out" | grep -v '^[[:space:]]*$' | tail -n 1)
+  case "$last_line" in *"$marker"*) ;; *) return 0 ;; esac
+  # A plain text steer: fm-send's --notice is for secondmates only and refuses a crew task.
+  if ! "${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
+    "Your declared job wait is over: $log now ends with '$marker'. Read the log and carry on. Next time, start a run_in_background or Monitor wait so the end of the job wakes you." \
+    >/dev/null 2>&1; then
+    triage_log "steer to $task failed: its declared job log ends with the done marker; retrying at the next check"
+    return 0
+  fi
+  printf '%s' "$at" > "$sent"
+  triage_log "steered $task: its declared job log ends with the done marker"
+}
+
 handle_paused_stale() {  # <window> <task> <hash>
   local win=$1 task=$2 h=$3 key statusf mtime age detail reason declaration last until now min_age rc snapshot pause_age silent=0 cadence=$PAUSE_RESURFACE_SECS
   if paused_wait_superseded "$win" "$task"; then return 0; fi
@@ -2894,6 +2948,7 @@ handle_paused_stale() {  # <window> <task> <hash>
       min_age=0
     fi
   elif status_is_job_wait "$last"; then
+    job_wait_steer_if_done "$task"
     detail="paused on its own job"
     min_age=$JOB_WAIT_RECHECK_SECS
     cadence=$JOB_WAIT_RECHECK_SECS

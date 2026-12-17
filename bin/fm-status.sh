@@ -2,7 +2,7 @@
 # fm-status.sh - a worker's status line, built and checked in code.
 #
 # Usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>]
-#                     [--wait-job] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] "<one short line>"
+#                     [--wait-job [--wait-log <path> --wait-marker <text> [--wait-host <host>]]] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] "<one short line>"
 #
 # Appends one line to <state>/<task-id>.status, rings the opt-in fast-wake doorbell (config/watch-fast-wake),
 # then tells the opt-in fleet ledger (docs/fleet-ledger.md) when config/fleet-ledger exists, exactly as a worker's hand-written
@@ -17,6 +17,10 @@
 #     needs-decision and the pause verb only;
 #   - --dep takes <kind>/<ref> in the A-Za-z0-9._/- charset, on blocked, needs-decision and the pause verb;
 #   - --wait-job is for the pause verb only (a declared wait on the worker's own background job);
+#   - --wait-log and --wait-marker (together, with --wait-job) name the job's log and the text its last line
+#     ends with when it is done; --wait-host names the ssh host that holds the log. They write
+#     <state>/<task-id>.job-wait (at=, log=, marker=, host=), tied to this line by its at= stamp, so the watcher
+#     (bin/fm-watch.sh) can steer the worker once the log ends with the marker (FLEET-798);
 #   - --key takes A-Za-z0-9._- only, --corr exactly 16 hex digits, --until a UTC minute that parses;
 #   - the text is one non-empty line.
 # Home resolution: FM_HOME (default: the code root), with FM_STATE_OVERRIDE and FM_CONFIG_OVERRIDE
@@ -31,7 +35,7 @@ FM_HOME="${FM_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 die() {
   echo "fm-status.sh: $*" >&2
-  echo "usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--wait-job] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] \"<one short line>\"" >&2
+  echo "usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--wait-job [--wait-log <path> --wait-marker <text> [--wait-host <host>]]] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] \"<one short line>\"" >&2
   exit 2
 }
 
@@ -56,11 +60,14 @@ DEP=''
 UNTIL=''
 CORR=''
 WAIT_JOB=0
+WAIT_LOG=''
+WAIT_MARKER=''
+WAIT_HOST=''
 TEXT=''
 HAVE_TEXT=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-  --key | --cause | --dep | --until | --corr)
+  --key | --cause | --dep | --until | --corr | --wait-log | --wait-marker | --wait-host)
     [ "$#" -ge 2 ] || die "$1 needs a value"
     case "$1" in
     --key) KEY=$2 ;;
@@ -68,6 +75,9 @@ while [ "$#" -gt 0 ]; do
     --dep) DEP=$2 ;;
     --until) UNTIL=$2 ;;
     --corr) CORR=$2 ;;
+    --wait-log) WAIT_LOG=$2 ;;
+    --wait-marker) WAIT_MARKER=$2 ;;
+    --wait-host) WAIT_HOST=$2 ;;
     esac
     shift 2
     ;;
@@ -117,6 +127,16 @@ fi
 if [ "$WAIT_JOB" -eq 1 ] && [ "$STATE_WORD" != "$PAUSED" ]; then
   die "--wait-job belongs on $PAUSED only"
 fi
+if [ -n "$WAIT_LOG$WAIT_MARKER$WAIT_HOST" ]; then
+  [ "$WAIT_JOB" -eq 1 ] || die "--wait-log, --wait-marker and --wait-host belong with --wait-job"
+  [ -n "$WAIT_LOG" ] && [ -n "$WAIT_MARKER" ] || die "--wait-log and --wait-marker go together"
+  case "$WAIT_LOG$WAIT_MARKER" in *$'\n'* | *$'\r'*) die "--wait-log and --wait-marker must be one line" ;; esac
+  case "$WAIT_LOG" in *[!A-Za-z0-9._/+~-]*) die "--wait-log may hold only A-Za-z0-9._/+~- : $WAIT_LOG" ;; esac
+  case "$WAIT_HOST" in
+  '') ;;
+  -* | *[!A-Za-z0-9._@-]*) die "--wait-host must be an ssh host name (A-Za-z0-9._@-, no leading dash): $WAIT_HOST" ;;
+  esac
+fi
 if [ -n "$KEY" ]; then
   _fm_decision_slug_ok "$KEY" || die "--key must be A-Za-z0-9._- and not empty: $KEY"
 fi
@@ -150,6 +170,18 @@ status_line_at_epoch "$LINE" >/dev/null || { echo "fm-status.sh: the clock gave 
 if [ -n "${FM_STATE_OVERRIDE:-}" ]; then STATE_DIR=$FM_STATE_OVERRIDE; else STATE_DIR="$FM_HOME/state"; fi
 CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 STATUS_FILE="$STATE_DIR/$TASK.status"
+# The job-wait record goes first, so a watcher that reads it sees a record at least as new as the line;
+# the watcher ignores a record whose at= differs from the newest wait line's. A new wait line without
+# --wait-log removes the record, so an earlier declaration's log is never read for this one.
+if [ "$STATE_WORD" = "$PAUSED" ]; then
+  JOB_WAIT_FILE="$STATE_DIR/$TASK.job-wait"
+  if [ -n "$WAIT_LOG" ]; then
+    printf 'at=%s\nlog=%s\nmarker=%s\nhost=%s\n' "$(status_line_at_epoch "$LINE")" "$WAIT_LOG" "$WAIT_MARKER" "$WAIT_HOST" \
+      >"$JOB_WAIT_FILE.tmp.$$" && mv -f "$JOB_WAIT_FILE.tmp.$$" "$JOB_WAIT_FILE" || exit 1
+  else
+    rm -f "$JOB_WAIT_FILE"
+  fi
+fi
 printf '%s\n' "$LINE" >>"$STATUS_FILE" || exit 1
 if [ -e "$CONFIG_DIR/fleet-ledger" ]; then
   "$SCRIPT_DIR/fm-fleet-ledger.sh" appended "$CONFIG_DIR" "$STATUS_FILE" >/dev/null 2>&1 || true

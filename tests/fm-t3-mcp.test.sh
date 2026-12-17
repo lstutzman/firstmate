@@ -815,6 +815,23 @@ test_long_wait_rearms_in_slices() {
   pass "fm-t3-mcp wait: a long wait re-arms in slices under Node's 300 s reply limit"
 }
 
+test_first_wait_slice_is_the_whole_budget() {
+  local got
+  # Date.now steps 1 ms on every read, as on a loaded runner; the caller asked
+  # for 500 ms, so T3 must be asked for exactly 500 ms, not 499.
+  got=$(FM_T3_HELPER="$HELPER" node --input-type=module -e '
+const { waitRun } = await import(process.env.FM_T3_HELPER);
+let now = 1_000_000;
+Date.now = () => now++;
+const calls = [];
+const session = { call: async (tool, args) => { calls.push({ tool, args }); return { timedOut: false }; } };
+await waitRun(session, "thread-x", "run-x", 500);
+process.stdout.write(calls.map((c) => c.tool + ":" + c.args.timeoutMs).join(","));
+') || fail "waitRun under a stepping clock exited non-zero"
+  assert_equals "t3_thread_wait:500" "$got" "the first wait slice is the caller's whole budget, not budget minus a clock tick"
+  pass "fm-t3-mcp waitRun: the first slice is not shaved by a clock tick between reads"
+}
+
 test_capture_clamps_lines_and_closes_session() {
   local thread
   fresh_case capture-clamp
@@ -862,4 +879,5 @@ test_watch_escalates_a_replaced_approval
 test_jsonrpc_server_error_is_not_proven_refusal
 test_orchestration_error_is_not_proven_refusal
 test_long_wait_rearms_in_slices
+test_first_wait_slice_is_the_whole_budget
 test_capture_clamps_lines_and_closes_session
