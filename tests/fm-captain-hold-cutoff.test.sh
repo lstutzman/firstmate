@@ -224,7 +224,10 @@ test_daemon_wakes_the_home_once_per_band_before_the_cutoff() {
   (
     local state="$TMP_ROOT/daemon-wake/state" stub="$TMP_ROOT/daemon-wake/hold-stub" buf
     mkdir -p "$state"
-    printf '#!/bin/sh\nprintf "sample-due\\t2026-12-17T15:00:00Z\\t%%s\\tyes\\t%%s\\tRelease call\\n" "$STUB_BAND" "$STUB_LEFT"\n' > "$stub"
+    cat > "$stub" <<'STUB'
+#!/bin/sh
+printf 'sample-due\t2026-12-17T15:00:00Z\t%s\tyes\t%s\tRelease call\n' "$STUB_BAND" "$STUB_LEFT"
+STUB
     chmod +x "$stub"
     DAEMON_UNDER_TEST="$ROOT/bin/fm-supervise-daemon.sh"
     # shellcheck source=bin/fm-supervise-daemon.sh

@@ -1637,17 +1637,13 @@ write_cutoff_record() {  # <task-id> <hold-set-stamp> <occurrence>
 # Pages the captain's phone: only `command:` channels from config/wedge-alarm
 # (bin/fm-wedge-alarm-lib.sh) count, because a desktop banner or a herdr
 # message does not reach the captain away from the machine. Delivery is the
-# channel's own exit status. Runs in a subshell so the sourced libraries and
-# their globals never reach this script. Returns 0 only when a phone push
+# channel's own exit status. Runs in a subshell so the sourced library and
+# its globals never reach this script. Returns 0 only when a phone push
 # channel delivered.
 page_captain() {  # <summary>
   (
     # shellcheck disable=SC2329 # Called by the sourced wedge-alarm library.
     log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/captain-hold-page.log" 2>/dev/null || true; }
-    # shellcheck source=bin/fm-supervisor-target-lib.sh
-    . "$SCRIPT_DIR/fm-supervisor-target-lib.sh" || exit 1
-    # shellcheck source=bin/fm-backend.sh
-    . "$SCRIPT_DIR/fm-backend.sh" || exit 1
     # shellcheck source=bin/fm-wedge-alarm-lib.sh
     . "$SCRIPT_DIR/fm-wedge-alarm-lib.sh" || exit 1
     page_channels=$(wedge_alarm_configured_channels)
