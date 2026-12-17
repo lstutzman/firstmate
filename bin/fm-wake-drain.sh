@@ -760,6 +760,33 @@ EOF
   fi
 }
 
+# Print CUTOFFS DUE: open captain calls past or near their decision cutoff.
+# bin/fm-captain-hold.sh's `cutoffs-due` owns which calls count. Nothing here
+# answers anything; a call keeps no default answer. Bounded and silent like
+# DEFAULTS DUE, and a guard failure never changes the drain's exit status.
+print_cutoffs_due_section() {
+  local due task cutoff band rb left title line shown=0 bound tab
+  tab=$(printf '\t')
+  bound=${FM_CUTOFFS_DUE_TIMEOUT:-20}
+  case "$bound" in ''|*[!0-9]*|0) bound=20 ;; esac
+  due=$(fm_run_timed "$bound" "$SCRIPT_DIR/fm-captain-hold.sh" cutoffs-due 2>/dev/null) || return 0
+  [ -n "$due" ] || return 0
+  while IFS=$tab read -r task cutoff band rb left title; do
+    [ -n "$task" ] || continue
+    if [ "$shown" -eq 0 ]; then
+      printf 'CUTOFFS DUE (the captain owes an answer by the decision cutoff; no default applies, surface each call to the captain now):\n' || return 1
+    fi
+    line="$task: cutoff $cutoff UTC is $band (${left}s left, release-blocking: $rb)"
+    [ -z "$title" ] || line="$line: $title"
+    fm_cap_line_var "$line" 259
+    printf '%s\n' "$FM_LINE_CAP_LINE" || return 1
+    shown=$((shown + 1))
+    [ "$shown" -lt 10 ] || break
+  done <<EOF
+$due
+EOF
+}
+
 # Print BRANCH OUTCOMES: what the supervision host's session recorded since
 # main last drained (docs/supervision-host.md "Captain outcomes"). Off Pi this
 # presentation is what the Pi branch's transcript entries are. It runs only for
@@ -1016,6 +1043,9 @@ print_status_presentation() {  # [<deduped-raw-rows>]
   t=$(fm_timing_now_ms)
   print_defaults_due_section || rc=1
   fm_timing_record drain defaults-due "$t"
+  t=$(fm_timing_now_ms)
+  print_cutoffs_due_section || rc=1
+  fm_timing_record drain cutoffs-due "$t"
   fm_lock_release "$lock"
   return "$rc"
 }

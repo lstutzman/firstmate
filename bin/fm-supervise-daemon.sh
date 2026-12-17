@@ -208,6 +208,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # classification predicates have exactly one definition.
 # shellcheck source=bin/fm-classify-lib.sh
 . "$FM_DAEMON_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$FM_DAEMON_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-watch-thresholds-lib.sh
 . "$FM_DAEMON_DIR/fm-watch-thresholds-lib.sh"
 # The away-posture record owner: while state/.afk-contract exists an item held
@@ -1201,6 +1203,29 @@ overdue_delivered_key() {  # <state> <task>
   [ -z "$(sed -n 2p "$1/.paused-overdue-$2" 2>/dev/null)" ] || printf 'paused-overdue-%s' "$2"
 }
 
+# Wakes the home once per call and band (near, past) for an open captain call
+# approaching or past its decision cutoff. bin/fm-captain-hold.sh `cutoffs-due`
+# owns which calls count; this only turns each new row into one escalation, so
+# the recheck follows the cutoff, not the daily captain-held cadence.
+captain_cutoff_wake() {  # <state>
+  local state=$1 rows id cutoff band rb left title marker tab hold_bin
+  tab=$(printf '\t')
+  hold_bin=${FM_CAPTAIN_HOLD_BIN:-$FM_DAEMON_DIR/fm-captain-hold.sh}
+  [ -x "$hold_bin" ] || return 0
+  rows=$(fm_run_timed "${FM_CUTOFFS_DUE_TIMEOUT:-20}" "$hold_bin" cutoffs-due 2>/dev/null) || return 0
+  [ -n "$rows" ] || return 0
+  while IFS=$tab read -r id cutoff band rb left title; do
+    [ -n "$id" ] || continue
+    marker="$state/.captain-cutoff-woken-$id-$band"
+    [ ! -e "$marker" ] || [ "$(cat "$marker" 2>/dev/null)" != "$cutoff" ] || continue
+    if escalate_add "$state" "captain call $id: decision cutoff $cutoff UTC is $band (${left}s left, release-blocking: $rb), still open: $title"; then
+      printf '%s\n' "$cutoff" > "$marker"
+    fi
+  done <<EOF
+$rows
+EOF
+}
+
 housekeeping() {  # <state>
   local state=$1 now due f key task win marker age last max_defer oldest pause_secs captain_secs wait_secs answered reason marker_epoch until bounded_until pause_reason dialog_name persisted append_rc size seen_identity overdue_marker overdue_task pause_identity pause_size record
   now=$(_now)
@@ -1210,6 +1235,7 @@ housekeeping() {  # <state>
     reconcile_overdue_pause "$state" "$overdue_task" || true
   done
   migrate_watcher_pause_markers "$state"
+  captain_cutoff_wake "$state" || true
 
   # (1) batch flush
   if [ "${FM_ESCALATE_BATCH_SECS:-$ESCALATE_BATCH_SECS_DEFAULT}" -le 0 ]; then
