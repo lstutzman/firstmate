@@ -88,6 +88,7 @@ while [ "$#" -gt 0 ]; do
     shift
     ;;
   --)
+    [ "$HAVE_TEXT" -eq 0 ] || die "text given before --"
     shift
     [ "$#" -eq 1 ] || die "expected exactly one text argument after --"
     TEXT=$1

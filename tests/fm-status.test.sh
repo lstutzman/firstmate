@@ -118,6 +118,7 @@ test_malformed_input_is_refused_before_anything_is_written() {
   expect_refused "impossible until" paused --until 2026-13-45T99:99Z "why"
   expect_refused "empty text" 'done' "   "
   expect_refused "multi-line text" 'done' $'one\ntwo'
+  expect_refused "words before --" working a b -- c
   expect_refused "unknown option" 'done' --bogus "why"
   expect_refused "missing text" 'done'
   rc=0
