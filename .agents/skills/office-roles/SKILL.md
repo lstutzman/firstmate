@@ -44,7 +44,7 @@ All four run on slartibartfast or Deep Thought only, never the MacBook, and run 
 
 ## Picking work
 
-Work the main firstmate routes to the office comes first and is ordinary routed work.
+Work the main firstmate routes to the office comes first and is ordinary routed work; dispatch it with `--trigger routed --request <corr>`.
 On a tick or lane wake with a free place, start only what a standing start authority already covers:
 
 - progress starts under the captain's standing authority of 2026-10-26 ([Progress officer](../../../docs/configuration/officers-progress.md#progress-officer));
