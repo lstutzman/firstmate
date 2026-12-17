@@ -182,10 +182,82 @@ test_remote_failed_publish_keeps_the_old_base_recognised() {
   pass "a remote push that fails before publishing keeps the old base recognised on the next push"
 }
 
+# fm_brief_include_compose is called with the real function: <base> <dest>
+# <prior-bytes> <prior-sha256> <out>; the prior pair is what the generation
+# record proves, "0 -" when it proves nothing.
+compose_into() {  # <base> <dest> <prior-bytes> <prior-sha> <out>
+  fm_brief_include_compose "$@" || fail "compose failed"
+}
+
+test_compose_is_idempotent_across_repeats_and_base_changes() {
+  local d="$TMP_ROOT/idem" base2 sha n
+  mkdir -p "$d"
+  printf '%s\n' "base one" "base two" > "$d/base"
+  printf '%s\n' "own A" "own B" > "$d/dest"
+  n=$(LC_ALL=C wc -c < "$d/base" | tr -d ' ')
+  compose_into "$d/base" "$d/dest" 0 - "$d/out1"
+  cp "$d/out1" "$d/dest"
+  sha=$(fm_inherit_sha256 "$d/base")
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out2"
+  cp "$d/out2" "$d/dest"
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out3"
+  expect_bytes "$d/out3" $'base one\nbase two\nown A\nown B\n' "a third compose with the same base changed the file"
+  base2="$d/base2"
+  printf '%s\n' "base one revised" "base two" "base three" > "$base2"
+  cp "$d/out3" "$d/dest"
+  compose_into "$base2" "$d/dest" "$n" "$sha" "$d/out4"
+  expect_bytes "$d/out4" $'base one revised\nbase two\nbase three\nown A\nown B\n' \
+    "a changed base kept a copy of the old base"
+  pass "compose is idempotent across repeats and a changed base"
+}
+
+test_compose_heals_a_file_with_the_base_repeated() {
+  local d="$TMP_ROOT/heal" n sha
+  mkdir -p "$d"
+  printf '%s\n' "base one" "base two" > "$d/base"
+  { cat "$d/base" "$d/base" "$d/base"; printf '%s\n' "own A" "" "own B"; } > "$d/dest"
+  n=$(LC_ALL=C wc -c < "$d/base" | tr -d ' ')
+  sha=$(fm_inherit_sha256 "$d/base")
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out"
+  expect_bytes "$d/out" $'base one\nbase two\nown A\n\nown B\n' \
+    "a file with the base three times was not healed to one base plus its own lines"
+  cp "$d/out" "$d/dest"
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out2"
+  cmp -s "$d/out" "$d/out2" || fail "a healed file changed on the next compose"
+  pass "compose heals a file that repeats the base, keeping the own lines once and in order"
+}
+
+test_compose_heals_an_older_base_copy_without_a_record() {
+  local d="$TMP_ROOT/heal-old"
+  mkdir -p "$d"
+  printf '%s\n' "rule one" "rule two" "rule three" > "$d/base"
+  { printf '%s\n' "rule one" "rule two old wording" "rule three"; printf '%s\n' "own A" "own A" "own B"; } > "$d/dest"
+  compose_into "$d/base" "$d/dest" 0 - "$d/out"
+  # Lines the base already carries and repeated own lines go; a line only the
+  # old base had cannot be told from an own line and stays.
+  expect_bytes "$d/out" $'rule one\nrule two\nrule three\nrule two old wording\nown A\nown B\n' \
+    "an older base copy kept the lines the current base already carries"
+  pass "compose drops own lines the base already carries and repeated own lines"
+}
+
+test_compose_keeps_a_missing_final_newline_and_blank_lines() {
+  local d="$TMP_ROOT/heal-nl"
+  mkdir -p "$d"
+  printf '%s\n' "rule one" > "$d/base"
+  printf 'rule one\n\nown A\n\n\nown A\nown B' > "$d/dest"
+  compose_into "$d/base" "$d/dest" 0 - "$d/out"
+  expect_bytes "$d/out" $'rule one\n\nown A\n\n\nown B' "blank lines or a missing final newline were altered"
+  pass "compose keeps blank lines and a missing final newline"
+}
+
 test_local_push_keeps_child_lines
 test_local_first_push_does_not_duplicate_a_verbatim_copy
 test_base_without_trailing_newline_is_stable
 test_remote_push_keeps_child_lines
 test_remote_failed_publish_keeps_the_old_base_recognised
+test_compose_is_idempotent_across_repeats_and_base_changes
+test_compose_heals_a_file_with_the_base_repeated
+test_compose_heals_an_older_base_copy_without_a_record
+test_compose_keeps_a_missing_final_newline_and_blank_lines
 
 echo "# all fm-brief-include-inheritance tests passed"

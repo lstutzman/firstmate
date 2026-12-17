@@ -465,9 +465,25 @@ fm_inherit_receipt_put_prior() {
   fi
 }
 
+# fm_brief_include_dedupe_own <base-file-or-empty> <own> <out>
+# Copy <own> to <out> without its non-blank lines that the base carries or that
+# repeat an earlier own line. Blank lines and a missing final newline are kept.
+fm_brief_include_dedupe_own() {
+  local base=$1 own=$2 out=$3 final=1
+  [ "$(tail -c 1 "$own" | wc -l | tr -d ' ')" = 1 ] || final=0
+  awk -v final="$final" '
+    FNR == NR && FILENAME != ARGV[ARGC - 1] { seen[$0] = 1; next }
+    $0 == "" { line[++n] = $0; next }
+    ($0 in seen) { next }
+    { seen[$0] = 1; line[++n] = $0 }
+    END { for (i = 1; i <= n; i++) printf "%s%s", line[i], (i < n || final) ? "\n" : "" }
+  ' "${base:-/dev/null}" "$own" >"$out"
+}
+
 # fm_brief_include_compose <base-file-or-empty> <dest> <prior-bytes> <prior-sha256> <out>
 # Write the composed brief include to <out>: the base bytes, then the home's own
-# lines from <dest>. The own lines are what follows the first <prior-bytes>
+# lines from <dest>, less any line the base already carries or that repeats an
+# earlier own line (fm_brief_include_dedupe_own). The own lines are what follows the first <prior-bytes>
 # bytes of <dest> when those bytes still hash to <prior-sha256> (the base last
 # published there); otherwise what follows a leading copy of the current base;
 # otherwise the whole of <dest>, so an edit inside the old base is re-appended
@@ -493,6 +509,13 @@ fm_brief_include_compose() {
       && [ "$(tail -c 1 "$work/prefix" | wc -l | tr -d ' ')" = 0 ] \
       && [ "$(head -c 1 "$work/own" | wc -l | tr -d ' ')" = 1 ]; then
       tail -c +2 "$work/own" >"$work/own.trim" && mv -f "$work/own.trim" "$work/own" || status=1
+    fi
+    # Heal a file that repeats the base: a non-blank own line the base already
+    # carries, or that repeats an earlier own line, adds nothing and is dropped.
+    # A line only an older base had cannot be told from an own line and stays.
+    if [ "$status" -eq 0 ] && [ -s "$work/own" ]; then
+      fm_brief_include_dedupe_own "$base" "$work/own" "$work/own.dedupe" \
+        && mv -f "$work/own.dedupe" "$work/own" || status=1
     fi
   fi
   if [ "$status" -eq 0 ]; then
