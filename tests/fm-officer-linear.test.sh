@@ -1392,6 +1392,22 @@ test_bundle_lost_state_adopts_the_open_item_by_title() {
   pass "fm-officer-linear: a lane that lost its bundle state adopts the open item by exact title and keeps its lines"
 }
 
+test_a_line_ticked_in_linear_reads_as_resolved_in_either_case() {
+  local out fa fb fc
+  world bundle-tick-case '{}'
+  bundle '[["a","Alpha","low","api/a.cs","api"],["b","Beta","low","api/b.cs","api"],["c","Gamma","low","api/c.cs","api"]]' >/dev/null || fail "first run must succeed"
+  fa=$(line_of a); fb=$(line_of b); fc=$(line_of c)
+  # Linear stores a box a person ticks as [X]; a box the officer ticked stays [x]; an open one stays [ ].
+  jq --arg a "$fa" --arg b "$fb" '."PC-101".description |= (gsub("- \\[ \\] " + $a; "- [X] " + $a) | gsub("- \\[ \\] " + $b; "- [x] " + $b))' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+  rm -f "$W/bundles.json" "$W/ledger.json"
+  out=$(bundle '[["d","Delta","low","api/d.cs","api"]]' RUN_DATE=2026-11-06) || fail "the run that reads the hand-ticked bundle must succeed: $out"
+  assert_contains "$(body_of PC-101)" "- [x] $fa " "a line ticked as [X] is kept and read as resolved, written back in lowercase"
+  assert_contains "$(body_of PC-101)" "- [x] $fb " "a line ticked as [x] is still resolved"
+  assert_contains "$(body_of PC-101)" "- [ ] $fc " "an unticked line stays open"
+  assert_equals 0 "$(body_of PC-101 | grep -c '\[X\]')" "no capital [X] is written back"
+  pass "fm-officer-linear: a line ticked in Linear reads as resolved whether it is stored as [x] or [X]"
+}
+
 test_duplicate_items_are_closed() {
   local out fp
   fp=$(printf 'scan\0job\0a' | sha256sum | cut -d' ' -f1)
@@ -1645,6 +1661,7 @@ test_bundle_groups_by_area_then_by_file
 test_bundle_keeps_single_items_single
 test_closed_bundle_is_never_reopened_and_started_parts_stay_separate
 test_bundle_lost_state_adopts_the_open_item_by_title
+test_a_line_ticked_in_linear_reads_as_resolved_in_either_case
 test_duplicate_items_are_closed
 test_recurrence_leaves_a_closed_bundle_and_its_ticks_untouched
 test_lost_state_never_reopens_a_closed_bundle
