@@ -16,6 +16,7 @@
     "excluded": {"type": "array", "items": {"$ref": "#/$defs/item"}},
     "unclassified": {"type": "integer", "minimum": 0},
     "declined": {"type": "integer", "minimum": 0},
+    "unanswered": {"type": "integer", "minimum": 0},
     "coverage": {"type": "array", "items": {"type": "string"}},
     "top_of_mind": {"type": "array", "items": {"type": "string"}},
     "log_replies": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "words"],
@@ -88,6 +89,7 @@
         "linear_only": {"type": "boolean"},
         "outcome": {"enum": ["ok", "failed", "skipped"]},
         "captains_log_key": {"type": "string"},
+        "unanswered": {"type": "string"},
         "owner_office": {"enum": ["navigator", "quartermaster"]},
         "ask_key": {"type": "string"},
         "triage": {
