@@ -290,7 +290,7 @@ line_problem() {
       case "$(line_field "$line" max-corrections || echo 10)$(line_field "$line" done-window || echo 100)$(line_field "$line" max-facts-age || echo 36)" in
         ''|*[!0-9]*) printf 'officer %s: max-corrections, done-window, and max-facts-age must be whole numbers\n' "$id"; return ;;
       esac
-      case "$(line_field "$line" reopen-state || echo 'Todo')" in
+      case "$(line_field "$line" reopen-state || echo 'Backlog')" in
         'In Staging'|Done|Released) printf 'officer %s: reopen-state may not be In Staging, Done or Released\n' "$id"; return ;;
       esac
       ;;
@@ -943,7 +943,7 @@ role_landing() {  # <date>
     --writes "$(line_field "$OFFICER_LINE" writes || echo corrections)" \
     --done-window "$(line_field "$OFFICER_LINE" done-window || echo 100)" \
     --max-corrections "$(line_field "$OFFICER_LINE" max-corrections || echo 10)" \
-    --reopen-state "$(line_field "$OFFICER_LINE" reopen-state || echo 'Todo')" \
+    --reopen-state "$(line_field "$OFFICER_LINE" reopen-state || echo 'Backlog')" \
     --max-facts-age "$(line_field "$OFFICER_LINE" max-facts-age || echo 36)" --now "$(now_epoch)"
 }
 
