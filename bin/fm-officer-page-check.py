@@ -26,7 +26,8 @@ it). It acts on nothing itself.
                  whose case-insensitive regex is matched against the card's
                  words. With repo=, the rule also needs the card to name at
                  least one PR, and every PR it names (in its source, a PR URL,
-                 or "<repo> PR <n>" in its words, a hyphenated repository also
+                 or "<repo> PR(s) <n>" in its words, a bare PR taking the repository
+                 named before it, a hyphenated repository also
                  written with a space: fleet app) to be in one of those
                  repositories; a card naming no PR or any other repository
                  does not match. Without repo=, only the regex decides. Other lines of the file are
