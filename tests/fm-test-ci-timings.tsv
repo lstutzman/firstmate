@@ -4,6 +4,9 @@
 # 49392394575, 49393267241, 49395760897, 49427316523, 49437749223,
 # 49453699857, 49461718108, 49485865840, 49487179384, 49517656524,
 # 49518873862, 49527224413, 49619631795, 49622827563, and 49630066086.
+# tests/fm-watch-triage-pause.test.sh is the exception: it gained cases after that window,
+# so its row is the mean of six later green runs (50012995159, 50021337975, 50029140163,
+# 50030629714, 50035501890, 50036750433) that ran its current case set (FLEET-813).
 # Parallel and other unmeasured rows retain their earlier values.
 # bin/fm-test-run.sh reads this file to pack portable parallel and serial shards.
 path	duration_ms
@@ -441,7 +444,7 @@ tests/fm-watch-open-decisions.test.sh	22303
 tests/fm-watch-recovery-loop.test.sh	91755
 tests/fm-watch-remote-summary.test.sh	3569
 tests/fm-watch-triage-busy.test.sh	198047
-tests/fm-watch-triage-pause.test.sh	796430
+tests/fm-watch-triage-pause.test.sh	1096112
 tests/fm-watch-triage-wedge-defer.test.sh	847450
 tests/fm-watch-triage.test.sh	1038645
 tests/fm-watch-wedge-cap-live.test.sh	546
