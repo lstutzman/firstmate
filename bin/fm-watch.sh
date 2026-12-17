@@ -2932,6 +2932,8 @@ handle_paused_stale() {  # <window> <task> <hash>
     detail="open keyed decision, awaiting an answer"
     reason="needs-decision ${age}s, awaiting an answer - open keyed decision, rechecked on a long cadence not a wedge; answer the decision or hold it for the captain"
   elif until=$(status_paused_until "$last"); then
+    # A dated job wait still ends early when its named log shows the marker.
+    if status_is_job_wait "$last"; then job_wait_steer_if_done "$task"; fi
     if [ "$now" -lt "$until" ] && [ "$age" -lt "$PAUSE_RESURFACE_SECS" ]; then
       triage_log "absorbed stale (paused until $(( until - now ))s from now, declared time not reached): $win"
       return 0
