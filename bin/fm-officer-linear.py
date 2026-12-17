@@ -129,7 +129,7 @@ BUNDLE_PARTS_MAX = 20  # parts one run tries for one area before it names the re
 BUNDLE_FILE = "bundles.json"
 NO_FILE = "(no file)"
 BUNDLE_HEAD = re.compile(r"^### (.+)$")
-BUNDLE_LINE = re.compile(r"^- \[([ x])\] ([a-z][a-z-]*-fp):([0-9a-f]{64}) (.+)$")
+BUNDLE_LINE = re.compile(r"^- \[([ xX])\] ([a-z][a-z-]*-fp):([0-9a-f]{64}) (.+)$")
 RECUR = "recurred, was in "
 BUNDLE_PREFIX = "Automated findings: "
 BUNDLE_START = "Start this Linear item: fix every open line of its checklist in one pull request, tested once."
@@ -1034,7 +1034,7 @@ def bundle_lines(desc):
             if tail:
                 title, severity, note = tail.group(1), tail.group(2), tail.group(3) or ""
             members[m.group(3)] = {"title": title, "file": where, "severity": severity,
-                                   "state": "fixed" if m.group(1) == "x" else "open", **({"note": note} if note else {})}
+                                   "state": "fixed" if m.group(1) in ("x", "X") else "open", **({"note": note} if note else {})}
     return members
 
 
