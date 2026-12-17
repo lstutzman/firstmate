@@ -118,6 +118,7 @@ test_malformed_input_is_refused_before_anything_is_written() {
   expect_refused "impossible until" paused --until 2026-13-45T99:99Z "why"
   expect_refused "empty text" 'done' "   "
   expect_refused "multi-line text" 'done' $'one\ntwo'
+  expect_refused "words before --" working a b -- c
   expect_refused "unknown option" 'done' --bogus "why"
   expect_refused "missing text" 'done'
   rc=0
@@ -125,6 +126,23 @@ test_malformed_input_is_refused_before_anything_is_written() {
   [ "$rc" -eq 2 ] || fail "a path-like task id was not refused (exit $rc)"
   [ ! -e "$HOME_DIR/x.status" ] || fail "a path-like task id wrote outside the state directory"
   pass "bad states, tags, times and texts are refused with exit 2 and nothing written"
+}
+
+test_unquoted_words_join_into_one_note() {
+  rm -f "$FILE"
+  run_status working two words here || fail "an unquoted multi-word note was refused"
+  assert_equals "two words here" "$(read_back status_line_note)" "joined note"
+  rm -f "$FILE"
+  run_status blocked --cause tool two words --key k1 || fail "options after the text were refused"
+  assert_equals "two words" "$(read_back status_line_note)" "note before trailing options"
+  assert_equals "k1" "$(read_back _fm_decision_key)" "key after the text"
+  rm -f "$FILE"
+  run_status working -- 'one -dash arg' || fail "the -- form was refused"
+  assert_equals "one -dash arg" "$(read_back status_line_note)" "-- form"
+  rm -f "$FILE"
+  expect_refused "-- with several words" working -- two words
+  expect_refused "option-looking word after the text" working two --bogus words
+  pass "unquoted words join with single spaces; -- keeps one argument; an unknown option after the text is refused"
 }
 
 test_a_custom_pause_verb_is_the_pause_state() {
@@ -162,6 +180,7 @@ test_the_stamp_is_the_clock_s_epoch
 test_job_wait_corr_and_blocked_lines
 test_malformed_input_is_refused_before_anything_is_written
 test_wait_job_names_its_log_in_a_record_tied_to_the_line
+test_unquoted_words_join_into_one_note
 test_a_custom_pause_verb_is_the_pause_state
 test_the_fleet_ledger_hears_the_append_only_when_enabled
 test_a_failed_append_exits_nonzero
