@@ -2016,7 +2016,15 @@ job_done_steer_case() {  # <name> <log-text> <sidecar-at-offset> -> dir
   state="$dir/state"
   printf '%s\n' "$2" > "$dir/run4.log"
   printf 'at=%s\nlog=%s\nmarker=%s\n' "$(( at + $3 ))" "$dir/run4.log" '== done' > "$state/parked.job-wait"
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/send.log"\n' "$dir" > "$dir/fake-send.sh"
+  # The fake keeps fm-send.sh's contract for this crew task (meta kind=scout):
+  # --notice and --fire-and-forget need a secondmate selector, so they exit 1.
+  cat > "$dir/fake-send.sh" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  case "\$a" in --notice | --fire-and-forget*) echo "error: --fire-and-forget requires a recorded secondmate task selector" >&2; exit 1 ;; esac
+done
+printf '%s\n' "\$*" >> "$dir/send.log"
+EOF
   chmod +x "$dir/fake-send.sh"
   printf '%s\n' "$dir"
 }

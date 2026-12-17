@@ -2875,9 +2875,13 @@ job_wait_steer_if_done() {  # <task>
   fi
   last_line=$(printf '%s\n' "$tail_out" | grep -v '^[[:space:]]*$' | tail -n 1)
   case "$last_line" in *"$marker"*) ;; *) return 0 ;; esac
-  "${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" --notice \
+  # A plain text steer: fm-send's --notice is for secondmates only and refuses a crew task.
+  if ! "${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
     "Your declared job wait is over: $log now ends with '$marker'. Read the log and carry on. Next time, start a run_in_background or Monitor wait so the end of the job wakes you." \
-    >/dev/null 2>&1 || return 0
+    >/dev/null 2>&1; then
+    triage_log "steer to $task failed: its declared job log ends with the done marker; retrying at the next check"
+    return 0
+  fi
   printf '%s' "$at" > "$sent"
   triage_log "steered $task: its declared job log ends with the done marker"
 }
