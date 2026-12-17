@@ -1025,12 +1025,15 @@ async function capture(flags) {
 // t3_thread_wait in slices of at most WAIT_SLICE_MS until the run is terminal
 // or timeoutMs passes; runId selects the exact run, else T3 waits on the
 // thread's latest run.
-async function waitRun(session, threadId, runId, timeoutMs, signal) {
+// The first slice comes from timeoutMs itself, so a clock tick between two
+// reads cannot shave it; later slices use what is left of the deadline.
+export async function waitRun(session, threadId, runId, timeoutMs, signal) {
   const deadline = Date.now() + timeoutMs;
+  let slice = Math.min(WAIT_SLICE_MS, timeoutMs);
   for (;;) {
-    const slice = Math.min(WAIT_SLICE_MS, Math.max(1, deadline - Date.now()));
     const out = await session.call("t3_thread_wait", { threadId, ...(runId ? { runId } : {}), timeoutMs: slice }, { timeoutMs: slice + 15_000, signal });
     if (out?.timedOut !== true || Date.now() >= deadline) return out;
+    slice = Math.min(WAIT_SLICE_MS, Math.max(1, deadline - Date.now()));
   }
 }
 
