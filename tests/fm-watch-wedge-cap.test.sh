@@ -101,6 +101,27 @@ wait_poll_cycle() {  # <state> <pid> [limit-ticks]
   return 1
 }
 
+# install_beacon_straddle_shim <fakebin>: a touch that, after every liveness
+# beacon touch, waits for the wall clock to cross into the next second. The
+# watcher touches the beacon twice back to back at the top of each poll, so the
+# two touches then always land in different seconds: the worst case a loaded
+# machine only reaches by chance. Portable: only date and sleep.
+install_beacon_straddle_shim() {
+  cat > "$1/touch" <<'SH'
+#!/usr/bin/env bash
+/usr/bin/touch "$@" || exit $?
+for arg in "$@"; do
+  case "$arg" in
+    *.last-watcher-beat)
+      second=$(date +%s)
+      while [ "$(date +%s)" = "$second" ]; do sleep 0.05; done ;;
+  esac
+done
+exit 0
+SH
+  chmod +x "$1/touch"
+}
+
 seen_sig() {
   if [ "$(uname)" = Darwin ]; then stat -f '%z:%Fm' "$1" 2>/dev/null; else stat -c '%s:%Y' "$1" 2>/dev/null; fi
 }
@@ -1283,16 +1304,24 @@ test_wedge_cap_releases_after_declared_wait() {
   printf 'paused: holding for the upstream tool release\n' > "$statusf"
   mark_status_seen "$state" "$statusf"
   : > "$out"
+  : > "$state/.watch-triage.log"
+  # The liveness beacon is touched twice back to back at the top of a poll, so a
+  # touch pair that straddles a second boundary changes its mtime inside ONE
+  # poll. wait_poll_cycle would then return before this window's scan ran, and
+  # the watcher would be reaped with nothing absorbed. This shim holds that
+  # straddle open on every first touch of a pair.
+  install_beacon_straddle_shim "$fakebin"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=999 FM_PAUSE_RESURFACE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS="$max" \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
-    reap "$pid"; fail "declared-wait poll failed: $(cat "$out")"
-  fi
-  reap "$pid"
+  # Wait on the poll's own last effect, not on the beacon: handle_paused_stale
+  # logs this line after it wrote the pause flag and dropped the cap markers.
+  wait_for_triage_line "$state" "$pid" "absorbed stale (paused, awaiting external"
+  grep -F "absorbed stale (paused, awaiting external" "$state/.watch-triage.log" >/dev/null \
+    || fail "declared-wait poll never absorbed the wait: $(cat "$out") $(cat "$state/.watch-triage.log")"
   ack_stopped_cycle "$state" || fail "declared-wait ack failed"
   [ -e "$state/.paused-$key" ] || fail "the declared wait was not absorbed on the pause cadence"
   [ ! -e "$state/.wedge-permanent-$key" ] \
@@ -1304,16 +1333,16 @@ test_wedge_cap_releases_after_declared_wait() {
   printf 'working: the wait is over\n' > "$statusf"
   mark_status_seen "$state" "$statusf"
   : > "$out"
+  : > "$state/.watch-triage.log"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS="$max" \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
-    reap "$pid"; fail "wait-lift poll failed: $(cat "$out")"
-  fi
-  reap "$pid"
+  wait_for_triage_line "$state" "$pid" "absorbed non-terminal stale (provably working)"
+  grep -F "absorbed non-terminal stale (provably working)" "$state/.watch-triage.log" >/dev/null \
+    || fail "wait-lift poll never reconciled the lifted wait: $(cat "$out") $(cat "$state/.watch-triage.log")"
   ack_stopped_cycle "$state" || fail "wait-lift ack failed"
 
   # The crew wedges again: the escalation must reach the supervisor off a fresh
