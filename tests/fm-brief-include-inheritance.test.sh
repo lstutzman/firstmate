@@ -227,27 +227,39 @@ test_compose_heals_a_file_with_the_base_repeated() {
   pass "compose heals a file that repeats the base, keeping the own lines once and in order"
 }
 
-test_compose_heals_an_older_base_copy_without_a_record() {
-  local d="$TMP_ROOT/heal-old"
+test_compose_heals_a_repeated_prior_base() {
+  local d="$TMP_ROOT/heal-prior" n sha
   mkdir -p "$d"
-  printf '%s\n' "rule one" "rule two" "rule three" > "$d/base"
-  { printf '%s\n' "rule one" "rule two old wording" "rule three"; printf '%s\n' "own A" "own A" "own B"; } > "$d/dest"
-  compose_into "$d/base" "$d/dest" 0 - "$d/out"
-  # Lines the base already carries and repeated own lines go; a line only the
-  # old base had cannot be told from an own line and stays.
-  expect_bytes "$d/out" $'rule one\nrule two\nrule three\nrule two old wording\nown A\nown B\n' \
-    "an older base copy kept the lines the current base already carries"
-  pass "compose drops own lines the base already carries and repeated own lines"
+  printf '%s\n' "rule one" "rule two old" > "$d/old"
+  printf '%s\n' "rule one" "rule two" > "$d/base"
+  { cat "$d/old" "$d/old"; printf '%s\n' "own A"; } > "$d/dest"
+  n=$(LC_ALL=C wc -c < "$d/old" | tr -d ' ')
+  sha=$(fm_inherit_sha256 "$d/old")
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out"
+  expect_bytes "$d/out" $'rule one\nrule two\nown A\n' "a repeated prior base was kept as own lines"
+  pass "compose drops a repeated copy of the prior base when its bytes are proven"
 }
 
-test_compose_keeps_a_missing_final_newline_and_blank_lines() {
-  local d="$TMP_ROOT/heal-nl"
+test_compose_keeps_an_unproven_older_base_as_own_lines() {
+  local d="$TMP_ROOT/keep-old"
   mkdir -p "$d"
-  printf '%s\n' "rule one" > "$d/base"
-  printf 'rule one\n\nown A\n\n\nown A\nown B' > "$d/dest"
+  printf '%s\n' "rule one" "rule two" > "$d/base"
+  { printf '%s\n' "rule one" "rule two old"; printf '%s\n' "own A"; } > "$d/dest"
   compose_into "$d/base" "$d/dest" 0 - "$d/out"
-  expect_bytes "$d/out" $'rule one\n\nown A\n\n\nown B' "blank lines or a missing final newline were altered"
-  pass "compose keeps blank lines and a missing final newline"
+  expect_bytes "$d/out" $'rule one\nrule two\nrule one\nrule two old\nown A\n' \
+    "an unproven older base was guessed at instead of kept as own lines"
+  pass "compose keeps an older base it cannot prove as own lines"
+}
+
+test_compose_keeps_own_lines_that_repeat_a_line() {
+  local d="$TMP_ROOT/keep-repeat"
+  mkdir -p "$d"
+  printf '%s\n' "rule one" "---" "" > "$d/base"
+  { printf '%s\n' "rule one" "---" ""; printf 'own A\n```\ncode\n```\nown A\n```\nmore\n```\n---\n\n\nown B'; } > "$d/dest"
+  compose_into "$d/base" "$d/dest" 0 - "$d/out"
+  expect_bytes "$d/out" $'rule one\n---\n\nown A\n```\ncode\n```\nown A\n```\nmore\n```\n---\n\n\nown B' \
+    "own lines that repeat a line, a base line, a fence or a blank line were altered"
+  pass "compose keeps own lines that repeat a line, fences, rules and blanks, and a missing final newline"
 }
 
 test_local_push_keeps_child_lines
@@ -257,7 +269,8 @@ test_remote_push_keeps_child_lines
 test_remote_failed_publish_keeps_the_old_base_recognised
 test_compose_is_idempotent_across_repeats_and_base_changes
 test_compose_heals_a_file_with_the_base_repeated
-test_compose_heals_an_older_base_copy_without_a_record
-test_compose_keeps_a_missing_final_newline_and_blank_lines
+test_compose_heals_a_repeated_prior_base
+test_compose_keeps_an_unproven_older_base_as_own_lines
+test_compose_keeps_own_lines_that_repeat_a_line
 
 echo "# all fm-brief-include-inheritance tests passed"

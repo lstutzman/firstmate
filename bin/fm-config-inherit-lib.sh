@@ -465,25 +465,31 @@ fm_inherit_receipt_put_prior() {
   fi
 }
 
-# fm_brief_include_dedupe_own <base-file-or-empty> <own> <out>
-# Copy <own> to <out> without its non-blank lines that the base carries or that
-# repeat an earlier own line. Blank lines and a missing final newline are kept.
-fm_brief_include_dedupe_own() {
-  local base=$1 own=$2 out=$3 final=1
-  [ "$(tail -c 1 "$own" | wc -l | tr -d ' ')" = 1 ] || final=0
+# fm_brief_include_drop_base_runs <base-file> <own> <out>
+# Copy <own> to <out> without any contiguous run of lines that is a whole copy
+# of the base. Every other line stays exactly as it is.
+fm_brief_include_drop_base_runs() {
+  local final=1
+  [ "$(tail -c 1 "$2" | wc -l | tr -d ' ')" = 1 ] || final=0
   awk -v final="$final" '
-    FNR == NR && FILENAME != ARGV[ARGC - 1] { seen[$0] = 1; next }
-    $0 == "" { line[++n] = $0; next }
-    ($0 in seen) { next }
-    { seen[$0] = 1; line[++n] = $0 }
-    END { for (i = 1; i <= n; i++) printf "%s%s", line[i], (i < n || final) ? "\n" : "" }
-  ' "${base:-/dev/null}" "$own" >"$out"
+    FNR == NR { base[++n] = $0; next }
+    { own[++m] = $0 }
+    END {
+      for (i = 1; i <= m; ) {
+        hit = (n > 0 && i + n - 1 <= m)
+        for (k = 1; hit && k <= n; k++) if (own[i + k - 1] != base[k]) hit = 0
+        if (hit) { i += n; continue }
+        out[++o] = own[i++]
+      }
+      for (j = 1; j <= o; j++) printf "%s%s", out[j], (j < o || final) ? "\n" : ""
+    }
+  ' "$1" "$2" >"$3"
 }
 
 # fm_brief_include_compose <base-file-or-empty> <dest> <prior-bytes> <prior-sha256> <out>
 # Write the composed brief include to <out>: the base bytes, then the home's own
-# lines from <dest>, less any line the base already carries or that repeats an
-# earlier own line (fm_brief_include_dedupe_own). The own lines are what follows the first <prior-bytes>
+# lines from <dest>, less any whole copy of the base inside them
+# (fm_brief_include_drop_base_runs). The own lines are what follows the first <prior-bytes>
 # bytes of <dest> when those bytes still hash to <prior-sha256> (the base last
 # published there); otherwise what follows a leading copy of the current base;
 # otherwise the whole of <dest>, so an edit inside the old base is re-appended
@@ -510,12 +516,18 @@ fm_brief_include_compose() {
       && [ "$(head -c 1 "$work/own" | wc -l | tr -d ' ')" = 1 ]; then
       tail -c +2 "$work/own" >"$work/own.trim" && mv -f "$work/own.trim" "$work/own" || status=1
     fi
-    # Heal a file that repeats the base: a non-blank own line the base already
-    # carries, or that repeats an earlier own line, adds nothing and is dropped.
-    # A line only an older base had cannot be told from an own line and stays.
-    if [ "$status" -eq 0 ] && [ -s "$work/own" ]; then
-      fm_brief_include_dedupe_own "$base" "$work/own" "$work/own.dedupe" \
-        && mv -f "$work/own.dedupe" "$work/own" || status=1
+    # Heal a file that repeats the base: drop a whole copy of the prior base
+    # (known by its bytes and sha256) from the start of the own lines, and every
+    # whole copy of the current base. Any other line is the home's own.
+    while [ "$status" -eq 0 ] && [ "$strip" -eq "$prior_bytes" ] 2>/dev/null && [ "$strip" -gt 0 ] \
+      && head -c "$strip" "$work/own" >"$work/prefix" 2>/dev/null \
+      && [ "$(LC_ALL=C wc -c <"$work/prefix" | tr -d ' ')" = "$strip" ] \
+      && [ "$(fm_inherit_sha256 "$work/prefix")" = "$prior_sha" ]; do
+      tail -c +"$((strip + 1))" "$work/own" >"$work/own.heal" && mv -f "$work/own.heal" "$work/own" || status=1
+    done
+    if [ "$status" -eq 0 ] && [ "$base_bytes" -gt 0 ] && [ -s "$work/own" ]; then
+      fm_brief_include_drop_base_runs "$base" "$work/own" "$work/own.heal" \
+        && mv -f "$work/own.heal" "$work/own" || status=1
     fi
   fi
   if [ "$status" -eq 0 ]; then
