@@ -22,7 +22,9 @@
 #     <state>/<task-id>.job-wait (at=, log=, marker=, host=), tied to this line by its at= stamp, so the watcher
 #     (bin/fm-watch.sh) can steer the worker once the log ends with the marker (FLEET-798);
 #   - --key takes A-Za-z0-9._- only, --corr exactly 16 hex digits, --until a UTC minute that parses;
-#   - the text is one non-empty line.
+#   - the text is one non-empty line; words that are not options are joined with single spaces, so an
+#     unquoted note works. A word starting with a dash is an option, so text that holds one goes after
+#     `--` as exactly one quoted argument.
 # Home resolution: FM_HOME (default: the code root), with FM_STATE_OVERRIDE and FM_CONFIG_OVERRIDE
 # for the state and config directories, as bin/fm-brief.sh resolves them.
 # Exit codes: 0 appended; 2 refused (nothing written); 1 the append itself failed.
@@ -94,8 +96,7 @@ while [ "$#" -gt 0 ]; do
     ;;
   -*) die "unknown option $1" ;;
   *)
-    [ "$HAVE_TEXT" -eq 0 ] || die "expected exactly one text argument"
-    TEXT=$1
+    if [ "$HAVE_TEXT" -eq 0 ]; then TEXT=$1; else TEXT="$TEXT $1"; fi
     HAVE_TEXT=1
     shift
     ;;
