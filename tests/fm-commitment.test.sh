@@ -486,6 +486,16 @@ SERVER
   assert_contains "$(jq -r '.[0].checks[0].query' <<<"$out")" "gh-axi api GET /repos/o/r/pulls?state=open" "the evidence carries the query"
   assert_not_contains "$out" "SECRET" "the credential is never printed"
 
+  # a staging-to-main promotion PR is never stacked, so it is left out of the group; the two PRs beside it still count
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now"; pr 12 'feat: two (PC-2)' fm/two staging "$now"; pr 15 'release: promote (PC-1)' staging main "$now"; } > "$dir/pulls.jsonl"
+  out=$(verdict)
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$out")" "the two PRs beside a promotion PR are still red"
+  assert_equals "1 (limit max 0): o/r#11, o/r#12 unstacked" "$(jq -r '.[0].checks[0].result' <<<"$out")" "the promotion PR is not in the reported group"
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now"; pr 15 'release: promote (PC-1)' staging main "$now"; } > "$dir/pulls.jsonl"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a feature PR beside only a promotion PR is green"
+  { pr 11 'feat: one (PC-1)' fm/one staging "$now"; pr 16 'fix: hot (PC-2)' fm/hot main "$now"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "another PR into main still counts"
+
   # red: a blocked-by link relates PRs that share no parent
   { pr 21 'fix (PC-4)' fm/four staging "$now"; pr 22 'fix (PC-5)' fm/five staging "$now"; } > "$dir/pulls.jsonl"
   assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocks relation makes two PRs related"
