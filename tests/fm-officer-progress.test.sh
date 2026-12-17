@@ -2364,7 +2364,7 @@ test_top_of_mind_false_starts() {
   stub_sleep
   local file="$WORLD_HOME/data/officers/progress/$DATE.json"
   # FLEET-761's case: a backlog row named *-call mentions a Bug-labelled scan fix and inherited its class.
-  printf '## Queued\n\n- [ ] ta-rescrub-call - raise the re-scrub call for stored copies after the PC-71 scan fix lands\n' > "$WORLD_HOME/data/backlog.md"
+  printf '## Queued\n\n- [ ] ta-rescrub-call - raise the re-scrub call for stored copies after the PC-71 scan fix lands\n- [ ] archive-rescrub - Re-scrub the stored archive copies (kind: security)\n' > "$WORLD_HOME/data/backlog.md"
   linear_items 'PC-71=Scan fix: lone surrogate hides a secret' 'PC-72=Fix the export crash'
   printf '{"PC-71":["Bug"],"PC-72":["Bug"]}\n' > "$WORLD/labels.json"
   cat > "$WORLD/top-of-mind.json" <<'JSON'
@@ -2391,6 +2391,14 @@ JSON
   assert_contains "$reasons" 'drain=Already under way' 'an under-way ask never starts'
   assert_contains "$(jq -r '.asks_for_lee[] | .id + "=" + .reason' "$file")" 'ta-rescrub-call=Lee'"'"'s call' \
     'a call row is listed for Lee, not started'
+  assert_contains "$(jq -r '.asks_for_lee[] | .id + "=" + .reason' "$file")" 'archive-rescrub=Outside automatic-start authority: re-scrub' \
+    'a re-scrub is reserved for Lee, not started'
+  local replies
+  replies="$(sed -n '/^## Captain'"'"'s Log replies, not started automatically: judge each$/,/^## /p' "$WORLD_HOME/data/officers/progress/$DATE.md")"
+  assert_contains "$replies" '- agency: I only said no personal details. I did not say to not keep agency details. Start keeping agency details' \
+    'a Captain'"'"'s Log reply that may be a directive is listed for judgement'
+  assert_contains "$replies" '- keep: (1) Keep it as it is' 'every Captain'"'"'s Log reply is listed'
+  assert_not_contains "$replies" 'fresh' 'a chat ask is not listed as a Captain'"'"'s Log reply'
   pass 'progress: Top of Mind answers, under-way asks and Lee calls are never starts'
 }
 
