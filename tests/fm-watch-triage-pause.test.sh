@@ -2059,7 +2059,7 @@ test_stale_job_wait_record_is_not_authoritative() {
   job_done_round "$dir" || fail "the watcher did not reach a steady round"
   [ ! -s "$dir/send.log" ] || fail "a job-wait record from an older declaration steered the worker"
   dir=$(job_done_steer_case job-unreadable-log $'compiling\n== done' 0)
-  /usr/bin/trash "$dir/run4.log"
+  rm -f "$dir/run4.log"
   job_done_round "$dir" || fail "the watcher did not reach a steady round"
   [ ! -s "$dir/send.log" ] || fail "an unreadable log was treated as a finished job"
   pass "an older declaration's record and an unreadable log never steer the worker"
