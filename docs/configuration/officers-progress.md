@@ -16,11 +16,13 @@ Before any ask can become a start candidate, deterministic rules (no model) list
 - An answer or dismissal, not an ask: a bare yes, no or ok, `never mind`, or ignore, disregard, skip or drop followed by this, that, it, these or those and then punctuation or the end (for example `Ignore this, its not a big deal`); `Skip flaky retries` or `Drop the unused cache` is an ordinary ask.
 - A question: text that ends with `?`, opens with why, what, how, when, where or who followed by a verb such as is, are, do or can, or opens with is, are or should followed by a subject such as we, you, it or this; an imperative such as `Do the calculator rework next` is an ordinary ask.
 - An approval or merge word (approve or merge followed by `PR`, `#<number>`, a Linear identifier such as `PC-123` or a commit SHA, a whole reply such as `approved`, `Approved, thanks` or `Merge it`, `lgtm`, or `ship it`; `Merge the two dashboards` is an ordinary ask): it joins the PR or work it matches as evidence and supplies no authority, and one that matches nothing is listed, never started.
+- A Captain's Log reply: an ask said only on the Captain's Log, with no recorded work or links, that does not start `Start fix`; it is also listed in `log_replies` for judgement.
 - A duplicate: a later ask in the same run whose normalised title equals an earlier ask's (work already recorded is covered by the join rules below).
 When a rule is unsure, the ask is listed rather than started.
 Every `not-started` ask and every `under-way` or `waiting` ask is checked against current home records and open PRs.
 A waiting ask is listed with the reason `waiting (Top of Mind status)` and is never automatically started.
-A not-started or under-way ask with no recorded work in flight becomes a start candidate under the existing classes and exclusions; a matching task, Linear identifier, work title (ignoring punctuation and case), or link joins the ask to that work instead of creating another start, and a matching Linear issue joins the ask to every home record that links that issue.
+An under-way ask that records no work is listed with the reason `Already under way (Top of Mind status); it records no work to restart` and is never automatically started.
+A not-started ask with no recorded work in flight, or an under-way ask whose recorded work is not in flight, becomes a start candidate under the existing classes and exclusions; a matching task, Linear identifier, work title (ignoring punctuation and case), or link joins the ask to that work instead of creating another start, and a matching Linear issue joins the ask to every home record that links that issue.
 Team Linear identifiers named anywhere in a fresh ask are read as requested-root subtrees for that run.
 The digest's Top of Mind section lists each ask's start request or its reason for waiting, including the held task, active task or PR, other owner home, or completed or unknown work.
 Matched work keeps its own owner home and disposition.
@@ -107,6 +109,7 @@ A dropped ask is set aside before matching, so it never joins, reclassifies, or 
 A second copy of a start (the same Linear identifier, or the same home and id) is dropped as a duplicate.
 A Top of Mind ask whose title matches a row's title once punctuation and case are ignored joins that work instead of becoming a candidate, and an ask that matches no row but matches an open PR's title is dropped as a duplicate of that PR; fleet records keep their own identity, so two backlog rows that share a title both remain candidates.
 Every dropped item is listed in `excluded` and the digest with its reason, and a dropped ask also in the Top of Mind section; nothing is dropped silently.
+A backlog row whose id ends `-call` is a call only Lee can make: it is always an ask for Lee, never a start.
 Code-review findings and bugs start under their recorded class even when their titles or descriptions mention business, product, wording, legal, payments, billing, pricing, or restricted operations.
 Only an explicit ask overrides that classification: an `Ask Lee:`, `Ask for Lee:`, `Lee ask:`, `Decision for Lee:`, `Need Lee:`, or `Needs Lee:` line (a spaced ` - ` may replace the colon), or a `Needs Lee to ...` marker, identifies the decision or action Lee must take.
 Bulleted lines and Markdown headings or bold markers may wrap those prefixes.
