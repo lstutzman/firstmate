@@ -545,12 +545,13 @@ SERVER
     FM_HOME="$(new_home stack-bad)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "a malformed stack check was accepted: $bad"
   done
 
-  # independence notes: an opt-in exemption for the children of a named parent
+  # independence notes: an exemption for open children of any one parent
   local sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb sha_c=cccccccccccccccccccccccccccccccccccccccc
   local note_a note_b
-  printf '{"PC-1":{"parent":"PC-100"},"PC-2":{"parent":"PC-100"},"PC-3":{"parent":"PC-200"},"PC-6":{"parent":"PC-100"},"PC-7":{"parent":"PC-200"},"PC-8":{"blocks":["PC-6"]},"PC-9":{"parent":"PC-100","blocks":["PC-10"]},"PC-10":{"parent":"PC-100"}}' > "$dir/linear.json"
+  printf '{"PC-1":{"parent":"PC-100"},"PC-2":{"parent":"PC-100"},"PC-3":{"parent":"PC-200"},"PC-6":{"parent":"PC-100"},"PC-7":{"parent":"PC-200"},"PC-8":{"blocks":["PC-6"]},"PC-9":{"parent":"PC-100","blocks":["PC-10"]},"PC-10":{"parent":"PC-100"},"PC-11":{"parent":"PC-200","blocks":["PC-12"]},"PC-12":{"parent":"PC-200"}}' > "$dir/linear.json"
   rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0, "independence_parents": ["PC-100"]}])]'
-  FM_HOME="$(new_home stack-exempt)" bash "$COMMIT" seed --file "$file" >/dev/null || fail "an independence_parents check was refused"
+  FM_HOME="$(new_home stack-exempt)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "a stack check with independence_parents was accepted"
+  rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0}])]'
   home=$(new_home stack-exempt2)
   FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null
   note_a="pc-independence-note: other=12 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
@@ -569,7 +570,7 @@ SERVER
   assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a note whose SHA no longer matches either head stays red"
   { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a" "pc-independence-note: other=12 head=abc other-head=def merge-tree=clean"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b" "$note_b"; } > "$dir/pulls.jsonl"
   assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "an abbreviated SHA under seven characters is no note"
-  # a note in a PR comment counts, and a comment is read only for a group under an exempt parent
+  # a note in a PR comment counts, and a comment is read only for a group that shares a parent
   { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a"; pr 12 'feat: two (PC-2)' fm/two staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
   printf 'looks good\n%s\n' "$note_a" > "$dir/comments-11.txt"
   printf '%s\n' "$note_b" > "$dir/comments-12.txt"
@@ -579,19 +580,28 @@ SERVER
   printf '%s\n' "${note_b/clean/conflict}" >> "$dir/comments-12.txt"
   assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a conflict note at the current heads beats a clean one"
   rm -f "$dir"/comments-*.txt
-  # a pair under a non-exempt parent stays red even with notes, and reads no comments
+  # a pair under a parent other than PC-4952 or PC-100 is left out with notes on both PRs, and its comments are read
   { pr 13 'feat: three (PC-3)' fm/three staging "$now" "" "$sha_a" "pc-independence-note: other=14 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
     pr 14 'feat: seven (PC-7)' fm/seven staging "$now" "" "$sha_b" "pc-independence-note: other=13 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"; } > "$dir/pulls.jsonl"
-  : > "$dir/gh.calls"
-  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a pair under a non-exempt parent stays red even with notes"
-  assert_no_grep 'comments' "$dir/gh.calls" "no comment is read for a group outside the exempt parents"
-  # a pair related by a blocks link, not the exempt parent, stays red even with notes
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a pair under any shared parent, each with a clean note at both heads, is green"
+  # the same pair with a stale head SHA on one note stays red
+  { pr 13 'feat: three (PC-3)' fm/three staging "$now" "" "$sha_c" "pc-independence-note: other=14 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
+    pr 14 'feat: seven (PC-7)' fm/seven staging "$now" "" "$sha_b" "pc-independence-note: other=13 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a stale head SHA under another parent stays red"
+  # the same pair with notes on one PR only stays red
+  { pr 13 'feat: three (PC-3)' fm/three staging "$now" "" "$sha_a" "pc-independence-note: other=14 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
+    pr 14 'feat: seven (PC-7)' fm/seven staging "$now" "" "$sha_b"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a one-sided note under another parent stays red"
+  # a pair related by a blocks link, not a shared parent, stays red even with notes
   { pr 15 'feat: eight (PC-8)' fm/eight staging "$now" "" "$sha_a" "pc-independence-note: other=16 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
     pr 16 'feat: six (PC-6)' fm/six staging "$now" "" "$sha_b" "pc-independence-note: other=15 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"; } > "$dir/pulls.jsonl"
   assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocked-by pair is not independent lanes, so notes do not cover it"
   { pr 18 'feat: nine (PC-9)' fm/nine staging "$now" "" "$sha_a" "pc-independence-note: other=19 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
     pr 19 'feat: ten (PC-10)' fm/ten staging "$now" "" "$sha_b" "pc-independence-note: other=18 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"; } > "$dir/pulls.jsonl"
-  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocks link between two children of the exempt parent stays red even with notes"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocks link between two children of one parent stays red even with notes"
+  { pr 20 'feat: eleven (PC-11)' fm/eleven staging "$now" "" "$sha_a" "pc-independence-note: other=21 head=${sha_a:0:12} other-head=${sha_b:0:12} merge-tree=clean"
+    pr 21 'feat: twelve (PC-12)' fm/twelve staging "$now" "" "$sha_b" "pc-independence-note: other=20 head=${sha_b:0:12} other-head=${sha_a:0:12} merge-tree=clean"; } > "$dir/pulls.jsonl"
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocks link under another parent stays red even with notes"
   # three PRs: green only when every unstacked pair is covered
   n3() { printf 'pc-independence-note: other=%s head=%s other-head=%s merge-tree=clean' "$1" "$2" "$3"; }
   { pr 11 'feat: one (PC-1)' fm/one staging "$now" "" "$sha_a" "$(n3 12 "${sha_a:0:12}" "${sha_b:0:12}")" "$(n3 17 "${sha_a:0:12}" "${sha_c:0:12}")"
@@ -607,10 +617,6 @@ SERVER
   : > "$dir/gh-fail"
   assert_equals "amber" "$(jq -r '.[0].colour' <<<"$(verdict)")" "an unreadable GitHub is amber under an exempt parent too"
   rm -f "$dir/gh-fail"
-  for bad in '"independence_parents": "PC-100"' '"independence_parents": ["pc-100"]' '"independence_parents": []' '"independence_parents": ["PC-100", "PC-100"]'; do
-    rules_json "$file" "[rule(1, checks=[{\"id\": \"c\", \"kind\": \"stack\", \"repo\": \"o/r\", \"team\": \"PC\", \"max\": 0, $bad}])]"
-    FM_HOME="$(new_home stack-bad2)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "a malformed independence_parents was accepted: $bad"
-  done
   rules_json "$file" '[rule(1, checks=[{"id": "c", "kind": "gh", "repo": "o/r", "q": "is:pr", "max": 0, "independence_parents": ["PC-100"]}])]'
   FM_HOME="$(new_home stack-bad3)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "independence_parents was accepted on a gh check"
   # line-merged files: overlap confined to files assemble-pile merges line by line is independent with no note and no exempt parent
@@ -650,7 +656,7 @@ SERVER
   { for i in $(seq 2999); do printf 'a/%d.cs\n' "$i"; done; printf 'ui-text-seed.lock.txt\n'; } > "$dir/files-13.txt"
   assert_equals "amber" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a list of 3000 files may be cut short and is amber"
   # with both exemptions, a pair that overlaps elsewhere still needs its notes
-  rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0, "independence_parents": ["PC-100"], "line_merged_files": ["ui-text-seed.lock.txt"]}])]'
+  rules_json "$file" '[rule(1, checks=[{"id": "unstacked", "kind": "stack", "repo": "o/r", "team": "PC", "window_hours": 48, "max": 0, "line_merged_files": ["ui-text-seed.lock.txt"]}])]'
   home=$(new_home stack-both)
   FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "both exemptions were refused"
   printf 'shared/x.cs\nui-text-seed.lock.txt\n' > "$dir/files-11.txt"
