@@ -1565,10 +1565,16 @@ do_relaunch() {
         # shellcheck source=bin/fm-backlog-transition-lib.sh
         . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
       fi
-      if fm_backlog_transition_applies "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$DATA" "$KIND" \
-        && fm_backlog_row_probe "$DATA" "$ID" \
-        && ! fm_backlog_row_dispatchable "$FM_BACKLOG_ROW_STATE"; then
-        die "task $ID's backlog item reads '$FM_BACKLOG_ROW_STATE' (state, held, blocked), which bin/fm-spawn.sh will not relaunch; the agent was not touched. Answer or release a captain hold first (bin/fm-captain-hold.sh answer $ID --decision-file - --release ...)"
+      if fm_backlog_transition_applies "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$DATA" "$KIND"; then
+        if ! fm_backlog_row_probe "$DATA" "$ID"; then
+          [ "$FM_BACKLOG_ROW_RESULT" = not_found ] \
+            && die "task $ID has no backlog item in this home, which bin/fm-spawn.sh will not relaunch; the agent was not touched"
+          die "task $ID's backlog item could not be read before relaunch ($FM_BACKLOG_ROW_ERROR); the agent was not touched"
+        fi
+        fm_backlog_row_dispatchable "$FM_BACKLOG_ROW_STATE" \
+          || die "task $ID's backlog item reads '$FM_BACKLOG_ROW_STATE' (state, held, blocked), which bin/fm-spawn.sh will not relaunch; the agent was not touched. Answer or release a captain hold first (bin/fm-captain-hold.sh answer $ID --decision-file - --release ...)"
+      elif [ "$?" -eq 2 ]; then
+        die "task $ID's backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR), which bin/fm-spawn.sh will not relaunch; the agent was not touched"
       fi
       ;;
     secondmate)

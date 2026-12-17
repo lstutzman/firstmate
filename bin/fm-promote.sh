@@ -416,10 +416,13 @@ EOF
   case "$MODE:$FORGE" in
     local-only:* | *:gerrit | *:external) ;;
     *)
-      printf '%s\n' "$(fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "${PROMOTE_PROJECT:+$(basename "$PROMOTE_PROJECT")}")"
+      case "$PR_DRAIN" in
+        '' | production-outage) printf '%s\n' "$(fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "${PROMOTE_PROJECT:+$(basename "$PROMOTE_PROJECT")}")" ;;
+      esac
       # A project that declares CI slots or a PR freeze never holds a ship start: the worker runs the pre-PR check
       # (bin/fm-pr-drain.py gate), which holds for a no-PR order, a PR freeze or a PR drain that is on.
       if [ -n "$PROMOTE_PROJECT" ] &&
+        { [ -z "$PR_DRAIN" ] || ! python3 "$FM_ROOT/bin/fm-pr-drain.py" slots-class "$PR_DRAIN"; } &&
         { [ -n "$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-project-mode.sh" --ci-slots "$(basename "$PROMOTE_PROJECT")" 2>/dev/null)" ] ||
           [ -s "$CONFIG/pr-freeze" ]; }; then
         printf '\n%s\n' "$(fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$(basename "$PROMOTE_PROJECT")" "$ID")"

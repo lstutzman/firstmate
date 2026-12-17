@@ -642,6 +642,8 @@ test_promotion_carries_the_pr_drain_class() {
     || fail "the promoted brief does not carry the PR drain class line"
   grep -qx 'PR drain: lee-explicit' "$home/data/$id/ship-instructions.md" \
     || fail "the ship instructions do not carry the PR drain class line"
+  assert_no_grep 'PR drain check:' "$home/data/$id/ship-instructions.md" \
+    "an exempt drain class still received the PR drain hold rule"
   [ "$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import importlib.util as u; s=u.spec_from_file_location("d", sys.argv[1]+"/fm-pr-drain.py"); m=u.module_from_spec(s); s.loader.exec_module(m); print(m.task_drain_class(sys.argv[2]))' "$ROOT/bin" "$id")" = lee-explicit ] \
     || fail "fm-pr-drain.py does not read the promoted task's class"
   pass "fm-promote: --pr-drain validates its class and reaches the brief fm-pr-drain.py reads"
