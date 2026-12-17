@@ -235,7 +235,7 @@ test_list_exclusions_documents_reasons() {
 }
 
 test_family_map_labels_this_contract() {
-  local fam safe safe_max scheduled_first
+  local fam safe safe_max scheduled_first longest
   fam=$("$RUNNER" --list --family pure-contract-unit)
   printf '%s\n' "$fam" | grep -Fq 'tests/fm-test-isolation-proof.test.sh' \
     || fail "fm-test-isolation-proof.test.sh must map to pure-contract-unit"
@@ -248,9 +248,15 @@ test_family_map_labels_this_contract() {
   [ "$safe_max" -eq 4 ] || fail "runner exposed the wrong watcher family worker cap: $safe_max"
   safe_max=$("$RUNNER" --concurrent-safe-family-jobs-max pure-contract-unit)
   [ "$safe_max" -eq 4 ] || fail "runner exposed the wrong contract-unit family worker cap: $safe_max"
+  # Oracle: the family member with the largest recorded CI hint.
+  longest=$("$RUNNER" --list --family watcher-wake-lock \
+    | awk -F '\t' 'NR == FNR { member[$1] = 1; next }
+        ($1 in member) && $2 + 0 > best { best = $2 + 0; path = $1 }
+        END { print path }' - "$ROOT/tests/fm-test-ci-timings.tsv")
+  [ -n "$longest" ] || fail "no watcher family member has a recorded CI hint"
   scheduled_first=$("$RUNNER" --list-scheduled --family watcher-wake-lock | head -n 1)
-  [ "$scheduled_first" = tests/fm-watch-triage.test.sh ] \
-    || fail "runner scheduled the watcher family out of longest-hint order: $scheduled_first"
+  [ "$scheduled_first" = "$longest" ] \
+    || fail "runner scheduled the watcher family out of longest-hint order: $scheduled_first, expected $longest"
   pass "isolation-proof contract test is family-mapped"
 }
 
