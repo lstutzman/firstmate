@@ -1311,7 +1311,7 @@ SIGNALS
     signals=0
     while IFS= read -r template; do
       [ -n "$template" ] || continue
-      line=$(printf '%s' "$template" | sed -e 's/\[\(--key <slug>\)\]/\1/' \
+      line=$(printf '%s' "$template" | sed -e 's/\[\(--key <slug>\)\]/\1/' -e 's/\[\(--wait-host <host>\)\]/\1/' \
         -e 's/<cause>/tool/g' -e 's#<kind>/<ref>#pr/owner/repo/1#g' \
         -e 's/<YYYY-MM-DDTHH:MMZ>/2099-01-01T00:00Z/g' \
         -e "s#<branch>#fm/$id#g" \
@@ -1328,6 +1328,38 @@ SIGNALS
 $templates
 SIGNALS
     [ "$signals" -ge 6 ] || fail "$kind brief instructed only $signals status signals"
+    # The brief's job-wait command must be accepted as written, bare --wait-job included,
+    # and write the job-wait record the watcher reads (FLEET-798). Run it with and without
+    # the optional --wait-host.
+    # shellcheck disable=SC2016 # Match literal backticks and angle brackets in the generated brief.
+    waitform=$(grep -o '`status awaiting --wait-job --wait-log[^`]*`' "$brief" | head -n 1 | tr -d '`')
+    [ -n "$waitform" ] || fail "$kind brief shows no job-wait command with --wait-log"
+    for needle in '--wait-marker <text>' '[--wait-host <host>]' '--until <YYYY-MM-DDTHH:MMZ>'; do
+      case "$waitform" in *"$needle"*) ;; *) fail "$kind job-wait command lacks $needle: $waitform" ;; esac
+    done
+    for withhost in 0 1; do
+      rm -f "$home/state/$id.job-wait"
+      if [ "$withhost" -eq 1 ]; then
+        line=$(printf '%s' "$waitform" | sed -e 's/\[\(--wait-host <host>\)\]/\1/' -e 's/<host>/deepthought/')
+      else
+        line=$(printf '%s' "$waitform" | sed -e 's/ \[--wait-host <host>\]//')
+      fi
+      line=$(printf '%s' "$line" | sed -e 's#<path>#/tmp/job.log#' -e 's/<text>/DONE/' \
+        -e 's/<YYYY-MM-DDTHH:MMZ>/2099-01-01T00:00Z/' -e 's/{[^}]*}/job running/g')
+      bash -c "${cmd} ${line#status }" || fail "$kind job-wait command was refused: $waitform"
+      tail -n 1 "$home/state/$id.status" | grep -q '^awaiting \[wait=job\] .*until 2099-01-01T00:00Z' \
+        || fail "$kind job-wait command wrote no dated [wait=job] line"
+      grep -qx 'log=/tmp/job.log' "$home/state/$id.job-wait" || fail "$kind job-wait command wrote no job-wait log"
+      grep -qx 'marker=DONE' "$home/state/$id.job-wait" || fail "$kind job-wait command wrote no job-wait marker"
+      if [ "$withhost" -eq 1 ]; then
+        grep -qx 'host=deepthought' "$home/state/$id.job-wait" || fail "$kind job-wait record lost --wait-host"
+      else
+        grep -qx 'host=' "$home/state/$id.job-wait" || fail "$kind job-wait record names a host nobody gave"
+      fi
+    done
+    # shellcheck disable=SC2016 # Match literal backticks in the generated brief.
+    assert_grep 'In Claude Code, start the job with Bash `run_in_background` or a Monitor task, never a shell `&`' "$brief" \
+      "$kind brief does not tell Claude Code workers how to start a job that wakes them"
     # An unkeyed blocker closes with the brief's own resolve instruction in its
     # unkeyed form; a worker cannot name the synthetic key the classifier files.
     blocked=$(printf '%s\n' "$templates" | grep '^status blocked --cause <cause> "' | head -n 1)
