@@ -17,6 +17,7 @@ file	relay-and-intake.md	Relay and intake
 file	process-events.md	Process events
 file	lavish-review-boards.md	Lavish review boards
 file	environment-variables.md	Environment variables reference
+file	built-in-skills.md	Skills and related documentation
 h2	index	Find a setting
 h2	index	Orchestrator behavior
 h2	home-and-state.md	FM_HOME
@@ -65,6 +66,7 @@ h2	away-and-alarms.md	Validating-run deferral
 h2	away-and-alarms.md	Pause ceiling
 h2	away-and-alarms.md	Superseded declared-wait wake
 h2	away-and-alarms.md	Silent paused rechecks
+h2	away-and-alarms.md	Fast watcher wake
 h2	away-and-alarms.md	Finished-and-parked stale alarm bound
 h2	away-and-alarms.md	Control park stale alarm bound
 h2	dispatch.md	Crew dispatch profiles
@@ -118,3 +120,5 @@ h2	process-events.md	Trusted external process-event adapters
 h2	process-events.md	Process-to-event sources
 h2	environment-variables.md	Environment variables
 h3	lavish-review-boards.md	Process-to-event sources	Crew-hosted Lavish review boards
+h2	built-in-skills.md	Built-in skills
+h2	built-in-skills.md	Related documentation

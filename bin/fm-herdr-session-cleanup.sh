@@ -143,8 +143,14 @@ fm_herdr_cleanup_journal_matches() { # <title> <session> <home-real>
   while IFS= read -r journal; do
     [ -n "$journal" ] || continue
     [ -f "$journal" ] && [ ! -L "$journal" ] || continue
-    id=$(basename "$journal" "$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX")
+    id=${journal##*/}
+    id=${id%"$FM_BACKEND_HERDR_PRESENTATION_JOURNAL_SUFFIX"}
     fm_task_id_creation_valid "$id" || continue
+    # The title's token must equal the journal token for the full label to
+    # match. Reject impossible filenames before reading the journal; keep
+    # checking every plausible alias (e.g. task and fm-task) on every scan.
+    expected=$(fm_backend_herdr_projection_workspace_label "$id" "$token")
+    [ "$expected" = "$title" ] || continue
     fm_backend_herdr_projection_journal_snapshot "$journal" "$id" || continue
     if [ "$FM_BACKEND_HERDR_JOURNAL_VERSION" = 2 ]; then
       journal_home=$(fm_backend_herdr_projection_home_identity \

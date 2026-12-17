@@ -4,7 +4,100 @@ Part of the [configuration reference](../configuration.md).
 
 ## Harness support
 
-claude, codex, opencode, pi, pi-signed, grok, kimi, cursor, and omp are empirically verified for crewmate and secondmate launches; gemini is verified for crewmate and scout launches only, and [README requirements](../../README.md#requirements) own the set supported for the primary session.
+claude, codex, opencode, pi, pi-signed, grok, kimi, cursor, and omp are empirically verified for crewmate and secondmate launches; gemini is verified for crewmate and scout launches only.
+[Requirements](#requirements) lists the verified primary harnesses.
+
+### Requirements
+
+- A verified primary agent harness: Claude Code, Grok, Pi, `pi-signed`, Oh My Pi (`omp`), Codex, OpenCode, Cursor Agent CLI, or Antigravity CLI (`agy`).
+- Git and the GitHub CLI, authenticated through `gh auth login`.
+- The CLI and dependencies for your selected runtime backend; tmux is the reference default.
+
+The first mate detects supported missing or outdated tools and offers their install or upgrade after you approve.
+Backend-specific setup is linked in [Related documentation](built-in-skills.md#related-documentation).
+
+### Recommended harnesses
+
+**Claude Code, Grok, and Pi are equal co-primary recommendations** for running the primary firstmate session, with `pi-signed` supported as Pi's distinct signed-wrapper identity.
+Claude Code uses tracked Stop and StopFailure hooks for [tokenless watcher re-arm and rewake](../watcher-continuity.md#claude-stop-hook), including API-error turn ends, Grok uses background-notify wake cycles, and Pi uses its tracked primary watcher extension.
+All three have verified turn-end guard paths when launched with their documented setup.
+Pick whichever one matches your subscription and workflow.
+
+Oh My Pi (`omp`), a Pi fork, is verified as a primary with the same extension-owned watcher model as Pi and a stronger turn-end guard: its blocking `session_stop` hook compels a continuation instead of requesting one.
+Codex and OpenCode are also verified and supported as primary harnesses.
+Codex uses bounded foreground checkpoints by default and offers a [model-free native Stop park](supervision.md#codex-native-stop-park-configcodex-stop-park).
+OpenCode uses a TUI plugin.
+Cursor Agent CLI is verified as a primary too, using a tracked project-scope `.cursor/hooks.json` whose `stop` hook parks on the watcher between turns, closest in shape to Claude Code's.
+Launch it with `--trust`, or none of its project hooks load; it also has no turn-end hook in headless `cursor-agent -p`, so run the primary session interactively.
+Antigravity CLI (`agy`) is verified as a primary too, using a tracked project-local `.agents/hooks.json` whose Stop hook parks on the watcher between turns like Cursor's by default and offers an opt-in background rewaker (`config/agy-async`) so the session idles between turns like Claude Code's; see [its supervision protocol](../supervision-protocols/agy.md).
+
+### Install and launch
+
+```sh
+gh auth login
+git clone https://github.com/kunchenguid/firstmate
+cd firstmate
+```
+
+Then launch a supported harness from the checkout; [AGENTS.md](../../AGENTS.md) takes over from there:
+
+**Claude Code**
+
+```sh
+claude
+```
+
+**Grok**
+
+```sh
+grok --trust
+```
+
+**Pi**
+
+```sh
+pi
+# or, when the signed wrapper is installed
+FM_PI_HARNESS=pi-signed pi-signed
+```
+
+**Oh My Pi**
+
+```sh
+omp
+# or, when starting from inside a Claude Code pane
+FM_OMP_HARNESS=omp omp
+```
+
+Start `omp` with this checkout as its working directory: it auto-discovers the tracked `.omp/extensions/*.ts` files with no trust dialog, and naming them with `-e` as well would load each twice.
+
+For Grok, `--trust` is needed once per clone so project hooks and the turn-end guard load; `/hooks-trust` inside Grok works too.
+For Pi, approve the project trust prompt once per clone on first launch so the tracked `.pi/extensions/*.ts` files auto-load.
+The `/calm` toggle on Pi, and on Claude Code behind its default-off early-access function-hooks flag, hides supported transcript chrome, including canonically classified Firstmate operational user rows, and uses a Calm-only animated working presentation, a boat during active runs by default or, on Pi, the ambient spaceship that `config/calm-ship` selects, while preserving all model context and session data.
+Calm changes only presentation, not the user-role delivery, ordering, authority, persistence, or exports of the operational inputs it hides.
+The preference persists for the effective Firstmate home, and toggling it off restores ordinary rendering.
+[Calm's current behavior and supported limits](../calm.md) are separate from its [version-scoped maintainer evidence](../calm-mode-feasibility.md).
+Pi's `/supervision-model` command pins a cheaper model and a shallower reasoning effort for the supervision branch alone, from the eligible models and thinking levels Pi itself reports, and with no pin the branch normally follows your own conversation's model and effort; see the [configuration schema](supervision.md#pi-supervision-branch-model-and-effort-configsupervision-branch-model-configsupervision-branch-effort).
+
+### Example request
+
+```text
+> ahoy! look at my github project xyz, then fix the flaky login test and add dark mode
+
+# firstmate checks its toolchain (asking your consent before installing or upgrading anything),
+# clones the project under projects/ and spawns two isolated workers in the active backend.
+# Minutes later:
+
+  PR ready for review, captain: https://github.com/you/xyz/pull/42
+  (fix flaky login test - risk: low - CI green)
+
+> alright merge it
+```
+
+### More backends
+
+Setup guides for tmux (the default) and every other supported backend (herdr, zellij, Orca, cmux, Paseo, Rex, T3 Code, tern, hc) are linked in [Related documentation](built-in-skills.md#related-documentation).
+
 A ship crewmate or a secondmate also needs wired safety hooks, so by default `fm-spawn.sh` refuses one on most of these harnesses; [Safety-hook capability](#safety-hook-capability) owns that rule.
 
 ### Harness restrictions and credentials

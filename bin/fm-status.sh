@@ -4,8 +4,8 @@
 # Usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>]
 #                     [--wait-job] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] "<one short line>"
 #
-# Appends one line to <state>/<task-id>.status, then tells the opt-in fleet ledger
-# (docs/fleet-ledger.md) when config/fleet-ledger exists, exactly as a worker's hand-written
+# Appends one line to <state>/<task-id>.status, rings the opt-in fast-wake doorbell (config/watch-fast-wake),
+# then tells the opt-in fleet ledger (docs/fleet-ledger.md) when config/fleet-ledger exists, exactly as a worker's hand-written
 # append does. The line reads:
 #   <state> [key=<slug>] [cause=<cause>] [dep=<dep>] [wait=job] [corr=<id>] [at=<epoch>]: <text>[; until <time>]
 # The stamp is the clock's own epoch (status_stamp_line), so a worker never types one.
@@ -154,4 +154,9 @@ printf '%s\n' "$LINE" >>"$STATUS_FILE" || exit 1
 if [ -e "$CONFIG_DIR/fleet-ledger" ]; then
   "$SCRIPT_DIR/fm-fleet-ledger.sh" appended "$CONFIG_DIR" "$STATUS_FILE" >/dev/null 2>&1 || true
 fi
+# The opt-in fast-wake doorbell (config/watch-fast-wake) is rung by every status writer, as the
+# hand-written append in a secondmate charter does; with it off, this writes nothing.
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
+fm_watcher_ring_doorbell "$STATE_DIR" "$CONFIG_DIR" >/dev/null 2>&1 || true
 exit 0
