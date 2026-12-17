@@ -77,6 +77,22 @@ file_mtime() {
   if [ "$(uname)" = Darwin ]; then stat -f %m "$1" 2>/dev/null; else stat -c %Y "$1" 2>/dev/null; fi
 }
 
+# wait_pane_captures <count-file> <pid> <n>: 0 once the fake tmux has served n
+# capture-pane calls (FM_FAKE_TMUX_CAPTURE_COUNT_FILE) while the watcher is
+# alive, 1 if it exits first or does not get there within the 120 s hang bound.
+wait_pane_captures() {
+  local file=$1 pid=$2 want=$3 i=0 have
+  while [ "$i" -lt 1200 ]; do
+    have=$(cat "$file" 2>/dev/null || true)
+    case "$have" in ''|*[!0-9]*) have=0 ;; esac
+    [ "$have" -lt "$want" ] || return 0
+    is_live_non_zombie "$pid" || return 1
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 wait_poll_cycle() {  # <state> <pid> [limit-ticks]
   local state=$1 pid=$2 limit=${3:-300} beat first now i=0
   beat="$state/.last-watcher-beat"
@@ -142,22 +158,27 @@ mark_status_seen() {
 # reaches the wedge path, drain the resulting wake, and return the state dir.
 prime_and_ack() {
   local dir=$1 max=$2
-  local state fakebin out capture_file window key sig pid
+  local state fakebin out capture_file window key sig pid count_file
   state="$dir/state"; fakebin="$dir/fakebin"
   out="$dir/watch.out"; capture_file="$dir/pane.txt"
   window="test:fm-wedge-cap-$(basename "$dir" | sed -e 's/^wedge-cap-//' )"
   key=$(watch_window_key "$window")
   export FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)'
+  count_file="$dir/.prime-captures"; : > "$count_file"
 
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_WEDGE_MAX_ESCALATIONS="$max" \
     "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
-    reap "$pid"; fail "priming watch failed: $(cat "$out")"
-  fi
+  # The watcher captures the pane once per poll, before it classifies it, so the
+  # second capture proves the first poll ran to its end. The beacon cannot say
+  # that: it is touched twice at the top of a poll, and a pair straddling a
+  # second boundary ends a beacon wait before the scan ran.
+  wait_pane_captures "$count_file" "$pid" 2 \
+    || { reap "$pid"; fail "priming watch failed: $(cat "$out")"; }
   reap "$pid"
   ack_stopped_cycle "$state" || fail "priming ack failed"
 }

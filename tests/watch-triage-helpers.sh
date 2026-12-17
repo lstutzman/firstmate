@@ -85,6 +85,25 @@ wait_poll_cycle() {  # <state> <pid> [limit-ticks]
   return 1
 }
 
+# wait_pane_captures <count-file> <pid> <n>: 0 once the fake tmux has served n
+# capture-pane calls (FM_FAKE_TMUX_CAPTURE_COUNT_FILE) while the watcher is
+# alive, 1 if it exits first or does not get there within the 120 s hang bound.
+# A watcher that polls once a second reaches n in n seconds, so the bound only
+# lets host load slow a poll down; it fails nothing that is merely slow.
+wait_pane_captures() {
+  local file=$1 pid=$2 want=$3 i=0 have
+  while [ "$i" -lt 1200 ]; do
+    have=$(cat "$file" 2>/dev/null || true)
+    case "$have" in ''|*[!0-9]*) have=0 ;; esac
+    [ "$have" -lt "$want" ] || return 0
+    kill -0 "$pid" 2>/dev/null || return 1
+    [ "$(ps -p "$pid" -o stat= 2>/dev/null | cut -c1)" != Z ] || return 1
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 # Every wait_for_exit budget in this file is 100 ticks (10s), not because any
 # watcher takes that long to decide, but because fm-watch.sh does bounded
 # startup work before its first poll: a tighter budget reaps the process while
@@ -183,8 +202,12 @@ size_of() { LC_ALL=C wc -c < "$1" | tr -d '[:space:]'; }
 # and FM_TEST_TMUX_WINDOWS (the session inventory the recorded window must appear
 # in), which is how the dead-endpoint cases below reach `dead` and `missing`.
 wedge_threshold_round() {  # <state> <fakebin> <out> <capture> <window> <verdict> <exit|absorb>
-  local state=$1 fakebin=$2 out=$3 capture=$4 window=$5 verdict=$6 mode=$7 pid cycles=0
+  local state=$1 fakebin=$2 out=$3 capture=$4 window=$5 verdict=$6 mode=$7 pid
+  local count_file
+  count_file="$(dirname "$state")/.threshold-round-captures"
+  : > "$count_file"
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$count_file" \
     FM_CONFIG_OVERRIDE="$(dirname "$state")/config" \
     FM_FAKE_TMUX_CURRENT_COMMAND="${FM_TEST_PANE_COMMAND-grok}" \
     FM_FAKE_TMUX_WINDOWS="${FM_TEST_TMUX_WINDOWS-}" FM_FAKE_CREW_STATE="$verdict" \
@@ -198,10 +221,11 @@ wedge_threshold_round() {  # <state> <fakebin> <out> <capture> <window> <verdict
     wait_for_exit "$pid" 100 || { reap "$pid"; return 1; }
     return 0
   fi
-  while [ "$cycles" -lt 3 ]; do
-    wait_poll_cycle "$state" "$pid" 300 || { reap "$pid"; return 1; }
-    cycles=$((cycles + 1))
-  done
+  # Three whole polls: the watcher captures this lane's pane once per poll,
+  # before it classifies it, so the fourth capture proves the first three polls
+  # ran to their end. The beacon cannot say that: it is touched twice at the top
+  # of one poll, and a pair straddling a second boundary looks like two polls.
+  wait_pane_captures "$count_file" "$pid" 4 || { reap "$pid"; return 1; }
   reap "$pid"
   return 0
 }
