@@ -54,6 +54,12 @@ A hold may carry a deadline default (`--recommend`, `--default-by`, `--class`) o
 `bin/fm-captain-hold.sh --help` owns the fields and refusals, and `config/captain-hold-defaults` ships dry-run, so `answer <id> --deadline-default` only logs until the captain makes it live.
 When the wake drain prints `DEFAULTS DUE`, run that command, steer any worker with its answer as a deadline default, and tell the captain in the next report.
 Never write a default into `--decision-file`, and never present one as his decision; a real captain answer always wins and supersedes a default.
+A call the captain must answer by a fixed time carries a decision cutoff: pass `--cutoff <UTC ISO 8601 ending in Z>` to `hold`, and `--release-blocking` when the call blocks a release.
+Compute the cutoff back from the dependent's latest safe start: the time the gated work must start by, minus the time the answer takes to act on, minus a margin you state in the reason.
+`hold` refuses a release-blocking `--cause policy` call with no cutoff, and never infers the flag from prose.
+Filing pages the captain through the wedge-alarm channels and verifies delivery; a failed page arrives as a keyed `blocked` line, so act on it at once with `bin/fm-captain-hold.sh page <id>` after fixing the channel.
+When the wake drain prints `CUTOFFS DUE` or the daemon wakes you for a cutoff, surface the call to the captain in that turn; nothing answers it at the cutoff, so it stays open with no default.
+`bin/fm-captain-hold.sh --help` owns the cutoff fields, refusals and the lead window.
 When the captain says "later", that is an answer too: re-hold with `bin/fm-captain-hold.sh hold <id> --reason "<reason>" --until <date>` so the item leaves the live Captain's Call and resurfaces on its date, instead of leaving a live-looking card or fabricating a closure.
 That deferral clears the call's deadline default, because his "later" is an answer; to keep a default, pass a fresh `--default-by` later than the `--until` date.
 For a recurring dated check that is not a captain call, add `--standing` so it posts no needs-decision to main.

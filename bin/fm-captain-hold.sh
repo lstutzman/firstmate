@@ -24,9 +24,12 @@
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--origin-key <key>] [--until YYYY-MM-DD [--standing]] \
 #     [--cause <policy|credential|sudo|tool|decision|physical|external>]   (why the ask exists; default decision)
 #     [--recommend <answer> --default-by <YYYY-MM-DDTHH:MM:SSZ> --class <class> [--touches <path>]...]
+#     [--cutoff <YYYY-MM-DDTHH:MM[:SS]Z> [--release-blocking]]   (UTC decision cutoff; see DECISION CUTOFF)
 #   fm-captain-hold.sh answer <task-id> --decision-file <path|-> [--release (--phases-filed <id>[,<id>...] | --no-phases)]   (- reads stdin)
 #   fm-captain-hold.sh answer <task-id> --deadline-default
 #   fm-captain-hold.sh defaults-due
+#   fm-captain-hold.sh cutoffs-due   (open calls past or near their decision cutoff)
+#   fm-captain-hold.sh page <task-id>   (page the captain again for an open call with a cutoff)
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> (close | release (--phases-filed <id>[,<id>...] | --no-phases))
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
 #   fm-captain-hold.sh phases-open <task-id>   (exit 0 nothing outstanding; 1 lists a recorded phase missing from the backlog; 2 a row could not be read)
@@ -150,6 +153,29 @@
 # captain. A captain answer that arrives first closes the call, so the default
 # is refused; one that arrives after a default is recorded on top as a
 # `repaired` record that names the default it supersedes.
+#
+# DECISION CUTOFF (deadline-aware captain calls, FLEET-815).
+# A call the captain must answer by a fixed time (the dependent's latest safe
+# start, minus the time the answer needs to be acted on) carries `--cutoff
+# <UTC>`. The caller computes it; this script only validates, records and
+# watches it. `--release-blocking` is an explicit flag the caller passes, never
+# inferred from prose: a release-blocking `--cause policy` call with no
+# `--cutoff` is refused before anything is written. A cutoff is refused with
+# `--cause external`, `--default-by` (the call keeps no default answer) and
+# `--until`. A call with no `--cutoff` behaves exactly as before.
+# The cutoff is stored as `(decision cutoff UTC: <stamp>)` in the hold reason
+# (so on the task and on the needs-decision line the parent sees) and in a
+# private record under `state/captain-hold-cutoff/`, tied to the hold-set stamp
+# of its lifecycle so a re-held call never inherits it. Filing pages the captain
+# through the wedge-alarm channels (bin/fm-wedge-alarm-lib.sh, config/wedge-alarm;
+# wire a `command:` directive to a phone push). Delivery is the channel's own
+# exit status: a failed or absent channel is published at once as a keyed
+# `blocked [cause=tool]` line on the parent channel, and a later successful
+# `page` resolves it. `cutoffs-due` lists open calls within the lead window
+# (FM_CAPTAIN_CUTOFF_LEAD_SECS, default 7200) of, or past, their cutoff as
+# `<task-id>\t<cutoff>\t<near|past>\t<release-blocking yes|no>\t<seconds-left>\t<title>`;
+# the wake drain prints them and the supervise daemon's housekeeping wakes the
+# home once per call and band. Nothing answers the call at the cutoff.
 #
 # ONE KEYED-ANSWER INTAKE, FED BY EVERY CHANNEL.
 # "A keyed answer resolves its matching captain-held task" is a single
@@ -1390,6 +1416,9 @@ DEFAULT_RECOMMEND=''
 DEFAULT_BY=''
 DEFAULT_CLASS=''
 DEFAULT_TOUCHES=()
+CUTOFF=''
+RELEASE_BLOCKING=0
+CUTOFF_RECORD_DIR="$STATE/captain-hold-cutoff"
 
 default_record_path() { printf '%s/%s.default\n' "$DEFAULT_RECORD_DIR" "$1"; }
 
@@ -1554,6 +1583,132 @@ require_decision_shape() {  # <cause> <reason> <until> <recommend-flag>
   [ -z "$missing" ] || fail "a $cause hold names ${missing}: its reason must list the choices (for example \"1) A, 2) B\") and say which one you recommend (for example \"Recommend 1\"); a wait that is not a choice uses --cause external or tool"
 }
 
+# Normalises a UTC cutoff (HH:MMZ or HH:MM:SSZ) to HH:MM:SSZ on stdout.
+normalize_cutoff() {  # <value>
+  local v=$1
+  case "$v" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]Z) v="${v%Z}:00Z" ;;
+  esac
+  valid_utc_stamp "$v" || return 1
+  fm_utc_iso_to_epoch "$v" >/dev/null || return 1
+  printf '%s\n' "$v"
+}
+
+cutoff_record_path() { printf '%s/%s.cutoff\n' "$CUTOFF_RECORD_DIR" "$1"; }
+
+# Reads the record into CR_HOLD_SET/CR_CUTOFF/CR_RELEASE_BLOCKING/CR_OCCURRENCE; nonzero when absent.
+read_cutoff_record() {  # <task-id>
+  local path line
+  CR_HOLD_SET='' CR_CUTOFF='' CR_RELEASE_BLOCKING='' CR_OCCURRENCE=''
+  path=$(cutoff_record_path "$1")
+  [ -f "$path" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      hold_set=*) CR_HOLD_SET=${line#hold_set=} ;;
+      cutoff=*) CR_CUTOFF=${line#cutoff=} ;;
+      release_blocking=*) CR_RELEASE_BLOCKING=${line#release_blocking=} ;;
+      occurrence=*) CR_OCCURRENCE=${line#occurrence=} ;;
+    esac
+  done < "$path"
+  [ -n "$CR_HOLD_SET" ] && [ -n "$CR_CUTOFF" ] && [ -n "$CR_OCCURRENCE" ]
+}
+
+write_cutoff_record() {  # <task-id> <hold-set-stamp> <occurrence>
+  local path tmp
+  path=$(cutoff_record_path "$1")
+  mkdir -p "$CUTOFF_RECORD_DIR" || return 1
+  tmp=$(umask 077; mktemp "$CUTOFF_RECORD_DIR/.tmp.XXXXXX") || return 1
+  if ! printf 'schema=fm-captain-hold-cutoff.v1\nhold_set=%s\ncutoff=%s\nrelease_blocking=%s\noccurrence=%s\n' \
+      "$2" "$CUTOFF" "$RELEASE_BLOCKING" "$3" > "$tmp" \
+    || ! mv -f -- "$tmp" "$path"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+# Pages the captain through the wedge-alarm channels and verifies delivery from
+# the channel's own exit status. Runs in a subshell so the sourced libraries and
+# their globals never reach this script. Returns 0 only when a channel delivered.
+page_captain() {  # <summary>
+  (
+    # shellcheck disable=SC2329 # Called by the sourced wedge-alarm library.
+    log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/captain-hold-page.log" 2>/dev/null || true; }
+    # shellcheck source=bin/fm-supervisor-target-lib.sh
+    . "$SCRIPT_DIR/fm-supervisor-target-lib.sh" || exit 1
+    # shellcheck source=bin/fm-backend.sh
+    . "$SCRIPT_DIR/fm-backend.sh" || exit 1
+    # shellcheck source=bin/fm-wedge-alarm-lib.sh
+    . "$SCRIPT_DIR/fm-wedge-alarm-lib.sh" || exit 1
+    wedge_alarm_notify "$1" "$STATE/captain-hold-page.log" "firstmate: captain call needs your answer"
+    [ "$WEDGE_ALARM_DELIVERED" = 1 ]
+  )
+}
+
+# Pages for one open cutoff call and publishes a failure at once. A success
+# resolves an earlier failure for the same occurrence.
+page_cutoff_call() {  # <task-id> <occurrence> <cutoff> <title-or-id>
+  local id=$1 occurrence=$2 cutoff=$3 label=$4 key rc=0 failed_marker
+  key="captain-hold-$id-$occurrence-page"
+  failed_marker="$CUTOFF_RECORD_DIR/$id.$occurrence.page-failed"
+  if page_captain "captain call $label needs your answer by $cutoff UTC (task $id)"; then
+    if [ -e "$failed_marker" ]; then
+      fm_parent_channel_report "$FM_HOME" "$STATE" "resolved [key=$key]: the page for call $id reached the captain" "$key" || true
+      rm -f -- "$failed_marker"
+    fi
+    printf 'paged: %s (cutoff %s)\n' "$id" "$cutoff"
+    return 0
+  fi
+  mkdir -p "$CUTOFF_RECORD_DIR" && : > "$failed_marker"
+  fm_parent_channel_report "$FM_HOME" "$STATE" \
+    "blocked [key=$key] [cause=tool]: page for call $id (cutoff $cutoff UTC) was NOT delivered; the captain has not been reached. Check config/wedge-alarm, then run fm-captain-hold.sh page $id" "$key" || rc=$?
+  printf 'actionable: the page for call %s (cutoff %s) was not delivered; the captain has not been reached\n' "$id" "$cutoff" >&2
+  return 1
+}
+
+command_page() {  # <task-id>
+  local id=${1:-} ids
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  validate_slug task-id "$id"
+  read_cutoff_record "$id" || fail "task $id has no decision cutoff record"
+  require_tasks_axi
+  ids=$(open_captain_task_ids) || fail "cannot read the backlog"
+  printf '%s\n' "$ids" | grep -Fxq -- "$id" || fail "task $id is not an open captain call"
+  page_cutoff_call "$id" "$CR_OCCURRENCE" "$CR_CUTOFF" "$id" || exit 1
+}
+
+# Open calls past or near their cutoff, one tab-separated row each:
+# <task-id> <cutoff> <near|past> <release-blocking yes|no> <seconds-left> <title>.
+# Read-only on a per-wake path, like `defaults-due`: what it cannot read stays quiet.
+command_cutoffs_due() {
+  local ids id now now_epoch cutoff_epoch left band stamp rb
+  [ "$#" -eq 0 ] || { usage >&2; exit 2; }
+  [ -d "$CUTOFF_RECORD_DIR" ] || return 0
+  command -v tasks-axi >/dev/null 2>&1 || return 0
+  now=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+  now_epoch=$(fm_utc_iso_to_epoch "$now") || return 0
+  ids=$(open_captain_task_ids) || return 0
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    read_cutoff_record "$id" || continue
+    task_show "$id" || continue
+    [ "$(show_field "$TASK_SHOW_OUTPUT" state)" != "done" ] || continue
+    stamp=$(body_hold_set_timestamp "$(show_field_value "$TASK_SHOW_OUTPUT" body)")
+    [ -n "$stamp" ] && [ "$stamp" = "$CR_HOLD_SET" ] || continue
+    cutoff_epoch=$(fm_utc_iso_to_epoch "$CR_CUTOFF") || continue
+    left=$(( cutoff_epoch - now_epoch ))
+    if [ "$left" -le 0 ]; then band=past
+    elif [ "$left" -le "$(fm_cutoff_lead_secs)" ]; then band=near
+    else continue
+    fi
+    rb=no
+    [ "$CR_RELEASE_BLOCKING" != 1 ] || rb=yes
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$CR_CUTOFF" "$band" "$rb" "$left" \
+      "$(sanitize_field "$(show_field_value "$TASK_SHOW_OUTPUT" title)")"
+  done <<EOF
+$ids
+EOF
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local cause=decision parent_verb origin_key='' existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
@@ -1573,6 +1728,8 @@ command_hold() {
       --recommend) shift; DEFAULT_RECOMMEND=${1:-} ;;
       --default-by) shift; DEFAULT_BY=${1:-} ;;
       --class) shift; DEFAULT_CLASS=${1:-} ;;
+      --cutoff) shift; CUTOFF=${1:-} ;;
+      --release-blocking) RELEASE_BLOCKING=1 ;;
       --touches) shift; [ -n "${1:-}" ] || fail "--touches needs a path"; DEFAULT_TOUCHES+=("$1") ;;
       *) usage >&2; exit 2 ;;
     esac
@@ -1585,6 +1742,15 @@ command_hold() {
     || fail "--cause must be one of policy, credential, sudo, tool, decision, physical, external: $cause"
   [ -n "$reason" ] || fail "reason must not be empty"
   require_decision_shape "$cause" "$reason" "$until" "$DEFAULT_RECOMMEND"
+  if [ -n "$CUTOFF" ]; then
+    CUTOFF=$(normalize_cutoff "$CUTOFF") || fail "--cutoff must be a UTC ISO 8601 time ending in Z (YYYY-MM-DDTHH:MM[:SS]Z): $CUTOFF"
+    [ "$cause" != external ] || fail "--cutoff needs a call the captain owes; --cause external waits on another home"
+    [ -z "$DEFAULT_BY" ] || fail "--cutoff cannot be combined with --default-by: a call with a cutoff keeps no default answer"
+    [ -z "$until" ] || fail "--cutoff cannot be combined with --until: a deferral is not a decision cutoff"
+    reason="$reason (decision cutoff UTC: $CUTOFF)"
+  elif [ "$RELEASE_BLOCKING" = 1 ] && [ "$cause" = policy ]; then
+    fail "a release-blocking policy call needs --cutoff <UTC>: compute it back from the dependent's latest safe start"
+  fi
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$origin" ]; then
@@ -1604,6 +1770,8 @@ command_hold() {
   esac
   # Refused before any write, so a refused default leaves the backlog untouched.
   validate_default_request "$cause" "$hold_set" "$until"
+  [ -z "$CUTOFF" ] || [[ "$CUTOFF" > "$hold_set" ]] \
+    || fail "--cutoff must be later than the hold time so the captain can still answer: $CUTOFF"
   acquire_task_control_lock "$id"
   require_tasks_axi
   if task_show "$id"; then
@@ -1733,9 +1901,23 @@ command_hold() {
     parent_verb=paused
     close_open_hold_decision "$id" "$occurrence"
   fi
+  if [ -n "$CUTOFF" ]; then
+    local cutoff_stamp cutoff_repeat=0
+    cutoff_stamp=$(body_hold_set_timestamp "$(show_field_value "$show" body)")
+    if read_cutoff_record "$id" && [ "$CR_HOLD_SET" = "$cutoff_stamp" ] && [ "$CR_CUTOFF" = "$CUTOFF" ] \
+      && [ "$CR_OCCURRENCE" = "$occurrence" ]; then
+      cutoff_repeat=1
+    fi
+    write_cutoff_record "$id" "$cutoff_stamp" "$occurrence" \
+      || fail "could not record the decision cutoff for $id"
+  fi
   publish_parent_hold "$id" "$occurrence" "$parent_verb" "$reason" "$cause" "$until" "$origin_key"
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
+  fi
+  # Page at filing (not on an identical repeat); a failed page is published at once.
+  if [ -n "$CUTOFF" ] && [ "$cutoff_repeat" = 0 ]; then
+    page_cutoff_call "$id" "$occurrence" "$CUTOFF" "$id" >&2 || true
   fi
   printf '%s\n' "$id"
 }
@@ -3299,6 +3481,8 @@ case "${1:-}" in
   diverged) shift; command_diverged "$@" ;;
   handed-back) shift; command_handed_back "$@" ;;
   defaults-due) shift; command_defaults_due "$@" ;;
+  cutoffs-due) shift; command_cutoffs_due "$@" ;;
+  page) shift; command_page "$@" ;;
   reconcile) shift; command_reconcile "$@" ;;
   pr-policy) shift; command_pr_policy "$@" ;;
   settle-pr) shift; command_settle_pr "$@" ;;

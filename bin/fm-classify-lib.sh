@@ -612,8 +612,44 @@ status_paused_until() {  # <status-line> -> epoch on stdout
 # a hold at the time its note names. Separate from status_paused_until because the
 # watcher reads that one as a pause-only fact.
 status_captain_held_until() {  # <status-line> -> epoch on stdout
+  local cutoff
   status_is_captain_held "$1" || return 1
-  _fm_status_until_epoch "$1"
+  _fm_status_until_epoch "$1" && return 0
+  # A call with a decision cutoff is rechecked ahead of it, not on the daily cadence.
+  cutoff=$(status_cutoff_epoch "$1") || return 1
+  printf '%s\n' "$(( cutoff - $(fm_cutoff_lead_secs) ))"
+}
+
+# Deadline-aware captain calls (bin/fm-captain-hold.sh `hold --cutoff`). A call
+# with a cutoff carries `(decision cutoff UTC: <YYYY-MM-DDTHH:MM:SSZ>)` in its
+# note; that phrase is the one grammar every reader here parses. A call past or
+# within the lead window of its cutoff is actionable, never routine.
+fm_cutoff_lead_secs() {
+  local lead=${FM_CAPTAIN_CUTOFF_LEAD_SECS:-7200}
+  case "$lead" in ''|*[!0-9]*) lead=7200 ;; esac
+  printf '%s\n' "$lead"
+}
+
+status_cutoff_epoch() {  # <status-line> -> cutoff epoch on stdout; 1 when none
+  local token
+  token=$(printf '%s' "$1" \
+    | sed -n 's/.*(decision cutoff UTC: \([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z\)).*/\1/p' \
+    | head -1)
+  [ -n "$token" ] || return 1
+  fm_utc_iso_to_epoch "$token"
+}
+
+# Prints `past` or `near` (within the lead window); returns 1 for no cutoff or a far one.
+status_cutoff_class() {  # <status-line> [<now-epoch>]
+  local cutoff now=${2:-$(date -u +%s)}
+  cutoff=$(status_cutoff_epoch "$1") || return 1
+  if [ "$now" -ge "$cutoff" ]; then
+    printf 'past\n'
+  elif [ "$now" -ge "$(( cutoff - $(fm_cutoff_lead_secs) ))" ]; then
+    printf 'near\n'
+  else
+    return 1
+  fi
 }
 
 _fm_status_until_epoch() {  # <status-line> -> epoch on stdout
@@ -3815,6 +3851,12 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
       # stale classification. The side-band marker lets signal routing surface
       # the captain-owned hold without changing that established stale verdict.
       _fm_span_needs_decision=1
+      # Exception: a call past or near its decision cutoff is actionable.
+      if status_cutoff_class "$line" >/dev/null; then
+        [ -n "$events" ] && events="${events} ; "
+        events="${events}${line}"
+        rc=0
+      fi
       continue
     fi
     status_is_captain_relevant "$line" || continue
