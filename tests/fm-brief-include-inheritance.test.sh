@@ -255,7 +255,7 @@ test_compose_keeps_own_lines_that_repeat_a_line() {
   local d="$TMP_ROOT/keep-repeat"
   mkdir -p "$d"
   printf '%s\n' "rule one" "---" "" > "$d/base"
-  { printf '%s\n' "rule one" "---" ""; printf 'own A\n```\ncode\n```\nown A\n```\nmore\n```\n---\n\n\nown B'; } > "$d/dest"
+  { printf '%s\n' "rule one" "---" ""; printf $'own A\n```\ncode\n```\nown A\n```\nmore\n```\n---\n\n\nown B'; } > "$d/dest"
   compose_into "$d/base" "$d/dest" 0 - "$d/out"
   expect_bytes "$d/out" $'rule one\n---\n\nown A\n```\ncode\n```\nown A\n```\nmore\n```\n---\n\n\nown B' \
     "own lines that repeat a line, a base line, a fence or a blank line were altered"
