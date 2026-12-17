@@ -419,12 +419,12 @@ test_env_override_without_flag_file_across_generated_commands() {
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" FM_DATA_OVERRIDE="$home/data" \
     "$ROOT/bin/fm-brief.sh" env-brief-1 "repo" --project "$proj" --mode direct-PR >/dev/null \
     || fail "fm-brief.sh failed"
+  # A crewmate's brief carries the fm-status.sh command (rule 4); a secondmate charter carries the
+  # plain append, which fm-brief.sh also gives the doorbell.
   # shellcheck disable=SC2016 # The backticks match literal Markdown in brief.md.
-  brief_cmd=$(sed -n 's/^   `\(echo "{state}.*\)`$/\1/p' "$home/data/env-brief-1/brief.md")
+  brief_cmd=$(sed -n 's/^4\. Report status with `\(.*\) <state> \[options\] "{one short line}"`, written `status` below\.$/\1/p' "$home/data/env-brief-1/brief.md")
   [ -n "$brief_cmd" ] || fail "could not extract generated status command from brief.md"
-  brief_cmd=${brief_cmd//\{state\}/working}
-  brief_cmd=${brief_cmd//<epoch>/1700000000}
-  brief_cmd=${brief_cmd//\{one short line\}/env override check}
+  brief_cmd="$brief_cmd working 'env override check'"
 
   assert_absent "$home/config/watch-fast-wake" "watch-fast-wake flag must start absent"
   "$BASH" -c "$brief_cmd" || fail "generated brief status command failed when default-off"
