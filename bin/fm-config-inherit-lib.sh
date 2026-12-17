@@ -546,10 +546,44 @@ fm_brief_include_compose() {
 }
 
 # propagate_brief_include <src> <source-present> <dest-config>
+# Run the local route's composed write under the destination's inherit lock, the
+# one fm-remote-inherit.sh takes for the same item, so a push never reads a
+# generation record while another push is between its file write and its
+# record commit. A destination config dir that does not exist yet has nothing to
+# race on and takes no lock.
+propagate_brief_include() {
+  local dest_config=$3 lock='' snap='' rc
+  if [ -d "$dest_config" ] && [ ! -L "$dest_config" ]; then
+    type fm_lock_acquire_wait >/dev/null 2>&1 \
+      || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-wake-lib.sh"
+    lock="$dest_config/.fm-inherit-$FM_BRIEF_INCLUDE_FILE.lock"
+    if ! fm_lock_acquire_wait "$lock"; then
+      warn_inheritable_config_error "$FM_BRIEF_INCLUDE_FILE" "$dest_config" "cannot lock inherited destination"
+      record_inheritable_config_result "$FM_BRIEF_INCLUDE_FILE" error "cannot lock inherited destination"
+      return 1
+    fi
+  fi
+  # Compose and record from one snapshot of the base: the record is committed
+  # after the file write, and a primary edit in between must not be recorded as
+  # a base the home's file never carried.
+  if [ "$2" = 1 ] && [ -f "$1" ] && snap=$(mktemp "${TMPDIR:-/tmp}/fm-inherit-base.XXXXXX" 2>/dev/null) && cp "$1" "$snap" 2>/dev/null; then
+    propagate_brief_include_locked "$snap" "$2" "$3"
+  else
+    [ -z "$snap" ] || rm -f "$snap"
+    snap=''
+    propagate_brief_include_locked "$@"
+  fi
+  rc=$?
+  [ -z "$snap" ] || rm -f "$snap"
+  [ -z "$lock" ] || fm_lock_release "$lock" || true
+  return "$rc"
+}
+
+# propagate_brief_include_locked <src> <source-present> <dest-config>
 # The local route's composed write of brief-include.md, recorded through the
 # same per-item report as every other item. An empty composition leaves no
 # destination file; the receipt records the base published, or its absence.
-propagate_brief_include() {
+propagate_brief_include_locked() {
   local src=$1 present=$2 dest_config=$3 item=$FM_BRIEF_INCLUDE_FILE dest receipt base='' prior stage reason status
   dest="$dest_config/$item"
   receipt="$dest_config/.fm-inherit-$item.generation"

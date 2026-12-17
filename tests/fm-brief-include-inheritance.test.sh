@@ -262,6 +262,59 @@ test_compose_keeps_own_lines_that_repeat_a_line() {
   pass "compose keeps own lines that repeat a line, fences, rules and blanks, and a missing final newline"
 }
 
+# State A of FLEET-854: the local route writes the file, then the generation
+# record. A second push that overlaps that gap reads a record that does not
+# match the file, so a base that changed again is kept as the home's own lines.
+# P1 is held between its file write and its record commit; P2 pushes a newer
+# base meanwhile, which also changes the primary file P1 is still recording.
+# The lock the remote route takes makes P2 wait for P1's record, and a snapshot
+# of the base keeps that record on the base P1 wrote.
+test_overlapping_local_pushes_do_not_duplicate_the_base() {
+  local rec primary second d="$TMP_ROOT/overlap"
+  rec=$(new_home_pair overlap)
+  primary=${rec%%|*}
+  second=${rec#*|}
+  mkdir -p "$d"
+  printf '%s\n' "base v1" > "$primary/config/brief-include.md"
+  printf '%s\n' "own A" > "$second/config/brief-include.md"
+  : > "$d/r0"
+  push_local "$primary" "$second" "$d/r0" || fail "initial overlap push failed"
+  printf '%s\n' "base v2" > "$primary/config/brief-include.md"
+  # Each push is its own process, as every real caller is, so the lock sees two owners.
+  cat > "$d/push.sh" <<'PUSH'
+set -u
+root=$1 primary=$2 second=$3 mode=$4 dir=$5
+. "$root/bin/fm-config-inherit-lib.sh"
+if [ "$mode" = hold ]; then
+  orig=$(declare -f fm_inherit_receipt_commit)
+  eval "orig_${orig}"
+  fm_inherit_receipt_commit() {
+    : > "$dir/p1.paused"
+    until [ -e "$dir/p1.release" ]; do sleep 0.05; done
+    orig_fm_inherit_receipt_commit "$@"
+  }
+fi
+FM_INHERITABLE_CONFIG=brief-include.md FM_CONFIG_INHERIT_REPORT="$dir/$mode.report" \
+  propagate_inheritable_config "$primary/config" "$second/config" "$primary"
+: > "$dir/$mode.done"
+PUSH
+  bash "$d/push.sh" "$ROOT" "$primary" "$second" hold "$d" &
+  timeout 30 bash -c 'until [ -e "$1" ]; do sleep 0.05; done' _ "$d/p1.paused" || fail "the first push never reached its record commit"
+  printf '%s\n' "base v3" > "$primary/config/brief-include.md"
+  bash "$d/push.sh" "$ROOT" "$primary" "$second" free "$d" &
+  # Unlocked, the second push finishes while the first is held. Locked, it waits.
+  for _ in $(seq 1 30); do
+    [ -e "$d/free.done" ] && break
+    sleep 0.1
+  done
+  : > "$d/p1.release"
+  timeout 30 bash -c 'until [ -e "$1" ] && [ -e "$2" ]; do sleep 0.05; done' _ "$d/hold.done" "$d/free.done" \
+    || fail "an overlapping push never finished"
+  expect_bytes "$second/config/brief-include.md" $'base v3\nown A\n' \
+    "overlapping local pushes kept an older base copy as the home's own lines"
+  pass "overlapping local pushes leave one base copy and the home's own lines"
+}
+
 test_local_push_keeps_child_lines
 test_local_first_push_does_not_duplicate_a_verbatim_copy
 test_base_without_trailing_newline_is_stable
@@ -272,5 +325,6 @@ test_compose_heals_a_file_with_the_base_repeated
 test_compose_heals_a_repeated_prior_base
 test_compose_keeps_an_unproven_older_base_as_own_lines
 test_compose_keeps_own_lines_that_repeat_a_line
+test_overlapping_local_pushes_do_not_duplicate_the_base
 
 echo "# all fm-brief-include-inheritance tests passed"
