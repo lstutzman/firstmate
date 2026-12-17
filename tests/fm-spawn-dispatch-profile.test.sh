@@ -1045,11 +1045,12 @@ test_codex_omits_max_effort_for_unsupported_model() {
   pass "codex omits max for models without the catalog capability"
 }
 
-# Codex parks a crewmate launch forever on its unanswerable hook-trust modal
-# unless the launch turns the hook layer off. These two cases pin the split:
-# a crewmate runs hook-free, a secondmate keeps the project hooks that carry its
-# own primary-session turn-end guard and session-start digest.
-test_codex_crewmate_launch_disables_the_hook_layer() {
+# A codex crewmate launches with its hooks on only when its hook-trust preflight
+# reads every enabled hook trusted (tests/fm-spawn-codex-hook-trust.test.sh owns
+# the refusal and fallback cases); the fixture codex reports no hooks, which is
+# trusted. A secondmate keeps the project hooks that carry its own
+# primary-session turn-end guard and session-start digest.
+test_codex_crewmate_launch_keeps_the_trusted_hook_layer() {
   local rec id out status launch
   id=profile-codex-hooks-z4c
   rec=$(make_spawn_case profile-codex-hooks codex "$id")
@@ -1060,8 +1061,8 @@ test_codex_crewmate_launch_disables_the_hook_layer() {
   status=$?
   expect_code 0 "$status" "codex crewmate spawn should succeed"$'\n'"$out"
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
-  assert_contains "$launch" "--disable hooks" \
-    "codex crewmate launch did not disable the hook layer that blocks it on a trust modal"
+  assert_not_contains "$launch" "--disable hooks" \
+    "a trusted codex crewmate launch disabled the operator's hook guards"
   # The opposite posture: this flag RUNS the untrusted hooks instead of
   # disabling them, so a launch must never reach for it.
   assert_not_contains "$launch" "--dangerously-bypass-hook-trust" \
@@ -1074,7 +1075,7 @@ test_codex_crewmate_launch_disables_the_hook_layer() {
   # launch rather than any hook.
   assert_contains "$launch" "notify=" \
     "codex crewmate launch lost the turn-end notify program"
-  pass "a codex crewmate requests no hook layer and keeps its turn-end signal"
+  pass "a trusted codex crewmate keeps its hook layer and its turn-end signal"
 }
 
 test_codex_secondmate_launch_keeps_the_hook_layer() {
@@ -3194,7 +3195,8 @@ test_codex_permission_modes() {
         assert_not_contains "$launch" '--disable hooks' "secondmate must retain primary hooks"
         assert_not_contains "$launch" 'notify=' "secondmate must retain its own turn-end wiring"
       else
-        flags+='--disable hooks -c '
+        flags+='-c '
+        assert_not_contains "$launch" '--disable hooks' "a trusted Codex $kind must keep its hooks on"
         assert_contains "$launch" 'notify=' "worker must retain its turn-end notification"
       fi
       assert_contains "$launch" "$flags" "permission selection changed model, effort, or hook flags"
@@ -3306,7 +3308,7 @@ test_claude_threads_model_and_effort
 test_codex_threads_model_and_effort
 test_codex_threads_model_and_max_effort
 test_codex_omits_max_effort_for_unsupported_model
-test_codex_crewmate_launch_disables_the_hook_layer
+test_codex_crewmate_launch_keeps_the_trusted_hook_layer
 test_codex_secondmate_launch_keeps_the_hook_layer
 test_codex_approval_mode_contract
 test_grok_threads_model_and_reasoning_effort

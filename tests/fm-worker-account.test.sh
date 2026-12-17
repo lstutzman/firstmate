@@ -15,6 +15,8 @@ set -u
 
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+# Drive the real hook-inventory helper against the fixture codex stub.
+unset FM_CODEX_HOOK_INVENTORY
 
 TMP_ROOT=$(fm_test_tmproot fm-worker-account)
 unset LAVISH_AXI_HOST ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN PI_CODING_AGENT_DIR OPENAI_API_KEY CODEX_HOME CODEX_API_KEY CODEX_ACCESS_TOKEN
@@ -72,6 +74,10 @@ esac
 SH
   cat > "$fakebin/codex" <<SH
 #!/usr/bin/env bash
+if [ "\${1:-}" = app-server ]; then
+  printf '%s\n' "\${CODEX_HOME-unset}" >> '$dir/codex-inventory-homes'
+  exec '$fakebin/fm-fake-codex-hook-inventory' "\$@"
+fi
 if [ "\${1:-}" = login ] && [ "\${2:-}" = status ]; then
   printf '%s\n' "\${CODEX_HOME-unset}" >> '$dir/codex-checks'
   [ -f "\${CODEX_HOME:-\$HOME/.codex}/auth.json" ]
@@ -685,6 +691,8 @@ test_codex_account_list_launches_the_named_entry() {
   assert_grep "account=$CASE/second" "$HOME_DIR/state/$id.meta" "the task record should carry the chosen account"
   [ "$(cat "$CASE/codex-checks")" = "$CASE/second" ] \
     || fail "the sign-in check should ask about the chosen account only: $(cat "$CASE/codex-checks")"
+  [ "$(cat "$CASE/codex-inventory-homes")" = "$CASE/second" ] \
+    || fail "the hook-trust inventory should be read under the chosen Codex home: $(cat "$CASE/codex-inventory-homes")"
   run_pane
   assert_grep "CODEX_HOME=$CASE/second" "$CASE/codex-worker" "the worker should run under the chosen Codex home"
   assert_grep "CODEX_API_KEY=unset" "$CASE/codex-worker" "an ambient Codex API key must not outrank the chosen account"
@@ -694,11 +702,14 @@ test_codex_account_list_launches_the_named_entry() {
   signed_in_codex_home "$HOME_DIR/user-home/.codex"
   declare_codex_accounts ordinary "$CASE/first"
   : > "$CASE/codex-checks"
+  : > "$CASE/codex-inventory-homes"
   out=$(spawn_ship "$id-ordinary" --account ordinary); rc=$?
   expect_code 0 "$rc" "the ordinary Codex entry should launch: $out"
   assert_contains "$out" "account=ordinary" "the spawn line should name the ordinary account"
   [ "$(cat "$CASE/codex-checks")" = unset ] \
     || fail "the ordinary check must run with CODEX_HOME unset: $(cat "$CASE/codex-checks")"
+  [ "$(cat "$CASE/codex-inventory-homes")" = unset ] \
+    || fail "the ordinary account's hook-trust inventory must be read with CODEX_HOME unset: $(cat "$CASE/codex-inventory-homes")"
   run_pane
   assert_grep "CODEX_HOME=unset" "$CASE/codex-worker" "the ordinary account must unset the pane's CODEX_HOME"
   pass "a declared Codex account named with --account is checked, launched on its CODEX_HOME, and recorded"

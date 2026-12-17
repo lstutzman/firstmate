@@ -5,16 +5,22 @@
 # only confirm the assumption already written into it, and what this guard
 # protects is exactly a vendor-owned surface. Codex blocks a fresh crewmate
 # launch on an unanswerable "Hooks need review" modal whenever the machine's
-# ~/.codex/hooks.json or a project's .codex/hooks.json carries a hook it has no
-# persisted trust for, so the crewmate launch requests hook disablement
-# (bin/fm-spawn.sh's launch template owns the flag and policy limitation).
+# ~/.codex/hooks.json, a plugin, or a project's .codex/hooks.json carries an
+# enabled hook it has no persisted trust for, so fm-spawn first asks Codex for
+# its hook inventory (bin/fm-codex-hook-inventory.sh) and launches with hooks
+# on only when every enabled hook is trusted; a scout otherwise requests hook
+# disablement (bin/fm-spawn.sh's launch template owns the flag and policy
+# limitation).
 #
-# The guard replays the REAL launch flags fm-spawn builds - captured from a
-# spawn driven through a fake pane - against the installed codex and verifies
-# that the requested hook disablement remains a recognized flag. Managed
-# settings can re-enable hooks after launch, so this guard pins construction
-# and capability rather than falsely treating the effective setting as a
-# portable invariant.
+# The inventory case runs the real helper against the installed codex in an
+# isolated CODEX_HOME holding one fixture hook, and proves the three verdicts
+# the launcher depends on: untrusted, trusted once the fixture home records its
+# hash, and modified once the hook changes. The flag case replays the REAL
+# fallback launch flags fm-spawn builds for a scout - captured from a spawn
+# driven through a fake pane - against the installed codex and verifies that the
+# requested hook disablement remains a recognized flag. Managed settings can
+# re-enable hooks after launch, so this guard pins construction and capability
+# rather than falsely treating the effective setting as a portable invariant.
 #
 # The Stop-output and SessionStart cases use the installed app-server and a
 # loopback Responses fixture with fixed text and no tool calls. They trust only
@@ -31,6 +37,8 @@ set -u
 
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+# Drive the real hook-inventory helper against the fixture codex stub.
+unset FM_CODEX_HOOK_INVENTORY
 
 fm_live_gate default-on FM_CODEX_HOOK_LAYER_LIVE codex python3 jq
 
@@ -38,7 +46,8 @@ CODEX_VERSION=$(codex --version 2>&1)
 TMP_ROOT=$(fm_test_tmproot fm-codex-hook-layer-live)
 
 # capture_codex_launch <name> <extra fm-spawn args...>: spawns a codex crewmate
-# against a fake pane and echoes the literal launch command firstmate sent.
+# against a fake pane, with a stub inventory holding one untrusted hook, and
+# echoes the literal launch command firstmate sent.
 capture_codex_launch() {
   local name=$1
   shift
@@ -55,7 +64,8 @@ capture_codex_launch() {
   fm_test_spawn_brief "$home" "$id"
   fm_git_worktree "$proj" "$wt" "wt-$name"
   : > "$launchlog"
-  FM_FAKE_LAUNCH_LOG="$launchlog" \
+  printf '%s\n' '[{"key":"fixture:stop:0:0","enabled":true,"trustStatus":"untrusted"}]' > "$case_dir/untrusted.json"
+  FM_FAKE_LAUNCH_LOG="$launchlog" FM_FAKE_CODEX_HOOKS="$case_dir/untrusted.json" \
     fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" "$@" >/dev/null 2>&1 ||
     fail "codex $CODEX_VERSION: fm-spawn could not build a crewmate launch"
   cat "$launchlog"
@@ -72,8 +82,12 @@ codex_global_flags() {
 
 test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmate_launch() {
   local launch flags listing
-  launch=$(capture_codex_launch ship --mode no-mistakes --yolo off)
+  launch=$(capture_codex_launch scout --scout)
   flags=$(codex_global_flags "$launch")
+  case " $flags " in
+    *' --disable hooks '*) ;;
+    *) fail "codex $CODEX_VERSION captured untrusted-inventory scout launch did not request hook disablement" ;;
+  esac
   case " $flags " in
     *' --approve-for-me '*) ;;
     *) fail "codex $CODEX_VERSION captured launch omitted --approve-for-me" ;;
@@ -97,7 +111,63 @@ test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmat
   printf '%s\n' "$listing" | awk '{ print $1 }' | grep -qx hooks ||
     fail "codex $CODEX_VERSION omitted the hook feature from the captured crewmate launch"
 
-  printf 'ok - codex %s accepts the requested hook disablement for a firstmate crewmate launch\n' "$CODEX_VERSION"
+  printf 'ok - codex %s accepts the requested hook disablement for a firstmate scout fallback launch\n' "$CODEX_VERSION"
+}
+
+test_installed_codex_hook_inventory_reports_trust() {
+  local lab="$TMP_ROOT/inventory" out rc
+  mkdir -p "$lab/codex-home" "$lab/dir"
+  printf '%s' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}' > "$lab/codex-home/hooks.json"
+  : > "$lab/codex-home/config.toml"
+  rc=0
+  out=$(CODEX_HOME="$lab/codex-home" "$ROOT/bin/fm-codex-hook-inventory.sh" "$lab/dir") || rc=$?
+  [ "$rc" -eq 1 ] || fail "codex $CODEX_VERSION: a fresh fixture hook should read untrusted (exit 1), got $rc: $out"
+  case "$out" in
+    *"$lab/codex-home/hooks.json:stop:0:0 untrusted"*) ;;
+    *) fail "codex $CODEX_VERSION: the untrusted verdict did not name the fixture hook: $out" ;;
+  esac
+  # Record the fixture hook's current hash in the isolated home only, as an
+  # operator's review would; the operator's own Codex home is never touched.
+  python3 - "$lab" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+lab = sys.argv[1]
+child = subprocess.Popen(['codex', 'app-server', '--enable', 'hooks', '--listen', 'stdio://'],
+                         cwd=lab + '/dir', env={**os.environ, 'CODEX_HOME': lab + '/codex-home'},
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+for message in ({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+                 'params': {'clientInfo': {'name': 'fm_live_guard', 'version': '1'}}},
+                {'jsonrpc': '2.0', 'method': 'initialized'},
+                {'jsonrpc': '2.0', 'id': 2, 'method': 'hooks/list', 'params': {'cwds': [lab + '/dir']}}):
+    child.stdin.write(json.dumps(message) + '\n')
+    child.stdin.flush()
+reply = {}
+for line in child.stdout:
+    reply = json.loads(line)
+    if reply.get('id') == 2:
+        break
+child.stdin.close()
+child.wait(timeout=10)
+hook = reply['result']['data'][0]['hooks'][0]
+with open(lab + '/codex-home/config.toml', 'w') as config:
+    config.write('[hooks.state."%s"]\ntrusted_hash = "%s"\n' % (hook['key'], hook['currentHash']))
+PY
+  rc=0
+  out=$(CODEX_HOME="$lab/codex-home" "$ROOT/bin/fm-codex-hook-inventory.sh" "$lab/dir") || rc=$?
+  { [ "$rc" -eq 0 ] && [ "$out" = 'trusted 1' ]; } ||
+    fail "codex $CODEX_VERSION: a fixture hook with its recorded hash should read trusted, got $rc: $out"
+  printf '%s' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"false"}]}]}}' > "$lab/codex-home/hooks.json"
+  rc=0
+  out=$(CODEX_HOME="$lab/codex-home" "$ROOT/bin/fm-codex-hook-inventory.sh" "$lab/dir") || rc=$?
+  [ "$rc" -eq 1 ] || fail "codex $CODEX_VERSION: a changed fixture hook should read modified (exit 1), got $rc: $out"
+  case "$out" in
+    *'stop:0:0 modified'*) ;;
+    *) fail "codex $CODEX_VERSION: the changed fixture hook did not read modified: $out" ;;
+  esac
+  printf 'ok - codex %s hook inventory reads untrusted, trusted, and modified for the launcher\n' "$CODEX_VERSION"
 }
 
 test_installed_codex_still_reports_the_hook_feature() {
@@ -902,6 +972,7 @@ TOML
 
 test_installed_codex_hook_screens_are_not_composers || exit $?
 test_installed_codex_still_reports_the_hook_feature
+test_installed_codex_hook_inventory_reports_trust
 test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmate_launch
 test_installed_codex_accepts_the_stop_wrapper_and_rejects_invalid_output
 test_installed_codex_sessionstart_hook_digest_detects_codex

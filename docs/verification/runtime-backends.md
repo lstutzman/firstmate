@@ -930,9 +930,28 @@ $ ls "$TURNEND"
 <turn-end file present>
 ```
 
-`tests/fm-codex-hook-layer-live-e2e.test.sh` captures the launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
+`tests/fm-codex-hook-layer-live-e2e.test.sh` captures the scout fallback launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
 It does not repeat the notification probe or claim that a managed policy cannot re-enable hooks after launch.
-The portable half, `tests/fm-spawn-dispatch-profile.test.sh`, pins the requested hook-disablement flag for crewmates and its omission for secondmates, which run primary sessions on this repository's own project hooks.
+The portable half, `tests/fm-spawn-codex-hook-trust.test.sh`, pins the hook-trust preflight below for ships and scouts, and `tests/fm-spawn-dispatch-profile.test.sh` pins the flag's omission for secondmates, which run primary sessions on this repository's own project hooks.
+
+### Hook inventory preflight
+
+Verified 2026-12-17 UTC on Linux x86_64 (slartibartfast) with codex-cli 0.178.0.
+`bin/fm-codex-hook-inventory.sh` runs `codex app-server --enable hooks --listen stdio://` and sends `initialize`, `initialized`, and `hooks/list` with `{"cwds": [<dir>]}`; it starts no thread or turn.
+Each listed hook carries `key`, `source`, `enabled`, and `trustStatus`, one of `trusted`, `untrusted`, `modified`, or `managed` in the 0.178.0 protocol schema (`codex app-server generate-json-schema`).
+In an isolated `CODEX_HOME` with one Stop hook, the helper read the three states the launcher depends on:
+
+```text
+$ CODEX_HOME=<lab>/codex-home bin/fm-codex-hook-inventory.sh <lab>/dir
+<lab>/codex-home/hooks.json:stop:0:0 untrusted        (exit 1)
+# after the lab home's config.toml recorded [hooks.state."<key>"] trusted_hash = "<currentHash>"
+trusted 1                                             (exit 0)
+# after the hook's command changed
+<lab>/codex-home/hooks.json:stop:0:0 modified         (exit 1)
+```
+
+A linked worktree whose `.codex/hooks.json` differed from its main checkout's listed the main checkout's file and command from both directories, so the preflight reads the main checkout.
+`tests/fm-codex-hook-layer-live-e2e.test.sh` replays the three states against the installed Codex and spends no model tokens.
 
 ### Hook review and browser composer classification
 

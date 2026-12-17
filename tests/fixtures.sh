@@ -456,15 +456,54 @@ Exercise the spawn behavior under test.
 EOF
 }
 
+# fm_test_fake_codex_hook_inventory <fakebin>
+# Drops a `codex` whose `app-server` answers the read-only hooks/list exchange
+# bin/fm-codex-hook-inventory.sh sends, so a codex spawn's hook-trust preflight
+# never reaches an installed Codex. FM_FAKE_CODEX_HOOKS selects the answer:
+# unset means an inventory with no hooks (trusted), a file path means that
+# file's JSON array is the inventory's hook list, and `silent` exits without
+# replying (an unreadable inventory). When FM_FAKE_CODEX_LOG is set, each
+# app-server start appends its working directory, CODEX_HOME, and the
+# hooks/list request line to that file. Any other invocation exits 0. The same
+# stub is kept as <fakebin>/fm-fake-codex-hook-inventory so a suite that
+# replaces `codex` with its own fake can exec it for `app-server`.
+fm_test_fake_codex_hook_inventory() {
+  local fakebin=$1
+  cat > "$fakebin/codex" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = app-server ] || exit 0
+hooks='[]'
+case "${FM_FAKE_CODEX_HOOKS:-}" in
+  '') ;;
+  silent) exit 0 ;;
+  *) hooks=$(tr -d '\n' < "$FM_FAKE_CODEX_HOOKS") ;;
+esac
+while IFS= read -r line; do
+  case "$line" in
+    *'"hooks/list"'*)
+      [ -z "${FM_FAKE_CODEX_LOG:-}" ] ||
+        printf 'cwd=%s codex_home=%s request=%s\n' "$PWD" "${CODEX_HOME-<unset>}" "$line" >> "$FM_FAKE_CODEX_LOG"
+      printf '{"id":2,"result":{"data":[{"cwd":"%s","hooks":%s,"warnings":[],"errors":[]}]}}\n' "$PWD" "$hooks"
+      ;;
+  esac
+done
+SH
+  chmod +x "$fakebin/codex"
+  cp "$fakebin/codex" "$fakebin/fm-fake-codex-hook-inventory"
+}
+
 # fm_test_make_spawn_fakebin <dir> [extra-exit0-tool...]
-# Creates <dir>/fakebin with the spawn tmux stub, a no-op treehouse, and any
-# extra exit-0 tools. Echoes the fakebin path.
+# Creates <dir>/fakebin with the spawn tmux stub, a no-op treehouse, any extra
+# exit-0 tools, and the hooks/list codex stub above (which also exits 0 for
+# every other codex call, so it replaces a requested exit-0 codex). Echoes the
+# fakebin path.
 fm_test_make_spawn_fakebin() {
   local dir=$1 fakebin
   shift
   fakebin=$(fm_fakebin "$dir")
   fm_test_fake_tmux_spawn "$fakebin"
   fm_fake_exit0 "$fakebin" treehouse "$@"
+  fm_test_fake_codex_hook_inventory "$fakebin"
   printf '%s\n' "$fakebin"
 }
 

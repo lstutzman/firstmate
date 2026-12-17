@@ -1132,7 +1132,7 @@ fm_busy_gemini_launch_prompt_tail() {
 # event_msg records of payload type task_started and task_complete. Verified on
 # this machine's rollouts (codex-cli 0.163.0, 2026-11-09). Nothing is installed
 # and no trust grant is needed: codex writes the rollout on its own, so this
-# works under the --disable hooks launch that crewmates use.
+# works whether or not a crewmate launch disables hooks.
 #
 # Binding is the exact recorded worktree= against the session cwd, so a nested
 # or sibling directory never binds. A reused pool slot can hold earlier tasks'
