@@ -953,6 +953,17 @@ trusted 1                                             (exit 0)
 A linked worktree whose `.codex/hooks.json` differed from its main checkout's listed the main checkout's file and command from both directories, so the preflight reads the main checkout.
 `tests/fm-codex-hook-layer-live-e2e.test.sh` replays the three states against the installed Codex and spends no model tokens.
 
+On the same date and host, a real Codex ship crewmate spawned by the patched `bin/fm-spawn.sh` into a named Herdr lab session (`fm-herdr-lab.sh`) read an inventory of 23 enabled hooks, all trusted, and launched with no `--disable` flag in its process argv.
+Codex showed its folder-trust prompt ("Trust this folder?") for the new scratch repository, which was accepted, and no hook-review modal.
+The worker ran the synthetic Stripe fixture from `~/.claude/hooks/post-bash-secret-scan.test.sh` once, and the operator's after-Bash secret scan fired inside it (two lines of the worker pane):
+
+```text
+• Blocked by hook
+    Class(es): Stripe live secret key
+```
+
+The worker's own session rollout recorded the same `Class(es): Stripe live secret key` feedback.
+
 ### Hook review and browser composer classification
 
 Verified 2026-12-01 UTC on macOS arm64 with codex-cli 0.172.0 and tmux 3.8.
