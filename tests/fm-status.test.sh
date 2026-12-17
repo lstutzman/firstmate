@@ -81,6 +81,27 @@ expect_refused() {  # <label> args...
   [ ! -s "$FILE" ] || fail "$label: a refused line was still written"
 }
 
+test_wait_job_names_its_log_in_a_record_tied_to_the_line() {
+  local rec at
+  rm -f "$FILE" "$HOME_DIR/state/t1.job-wait"
+  # shellcheck disable=SC2088 # a literal ~ is what a worker passes; the watcher expands it
+  run_status paused --wait-job --wait-log '~/fm-scratch/x/run4.log' --wait-marker '== done' --wait-host deepthought "remote run" \
+    || fail "a job wait naming its log was refused"
+  rec="$HOME_DIR/state/t1.job-wait"
+  at=$(tail -n 1 "$FILE" | sed -n 's/.*\[at=\([0-9]*\)\].*/\1/p')
+  assert_equals "$at" "$(sed -n 's/^at=//p' "$rec")" "record at= matches the status line"
+  # shellcheck disable=SC2088
+  assert_equals '~/fm-scratch/x/run4.log' "$(sed -n 's/^log=//p' "$rec")" "record log"
+  assert_equals '== done' "$(sed -n 's/^marker=//p' "$rec")" "record marker"
+  assert_equals deepthought "$(sed -n 's/^host=//p' "$rec")" "record host"
+  expect_refused "wait-log off wait-job" paused --wait-log /x --wait-marker m "why"
+  expect_refused "wait-log without marker" paused --wait-job --wait-log /x "why"
+  expect_refused "wait-marker without log" paused --wait-job --wait-marker m "why"
+  expect_refused "multi-line marker" paused --wait-job --wait-log /x --wait-marker $'a\nb' "why"
+  expect_refused "bad host" paused --wait-job --wait-log /x --wait-marker m --wait-host '-oProxyCommand=x' "why"
+  pass "--wait-log, --wait-marker and --wait-host write a record tied to the status line; malformed ones are refused"
+}
+
 test_malformed_input_is_refused_before_anything_is_written() {
   local rc
   expect_refused "unknown state" parked "why"
@@ -139,6 +160,7 @@ test_a_wait_reads_back_like_a_hand_written_line
 test_the_stamp_is_the_clock_s_epoch
 test_job_wait_corr_and_blocked_lines
 test_malformed_input_is_refused_before_anything_is_written
+test_wait_job_names_its_log_in_a_record_tied_to_the_line
 test_a_custom_pause_verb_is_the_pause_state
 test_the_fleet_ledger_hears_the_append_only_when_enabled
 test_a_failed_append_exits_nonzero

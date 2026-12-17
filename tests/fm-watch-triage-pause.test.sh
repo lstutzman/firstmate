@@ -2004,6 +2004,59 @@ test_plain_pause_keeps_the_long_cadence() {
   pass "a plain paused: line keeps the long PAUSE_RESURFACE_SECS cadence"
 }
 
+# The PC-4313 shape (FLEET-798): an undated `[wait=job]` pause whose job already
+# finished, with the worker's turn over and no wake source. A declaration that
+# names its log and marker (state/<task>.job-wait, written by fm-status.sh
+# --wait-log) lets the watcher see the marker and steer the worker itself,
+# within minutes of the job ending instead of at the 1800 s cadence.
+job_done_steer_case() {  # <name> <log-text> <sidecar-at-offset> -> dir
+  local dir state at
+  at=$(date +%s)
+  dir=$(bg_job_paused_case "$1" "paused [wait=job] [at=$at]: Deep Thought run; resumes when run4.log ends with == done")
+  state="$dir/state"
+  printf '%s\n' "$2" > "$dir/run4.log"
+  printf 'at=%s\nlog=%s\nmarker=%s\n' "$(( at + $3 ))" "$dir/run4.log" '== done' > "$state/parked.job-wait"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/send.log"\n' "$dir" > "$dir/fake-send.sh"
+  chmod +x "$dir/fake-send.sh"
+  printf '%s\n' "$dir"
+}
+
+job_done_round() {  # <dir> -> first sight surfaces and is acknowledged, then one steady round runs
+  FM_SEND_BIN="$1/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$1" exit || return 1
+  ack_stopped_cycle "$1/state" || return 1
+  printf '%s' 'nightly build running, elapsed 2s' > "$1/pane.txt"
+  FM_SEND_BIN="$1/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$1" absorb
+}
+
+test_finished_job_wait_steers_the_worker() {
+  local dir
+  dir=$(job_done_steer_case job-done-steer $'compiling\n== done' 0)
+  job_done_round "$dir" || fail "the watcher did not reach a steady round"
+  [ "$(grep -c '^parked ' "$dir/send.log" 2>/dev/null || echo 0)" -eq 1 ] \
+    || fail "a finished job wait did not steer the worker exactly once: $(cat "$dir/send.log" 2>/dev/null)"
+  pass "a [wait=job] pause whose named log already ends with its marker steers the worker once"
+}
+
+test_running_job_wait_does_not_steer() {
+  local dir
+  dir=$(job_done_steer_case job-running-no-steer $'compiling\nstill going' 0)
+  job_done_round "$dir" || fail "the watcher did not reach a steady round"
+  [ ! -s "$dir/send.log" ] || fail "a job whose log lacks the marker steered the worker"
+  pass "a running job (marker absent) does not steer the worker"
+}
+
+test_stale_job_wait_record_is_not_authoritative() {
+  local dir
+  dir=$(job_done_steer_case job-stale-record $'compiling\n== done' -100)
+  job_done_round "$dir" || fail "the watcher did not reach a steady round"
+  [ ! -s "$dir/send.log" ] || fail "a job-wait record from an older declaration steered the worker"
+  dir=$(job_done_steer_case job-unreadable-log $'compiling\n== done' 0)
+  /usr/bin/trash "$dir/run4.log"
+  job_done_round "$dir" || fail "the watcher did not reach a steady round"
+  [ ! -s "$dir/send.log" ] || fail "an unreadable log was treated as a finished job"
+  pass "an older declaration's record and an unreadable log never steer the worker"
+}
+
 test_required_captain_hold_tests_fail_without_tasks_axi() {
   local name out
   out="$TMP_ROOT/missing-tasks-axi.out"
@@ -2473,6 +2526,9 @@ fm_test_run \
   test_undated_job_wait_wakes_with_paused_recheck_silent_on \
   test_dated_job_wait_keeps_its_declared_time \
   test_plain_pause_keeps_the_long_cadence \
+  test_finished_job_wait_steers_the_worker \
+  test_running_job_wait_does_not_steer \
+  test_stale_job_wait_record_is_not_authoritative \
   test_control_park_bound_is_off_without_the_switch \
   test_control_parked_worker_churn_stays_quiet \
   test_control_parked_quiet_pane_still_rechecks \
