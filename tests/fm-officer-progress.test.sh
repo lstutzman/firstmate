@@ -1654,6 +1654,121 @@ test_start_home_decline_is_not_resent() {
   pass "progress: a start-home office's decline stops the re-send to that office"
 }
 
+# start_home_world <name>: a progress world whose PropertyCompass2 start requests go to the navigator office,
+# with one such request (pc-crash) delivered into that office's inbox. Sets nav, lane and rid.
+start_home_world() {
+  make_world "$1"
+  nav="$WORLD/navigator" lane="$WORLD_HOME/data/officers/progress"
+  officer_home "$nav"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$nav/data/backlog.md"
+  printf 'navigator\n' > "$nav/.fm-office"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$WORLD_HOME" > "$nav/.fm-secondmate-parent"
+  printf -- '- navigator - nav (home: %s; scope: office; projects: PropertyCompass2; added 2026-11-04)\n' "$nav" > "$WORLD_HOME/data/secondmates.md"
+  printf -- '- navigator - nav (role: navigator; dispatch: PropertyCompass2; sources: tick,lane:progress; added 2026-11-04)\n' > "$WORLD_HOME/data/offices.md"
+  FM_HOME="$nav" "$ROOT/bin/fm-office.sh" register-sources >/dev/null || fail 'register-sources must succeed in the navigator home'
+  printf '## Queued\n\n- [ ] pc-crash - Fix a PropertyCompass crash (kind: bug) (repo: PropertyCompass2)\n' > "$WORLD_HOME/data/backlog.md"
+  sed -i 's/model: none;/start-home: navigator; model: none;/' "$WORLD_HOME/data/officers.md"
+  run_progress >/dev/null || fail 'a run with start-home must succeed'
+  FM_OFFICE_NOW=$NOW FM_HOME="$nav" bash "$ROOT/bin/fm-office.sh" check lane:progress >/dev/null
+  rid=$(basename "$(compgen -G "$nav/state/inbox/.requests/progress-*" | head -n 1)")
+  [ -n "$rid" ] || fail "the navigator's request must be delivered"
+}
+
+# note_delivered_at <office home> <request id> <epoch>: sets the note's at= line, so a test places delivery against NOW.
+note_delivered_at() {
+  local note path
+  note=$(head -n 1 "$1/state/inbox/.requests/$2")
+  path="$1/state/inbox/$note.note"; [ -f "$path" ] || path="$1/state/inbox/handled/$note.note"
+  sed -i "s/^at=.*/at=$(date -u -d "@$3" +%Y-%m-%dT%H:%M:%SZ)/" "$path"
+}
+
+test_unanswered_start_request_is_reported_until_an_outcome_is_recorded() {
+  local nav lane rid
+  start_home_world unanswered
+  note_delivered_at "$nav" "$rid" $((NOW - 1 * 3600))
+  run_progress >/dev/null || fail 'a run inside the grace period must succeed'
+  assert_equals "0" "$(jq '.unanswered' "$lane/$DATE.json")" 'a request delivered an hour ago is not yet unanswered'
+  note_delivered_at "$nav" "$rid" $((NOW - 7 * 3600))
+  run_progress >/dev/null || fail 'a run past the grace period must succeed'
+  assert_equals "1" "$(jq '.unanswered' "$lane/$DATE.json")" 'a request delivered 7 hours ago with no outcome is unanswered'
+  assert_equals "1" "$(jq '[.start_requests[] | select(.id == "pc-crash")] | length' "$lane/$DATE.json")" 'an unanswered request stays a ranked start request: it is re-raised, not dropped'
+  assert_contains "$(jq -r '.start_requests[] | select(.id == "pc-crash") | .unanswered' "$lane/$DATE.json")" 'no outcome' 'the row says why it is flagged'
+  assert_contains "$(cat "$lane/$DATE.md")" '1 start request(s) delivered with no outcome' 'the markdown digest reports it'
+  assert_contains "$(cat "$lane/$DATE.md")" "$rid" 'and names the request id'
+  FM_HOME="$nav" bash "$ROOT/bin/fm-office.sh" outcome "$rid" deferred 'PR drain on' >/dev/null || fail 'recording an outcome must succeed'
+  run_progress >/dev/null || fail 'a run after the outcome must succeed'
+  assert_equals "0" "$(jq '.unanswered' "$lane/$DATE.json")" 'a deferred outcome answers the request'
+  assert_equals "null" "$(jq '.start_requests[] | select(.id == "pc-crash") | .unanswered // null' "$lane/$DATE.json")" 'the row is no longer flagged'
+  pass 'progress: a delivered start request with no outcome is reported unanswered until the office records one'
+}
+
+test_unanswered_ignores_requests_it_cannot_read_and_this_homes_own() {
+  local nav lane rid
+  start_home_world unansweredunknown
+  note_delivered_at "$nav" "$rid" $((NOW - 7 * 3600))
+  rm "$nav/state/inbox/.requests/$rid"
+  run_progress >/dev/null || fail 'a run with no delivery record must succeed'
+  assert_equals "0" "$(jq '.unanswered' "$lane/$DATE.json")" 'a request with no delivery record is not claimed unanswered'
+  printf '## Queued\n\n- [ ] fleet-fix - Fix a fleet crash (kind: bug) (repo: firstmate)\n' >> "$WORLD_HOME/data/backlog.md"
+  run_progress >/dev/null || fail 'a run with a request for this home must succeed'
+  FM_HOME="$WORLD_HOME" bash "$lane/$DATE.start-requests.sh" >/dev/null || fail 'the handoff must run'
+  NOW=$((NOW + 30 * 3600)) run_progress >/dev/null || fail 'a later run must succeed'
+  assert_equals "0" "$(jq '.unanswered' "$lane/$DATE.json")" "a request addressed to the main home is not an office's to answer"
+  pass 'progress: unanswered covers only requests an office home was delivered and can answer'
+}
+
+read_outcomes() {  # <home-source> <request ids, comma separated>: the request_outcomes JSON for a start-home
+  PROGRESS_WORLD="$WORLD" PATH="$FAKEBIN:$PATH" python3 -I - "$ROOT/bin/fm-officer-progress.py" "$1" "$2" <<'PYREAD'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("progress", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+print(json.dumps(mod.request_outcomes(sys.argv[2], sys.argv[3].split(",")), sort_keys=True))
+PYREAD
+}
+
+test_remote_outcomes_are_read_over_ssh_and_an_unreadable_home_claims_nothing() {
+  make_world remoteoutcome
+  local remote="$WORLD/remote-home" out
+  officer_home "$remote"
+  mkdir -p "$remote/state/inbox/.requests" "$remote/state/inbox/.outcomes" "$remote/state/inbox/handled"
+  printf 'n1\n' > "$remote/state/inbox/.requests/progress-aaaaaaaaaaaaaaaa"
+  printf 'n2\n' > "$remote/state/inbox/.requests/progress-bbbbbbbbbbbbbbbb"
+  printf 'id=n1\nat=2026-10-26T01:00:00Z\n--\nbody\n' > "$remote/state/inbox/handled/n1.note"
+  printf 'id=n2\nat=2026-10-26T01:00:00Z\n--\nbody\n' > "$remote/state/inbox/n2.note"
+  printf 'at=2026-10-26T02:00:00Z deferred capacity\nat=2026-10-26T03:00:00Z started q-pc-9\n' > "$remote/state/inbox/.outcomes/progress-aaaaaaaaaaaaaaaa"
+  cat > "$FAKEBIN/ssh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$PROGRESS_WORLD/calls"
+for arg in "$@"; do remote=$arg; done
+case "$remote" in
+  'python3 -I - outcomes --home '*) exec bash -c "$remote" ;;
+  *) exit 99 ;;
+esac
+SH
+  chmod +x "$FAKEBIN/ssh"
+  out=$(read_outcomes "fixture:$remote" progress-aaaaaaaaaaaaaaaa,progress-bbbbbbbbbbbbbbbb,progress-cccccccccccccccc) || fail 'a remote outcome read must not raise'
+  assert_equals 'started q-pc-9' "$(jq -r '."progress-aaaaaaaaaaaaaaaa".outcome' <<<"$out")" 'the latest outcome of a delivered request is read over ssh'
+  assert_equals '' "$(jq -r '."progress-bbbbbbbbbbbbbbbb".outcome' <<<"$out")" 'a pending note with no outcome reads as unanswered'
+  assert_equals 'null' "$(jq -c '."progress-cccccccccccccccc"' <<<"$out")" 'a request the home was never delivered is absent'
+  assert_contains "$(cat "$WORLD/calls")" 'outcomes --home' 'the remote read goes through the outcomes scan'
+  printf '#!/usr/bin/env bash\nexit 255\n' > "$FAKEBIN/ssh"
+  out=$(read_outcomes "unreachable:$remote" progress-bbbbbbbbbbbbbbbb) || fail 'an unreadable remote must not raise'
+  assert_equals '{}' "$out" 'an unreachable start-home claims nothing, so no request is flagged unanswered'
+  pass 'progress: a remote start-home outcome is read over ssh, and an unreadable one flags nothing'
+}
+
+test_legacy_declined_reply_counts_as_an_outcome() {
+  local nav lane rid note
+  start_home_world legacydecline
+  note_delivered_at "$nav" "$rid" $((NOW - 7 * 3600))
+  note=$(head -n 1 "$nav/state/inbox/.requests/$rid")
+  FM_HOME="$nav" bash "$ROOT/bin/fm-inbox.sh" drain --ack "$note" >/dev/null || fail 'ack failed'
+  FM_HOME="$nav" bash "$ROOT/bin/fm-inbox.sh" reply "$note" 'declined: not ours' >/dev/null || fail 'reply failed'
+  run_progress >/dev/null || fail 'a run after a bare decline reply must succeed'
+  assert_equals "0" "$(jq '.unanswered' "$lane/$DATE.json")" 'a declined: reply recorded with fm-inbox.sh reply is an outcome'
+  pass 'progress: a declined: reply recorded before the outcome command existed is not reported unanswered'
+}
+
 test_start_home_routes_requests_by_project() {
   make_world starthome
   local nav="$WORLD/navigator" lane="$WORLD_HOME/data/officers/progress" file="$WORLD_HOME/data/officers/progress/$DATE.start-requests.sh"
@@ -2440,6 +2555,10 @@ test_linear_reads_survive_one_bad_root
 test_open_pr_discovery_is_per_repo
 test_declined_requests_are_not_resent
 test_start_home_decline_is_not_resent
+test_unanswered_start_request_is_reported_until_an_outcome_is_recorded
+test_unanswered_ignores_requests_it_cannot_read_and_this_homes_own
+test_remote_outcomes_are_read_over_ssh_and_an_unreadable_home_claims_nothing
+test_legacy_declined_reply_counts_as_an_outcome
 test_declined_filler_is_not_resent
 test_request_ids_are_stable_across_days
 test_remote_decline_is_read_over_ssh

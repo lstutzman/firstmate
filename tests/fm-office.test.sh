@@ -1806,6 +1806,60 @@ test_starts_handled_reads_only_acknowledged_requests() {
   pass 'starts-handled succeeds only once every start request addressed to this office is acknowledged'
 }
 
+test_outcome_records_each_start_request_by_request_id() {
+  local w rid=progress-0000000000000001 out rc log
+  w=$(source_world outcome)
+  log="$w/navigator/state/inbox/.outcomes/$rid"
+  outcome() { FM_OFFICE_NOW=$SRC_NOW FM_HOME="$w/navigator" bash "$OFFICE" outcome "$@"; }
+  rc=0; outcome "$rid" started q-pc-1 >/dev/null 2>&1 || rc=$?
+  assert_equals 1 "$rc" "a request that was never delivered to this home has no outcome to record"
+  assert_absent "$log" "an unknown request id writes nothing"
+  put_starts "$w" $((SRC_NOW - 3600)) 1:navigator:ok
+  nav_check "$w" lane:progress >/dev/null
+  rc=0; outcome "$rid" >/dev/null 2>&1 || rc=$?
+  assert_equals 1 "$rc" "a delivered request starts with no outcome"
+  out=$(outcome "$rid" deferred PR drain on for PropertyCompass2) || fail "deferred must record"
+  assert_contains "$out" "deferred" "the command reports what it recorded"
+  assert_equals "deferred PR drain on for PropertyCompass2" "$(outcome "$rid" | sed 's/^at=[^ ]* //')" "the outcome reads back with its reason"
+  outcome "$rid" deferred PR drain on for PropertyCompass2 >/dev/null || fail "a repeat must succeed"
+  assert_equals 1 "$(wc -l < "$log" | tr -d ' ')" "repeating the latest outcome adds no line"
+  outcome "$rid" started q-pc-1 >/dev/null || fail "started must record"
+  assert_equals "started q-pc-1" "$(outcome "$rid" | sed 's/^at=[^ ]* //')" "the latest outcome wins"
+  assert_equals 2 "$(wc -l < "$log" | tr -d ' ')" "an earlier outcome stays on record"
+  assert_contains "$(cat "$log")" "at=2026-11-03T" "each line carries its time"
+  rc=0; outcome "$rid" started >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "started needs a task id"
+  rc=0; outcome "$rid" started 'bad id' >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "a task id is one safe word"
+  rc=0; outcome "$rid" deferred >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "deferred needs a reason"
+  rc=0; outcome "$rid" maybe because >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "only started, deferred or declined are outcomes"
+  rc=0; outcome '../x' started t >/dev/null 2>&1 || rc=$?
+  assert_equals 2 "$rc" "a request id is validated as the inbox validates it"
+  outcome "$rid" deferred "line one
+line two" >/dev/null || fail "a multi-line reason must record"
+  assert_equals 3 "$(wc -l < "$log" | tr -d ' ')" "a multi-line reason stays on one line"
+  rc=0; FM_HOME="$w" bash "$OFFICE" outcome "$rid" started t >/dev/null 2>&1 || rc=$?
+  assert_equals 1 "$rc" "only an office home records outcomes"
+  pass 'outcome records started, deferred or declined per request id, latest wins, and refuses an unknown or malformed request'
+}
+
+test_outcome_declined_also_replies_so_the_officer_stops_resending() {
+  local w rid=progress-0000000000000001 note rc
+  w=$(source_world outcomedecline)
+  put_starts "$w" $((SRC_NOW - 3600)) 1:navigator:ok
+  nav_check "$w" lane:progress >/dev/null
+  note=$(basename "$(cat "$w/navigator/state/inbox/.requests/$rid")")
+  FM_OFFICE_NOW=$SRC_NOW FM_HOME="$w/navigator" bash "$OFFICE" outcome "$rid" declined not ours >/dev/null || fail "declined must record"
+  assert_equals "declined not ours" "$(FM_HOME="$w/navigator" bash "$OFFICE" outcome "$rid" | sed 's/^at=[^ ]* //')" "the outcome is recorded"
+  assert_contains "$(cat "$w/navigator/state/inbox/.replies/$note")" "declined: not ours" "a decline is also the reply the progress officer already reads"
+  rc=0; FM_OFFICE_NOW=$SRC_NOW FM_HOME="$w/navigator" bash "$OFFICE" outcome "$rid" declined changed my mind >/dev/null || rc=$?
+  assert_equals 0 "$rc" "a second decline records even though the note takes one reply"
+  assert_contains "$(cat "$w/navigator/state/inbox/.replies/$note")" "declined: not ours" "the first reply is kept"
+  pass 'a declined outcome also records the declined: reply, once'
+}
+
 test_lane_check_delivers_in_rank_order_and_skips_a_bad_request() {
   local w out log
   w=$(source_world startorder)
@@ -1913,6 +1967,8 @@ test_lane_check_delivers_a_page_check_digests_start_requests
 test_lane_check_delivers_a_corpus_digests_start_requests
 test_lane_check_delivers_its_own_start_requests_once
 test_starts_handled_reads_only_acknowledged_requests
+test_outcome_records_each_start_request_by_request_id
+test_outcome_declined_also_replies_so_the_officer_stops_resending
 test_lane_check_delivers_in_rank_order_and_skips_a_bad_request
 test_lane_check_never_delivers_a_stale_digest
 test_quartermaster_tick_wakes_once_a_day_for_heavy_sessions

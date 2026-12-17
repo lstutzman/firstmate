@@ -78,6 +78,13 @@ reply whose body starts with `declined:` counts, and an acceptance or any other 
 re-sent to that home while its evidence is unchanged: it is listed under excluded with the decline, and the md digest counts
 it. As a deliberate safeguard so a decline is never permanent, a decline lapses after DECLINE_DAYS (14) days and the request
 is sent again.
+Outcomes. An office records what it did with a delivered start request with `fm-office.sh outcome <request_id> started <task>
+| deferred <why> | declined <why>`, which appends to state/inbox/.outcomes/<request_id> in its home. A request addressed to a
+start-home office, delivered more than UNANSWERED_SECS (6 hours, past the slowest office tick) ago, with no outcome (and no
+declined: reply, which is an outcome too) is unanswered: it stays a ranked start request, its row carries `unanswered`, the
+JSON counts it in `unanswered` and the md digest names it, so the next reader re-raises it. A request addressed to this home,
+one the start-home never received, and a start-home that cannot be read (a remote one is read over ssh with this program's
+`outcomes` action) are never reported unanswered: missing data is not an answer either way.
 """
 
 import argparse
@@ -1642,6 +1649,66 @@ def scan_declines(home, now):
     return declined
 
 
+UNANSWERED_SECS = 6 * 3600
+OUTCOME_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+NOTE_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+def scan_outcomes(home, rids):
+    """{request id: {"delivered": epoch of its note, "outcome": latest outcome, "" when none}} for the requests this home was delivered.
+
+    The outcome is the last line of state/inbox/.outcomes/<request id> without its time (fm-office.sh outcome writes it), else
+    "declined <why>" from a `declined:` reply to the note. A request this home has no note for is left out.
+    """
+    inbox = os.path.join(home, "state", "inbox")
+    found = {}
+    for rid in rids:
+        if not OUTCOME_ID.fullmatch(rid) or rid.startswith("."):
+            continue
+        note = read(os.path.join(inbox, ".requests", rid)).split("\n")[0].strip()
+        if not NOTE_ID.fullmatch(note) or ".." in note:
+            continue
+        text = read(os.path.join(inbox, note + ".note")) or read(os.path.join(inbox, "handled", note + ".note"))
+        at = re.search(r"^at=(\S+)$", text, re.M)
+        try:
+            delivered = calendar.timegm(time.strptime(at.group(1), "%Y-%m-%dT%H:%M:%SZ"))
+        except (AttributeError, ValueError):
+            continue
+        lines = [l for l in read(os.path.join(inbox, ".outcomes", rid)).splitlines() if l.strip()]
+        outcome = re.sub(r"^at=\S+ ", "", lines[-1].strip()) if lines else ""
+        if not outcome:
+            reply = read(os.path.join(inbox, ".replies", note)).split("\n--\n", 1)[-1].strip()
+            if reply.startswith("declined:"):
+                outcome = "declined " + reply[len("declined:"):].strip()
+        found[rid] = {"delivered": delivered, "outcome": outcome}
+    return found
+
+
+def request_outcomes(home, rids):
+    """scan_outcomes for a local start-home, or over ssh for host:/path; an unreadable one reports nothing."""
+    if REMOTE_HOME.fullmatch(home):
+        try:
+            return json.loads(run_remote(home, "outcomes", "--rids", ",".join(rids)))
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+            return {}
+    return scan_outcomes(home, rids)
+
+
+def mark_unanswered(doc, home, sent, now):
+    """Flag each request in sent ({target home: [(row, request id)]}) that an office was delivered and has not answered."""
+    doc["unanswered"] = 0
+    for target, rows in sent.items():
+        if target == home:
+            continue
+        seen = request_outcomes(target, [rid for _, rid in rows])
+        for row, rid in rows:
+            got = seen.get(rid)
+            if isinstance(got, dict) and not got.get("outcome") and isinstance(got.get("delivered"), int) \
+                    and now - got["delivered"] >= UNANSWERED_SECS:
+                row["unanswered"] = "no outcome (started, deferred or declined) since %s: %s" % (iso(got["delivered"]), rid)
+                doc["unanswered"] += 1
+
+
 def executable_requests(doc, home, start_homes=(), team="PC", jev=None, now=0):
     """Build firstmate's existing idempotent inbox calls; never execute them.
 
@@ -1650,7 +1717,7 @@ def executable_requests(doc, home, start_homes=(), team="PC", jev=None, now=0):
     """
     requests = []
     doc["declined"] = 0
-    declined = {}
+    declined, sent = {}, {}
     work = list(doc["start_requests"])
     if doc["filler"]:
         work.append(doc["filler"])
@@ -1689,8 +1756,10 @@ def executable_requests(doc, home, start_homes=(), team="PC", jev=None, now=0):
                             "note", "--request-id", request_id, "--json", "--", body]}
         row["execute"] = execute
         requests.append(execute)
+        sent.setdefault(target, []).append((row, request_id))
     for rank, row in enumerate(doc["start_requests"], 1):
         row["rank"] = rank
+    mark_unanswered(doc, home, sent, now)
     return requests
 
 
@@ -1930,7 +1999,8 @@ def render_md(doc):
                 row["authorising_class"] or "unclassified", row["tag_source"] or "none", row["reason"])
                 + ("; unrouted, stays with this home: " + row["unrouted"] if row.get("unrouted") else "")
                 + ("; triage: filed by %(filed_by)s, severity %(severity)s, found %(found)d, score %(score).1f, priority %(priority_was)d -> %(priority)d (%(action)s)" % row["triage"]
-                   if row.get("triage") else "") + ("; owner office: " + row["owner_office"] if row.get("owner_office") else ""))
+                   if row.get("triage") else "") + ("; owner office: " + row["owner_office"] if row.get("owner_office") else "")
+                + ("; unanswered: " + row["unanswered"] if row.get("unanswered") else ""))
         if not doc[key]:
             lines.append("- None.")
         lines.append("")
@@ -1946,6 +2016,8 @@ def render_md(doc):
             held[0]["ask_key"], len(held), "; ".join("%s (%s)" % (r["id"], r["title"]) for r in held[:10])), ""])
     lines.extend(["## Unclassified", "", "- %d open items have no recorded start class and are not listed."
                   % doc["unclassified"], "", "## Declined", "", "- %d declined requests not re-sent" % doc["declined"], ""])
+    lines.extend(["## Unanswered", "", "- %d start request(s) delivered with no outcome after %d hours; they stay ranked above, re-raise each"
+                  % (doc.get("unanswered", 0), UNANSWERED_SECS // 3600), ""])
     lines.extend(["## Coverage", ""] + ["- " + p for p in doc["coverage"]])
     stats = doc["linear_coverage"]
     lines.append("- Linear: %(pages_fetched)d pages, %(items_seen)d items seen, %(requests)d requests, "
@@ -1970,7 +2042,7 @@ def write(path, value):
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["run", "scan", "declines"])
+    parser.add_argument("action", choices=["run", "scan", "declines", "outcomes"])
     parser.add_argument("--home", action="append", default=[])
     parser.add_argument("--start-home", action="append", default=[], help="<home>=<project,project>[=<role>[=<mandate>]]: start requests for those projects, a role's source, or what local-jev labels for that office go to that office home")
     parser.add_argument("--out")
@@ -1981,6 +2053,7 @@ def main(argv):
     parser.add_argument("--officer", default="progress")
     parser.add_argument("--captains-log", default="")
     parser.add_argument("--now", type=int, default=None)
+    parser.add_argument("--rids", default="")
     parser.add_argument("--writes", choices=["none", "linear"], default="none")
     parser.add_argument("--max-linear-calls", type=int, default=450)
     parser.add_argument("--rubric", default=RUBRIC_FILE)
@@ -1995,6 +2068,9 @@ def main(argv):
         return 0
     if args.action == "declines":
         print(json.dumps(scan_declines(args.home[0], args.now if args.now is not None else int(time.time())), sort_keys=True))
+        return 0
+    if args.action == "outcomes":
+        print(json.dumps(scan_outcomes(args.home[0], [r for r in args.rids.split(",") if r]), sort_keys=True))
         return 0
     if not args.home or not args.out or not args.date:
         parser.error("run requires --home, --out, and --date")

@@ -21,6 +21,7 @@
 #   fm-office.sh register-sources
 #   fm-office.sh check <source>
 #   fm-office.sh starts-handled <officer>
+#   fm-office.sh outcome <request_id> [started <task-id> | deferred <reason> | declined <reason>]
 #
 # list and ensure only read. publish writes only one office's authority record
 # and its receipt. status writes data/office-status.json; arm-status and
@@ -227,6 +228,20 @@
 #                    nothing; bin/fm-office-research.py owns the mechanics and
 #                    data/office/research.seen the delivered runs.
 #
+# outcome <request_id> [<state> <detail>...] (run inside an office home) is how the office
+# answers a start request an officer delivered to its inbox (a lane check, above): it records
+# `started <task-id>`, `deferred <reason>` (for example "PR drain on", "capacity") or
+# `declined <reason>` for the request, keyed by its request_id, as one appended line
+# "at=<UTC time> <state> <detail>" in state/inbox/.outcomes/<request_id>, next to the
+# .requests and .replies records of the same inbox. The latest line is the outcome; an earlier one
+# stays, so a deferred request that later starts keeps both. A repeat of the latest outcome adds
+# nothing. With no state it prints the latest line and exits 1 when there is none. It exits 1 for a
+# request id this home was never delivered, 2 for a bad request id, state or detail (a task id is one
+# word of letters, digits, dot, dash or underscore), and writes nothing in either case. A declined outcome
+# also records the note's `declined: <reason>` reply unless the note already has one, so the
+# progress officer's existing decline rule (bin/fm-officer-progress.py "Declines") applies to it.
+# The progress officer reads these records and reports a delivered request with none as unanswered.
+#
 # Environment: FM_HOME, FM_DATA_OVERRIDE, FM_STATE_OVERRIDE as the other bin/ scripts do.
 # FM_OFFICE_HOST names this host for tests (default: hostname -s).
 # FM_OFFICE_NOW (epoch seconds) pins the clock for tests.
@@ -278,6 +293,7 @@ Usage:
   fm-office.sh register-sources    (office home) install and trust the office's wake-source checks
   fm-office.sh check <source>      (watcher check) report a new tick or lane digest
   fm-office.sh starts-handled <officer>    (office home) exit 0 when every start request in the lane digest addressed to this home is already acknowledged
+  fm-office.sh outcome <request_id> [started <task-id> | deferred <reason> | declined <reason>]    (office home) record, or with no outcome print, the latest outcome of a delivered start request
 See docs/configuration/secondmates-and-offices.md "Offices (data/offices.md)" for the registry schema.
 EOF
 }
@@ -1423,6 +1439,39 @@ sys.exit(0)
 PY
 }
 
+# cmd_outcome <request_id> [<state> <detail>...]: see the header. Records or prints a start request's outcome.
+cmd_outcome() {
+  local rid=${1:-} state=${2:-} detail line out note inbox="$STATE/inbox" last
+  [[ "$rid" =~ ^[A-Za-z0-9._:-]{1,128}$ && "$rid" != .* ]] || { usage >&2; return 2; }
+  [ -e "$FM_HOME/.fm-office" ] || die "outcome: $FM_HOME is not an office home" 1
+  out="$inbox/.outcomes/$rid"
+  if [ "$#" -le 1 ]; then
+    last=$(tail -n 1 "$out" 2>/dev/null) && [ -n "$last" ] || return 1
+    printf '%s\n' "$last"
+    return 0
+  fi
+  shift 2
+  detail=$(printf '%s' "$*" | tr '\r\n\t' '   ' | sed 's/^ *//; s/ *$//; s/  */ /g')
+  case "$state" in
+    started) [[ "$detail" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || die "outcome: started needs one task id" 2 ;;
+    deferred|declined) [ -n "$detail" ] || die "outcome: $state needs a reason" 2; detail=${detail:0:300} ;;
+    *) die "outcome: the state is started, deferred or declined" 2 ;;
+  esac
+  note=$(head -n 1 "$inbox/.requests/$rid" 2>/dev/null) && [ -n "$note" ] || die "outcome: no start request $rid was delivered to this home" 1
+  line="$state $detail"
+  last=$(tail -n 1 "$out" 2>/dev/null | sed 's/^at=[^ ]* //')
+  if [ "$last" != "$line" ]; then
+    mkdir -p "$inbox/.outcomes" || die "outcome: cannot create $inbox/.outcomes" 1
+    printf 'at=%s %s\n' "$(date -u -d "@$(now_epoch)" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$(now_epoch)" +%Y-%m-%dT%H:%M:%SZ)" "$line" >> "$out" \
+      || die "outcome: cannot write $out" 1
+  fi
+  if [ "$state" = declined ] && [ ! -e "$inbox/.replies/$note" ]; then
+    FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-inbox.sh" reply -- "$note" "declined: $detail" >/dev/null \
+      || die "outcome: recorded, but the declined: reply to note $note failed" 1
+  fi
+  printf 'outcome %s %s\n' "$rid" "$line"
+}
+
 case "${1:-}" in
   list) cmd_list ;;
   ensure) cmd_ensure ;;
@@ -1437,6 +1486,7 @@ case "${1:-}" in
   register-sources) [ "$#" -eq 1 ] || { usage >&2; exit 2; }; cmd_register_sources ;;
   check) [ "$#" -eq 2 ] || { usage >&2; exit 2; }; cmd_check "$2" ;;
   starts-handled) [ "$#" -eq 2 ] || { usage >&2; exit 2; }; cmd_starts_handled "$2" ;;
+  outcome) shift; cmd_outcome "$@" ;;
   -h|--help|help|'') usage ;;
   *) usage >&2; exit 2 ;;
 esac

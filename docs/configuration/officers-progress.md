@@ -132,6 +132,20 @@ That filler request uses the same standing authority and firstmate intake as the
 
 A home declines a start request by replying to its note with `fm-inbox.sh reply <id> 'declined: <why>'`; only a reply whose body starts with `declined:` counts, and an acceptance or any other reply does not. While the request's evidence is unchanged the officer does not re-send it to that home: it moves out of `start_requests` into `excluded` with the decline, the remaining starts are re-ranked, a declined filler becomes `null`, and the digest's Declined line and `declined` count record it. A decline lapses after 14 days, and the request is then sent again. A remote `start-home` (`host:/path`) is read over ssh with the officer's own `declines` action, as its backlog is; a remote home that cannot be read reports no declines, so its requests are still sent.
 
+### Outcomes
+
+An office records what it did with each start request delivered to its inbox, keyed by the request's `request_id`.
+It runs `fm-office.sh outcome <request_id> started <task-id>`, `deferred <reason>` (for example PR drain on, or capacity) or `declined <reason>`; [`bin/fm-office.sh`](../../bin/fm-office.sh)'s header owns the command and the record at `state/inbox/.outcomes/<request_id>`.
+The latest outcome counts, and an earlier one stays on record.
+A `declined` outcome also records the `declined:` reply above, so the decline rule applies to it.
+The `office-roles` skill tells the office to record an outcome for every delivered request.
+
+A start request addressed to a `start-home` office that was delivered more than 6 hours ago (past the slowest office tick) with no outcome is unanswered.
+It is not dropped: it stays a ranked start request, carries an `unanswered` reason, is counted in the `unanswered` field, and is named under "Unanswered" in the Markdown digest, so each run re-raises it.
+The officer reports an unanswered request and sends no new escalation.
+A request addressed to the home that runs the officer, a request the office was never delivered, and an office home that cannot be read are never reported unanswered.
+A remote `start-home` is read over ssh with the officer's own `outcomes` action.
+
 Each run writes `<date>.md`, `<date>.json`, `<date>.start-requests.sh`, and the stable `progress-state.json` in its findings lane, and `linear-cursor.json` once a run has read its listing in full. A run that exhausts the Linear quota also writes `linear-resume-after.json` there.
 The dated JSON file contains the complete discovery report under [progress-run.schema.json](../schemas/progress-run.schema.json), schema version 1, source `progress-officer`.
 
@@ -145,6 +159,7 @@ The dated JSON file contains the complete discovery report under [progress-run.s
 | `excluded` | Evidence that prevents a new start, including existing cards and incomplete discovery |
 | `unclassified` | Count of open items with no recorded start class; they are not listed |
 | `declined` | Count of start requests not re-sent because their target home declined them with unchanged evidence (see below) |
+| `unanswered` | Count of start requests delivered to a `start-home` office more than 6 hours ago with no recorded outcome (see [Outcomes](#outcomes)) |
 | `filler` | The extra discovery pass, or `null` |
 | `coverage` | Read failures or unsupported inputs; an empty array means all configured sources were read |
 | `top_of_mind` | One line per fresh Top of Mind ask: the ask and its start request or the reason it is listed instead |
@@ -152,7 +167,7 @@ The dated JSON file contains the complete discovery report under [progress-run.s
 | `linear_coverage` | Linear discovery counts described under [Progress officer](#progress-officer) |
 
 Each work record has `id`, `title`, `owner_home`, nullable `linear_id`, all linked `linear_ids`, nullable `authorising_class`, nullable `tag_source`, `reason`, `evidence`, numeric `priority` (0 means unspecified), nullable `rank`, and nullable `execute`.
-Optional `link`, `links` (every URL a Top of Mind ask links), `project`, `linear_only` (true when the record comes from Linear alone, so its `project` is a Linear project), `outcome`, and `captains_log_key` preserve source context for the page projection.
+Optional `link`, `links` (every URL a Top of Mind ask links), `unanswered` (why the request is reported unanswered), `project`, `linear_only` (true when the record comes from Linear alone, so its `project` is a Linear project), `outcome`, and `captains_log_key` preserve source context for the page projection.
 A start request with an optional `unrouted` reason is one that no rule places with an office (see [`start-home`](officers.md#officers-dataofficersmd)), so it stays with this home.
 Only start requests have a one-based `rank` and an `execute` object; filler also carries `execute`.
 The execution object contains `action: start`, `request_id`, `env.FM_HOME` (this home, or the [`start-home`](officers.md#officers-dataofficersmd) office the request is addressed to), and an argument array `argv` for the existing idempotent `fm-inbox.sh note` intake.
