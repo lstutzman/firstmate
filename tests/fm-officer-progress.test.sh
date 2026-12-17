@@ -2359,6 +2359,41 @@ JSON
   pass 'progress: Top of Mind skips answers, questions, approvals, friction asks and duplicates'
 }
 
+test_top_of_mind_false_starts() {
+  make_world false-starts
+  stub_sleep
+  local file="$WORLD_HOME/data/officers/progress/$DATE.json"
+  # FLEET-761's case: a backlog row named *-call mentions a Bug-labelled scan fix and inherited its class.
+  printf '## Queued\n\n- [ ] ta-rescrub-call - raise the re-scrub call for stored copies after the PC-71 scan fix lands\n' > "$WORLD_HOME/data/backlog.md"
+  linear_items 'PC-71=Scan fix: lone surrogate hides a secret' 'PC-72=Fix the export crash'
+  printf '{"PC-71":["Bug"],"PC-72":["Bug"]}\n' > "$WORLD/labels.json"
+  cat > "$WORLD/top-of-mind.json" <<'JSON'
+{"rows":[
+{"id":"keep","words":"(1) Keep it as it is","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"(1) Keep it as it is","at":"2026-12-16T20:39:20.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"cost","words":"66 gbp for 100 houses is not a sustainable cost","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"66 gbp for 100 houses is not a sustainable cost","at":"2026-12-10T07:26:18.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"agency","words":"I only said no personal details. I did not say to not keep agency details. Start keeping agency details","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"x","at":"2026-12-10T06:56:29.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"drain","words":"For this drain, get the open count to 0 before we start anything else. After that resume the SDLC speed suite items","status":"under-way","kind":"ask","work":[],"links":[],
+ "said":[{"words":"x","at":"2026-12-05T12:34:00.000Z","place":"chat, relayed by main","home":"slarti"}]},
+{"id":"fresh","words":"Add a retry to the export job","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"x","at":"2026-12-16T09:00:00.000Z","place":"chat","home":"main"}]}]}
+JSON
+  run_progress >/dev/null || fail 'false-start run failed'
+  assert_equals 'PC-72 fresh' "$(jq -r '[.start_requests[].id] | sort | join(" ")' "$file")" \
+    'only the real open ask and the unrelated Bug start'
+  local reasons
+  reasons="$(jq -r '.excluded[] | .id + "=" + .reason' "$file")"
+  assert_contains "$reasons" 'keep=Not a work item: a reply to a Captain' 'a Captain'"'"'s Log reply is not an ask'
+  assert_contains "$reasons" 'cost=Not a work item: a reply to a Captain' 'a Captain'"'"'s Log statement is not an ask'
+  assert_contains "$reasons" 'agency=Not a work item: a reply to a Captain' 'a routed Captain'"'"'s Log reply is not an ask'
+  assert_contains "$reasons" 'drain=Already under way' 'an under-way ask never starts'
+  assert_contains "$(jq -r '.asks_for_lee[] | .id + "=" + .reason' "$file")" 'ta-rescrub-call=Lee'"'"'s call' \
+    'a call row is listed for Lee, not started'
+  pass 'progress: Top of Mind answers, under-way asks and Lee calls are never starts'
+}
+
 test_top_of_mind_kind() {
   make_world top-kind
   local file="$WORLD_HOME/data/officers/progress/$DATE.json"
@@ -2405,6 +2440,7 @@ test_non_work_and_duplicates_are_dropped_and_reported
 test_top_of_mind_start
 test_top_of_mind_kind
 test_top_of_mind_skips
+test_top_of_mind_false_starts
 test_top_of_mind_dispositions
 test_top_of_mind_matched_dispositions
 test_top_of_mind_failure

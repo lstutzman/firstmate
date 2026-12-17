@@ -113,7 +113,9 @@ KNOWN_NAMES = re.compile(r"\bbusiness[- ]health\b", re.I)
 MERGE_NOTE = re.compile(r"\b(?:needs? Lee['’]s merge word|merge[- ]word (?:needed|required))\b[^;()]*", re.I)
 CHOICES = re.compile(r"\b(business|product|wording|legal|payments?|billing|pricing)\b", re.I)
 RESTRICTED = re.compile(r"\b(merg(?:e|ing)|production|credentials?|rotat(?:e|ing|ion)|data[- ]rewrit\w*"
-                        r"|destructive|delet(?:e|ing|ion)|drop(?:ping)?|force[- ]push|spend(?:ing)?|purchas\w*)\b", re.I)
+                        r"|destructive|delet(?:e|ing|ion)|drop(?:ping)?|re-?scrub\w*|force[- ]push|spend(?:ing)?|purchas\w*)\b", re.I)
+# A backlog row id ending "-call" is a call only Lee can make (firstmate's backlog convention, "Captain call: ..."), never a start.
+CALL_ROW = re.compile(r"-call$")
 # Linear labels that place an item in a start class, strongest first. linear-axi cannot read labels, so the
 # officer asks Linear's GraphQL API with the fleet credential. A reserved label (payments, legal) never authorises a start.
 LABEL_CLASSES = (("security", "security"), ("security-scan", "security"), ("scheduled-review", "code-review"),
@@ -177,6 +179,19 @@ def ask_skip(text):
     if APPROVAL_ASK.match(text):
         return "Not a new start: an approval or merge word for existing work", "approval"
     return None, None
+
+
+def reply_skip(ask):
+    """Why a Top of Mind ask is Lee's reply to a Captain's Log card, not an open ask, or None.
+
+    Structured signal: every place the row was said is the Captain's Log, and nothing links or works it.
+    A "Start fix:" tap is the one Captain's Log ask that starts work.
+    """
+    places = [s.get("place") for s in ask.get("said") or () if isinstance(s, dict)]
+    if (places and all(p == "Captain's Log" for p in places) and not ask["work"] and not ask.get("links")
+            and not ask["words"].lstrip().casefold().startswith("start fix")):
+        return "Not a work item: a reply to a Captain's Log card, not an open ask"
+    return None
 
 
 def title_key(title):
@@ -970,6 +985,8 @@ def lee_request_text(row):
 
 
 def lee_ask(row):
+    if CALL_ROW.search(row["id"]):
+        return "Lee's call: " + row["title"]
     text = lee_request_text(row)
     choice = CHOICES.search(KNOWN_NAMES.sub("", text))
     restricted = RESTRICTED.search(text)
@@ -1071,6 +1088,8 @@ def top_of_mind_items(asks, rows, issues, prs, homes):
                 row["top_reason"] = "Owned by another home: " + ", ".join(others)
             elif ask["status"] == "waiting":
                 row["top_reason"] = "waiting (Top of Mind status)"
+            elif ask["status"] == "under-way" and not work:  # with recorded work it is a stalled ask: it may restart
+                row["top_reason"] = "Already under way (Top of Mind status); it records no work to restart"
             elif any("/captains-log#" in url for url in links) and row.get("section") != "done":
                 row["top_reason"] = "Waiting on Lee: linked Captain's Log card"
     return extra
@@ -1096,6 +1115,8 @@ def judge(snapshots, issues, requested, prs, problems, team, unchecked, blockers
         kind = None
         if not reason and ask.get("kind") != "statement":
             reason, kind = ask_skip(ask["words"])
+            if not reason and (reason := reply_skip(ask)):
+                kind = "answer"
         if kind == "approval":
             reason = None
         if not reason:
