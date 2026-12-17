@@ -166,10 +166,12 @@
 # The cutoff is stored as `(decision cutoff UTC: <stamp>)` in the hold reason
 # (so on the task and on the needs-decision line the parent sees) and in a
 # private record under `state/captain-hold-cutoff/`, tied to the hold-set stamp
-# of its lifecycle so a re-held call never inherits it. Filing pages the captain
-# through the wedge-alarm channels (bin/fm-wedge-alarm-lib.sh, config/wedge-alarm;
-# wire a `command:` directive to a phone push). Delivery is the channel's own
-# exit status: a failed or absent channel is published at once as a keyed
+# of its lifecycle so a re-held call never inherits it; a re-hold without
+# `--cutoff` (a deferral with --until, or --cause external) clears the record.
+# Filing pages the captain's phone through the `command:` directives in
+# config/wedge-alarm (bin/fm-wedge-alarm-lib.sh); a desktop banner or herdr
+# message never counts. Delivery is the channel's own exit status: a failed or
+# absent phone channel is published at once as a keyed
 # `blocked [cause=tool]` line on the parent channel, and a later successful
 # `page` resolves it. `cutoffs-due` lists open calls within the lead window
 # (FM_CAPTAIN_CUTOFF_LEAD_SECS, default 7200) of, or past, their cutoff as
@@ -1594,6 +1596,12 @@ normalize_cutoff() {  # <value>
   printf '%s\n' "$v"
 }
 
+fm_cutoff_lead_secs() {
+  local lead=${FM_CAPTAIN_CUTOFF_LEAD_SECS:-7200}
+  case "$lead" in ''|*[!0-9]*) lead=7200 ;; esac
+  printf '%s\n' "$lead"
+}
+
 cutoff_record_path() { printf '%s/%s.cutoff\n' "$CUTOFF_RECORD_DIR" "$1"; }
 
 # Reads the record into CR_HOLD_SET/CR_CUTOFF/CR_RELEASE_BLOCKING/CR_OCCURRENCE; nonzero when absent.
@@ -1626,9 +1634,12 @@ write_cutoff_record() {  # <task-id> <hold-set-stamp> <occurrence>
   fi
 }
 
-# Pages the captain through the wedge-alarm channels and verifies delivery from
-# the channel's own exit status. Runs in a subshell so the sourced libraries and
-# their globals never reach this script. Returns 0 only when a channel delivered.
+# Pages the captain's phone: only `command:` channels from config/wedge-alarm
+# (bin/fm-wedge-alarm-lib.sh) count, because a desktop banner or a herdr
+# message does not reach the captain away from the machine. Delivery is the
+# channel's own exit status. Runs in a subshell so the sourced libraries and
+# their globals never reach this script. Returns 0 only when a phone push
+# channel delivered.
 page_captain() {  # <summary>
   (
     # shellcheck disable=SC2329 # Called by the sourced wedge-alarm library.
@@ -1639,8 +1650,18 @@ page_captain() {  # <summary>
     . "$SCRIPT_DIR/fm-backend.sh" || exit 1
     # shellcheck source=bin/fm-wedge-alarm-lib.sh
     . "$SCRIPT_DIR/fm-wedge-alarm-lib.sh" || exit 1
-    wedge_alarm_notify "$1" "$STATE/captain-hold-page.log" "firstmate: captain call needs your answer"
-    [ "$WEDGE_ALARM_DELIVERED" = 1 ]
+    page_channels=$(wedge_alarm_configured_channels)
+    ! printf '%s\n' "$page_channels" | grep -Fxq off || exit 1
+    delivered=1
+    while IFS= read -r ch; do
+      case "$ch" in
+        command:*) wedge_alarm_emit command "$1" "${ch#command:}" && delivered=0 ;;
+      esac
+    done <<EOF
+$page_channels
+EOF
+    [ "$delivered" = 1 ] && log "captain page: no phone push (command:) channel delivered; set one in config/wedge-alarm"
+    exit "$delivered"
   )
 }
 
@@ -1910,6 +1931,14 @@ command_hold() {
     fi
     write_cutoff_record "$id" "$cutoff_stamp" "$occurrence" \
       || fail "could not record the decision cutoff for $id"
+  elif [ -e "$(cutoff_record_path "$id")" ]; then
+    if [ -e "$CUTOFF_RECORD_DIR/$id.$occurrence.page-failed" ]; then
+      fm_parent_channel_report "$FM_HOME" "$STATE" \
+        "resolved [key=captain-hold-$id-$occurrence-page]: call $id was re-held without a decision cutoff; no page is owed" \
+        "captain-hold-$id-$occurrence-page" || true
+    fi
+    rm -f -- "$(cutoff_record_path "$id")" "$CUTOFF_RECORD_DIR/$id".*.page-failed \
+      || fail "could not clear the decision cutoff for $id"
   fi
   publish_parent_hold "$id" "$occurrence" "$parent_verb" "$reason" "$cause" "$until" "$origin_key"
   if [ -n "$origin" ]; then

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end tests for deadline-aware captain calls (`hold --cutoff`,
-# `--release-blocking`, `page`, `cutoffs-due`) and the classifier readers in
-# bin/fm-classify-lib.sh. The push channel is always the FM_WEDGE_ALARM_EXEC
+# `--release-blocking`, `page`, `cutoffs-due`) and their wake-drain and
+# supervise-daemon readers. The push channel is always the FM_WEDGE_ALARM_EXEC
 # recorder below: no test can page the captain. Shared fixtures live in
 # tests/captain-hold-helpers.sh.
 set -u
@@ -11,8 +11,6 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$ROOT/bin/fm-timeout-lib.sh"
-# shellcheck source=bin/fm-classify-lib.sh
-. "$ROOT/bin/fm-classify-lib.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-captain-hold-cutoff)
 TASKS_AXI_BIN=$(command -v tasks-axi || true)
@@ -140,6 +138,17 @@ test_failed_page_is_surfaced_at_once_and_resolved_by_a_later_page() {
     FM_CAPTAIN_HOLD_NOW=$HOLD_AT FM_WEDGE_ALARM_CHANNEL=off run_captain "$home" hold sample-off --title "Off" \
       --reason "$REASON" --repo sample --cause policy --cutoff "$CUTOFF_AT" >/dev/null 2>"$home/err" || fail "hold failed"
     assert_grep "was not delivered" "$home/err" "an off channel was read as delivered"
+    # A desktop banner or a herdr message is not a phone push: the recorder
+    # would succeed, yet the page is not delivered.
+    for ch in osascript herdr auto; do
+      home=$(make_paged_home "cutoff-page-$ch")
+      FM_CAPTAIN_HOLD_NOW=$HOLD_AT FM_TEST_PAGE_LOG="$home/pages.log" FM_WEDGE_ALARM_CHANNEL=$ch \
+        FM_WEDGE_ALARM_EXEC="$home/page-recorder" run_captain "$home" hold "sample-$ch" --title "Banner" \
+        --reason "$REASON" --repo sample --cause policy --cutoff "$CUTOFF_AT" >/dev/null 2>"$home/err" || fail "hold failed"
+      assert_grep "was not delivered" "$home/err" "a $ch-only channel was read as delivered"
+      assert_contains "$(parent_lines "$home")" "blocked [key=captain-hold-sample-$ch-1-page]" \
+        "a $ch-only page was not published as a blocked line"
+    done
     # A later successful page resolves the failure.
     home=$(make_paged_home cutoff-page-retry)
     FM_TEST_PAGE_RC=1 cutoff_hold "$home" sample-retry --cutoff "$CUTOFF_AT" >/dev/null 2>&1 || fail "hold failed"
@@ -190,30 +199,22 @@ test_calls_without_a_cutoff_behave_as_before() {
   )
 }
 
-test_classifier_treats_a_call_near_or_past_its_cutoff_as_actionable() {
+test_deferring_a_cutoff_call_clears_its_cutoff() {
   (
-    local line=$'captain-held [key=k]: hold x: Choose 1) a 2) b (decision cutoff UTC: 2026-12-17T15:00:00Z)'
-    local plain=$'captain-held [key=k]: hold x: Choose 1) a 2) b'
-    local now_far now_near now_past f
-    now_far=$(fm_utc_iso_to_epoch 2026-12-17T10:00:00Z)
-    now_near=$(fm_utc_iso_to_epoch 2026-12-17T14:00:00Z)
-    now_past=$(fm_utc_iso_to_epoch 2026-12-17T15:00:01Z)
-    status_cutoff_class "$line" "$now_far" >/dev/null && fail "a far cutoff was classified due"
-    assert_equals near "$(status_cutoff_class "$line" "$now_near")" "a near cutoff was not near"
-    assert_equals past "$(status_cutoff_class "$line" "$now_past")" "a past cutoff was not past"
-    status_cutoff_class "$plain" "$now_past" >/dev/null && fail "a line with no cutoff was classified due"
-    assert_equals "$(( $(fm_utc_iso_to_epoch 2026-12-17T15:00:00Z) - 7200 ))" "$(status_captain_held_until "$line")" \
-      "the declared-time wake for a held call is not cutoff minus the lead"
-    status_captain_held_until "$plain" >/dev/null && fail "a held line with no declared time got a wake time"
-    f="$TMP_ROOT/cls.status"
-    # The fold reads the real clock, so its fixture cutoff is a fixed past date.
-    line=${line//2026-12-17T15:00:00Z/2026-01-01T00:00:00Z}
-    printf '%s\n' "$line" > "$f"
-    FM_CAPTAIN_CUTOFF_LEAD_SECS=7200 status_span_first_actionable_record "$f" 0 >/dev/null && rc=0 || rc=$?
-    assert_equals 0 "$rc" "a held call past its cutoff folded as routine"
-    printf '%s\n' "$plain" > "$f"
-    status_span_first_actionable_record "$f" 0 >/dev/null && fail "a held call with no cutoff folded as actionable"
-    pass "the classifier reads the cutoff: near and past are actionable, a held call with none stays routine"
+    local home out
+    home=$(make_paged_home cutoff-defer)
+    FM_TEST_PAGE_RC=1 cutoff_hold "$home" sample-defer --cutoff "$CUTOFF_AT" --release-blocking >/dev/null 2>&1 || fail "hold failed"
+    out=$(FM_CAPTAIN_HOLD_NOW=2026-12-17T15:01:00Z run_captain "$home" cutoffs-due) || fail "cutoffs-due failed"
+    assert_contains "$out" "sample-defer" "the call was not due before the deferral"
+    # The captain answers "later": the same call is re-held with --until and no cutoff.
+    cutoff_hold "$home" sample-defer --until 2026-12-19 >/dev/null 2>"$home/err" \
+      || fail "the deferral was refused: $(cat "$home/err")"
+    out=$(FM_CAPTAIN_HOLD_NOW=2026-12-17T15:01:00Z run_captain "$home" cutoffs-due) || fail "cutoffs-due failed"
+    [ -z "$out" ] || fail "a deferred call stayed due: $out"
+    [ ! -e "$home/state/captain-hold-cutoff/sample-defer.cutoff" ] || fail "the deferral kept the cutoff record"
+    assert_contains "$(parent_lines "$home")" "resolved [key=captain-hold-sample-defer-1-page]" \
+      "the open failed-page line was not resolved by the deferral"
+    pass "a re-hold without --cutoff clears the cutoff, so a deferred call is no longer due"
   )
 }
 
@@ -262,6 +263,6 @@ test_page_at_filing_verifies_delivery
 test_failed_page_is_surfaced_at_once_and_resolved_by_a_later_page
 test_recheck_lists_calls_before_and_after_the_cutoff_not_on_the_daily_cadence
 test_calls_without_a_cutoff_behave_as_before
-test_classifier_treats_a_call_near_or_past_its_cutoff_as_actionable
+test_deferring_a_cutoff_call_clears_its_cutoff
 test_daemon_wakes_the_home_once_per_band_before_the_cutoff
 test_wake_drain_prints_the_cutoffs_due_section
