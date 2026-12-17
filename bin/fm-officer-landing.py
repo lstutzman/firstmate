@@ -8,7 +8,7 @@ Usage:
   fm-officer-landing.py run --facts <path|host:path|https-url> --date <YYYY-MM-DD>
                             --out <lane-dir> [--team PC] [--done-window 100]
                             [--writes corrections|none] [--max-corrections 10]
-                            [--reopen-state "In Progress"] [--max-facts-age 36]
+                            [--reopen-state Todo] [--max-facts-age 36]
                             [--now <epoch>]
 
 Landing facts come from the fleet-app landing-truth job and are never
@@ -75,7 +75,7 @@ officer never writes Done or Released. With
   release path; this officer never writes or reverses it.)
   reopen  a Done item that a landing fact names, with a linked PR merged that
           never reached main (on_main false) or any release, moves to
-          --reopen-state (In Progress by default; In Staging, Done and Released
+          --reopen-state (Todo by default, since the officer sees no live worker; In Progress is opt-in for a live one; In Staging, Done and Released
           are refused). A Done item whose PR is on main but not yet in production
           is release lag: it is reported, never written.
 
@@ -228,7 +228,7 @@ def open_children(current):
                   if c.get("state") not in CLOSED)
 
 
-def judge(doc, done_listed, reopen_state="In Progress", b1_checks=None):
+def judge(doc, done_listed, reopen_state="Todo", b1_checks=None):
     """Per-item landing view and findings; a pure function of its inputs.
 
     b1_checks maps a release-path-miss candidate to {"current": <Linear view>,
@@ -563,7 +563,7 @@ def main(argv):
     parser.add_argument("--done-window", type=int, default=100)
     parser.add_argument("--writes", choices=["none", "corrections"], default="corrections")
     parser.add_argument("--max-corrections", type=int, default=10)
-    parser.add_argument("--reopen-state", default="In Progress")
+    parser.add_argument("--reopen-state", default="Todo")
     parser.add_argument("--release-issue", default="PC-4688")
     parser.add_argument("--max-facts-age", type=int, default=36)
     parser.add_argument("--now", type=int)

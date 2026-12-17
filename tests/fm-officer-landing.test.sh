@@ -173,7 +173,7 @@ test_classes_from_facts() {
   assert_equals null "$(jq -r '.items[] | select(.item == "PC-13") | .correction' "$json")" "unknown on_main is never reopened"
   assert_equals "" "$(finding "$json" PC-14)" "an item with no recorded state is not status lag"
   assert_equals A1 "$(finding "$json" PC-9)" "Done with no landing fact is raised for a person"
-  assert_equals "In Progress" "$(jq -r '.items[] | select(.item == "PC-2") | .proposed_state' "$json")" "A1 proposes reopening to In Progress"
+  assert_equals "Todo" "$(jq -r '.items[] | select(.item == "PC-2") | .proposed_state' "$json")" "A1 proposes reopening to Todo (no live worker is visible to the officer)"
   assert_equals null "$(jq -r '.items[] | select(.item == "PC-1") | .proposed_state' "$json")" "B1 in production proposes no state: it is reported as a release-path miss"
   pass "fm-officer landing: A1 and B1 follow the audit definitions from the facts"
 }
@@ -212,7 +212,7 @@ test_closes_only_fully_landed_items_with_evidence() {
   run_landing "$home" >/dev/null || fail "a second landing run must succeed"
   assert_no_grep "PC-4688" "$LINEAR_LOG" "the same miss is not reported again on the next run"
   assert_no_grep "issue view PC-1 " "$LINEAR_LOG" "a miss already reported is not re-read, so it takes no re-check slot"
-  assert_grep "issue update PC-2 --state In Progress --verify" "$LINEAR_LOG" "a Done item whose PR never reached main or any release is reopened"
+  assert_grep "issue update PC-2 --state Todo --verify" "$LINEAR_LOG" "a Done item whose PR never reached main or any release is reopened"
   assert_no_grep "PC-7" "$LINEAR_LOG" "a Done item on main awaiting its release is never written"
   assert_grep "issue comment PC-2 --body-file" "$LINEAR_LOG" "the reopen is recorded on the item"
   assert_equals reopened "$(jq -r '.writes_done[] | select(.item == "PC-2") | .action' "$json")" "the reopen is logged"
@@ -224,7 +224,7 @@ test_closes_only_fully_landed_items_with_evidence() {
   assert_no_grep "update PC-4" "$LINEAR_LOG" "a consistent item is left alone"
   assert_no_grep "update PC-13" "$LINEAR_LOG" "an item with unknown production status is never written"
   assert_no_grep "PC-14" "$LINEAR_LOG" "an item with no recorded state is never written"
-  assert_contains "$(grep -h 'Landing officer correction' "$LINEAR_LOG.bodies")" "moving to In Progress" "the reopen comment states the move it is about to make"
+  assert_contains "$(grep -h 'Landing officer correction' "$LINEAR_LOG.bodies")" "moving to Todo" "the reopen comment states the move it is about to make"
   pass "fm-officer landing: corrections are on by default: report what the release path missed, reopen false done, never In Staging"
 }
 
@@ -240,7 +240,7 @@ test_stale_or_undated_facts_make_no_write() {
   make_world fresh-limit; home=$WORLD_HOME
   sed -i.bak 's/; model: none/; max-facts-age: 48; model: none/' "$home/data/officers.md"
   run_landing "$home" $((NOW + 36 * 3600)) >/dev/null || fail "landing run must succeed"
-  assert_grep "issue update PC-2 --state In Progress --verify" "$LINEAR_LOG" "max-facts-age widens the limit"
+  assert_grep "issue update PC-2 --state Todo --verify" "$LINEAR_LOG" "max-facts-age widens the limit"
   make_world noprod; home=$WORLD_HOME
   jq '.production_sha = null' "$TMP_ROOT/noprod/facts.json" > "$TMP_ROOT/noprod/f" && mv "$TMP_ROOT/noprod/f" "$TMP_ROOT/noprod/facts.json"
   run_landing "$home" >/dev/null || fail "a run with no production_sha must still finish"
@@ -267,7 +267,7 @@ test_changed_state_and_cap_stop_a_close() {
   sed -i.bak 's/"state":"In Staging"/"state":"Done"/' "$FAKEBIN/linear-axi"
   sed -i.bak 's/; model: none/; max-corrections: 1; model: none/' "$home/data/officers.md"
   run_landing "$home" >/dev/null || fail "landing run must succeed"
-  assert_grep "issue update PC-2 --state In Progress --verify" "$LINEAR_LOG" "skipped items do not use up the cap"
+  assert_grep "issue update PC-2 --state Todo --verify" "$LINEAR_LOG" "skipped items do not use up the cap"
   assert_no_grep "update PC-5" "$LINEAR_LOG" "the cap still stops after one write"
   pass "fm-officer landing: a moved Linear state or the close cap stops a close"
 }
