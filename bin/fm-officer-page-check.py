@@ -22,10 +22,15 @@ it). It acts on nothing itself.
   standing-rule  a card or suggestion Lee is shown that a standing rule already
                  settles. Rules are lines in --rules (default this home's
                  data/captain-shared.md) of the form
-                     - standing-rule <id> /<regex>/ - <rule text>
+                     - standing-rule <id> [repo=<name>|<name>...] /<regex>/ - <rule text>
                  whose case-insensitive regex is matched against the card's
-                 words. Other lines of the file are ignored; a file with no
-                 rule line is a coverage note, since the check then covers nothing.
+                 words. With repo=, the rule also needs the card to name at
+                 least one PR, and every PR it names (in its source, a PR URL,
+                 or "<repo> PR <n>" in its words, a hyphenated repository also
+                 written with a space: fleet app) to be in one of those
+                 repositories; a card naming no PR or any other repository
+                 does not match. Without repo=, only the regex decides. Other lines of the file are
+                 ignored; a file with no rule line is a coverage note, since the check then covers nothing.
   stale-card     a shown card that is past its snooze date (a card snoozed to a
                  future date is hidden from Lee and gets no stale-card finding
                  until its snooze ends), unanswered for
@@ -204,7 +209,9 @@ ACTIVATION_ID_RE = re.compile(r"-(?:install|golive|go-live|activate|run-these)(?
 REVIEW_RE = re.compile(r"^(?:\w+,\s*)?(?:please\s+)?(?:approve|approval|review|(?:release|lift)\s+(?:the\s+)?hold)\b", re.I)
 # A resolved status line written by an answer, as opposed to a routing or reconcile acknowledgement.
 ANSWER_RE = re.compile(r"^(?:answered:|captain hold \S+: (?:answered|released))", re.I)
-RULE_RE = re.compile(r"^\s*(?:-\s*)?standing-rule\s+([a-z0-9-]+)\s+/(.+)/\s+-\s+(.+?)\s*$", re.M)
+RULE_RE = re.compile(r"^\s*(?:-\s*)?standing-rule\s+([a-z0-9-]+)(?:\s+repo=([\w.|-]+))?\s+/(.+)/\s+-\s+(.+?)\s*$", re.M)
+# "<repo> PR <n>" in a card's words: the repository is the word before PR.
+PR_WORDS_RE = re.compile(r"(?<![\w.-])([A-Za-z][\w.-]*)\s+PR\s*#?\d+", re.I)
 
 # page -> (GET path, dotted timestamp keys tried in order (newest value wins), longest normal gap in hours).
 # A page the shell lists but this table omits has no state of its own: Home (covered by /api/health) or a
@@ -303,9 +310,9 @@ def load_rules(path):
     except OSError:
         return [], ["standing rules file %s is unreadable" % path]
     rules, bad = [], []
-    for rid, pattern, rule_text in RULE_RE.findall(text):
+    for rid, repos, pattern, rule_text in RULE_RE.findall(text):
         try:
-            rules.append((rid, re.compile(pattern, re.I), rule_text))
+            rules.append((rid, re.compile(pattern, re.I), rule_text, {r.lower() for r in repos.split("|") if r} or None))
         except re.error:
             bad.append(rid)
     notes = ["standing rule(s) %s have an invalid regex" % ", ".join(bad)] if bad else []
@@ -347,6 +354,16 @@ def pr_state(repo, number, cache, budget):
     return cache[key]
 
 
+def pr_repos(text, keyed):
+    """The lowercase repository names of the PRs a card's text names: a PR URL's repository, or the word before `PR <n>`;
+    a hyphenated repository in `keyed` also matches with a space (fleet app = fleet-app)."""
+    for repo in keyed:
+        if "-" in repo:
+            text = re.sub(r"(?<![\w.-])" + re.escape(repo).replace(r"\-", "[ -]") + r"(?=\s+PR\b)", repo, text, flags=re.I)
+    named = {full.split("/")[1].lower() for full, _ in PR_RE.findall(text)}
+    return named | {m.lower() for m in PR_WORDS_RE.findall(text)}
+
+
 def words(card):
     return " ".join(str(card.get(k) or "") for k in ("question", "advice", "detail", "title", "tldr"))
 
@@ -381,8 +398,10 @@ def card_findings(log, rules, settled, known_closed, now, stale_days, coverage, 
     for c in shown_cards(log):
         cid, title = str(c.get("id")), c.get("question") or c.get("title") or ""
         text = words(c)
-        for rid, pattern, rule_text in rules:
-            if pattern.search(text):
+        for rid, pattern, rule_text, keyed in rules:
+            if keyed:
+                named = pr_repos(text + " " + str(c.get("source") or ""), keyed)
+            if pattern.search(text) and (not keyed or (named and named <= keyed)):
                 out.append(finding("standing-rule", page, "%s:%s" % (cid, rid), title,
                                    "standing rule %s settles it: %s" % (rid, friction.scrub(rule_text, 120)),
                                    "cl-keeper: close the card citing the rule", "low"))
