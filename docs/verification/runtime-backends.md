@@ -930,8 +930,8 @@ $ ls "$TURNEND"
 <turn-end file present>
 ```
 
-`tests/fm-codex-hook-layer-live-e2e.test.sh` captures the scout fallback launch `bin/fm-spawn.sh` actually builds and confirms that the installed Codex accepts the requested hook-disablement flag.
-It does not repeat the notification probe or claim that a managed policy cannot re-enable hooks after launch.
+`tests/fm-codex-hook-layer-live-e2e.test.sh` captures the hooks-on scout launch `bin/fm-spawn.sh` actually builds for a trusted inventory and confirms that the installed Codex accepts its flags.
+It does not repeat the notification probe.
 The portable half, `tests/fm-spawn-codex-hook-trust.test.sh`, pins the hook-trust preflight below for ships and scouts, and `tests/fm-spawn-dispatch-profile.test.sh` pins the flag's omission for secondmates, which run primary sessions on this repository's own project hooks.
 
 ### Hook inventory preflight

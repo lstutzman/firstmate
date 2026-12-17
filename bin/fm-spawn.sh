@@ -3389,14 +3389,11 @@ launch_template() {
   # preflight asks Codex for its read-only hook inventory instead. When every
   # enabled hook is trusted, the worker launches with its hooks ON, so the
   # operator's machine guards (secret scans, the footgun guard, pre-edit
-  # checks) fire in it; a ship otherwise refuses, and a scout falls back to
-  # the hook-disabled launch. A crewmate's turn-end signal is the -c notify=
-  # program on this same launch, so it does not depend on either posture.
-  # This is the opposite of --dangerously-bypass-hook-trust, which RUNS
-  # untrusted hooks. An unknown feature name is a hard codex error, so a
-  # future release that drops the flag stops a scout launch rather than
-  # silently restoring the modal. A managed policy can override the requested
-  # disablement, so its effective hook state is not guaranteed.
+  # checks) fire in it; a ship or scout otherwise refuses. A launch that skips
+  # the preflight keeps `--disable hooks `, the opposite of
+  # --dangerously-bypass-hook-trust, which RUNS untrusted hooks. A crewmate's
+  # turn-end signal is the -c notify= program on this same launch, so it does
+  # not depend on either posture.
   # --approve-for-me uses Codex's automatic approval review with its workspace-write
   # sandbox. When selected, it replaces complete bypass because managed settings
   # can override its approval component while accepting the sandbox bypass. The
@@ -5490,9 +5487,9 @@ fi
 # CODEX_HOME, after the brief and delivery checks and before any endpoint,
 # worktree, record, or backlog move exists.
 # bin/fm-codex-hook-inventory.sh owns the read-only exchange and the verdict.
-# All enabled hooks trusted: the worker launches with hooks on. Otherwise a ship
-# refuses (exit 1, nothing created, its item still queued) naming each hook or
-# the read failure, and a scout launches with hooks disabled as before.
+# All enabled hooks trusted: the worker launches with hooks on. Otherwise the
+# ship or scout refuses (exit 1, nothing created, a ship's item still queued)
+# naming each hook or the read failure.
 # FM_CODEX_HOOK_INVENTORY names a replacement inventory command, honored only
 # while FM_TEST_SEAM=1 (tests/lib.sh arms both with a trusted stub so launch
 # suites need no installed Codex); tests/fm-spawn-codex-hook-trust.test.sh
@@ -5514,16 +5511,13 @@ spawn_codex_hook_preflight() {
     CODEX_HOOK_FLAG=
     return 0
   fi
-  if [ "$KIND" = scout ]; then
-    echo "note: codex scout $ID launches with hooks disabled because its hook inventory is not fully trusted: $(printf '%s' "$verdict" | tr '\n' ';')" >&2
-    return 0
-  fi
   local kept="Task $ID was not launched and its backlog item stays queued."
+  [ "$KIND" = ship ] || kept="Task $ID was not launched."
   [ "$RELAUNCH" -eq 0 ] || kept="Task $ID was not relaunched and its task record is unchanged."
   if [ "$status" -eq 1 ]; then
-    echo "error: spawn refused: codex ship $ID would run without the operator's hook guards, because these enabled Codex hooks are not trusted: $(printf '%s' "$verdict" | tr '\n' ';'). Firstmate never writes Codex's trust store: the operator reviews them in an interactive codex session's /hooks (trust or disable), then dispatch again, or run this task on another harness. $kept" >&2
+    echo "error: spawn refused: codex $KIND $ID would run without the operator's hook guards, because these enabled Codex hooks are not trusted: $(printf '%s' "$verdict" | tr '\n' ';'). Firstmate never writes Codex's trust store: the operator reviews them in an interactive codex session's /hooks (trust or disable), then dispatch again, or run this task on another harness. $kept" >&2
   else
-    echo "error: spawn refused: codex ship $ID cannot be launched with its hook guards proven trusted ($verdict). Fix the Codex install or its hook configuration, then dispatch again, or run this task on another harness. $kept" >&2
+    echo "error: spawn refused: codex $KIND $ID cannot be launched with its hook guards proven trusted ($verdict). Fix the Codex install or its hook configuration, then dispatch again, or run this task on another harness. $kept" >&2
   fi
   exit 1
 }

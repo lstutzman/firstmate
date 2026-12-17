@@ -30,11 +30,11 @@ It is unanswerable rather than merely inconvenient: its selection starts on "Rev
 Writing Codex's own trust store to pre-accept it would manufacture an operator consent that was never given.
 So before a pane-backed crewmate or scout launch, `bin/fm-spawn.sh` asks Codex for the hook inventory it would load for the project, under the worker's own `CODEX_HOME`, through the read-only app-server `hooks/list` request (`bin/fm-codex-hook-inventory.sh` owns the exchange and verdict).
 The inventory covers user, plugin, managed, and project hooks; codex-cli 0.178.0 reads a linked worktree's project hooks from its main checkout, so the main checkout answers for every worktree.
+Codex lists no project hooks for a folder the worker's `CODEX_HOME` does not yet trust, so a project `.codex/hooks.json` with no project hook in the inventory counts as untrusted (`project-untrusted`).
 When every enabled hook is trusted or managed, the worker launches with hooks on, so the operator's machine guards (secret scans, the footgun guard, pre-edit checks) fire in it.
-Otherwise a ship refuses before anything is created and names each untrusted or modified hook, or the read failure, and its item stays queued; the operator settles it by reviewing those hooks in an interactive Codex session's `/hooks`.
-A scout without a fully trusted inventory falls back to requesting that Codex disable its hook layer (`bin/fm-spawn.sh`'s launch template owns the flag), which is the opposite of `--dangerously-bypass-hook-trust` - that flag RUNS the untrusted hooks.
-A managed policy can override the requested disablement, so a scout can still encounter a policy-provided hook or its review; Firstmate does not modify the operator's Codex settings or trust store to bypass any of these outcomes.
-A crewmate's turn-end signal is the `-c notify=` program on the same launch in either posture, and the Firstmate hooks in a project's `.codex/hooks.json` are primary-session infrastructure that stands down in a child worktree.
+Otherwise a ship or scout refuses before anything is created and names each untrusted or modified hook, or the read failure, and a ship's item stays queued; the operator settles it by reviewing those hooks in an interactive Codex session's `/hooks`, or by trusting the project folder in that account first.
+Firstmate never passes `--dangerously-bypass-hook-trust`, which RUNS the untrusted hooks, and does not modify the operator's Codex settings or trust store to bypass any of these outcomes.
+A crewmate's turn-end signal is the `-c notify=` program on the same launch, and the Firstmate hooks in a project's `.codex/hooks.json` are primary-session infrastructure that stands down in a child worktree.
 A secondmate is a primary in its own home and keeps its hooks, so an unanswerable modal there is still possible and is the operator's own hook review to settle.
 
 ## Skill popup

@@ -19,6 +19,9 @@
 #      counts the enabled hooks (0 when none are installed).
 #   1  at least one enabled hook is not trusted; prints one "<key> <status>"
 #      line per such hook (status is untrusted, modified, or an unknown value).
+#      Codex lists no project hooks for a folder its CODEX_HOME does not trust,
+#      so a <dir>/.codex/hooks.json with no project-source hook in the reply
+#      prints "<dir>/.codex/hooks.json project-untrusted".
 #   2  the inventory could not be read (codex missing, timeout, an error
 #      response, a hook load error, or malformed output); prints one reason line.
 # A disabled hook never runs and is not counted.
@@ -28,7 +31,7 @@
 set -u
 
 if [ "$#" -ne 1 ] || [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then
-  sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
   [ "$#" -eq 1 ] && exit 0
   exit 2
 fi
@@ -137,6 +140,7 @@ if not isinstance(entries, list) or not entries:
     unreadable("hooks/list returned no inventory for %s" % directory)
 enabled = 0
 blocking = []
+project_listed = False
 for entry in entries:
     if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
         unreadable("hooks/list returned a malformed inventory entry")
@@ -146,12 +150,17 @@ for entry in entries:
     for hook in entry["hooks"]:
         if not isinstance(hook, dict) or not hook.get("key"):
             unreadable("hooks/list returned a hook without a key")
+        if hook.get("source") == "project":
+            project_listed = True
         if hook.get("enabled") is False:
             continue
         enabled += 1
         status = hook.get("trustStatus")
         if status not in ("trusted", "managed"):
             blocking.append("%s %s" % (hook["key"], status or "unknown"))
+project_hooks = os.path.join(directory, ".codex", "hooks.json")
+if os.path.isfile(project_hooks) and not project_listed:
+    blocking.append("%s project-untrusted" % project_hooks)
 if blocking:
     print("\n".join(blocking))
     sys.exit(1)

@@ -8,19 +8,16 @@
 # ~/.codex/hooks.json, a plugin, or a project's .codex/hooks.json carries an
 # enabled hook it has no persisted trust for, so fm-spawn first asks Codex for
 # its hook inventory (bin/fm-codex-hook-inventory.sh) and launches with hooks
-# on only when every enabled hook is trusted; a scout otherwise requests hook
-# disablement (bin/fm-spawn.sh's launch template owns the flag and policy
-# limitation).
+# on only when every enabled hook is trusted; a ship or scout otherwise refuses
+# (bin/fm-spawn.sh's launch template owns why).
 #
 # The inventory case runs the real helper against the installed codex in an
 # isolated CODEX_HOME holding one fixture hook, and proves the three verdicts
 # the launcher depends on: untrusted, trusted once the fixture home records its
 # hash, and modified once the hook changes. The flag case replays the REAL
-# fallback launch flags fm-spawn builds for a scout - captured from a spawn
-# driven through a fake pane - against the installed codex and verifies that the
-# requested hook disablement remains a recognized flag. Managed settings can
-# re-enable hooks after launch, so this guard pins construction and capability
-# rather than falsely treating the effective setting as a portable invariant.
+# launch flags fm-spawn builds for a scout with a trusted inventory - captured
+# from a spawn driven through a fake pane - against the installed codex and
+# verifies that it accepts them with no hook disablement requested.
 #
 # The Stop-output and SessionStart cases use the installed app-server and a
 # loopback Responses fixture with fixed text and no tool calls. They trust only
@@ -46,7 +43,7 @@ CODEX_VERSION=$(codex --version 2>&1)
 TMP_ROOT=$(fm_test_tmproot fm-codex-hook-layer-live)
 
 # capture_codex_launch <name> <extra fm-spawn args...>: spawns a codex crewmate
-# against a fake pane, with a stub inventory holding one untrusted hook, and
+# against a fake pane, with a stub inventory holding one trusted hook, and
 # echoes the literal launch command firstmate sent.
 capture_codex_launch() {
   local name=$1
@@ -64,8 +61,8 @@ capture_codex_launch() {
   fm_test_spawn_brief "$home" "$id"
   fm_git_worktree "$proj" "$wt" "wt-$name"
   : > "$launchlog"
-  printf '%s\n' '[{"key":"fixture:stop:0:0","enabled":true,"trustStatus":"untrusted"}]' > "$case_dir/untrusted.json"
-  FM_FAKE_LAUNCH_LOG="$launchlog" FM_FAKE_CODEX_HOOKS="$case_dir/untrusted.json" \
+  printf '%s\n' '[{"key":"fixture:stop:0:0","enabled":true,"trustStatus":"trusted"}]' > "$case_dir/trusted.json"
+  FM_FAKE_LAUNCH_LOG="$launchlog" FM_FAKE_CODEX_HOOKS="$case_dir/trusted.json" \
     fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" "$@" >/dev/null 2>&1 ||
     fail "codex $CODEX_VERSION: fm-spawn could not build a crewmate launch"
   cat "$launchlog"
@@ -80,13 +77,14 @@ codex_global_flags() {
   printf '%s' "$flags"
 }
 
-test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmate_launch() {
+test_installed_codex_accepts_the_captured_hooks_on_crewmate_launch() {
   local launch flags listing
   launch=$(capture_codex_launch scout --scout)
   flags=$(codex_global_flags "$launch")
   case " $flags " in
-    *' --disable hooks '*) ;;
-    *) fail "codex $CODEX_VERSION captured untrusted-inventory scout launch did not request hook disablement" ;;
+    *' --disable hooks '* | *' --dangerously-bypass-hook-trust '*)
+      fail "codex $CODEX_VERSION captured trusted-inventory scout launch did not keep its hooks on: $flags"
+      ;;
   esac
   case " $flags " in
     *' --approve-for-me '*) ;;
@@ -98,20 +96,13 @@ test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmat
       ;;
   esac
 
-  # The captured flags must remain accepted by the real Codex CLI. A managed
-  # setting can override hooks back on, so the effective feature value is not
-  # a portable assertion; an unknown feature remains a launch-breaking error.
+  # The captured flags must remain accepted by the real Codex CLI.
   listing=$(eval "codex $flags features list" 2>&1) ||
     fail "codex $CODEX_VERSION rejected firstmate's crewmate launch flags: $listing"
-  case "$listing" in
-    *"Unknown feature flag"*)
-      fail "codex $CODEX_VERSION no longer knows the hook feature firstmate disables: $listing"
-      ;;
-  esac
   printf '%s\n' "$listing" | awk '{ print $1 }' | grep -qx hooks ||
     fail "codex $CODEX_VERSION omitted the hook feature from the captured crewmate launch"
 
-  printf 'ok - codex %s accepts the requested hook disablement for a firstmate scout fallback launch\n' "$CODEX_VERSION"
+  printf 'ok - codex %s accepts the hooks-on launch firstmate builds for a trusted scout\n' "$CODEX_VERSION"
 }
 
 test_installed_codex_hook_inventory_reports_trust() {
@@ -973,7 +964,7 @@ TOML
 test_installed_codex_hook_screens_are_not_composers || exit $?
 test_installed_codex_still_reports_the_hook_feature
 test_installed_codex_hook_inventory_reports_trust
-test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmate_launch
+test_installed_codex_accepts_the_captured_hooks_on_crewmate_launch
 test_installed_codex_accepts_the_stop_wrapper_and_rejects_invalid_output
 test_installed_codex_sessionstart_hook_digest_detects_codex
 test_installed_codex_resumed_session_reparks_model_free
