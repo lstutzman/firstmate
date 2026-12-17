@@ -36,6 +36,9 @@
 #         delivered to home <home> inbox: <url>`.
 #     A line carrying a `[handoff=<home>]` tag folds only as a repeat ask, and a merger's paused
 #     PR return (`[key=pr-return-<n>]`) never folds: the parent must relay it. A decision-owned payload (`needs-decision:`) with no unread line stays ACTION.
+#   - signal `<task>.turn-ended`: the newest status line is a `[wait=job]` pause as above whose
+#     state/<task>.job-wait record has an at= equal to the line's, so the watcher owns the wake
+#     (FLEET-851). Without that record the turn end is ACTION (a bare job wait idled 97 minutes).
 #   - stale: bin/fm-crew-state.sh reports the task paused, its newest status line is such a
 #     pause, and the wake text is not the watcher's "declared clearing time has passed" recheck.
 #   - check `merge landed: <task> <pr-url>`: the task is already torn down (its record is gone;
@@ -232,13 +235,22 @@ unread_line_folds() {
 }
 
 classify_signal() { # <key> <payload>
-  local key=$1 payload=$2 id line lines newest word why decision=false
+  local key=$1 payload=$2 id line lines newest word why at decision=false
   case "$payload" in needs-decision:*) decision=true ;; esac
   if ! fm_wake_status_key_map "$key"; then verdict ACTION "not a status file signal"; return; fi
+  id=${FM_WAKE_STATUS_KEY%.status}
   if [ "$FM_WAKE_STATUS_HISTORICAL" = true ]; then
+    # A turn end inside an unexpired job wait whose log the watcher reads needs no supervisor: the
+    # watcher steers the worker at the marker (bin/fm-watch.sh job_wait_steer_if_done, the same at=
+    # match) and the stale path surfaces once --until passes. A wait with no such record still
+    # surfaces, the PC-5950 failure (FLEET-851).
+    newest=$(last_status_line "$STATE/$FM_WAKE_STATUS_KEY")
+    if [ -n "$newest" ] && status_is_job_wait "$newest" && pause_line_ok "$newest" >/dev/null \
+      && at=$(status_line_at_epoch "$newest") && [ "$(sed -n 's/^at=//p' "$STATE/$id.job-wait" 2>/dev/null | tail -n 1)" = "$at" ]; then
+      verdict no-action "turn ended inside a watched job wait; $(short "$newest" 80)"; return
+    fi
     verdict ACTION "turn-ended row, read the task's status"; return
   fi
-  id=${FM_WAKE_STATUS_KEY%.status}
   lines=$(annotation_lines "$FM_WAKE_STATUS_KEY")
   if [ "$decision" = true ] && [ -z "$lines" ]; then verdict ACTION "decision-owned signal"; return; fi
   if [ -n "$lines" ]; then
