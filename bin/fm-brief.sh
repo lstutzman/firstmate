@@ -1411,6 +1411,7 @@ $ASK_USER_BLOCK
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When your PR fixes a regression that an earlier merged PR introduced, its body carries one line, \`Fixes-regression-from: <full PR URL>\`, naming that earlier PR.
+   When your PR finishes a FLEET Linear item, its body carries one line, \`Closes FLEET-<n>\`: Linear's GitHub integration moves the item to Done when the PR merges. \`Refs FLEET-<n>\` does not close it, so use it only for partial work, a PR that leaves the item open.
 $UI_HILL_CLIMB_RULE
 
 $GATE_SCOPE_SECTION

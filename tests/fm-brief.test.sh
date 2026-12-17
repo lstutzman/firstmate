@@ -2368,6 +2368,25 @@ test_ship_brief_carries_the_fix_forward_rule() {
   pass "fm-brief.sh: ship brief carries the fix-forward line rule"
 }
 
+test_ship_brief_carries_the_linear_closing_line_rule() {
+  local home
+  home="$TMP_ROOT/linear-close-home"
+  mkdir -p "$home/data"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-lc-ship some-proj --mode no-mistakes >/dev/null 2>&1 \
+    || fail "fm-brief.sh ship scaffold exited non-zero"
+  # shellcheck disable=SC2016 # Literal backticks must remain unexpanded.
+  assert_grep '`Closes FLEET-<n>`' "$home/data/brief-lc-ship/brief.md" \
+    "ship brief lost the PR-body line that closes a FLEET item on merge"
+  # shellcheck disable=SC2016 # Literal backticks must remain unexpanded.
+  assert_grep '`Refs FLEET-<n>` does not close it, so use it only for partial work' "$home/data/brief-lc-ship/brief.md" \
+    "ship brief must say a Refs line leaves the item open"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-lc-scout some-proj --scout >/dev/null 2>&1 \
+    || fail "fm-brief.sh scout scaffold exited non-zero"
+  assert_no_grep "Closes FLEET" "$home/data/brief-lc-scout/brief.md" \
+    "a scout opens no PR and must not carry the line"
+  pass "fm-brief.sh: ship brief carries the Linear closing-line rule"
+}
+
 test_ship_brief_carries_the_ui_hill_climb_rule() {
   local home
   home="$TMP_ROOT/ui-hc-home"
@@ -2678,6 +2697,7 @@ test_briefs_end_with_the_complaint_step() {
 
 test_linear_required_projects_gate_briefs
 test_ship_brief_carries_the_fix_forward_rule
+test_ship_brief_carries_the_linear_closing_line_rule
 test_ship_brief_carries_the_ui_hill_climb_rule
 test_briefs_end_with_the_complaint_step
 
