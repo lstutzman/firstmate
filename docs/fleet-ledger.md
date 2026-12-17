@@ -29,7 +29,7 @@ Readers must ignore members and events they do not recognize, so later versions 
 
 | Event              | Extra members                                  | Written when |
 | ------------------ | ---------------------------------------------- | ------------ |
-| `task.dispatched`  | `kind`, `project`, `harness`, `model`, `effort`, `skills_commit` | A new worker or second mate is launched. A relaunch of an existing task is not recorded here (see `task.relaunched`). |
+| `task.dispatched`  | `kind`, `project`, `harness`, `model`, `effort`, `skills_commit`, `trigger`, `request` (when given) | A new worker or second mate is launched. A relaunch of an existing task is not recorded here (see `task.relaunched`). |
 | `task.relaunched`  | `kind`, `project`, `harness`, `model`, `effort`, `skills_commit`, `text` | A replacement agent is launched for an existing task, so the harness, model and effort the task finished on are on record. Dispatch counts are unchanged. |
 | `task.status`      | `state`, `key`, `text`, `cause`, `dep`, `audience` and `handoff` (when stated) | A complete, nonblank line in the task's status log is captured. |
 | `task.pr_ready`    | `pr`                                           | Firstmate records the task's PR as ready for review. |
@@ -38,6 +38,7 @@ Readers must ignore members and events they do not recognize, so later versions 
 
 `task.dispatched` and `task.relaunched` share the same members: `kind` is `ship`, `scout`, or `secondmate`; `project` is the project directory name, or `null` for a remote second mate; `harness` names the agent tool; `model` is the requested model, or `null` for the tool's default; `effort` is the reasoning effort the worker launched with, or `"default"` when no effort was resolved for the launch; `skills_commit` names the skills the worker's session loads: `commit:<sha>` when the skills directory (`$FM_SKILLS_DIR`, default `~/.agents/skills`) is a git checkout or carries a `.skills-commit` marker, `hash:<sha256>` of its installed `SKILL.md` files and their paths relative to that directory otherwise, and `unknown` when neither can be read. A remote second mate runs on another host whose skills the dispatcher cannot read, so it records `unknown`.
 Records written before `effort` and `skills_commit` existed lack them, and readers must treat a missing member as unknown.
+`task.dispatched` also carries `trigger`, why the task started: `tick` (an office tick or idle-lane pick), `officer` (an officer's start request), `routed` (a marked request from the parent), `captain` (the captain's direct message), `duty` (a recurring duty such as the upstream sync), `failure` (a failure acted on under a standing rule), `other`, or `unset` when the spawn passed no `--trigger`. `request` is the request id or corr passed with `--request`, and is absent when none was given. A relaunch keeps the task's original trigger and writes neither. Rows written before `trigger` existed lack it.
 `task.relaunched` also carries `text`, the one-word reason the replacement was launched, from `bin/fm-control.sh relaunch --reason` (its header owns the words callers pass): `control` when the relaunch stated no reason, and `other` when no valid reason reached the record.
 Relaunch records written before `text` existed lack it.
 

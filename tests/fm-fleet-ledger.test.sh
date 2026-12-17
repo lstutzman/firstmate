@@ -119,7 +119,7 @@ test_flag_on_records_the_task_lifecycle() {
     || fail "every record must carry v, ts, event, and task: $(cat "$HOME_DIR/state/fleet-ledger.jsonl")"
   rows=$(ledger_rows '[.event, .task] + (del(.v, .ts, .event, .task) | to_entries | map(.value))')
   assert_equals "$(cat <<EOF
-["task.dispatched","$TASK","ship","sample","claude",null,"default","unknown"]
+["task.dispatched","$TASK","ship","sample","claude",null,"default","unknown","unset"]
 ["task.status","$TASK","working",null," setup done"]
 ["task.status","$TASK","needs-decision","pick-one"," choose \"a\"\\\\b or c"]
 ["task.status","$TASK","resolved","pick-one"," [key=pick-one]  chose a"]
@@ -438,8 +438,79 @@ test_spawn_records_the_requested_effort() {
   pass "fm-spawn --effort high records effort high in task.dispatched"
 }
 
+# The start trigger (--trigger, --request) lands in the task record and the
+# dispatched row; an omitted flag still spawns and records trigger=unset.
+test_spawn_records_the_start_trigger() {
+  local out meta
+  make_case trigger-set on
+  meta="$HOME_DIR/state/$TASK.meta"
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off --trigger officer --request req-42 2>&1) \
+    || fail "spawn with --trigger failed: $out"
+  grep -qx 'trigger=officer' "$meta" || fail "the task record lacks trigger=officer: $(cat "$meta")"
+  grep -qx 'request=req-42' "$meta" || fail "the task record lacks request=req-42: $(cat "$meta")"
+  assert_equals '["task.dispatched","officer","req-42"]' \
+    "$(ledger_rows 'select(.event == "task.dispatched") | [.event, .trigger, .request]')" "dispatched row with a trigger"
+
+  make_case trigger-unset on
+  meta="$HOME_DIR/state/$TASK.meta"
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off 2>&1) \
+    || fail "spawn without --trigger must still succeed: $out"
+  grep -qx 'trigger=unset' "$meta" || fail "an omitted --trigger must record trigger=unset: $(cat "$meta")"
+  ! grep -q '^request=' "$meta" || fail "no --request must write no request= line"
+  assert_equals '["task.dispatched","unset",false]' \
+    "$(ledger_rows 'select(.event == "task.dispatched") | [.event, .trigger, has("request")]')" "dispatched row without a trigger"
+
+  make_case trigger-off off
+  meta="$HOME_DIR/state/$TASK.meta"
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off --trigger duty 2>&1) \
+    || fail "spawn with the ledger off failed: $out"
+  grep -qx 'trigger=duty' "$meta" || fail "the task record must carry the trigger with the ledger off"
+  pass "fm-spawn --trigger/--request write trigger= and request= to the task record and the dispatched row; no flag records trigger=unset"
+}
+
+test_spawn_refuses_a_bad_trigger() {
+  local out class meta
+  make_case trigger-bad on
+  meta="$HOME_DIR/state/$TASK.meta"
+  for class in Tick nonsense ''; do
+    if out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off --trigger "$class" 2>&1); then
+      fail "--trigger '$class' must be refused: $out"
+    fi
+  done
+  assert_contains "$out" "--trigger" "the refusal names the flag"
+  if out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off --trigger routed --request 'a b;c' 2>&1); then
+    fail "a --request with unsafe characters must be refused: $out"
+  fi
+  assert_absent "$meta" "a refused spawn must write no task record"
+  for class in tick officer routed captain duty failure other; do
+    make_case "trigger-$class" on
+    in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off --trigger "$class" >/dev/null 2>&1 \
+      || fail "class $class must be accepted"
+    grep -qx "trigger=$class" "$HOME_DIR/state/$TASK.meta" || fail "class $class not recorded"
+  done
+  pass "fm-spawn refuses an unknown trigger class or an unsafe request id and accepts all seven classes"
+}
+
+test_dispatched_records_trigger_and_request_members() {
+  make_case ledger-trigger on
+  in_home env FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" dispatched t1 ship sample claude "" high routed corr-1 || fail "dispatched with trigger failed"
+  in_home env FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" dispatched t2 ship sample claude "" high || fail "dispatched without trigger failed"
+  in_home env FM_SKILLS_DIR="" "$ROOT/bin/fm-fleet-ledger.sh" dispatched t3 ship sample claude "" high tick || fail "dispatched with trigger only failed"
+  assert_equals "$(cat <<'EOF'
+["t1","routed","corr-1"]
+["t2","unset",null]
+["t3","tick",null]
+EOF
+)" "$(ledger_rows '[.task, .trigger, .request]')" "dispatched trigger and request members"
+  if in_home "$ROOT/bin/fm-fleet-ledger.sh" relaunched t1 ship sample claude "" high routed 2>/dev/null; then fail "relaunched must not take a trigger"; fi
+  pass "task.dispatched records trigger (unset by default) and request when given; relaunched takes neither"
+}
+
 test_flag_on_records_the_task_lifecycle
 test_spawn_records_the_requested_effort
+test_spawn_records_the_start_trigger
+test_spawn_refuses_a_bad_trigger
+test_dispatched_records_trigger_and_request_members
 test_relaunched_records_the_launch_without_a_dispatch
 test_relaunched_records_its_reason
 test_dispatched_records_effort_and_skills_commit

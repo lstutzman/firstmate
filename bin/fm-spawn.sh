@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--landing-exempt] [--reuse-brief] [--top-stream-override <reason>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--landing-exempt] [--reuse-brief] [--top-stream-override <reason>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--trigger <class>] [--request <id>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--trigger <class>] [--request <id>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--trigger <class>] [--request <id>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
 #   per task at intake (AGENTS.md section 7); data/projects.md holds the captain's
@@ -93,6 +93,15 @@
 #   steering inbox. This never rewrites a project's instruction files or a
 #   secondmate's charter.
 #        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--account <entry>]
+#   --trigger <class> records why the task started: tick (an office tick or
+#   idle-lane pick), officer (an officer start request), routed (a marked
+#   request from the parent), captain (the captain's direct message), duty (a
+#   recurring duty such as the upstream sync), failure (a failure acted on under
+#   a standing rule) or other. --request <id> names the request id or corr that
+#   asked for the start. Both are written to state/<id>.meta (trigger=,
+#   request=) and to the task.dispatched ledger row; an omitted --trigger still
+#   spawns and records trigger=unset. A relaunch keeps the original lines and
+#   refuses either flag.
 #   --relaunch launches a replacement agent for an EXISTING task into that
 #   task's own recorded worktree, reusing its recorded endpoint when that
 #   endpoint still exists, instead of creating either from scratch. It is
@@ -1184,6 +1193,10 @@ TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
 RELAUNCH=0
+TRIGGER=
+TRIGGER_SET=0
+REQUEST=
+REQUEST_SET=0
 REUSE_BRIEF=0
 LANDING_EXEMPT=0
 TOP_STREAM_OVERRIDE=
@@ -1256,6 +1269,14 @@ for a in "$@"; do
     closes)
       CLOSES=$a
       CLOSES_SET=1
+      ;;
+    trigger)
+      TRIGGER=$a
+      TRIGGER_SET=1
+      ;;
+    request)
+      REQUEST=$a
+      REQUEST_SET=1
       ;;
     traceparent)
       TRACEPARENT_ARG=$a
@@ -1342,6 +1363,16 @@ for a in "$@"; do
     UPSTREAM_CONSENT=${a#--upstream-consent=}
     UPSTREAM_CONSENT_SET=1
     ;;
+  --trigger) want_value=trigger ;;
+  --trigger=*)
+    TRIGGER=${a#--trigger=}
+    TRIGGER_SET=1
+    ;;
+  --request) want_value=request ;;
+  --request=*)
+    REQUEST=${a#--request=}
+    REQUEST_SET=1
+    ;;
   --traceparent) want_value=traceparent ;;
   --traceparent=*)
     TRACEPARENT_ARG=${a#--traceparent=}
@@ -1401,6 +1432,19 @@ fi
 }
 [ "$TRACEPARENT_SET" -eq 0 ] || [ -n "$TRACEPARENT_ARG" ] || {
   echo "error: --traceparent requires a non-empty value" >&2
+  exit 1
+}
+case "$TRIGGER" in
+tick | officer | routed | captain | duty | failure | other) ;;
+*)
+  [ "$TRIGGER_SET" -eq 0 ] || {
+    echo "error: --trigger must be one of tick, officer, routed, captain, duty, failure, other" >&2
+    exit 1
+  }
+  ;;
+esac
+[ "$REQUEST_SET" -eq 0 ] || { [ -n "$REQUEST" ] && [ "${#REQUEST}" -le 128 ] && case "$REQUEST" in *[!A-Za-z0-9._:/@#-]*) false ;; *) true ;; esac; } || {
+  echo "error: --request must be a request id or corr of up to 128 characters from A-Z a-z 0-9 . _ : / @ # -" >&2
   exit 1
 }
 [ "$ACCOUNT_SET" -eq 0 ] || [ -n "$ACCOUNT_ARG" ] || {
@@ -1473,6 +1517,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
   }
   [ "$CLOSES_SET" -eq 0 ] || {
     echo "error: --relaunch reuses the task's recorded linked issue; --closes cannot override it" >&2
+    exit 1
+  }
+  [ "$TRIGGER_SET" -eq 0 ] && [ "$REQUEST_SET" -eq 0 ] || {
+    echo "error: --relaunch keeps the task's recorded start trigger; --trigger and --request cannot override it" >&2
     exit 1
   }
 else
@@ -1871,6 +1919,8 @@ spawn_remote_secondmate() {
     echo "tasktmp="
     echo "model=${model#-}"
     echo "effort=${effort#-}"
+    echo "trigger=${TRIGGER:-unset}"
+    [ -z "$REQUEST" ] || echo "request=$REQUEST"
     echo "home=$home"
     echo "projects=$(secondmate_registry_field "$DATA/secondmates.md" "$id" projects)"
     echo "remote_host=$host"
@@ -1909,7 +1959,7 @@ spawn_remote_secondmate() {
     echo "error: remote secondmate $id launched, but its reply source could not be armed; endpoint metadata is preserved" >&2
     return 1
   fi
-  [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_SKILLS_DIR='' "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$id" secondmate "" "$harness" "${model#-}" "${effort#-}" || true
+  [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_SKILLS_DIR='' "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$id" secondmate "" "$harness" "${model#-}" "${effort#-}" "${TRIGGER:-unset}" "$REQUEST" || true
   echo "spawned $id harness=$harness kind=secondmate mode=secondmate yolo=off window=remote:$id worktree=$home remote=$host backend=$remote_backend"
   return 0
 }
@@ -8592,6 +8642,10 @@ preserve_relaunch_meta() {
   # byte-identical; a relaunch keeps the original line.
   [ "$RELAUNCH" -eq 1 ] || [ -z "$FM_OFFICE_ID" ] || echo "office=$FM_OFFICE_ID"
   [ "$RELAUNCH" -eq 1 ] || [ -z "$SPAWN_SECURITY_UNEXEMPT" ] || echo "pr_drain_unexempt=1"
+  # The start trigger, written by a fresh spawn only (a relaunch keeps the
+  # original lines); an omitted --trigger records unset.
+  [ "$RELAUNCH" -eq 1 ] || echo "trigger=${TRIGGER:-unset}"
+  [ "$RELAUNCH" -eq 1 ] || [ -z "$REQUEST" ] || echo "request=$REQUEST"
   [ -z "$CLOSES" ] || echo "closes=$CLOSES"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
@@ -9685,7 +9739,10 @@ SPAWN_ACCOUNT=
 # replacement agent launched with, since a relaunch may change all three.
 LEDGER_EVENT=dispatched
 [ "$RELAUNCH" -eq 0 ] || LEDGER_EVENT=relaunched
-[ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" "$LEDGER_EVENT" "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" "${EFFORT:-default}" || true
+# Only a fresh dispatch records the start trigger; a relaunch keeps the original.
+LEDGER_TRIGGER_ARGS=()
+[ "$RELAUNCH" -eq 1 ] || LEDGER_TRIGGER_ARGS=("${TRIGGER:-unset}" "$REQUEST")
+[ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" "$LEDGER_EVENT" "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" "${EFFORT:-default}" "${LEDGER_TRIGGER_ARGS[@]}" || true
 [ -z "$SPAWN_TOP_OVERRIDE_LINE" ] || printf '%s\n' "$SPAWN_TOP_OVERRIDE_LINE" >>"$DATA/top-stream-overrides.log" ||
   echo "warning: could not append the top-stream override for task $ID to $DATA/top-stream-overrides.log" >&2
 [ -z "$SPAWN_BATCH_OVERRIDE_LINE" ] || printf '%s\n' "$SPAWN_BATCH_OVERRIDE_LINE" >>"$DATA/batch-overlap-overrides.log" ||
