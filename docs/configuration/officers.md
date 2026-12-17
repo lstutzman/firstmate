@@ -228,7 +228,7 @@ Its findings are one of six kinds, each naming the page and the object so firstm
 
 Standing rules are lines in the `rules` file of the form `- standing-rule <id> [repo=<name>|<name>...] /<regex>/ - <rule text>`; the case-insensitive regex is matched against a card's words, and every other line of the file is ignored.
 With `repo=`, the rule also needs the card to name at least one PR and every PR it names to be in one of the listed repositories.
-A card names a PR by a PR URL, by `<repo> PR <n>` in its words (a hyphenated repository also matches with a space, so `fleet app` is `fleet-app`), or in its `source`.
+A card names a PR by a PR URL, by `<repo> PR <n>` or `<repo> PRs <n> and <n>` in its words (a bare `PR <n>`, or one after a word such as `and`, belongs to the repository named before it; a hyphenated repository also matches with a space, so `fleet app` is `fleet-app`), or in its `source`.
 A card that names no PR, or a PR in any other repository, never matches a keyed rule; a line without `repo=` is decided by its regex alone.
 A rule becomes a check by adding one such line next to its prose in `data/captain-shared.md`.
 A rules file with no such line is a coverage note in the digest, because the `standing-rule` check then covers nothing.

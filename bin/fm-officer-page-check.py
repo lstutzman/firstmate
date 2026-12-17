@@ -210,8 +210,10 @@ REVIEW_RE = re.compile(r"^(?:\w+,\s*)?(?:please\s+)?(?:approve|approval|review|(
 # A resolved status line written by an answer, as opposed to a routing or reconcile acknowledgement.
 ANSWER_RE = re.compile(r"^(?:answered:|captain hold \S+: (?:answered|released))", re.I)
 RULE_RE = re.compile(r"^\s*(?:-\s*)?standing-rule\s+([a-z0-9-]+)(?:\s+repo=([\w.|-]+))?\s+/(.+)/\s+-\s+(.+?)\s*$", re.M)
-# "<repo> PR <n>" in a card's words: the repository is the word before PR.
-PR_WORDS_RE = re.compile(r"(?<![\w.-])([A-Za-z][\w.-]*)\s+PR\s*#?\d+", re.I)
+# "<repo> PR(s) <n>" in a card's words: the repository is the word before PR; a bare PR, or one after a
+# connector word, belongs to the repository of the PR named before it.
+PR_WORDS_RE = re.compile(r"(?:(?<![\w.-])([A-Za-z][\w.-]*)\s+)?\bPRs?\s*#?\d+", re.I)
+PR_CONNECTORS = {"and", "or", "the", "for", "with", "plus", "also", "then", "of", "to", "in", "on", "a", "an"}
 
 # page -> (GET path, dotted timestamp keys tried in order (newest value wins), longest normal gap in hours).
 # A page the shell lists but this table omits has no state of its own: Home (covered by /api/health) or a
@@ -355,13 +357,19 @@ def pr_state(repo, number, cache, budget):
 
 
 def pr_repos(text, keyed):
-    """The lowercase repository names of the PRs a card's text names: a PR URL's repository, or the word before `PR <n>`;
-    a hyphenated repository in `keyed` also matches with a space (fleet app = fleet-app)."""
+    """The lowercase repository names of the PRs a card's text names: a PR URL's repository, or the word before `PR(s) <n>`,
+    which a bare or connector-led PR inherits from the PR before it; a hyphenated repository in `keyed` also matches with a space (fleet app = fleet-app)."""
     for repo in keyed:
         if "-" in repo:
-            text = re.sub(r"(?<![\w.-])" + re.escape(repo).replace(r"\-", "[ -]") + r"(?=\s+PR\b)", repo, text, flags=re.I)
-    named = {full.split("/")[1].lower() for full, _ in PR_RE.findall(text)}
-    return named | {m.lower() for m in PR_WORDS_RE.findall(text)}
+            text = re.sub(r"(?<![\w.-])" + re.escape(repo).replace(r"\-", "[ -]") + r"(?=\s+PRs?\b)", repo, text, flags=re.I)
+    named, last = {full.split("/")[1].lower() for full, _ in PR_RE.findall(text)}, None
+    for word in PR_WORDS_RE.findall(text):
+        word = word.lower()
+        if word and word not in PR_CONNECTORS:
+            last = word
+        if last:
+            named.add(last)
+    return named
 
 
 def words(card):

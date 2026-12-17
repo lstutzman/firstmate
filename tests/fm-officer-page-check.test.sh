@@ -196,6 +196,9 @@ test_a_repo_keyed_standing_rule_fires_on_the_pr_repository() {
     {id: "mw-skills", band: "now", question: "Merge words for 12 Dec, part 1: skills PR 656", advice: "a", replies: ["a"], asked: "2026-10-31T12:00:00Z", state: "asked"},
     {id: "mw-fleet-app", band: "now", question: "Merge word for fleet app PR 12 and firstmate PR 13?", advice: "a", replies: ["a"], asked: "2026-10-31T12:00:00Z", state: "asked"},
     {id: "mw-url", band: "now", question: "Merge word", advice: "a", detail: "https://github.com/lstutzman/skills/pull/660", replies: ["a"], asked: "2026-10-31T12:00:00Z", state: "asked"},
+    {id: "mw-plural", band: "now", question: "Merge words for 12 Dec: skills PRs 656 and 657", advice: "a", replies: ["a"], asked: "2026-10-31T12:00:00Z", state: "asked"},
+    {id: "mw-bare-next", band: "now", question: "Merge words for 12 Dec: skills PR 656 and PR 657", advice: "a", replies: ["a"], asked: "2026-10-31T12:00:00Z", state: "asked"},
+    {id: "mw-list-pc", band: "now", question: "Merge words for 12 Dec: skills PR 656, PR 657 and PropertyCompass2 PRs 6001, 6002", advice: "a", replies: ["a"], asked: "2026-10-31T12:00:00Z", state: "asked"},
     {id: "mw-pc", band: "now", question: "Merge words for 12 Dec, part 1: PropertyCompass2 PR 6001", advice: "a", replies: ["a"], asked: "2026-10-31T12:00:00Z", state: "asked"},
     {id: "mw-mixed", band: "now", question: "Merge words: skills PR 656 and PropertyCompass2 PR 6001", advice: "a", replies: ["a"], asked: "2026-10-31T12:00:00Z", state: "asked"},
     {id: "mw-credential", band: "now", question: "Merge words for 12 Dec: skills PR 657 rotates a credential", advice: "a", replies: ["a"], asked: "2026-10-31T12:00:00Z", state: "asked"},
@@ -207,9 +210,9 @@ test_a_repo_keyed_standing_rule_fires_on_the_pr_repository() {
 EOF
   officer repokey run page-check --date "$KEY" >/dev/null || fail "run must succeed"
   json="$home/data/officers/page-check/$KEY.json"
-  assert_equals "standing-rule:Captain's Log:mw-fleet-app:merge-word-requested standing-rule:Captain's Log:mw-skills:merge-word-requested standing-rule:Captain's Log:mw-url:merge-word-requested standing-rule:Captain's Log:unkeyed-hit:routine-cleanup" \
+  assert_equals "standing-rule:Captain's Log:mw-bare-next:merge-word-requested standing-rule:Captain's Log:mw-fleet-app:merge-word-requested standing-rule:Captain's Log:mw-plural:merge-word-requested standing-rule:Captain's Log:mw-skills:merge-word-requested standing-rule:Captain's Log:mw-url:merge-word-requested standing-rule:Captain's Log:unkeyed-hit:routine-cleanup" \
     "$(ids "$json" standing-rule)" \
-    "a repo-keyed rule fires on skills, fleet app and URL-named PRs; not on a PropertyCompass2 or mixed card, a credential card, or a card naming no PR; an unkeyed rule is unchanged"
+    "a repo-keyed rule fires on skills, fleet app and URL-named PRs, plural PRs and a bare PR after a skills PR; not on a PropertyCompass2, mixed or listed-PropertyCompass2 card, a credential card, or a card naming no PR; an unkeyed rule is unchanged"
   pass "fm-officer page-check: a repo-keyed standing rule fires only when every PR the card names is in its repositories"
 }
 
