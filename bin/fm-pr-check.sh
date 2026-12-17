@@ -108,7 +108,7 @@ DEGRADED_WATCH_ENABLED=0
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 
-pr_check_reported_url() (  # <status-file>
+pr_check_reported_url() (  # <status-file> [tolerant]
   local line url rest='' n wait word edge named words waits=()
   [ -f "$1" ] && [ ! -L "$1" ] || exit 1
   line=$(last_crew_status_line "$1")
@@ -124,7 +124,14 @@ pr_check_reported_url() (  # <status-file>
     done
   fi
   [ "$(status_line_verb "$line")" = "done" ] || exit 1
-  url=$(fm_dod_ready_note_url "$(status_line_note "$line")") || exit 1
+  # "tolerant" (the parked-without-copy clause only) reads the URL from a note
+  # with prose after it ("PR <url> head <sha> (ready, ...)"); every other
+  # caller keeps the strict ready-note shapes.
+  if [ "${2:-}" = tolerant ]; then
+    url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$line")") || exit 1
+  else
+    url=$(fm_dod_ready_note_url "$(status_line_note "$line")") || exit 1
+  fi
   fm_pr_url_parse "$url" || exit 1
   url=$FM_PR_URL
   # A later wait keeps the ready report only when every PR it names is this one.
@@ -521,7 +528,7 @@ fi
 if [ "$PARKED_WITHOUT_COPY" = 1 ] && [ -n "$PR_HEAD" ] \
   && [ "$(fm_dod_meta_value "$META" parked_head)" = "$PR_HEAD" ] \
   && [ "$(fm_dod_meta_value "$META" ready_evidence)" != "pass $PR_HEAD $URL" ] \
-  && [ "$(pr_check_reported_url "$STATE/$ID.status" 2>/dev/null || true)" = "$URL" ] \
+  && [ "$(pr_check_reported_url "$STATE/$ID.status" tolerant 2>/dev/null || true)" = "$URL" ] \
   && ! GATE_REASON=$(fm_dod_ready_evidence_register "$META" no-mistakes "" "$PROJECT" "$URL" "$PR_HEAD"); then
   echo "error: $GATE_REASON" >&2
   exit 1
