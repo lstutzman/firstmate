@@ -5518,10 +5518,12 @@ spawn_codex_hook_preflight() {
     echo "note: codex scout $ID launches with hooks disabled because its hook inventory is not fully trusted: $(printf '%s' "$verdict" | tr '\n' ';')" >&2
     return 0
   fi
+  local kept="Task $ID was not launched and its backlog item stays queued."
+  [ "$RELAUNCH" -eq 0 ] || kept="Task $ID was not relaunched and its task record is unchanged."
   if [ "$status" -eq 1 ]; then
-    echo "error: spawn refused: codex ship $ID would run without the operator's hook guards, because these enabled Codex hooks are not trusted: $(printf '%s' "$verdict" | tr '\n' ';'). Firstmate never writes Codex's trust store: the operator reviews them in an interactive codex session's /hooks (trust or disable), then dispatch again, or run this task on another harness. Task $ID was not launched and its backlog item stays queued." >&2
+    echo "error: spawn refused: codex ship $ID would run without the operator's hook guards, because these enabled Codex hooks are not trusted: $(printf '%s' "$verdict" | tr '\n' ';'). Firstmate never writes Codex's trust store: the operator reviews them in an interactive codex session's /hooks (trust or disable), then dispatch again, or run this task on another harness. $kept" >&2
   else
-    echo "error: spawn refused: codex ship $ID cannot be launched with its hook guards proven trusted ($verdict). Fix the Codex install or its hook configuration, then dispatch again, or run this task on another harness. Task $ID was not launched and its backlog item stays queued." >&2
+    echo "error: spawn refused: codex ship $ID cannot be launched with its hook guards proven trusted ($verdict). Fix the Codex install or its hook configuration, then dispatch again, or run this task on another harness. $kept" >&2
   fi
   exit 1
 }
