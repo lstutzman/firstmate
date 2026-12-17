@@ -114,6 +114,7 @@ test_office_relaunches_inside_its_record() {
     || fail "an office relaunch did not keep exactly one office= line in the task record"
   grep -qx 'office=mate-x' "$case_dir/home/state/$ID.meta" \
     || fail "an office relaunch lost office=mate-x from the task record"
+  ! grep -q '^trigger=' "$case_dir/home/state/$ID.meta" || fail "a relaunch of a task recorded before trigger= existed must not invent one"
   pass "an office relaunches a task inside its authority record and keeps its office= line"
 }
 
@@ -156,7 +157,26 @@ test_office_relaunch_refuses_outside_its_record() {
   pass "an office relaunch refuses whatever its authority record does not cover, and launches nothing"
 }
 
+test_relaunch_keeps_the_original_trigger() {
+  local case_dir
+  case_dir=$(make_case trigger)
+  printf 'trigger=officer\nrequest=req-9\n' >> "$case_dir/home/state/$ID.meta"
+  relaunch "$case_dir"
+  expect_code 0 "$RC" "a relaunch of a task with a trigger was refused: $OUT"
+  launched "$case_dir" || fail "the relaunch launched no agent: $OUT"
+  [ "$(grep -c '^trigger=' "$case_dir/home/state/$ID.meta")" = 1 ] || fail "a relaunch must keep exactly one trigger= line"
+  grep -qx 'trigger=officer' "$case_dir/home/state/$ID.meta" || fail "a relaunch changed the original trigger="
+  grep -qx 'request=req-9' "$case_dir/home/state/$ID.meta" || fail "a relaunch lost request="
+  if OUT=$(env PATH="$case_dir/fakebin:$PATH" FM_HOME="$case_dir/home" FM_FAKE_DIR="$case_dir/fake" HOME="$case_dir/user-home" \
+    FM_SPAWN_NO_GUARD=1 TMUX=fake,1,0 FM_ROOT_OVERRIDE='' FM_STATE_OVERRIDE="$case_dir/home/state" FM_DATA_OVERRIDE="$case_dir/home/data" \
+    FM_PROJECTS_OVERRIDE="$case_dir/home/projects" FM_CONFIG_OVERRIDE="$case_dir/home/config" \
+    "$ROOT/bin/fm-spawn.sh" "$ID" --relaunch --trigger tick 2>&1); then fail "--relaunch --trigger must be refused"; fi
+  assert_contains "$OUT" "recorded start trigger" "the refusal names the recorded trigger"
+  pass "a relaunch keeps the original trigger= and request= lines and refuses a new --trigger"
+}
+
 test_office_relaunches_inside_its_record
+test_relaunch_keeps_the_original_trigger
 test_office_relaunch_is_not_deferred_by_wip
 test_non_office_relaunches_as_before
 test_office_relaunch_refuses_outside_its_record

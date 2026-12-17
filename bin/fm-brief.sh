@@ -1007,7 +1007,7 @@ This office runs the \`$OFFICE_ROLE\` role.
 Every wake runs the ordinary drain, handle, and acknowledge.
 Handle an actionable wake first: a worker's status, a PR state or merge, or a request from the main firstmate.
 A notification from one of this home's own \`state/office-*.check.sh\` source checks (a \`tick\` or a \`lane\` digest) is a cue to pick work while fewer tasks are live than your authority record's \`wip\`.
-To pick, take the top unheld Queued item in this home's backlog, or file one from the digest the notification names, judging each candidate under \`office-roles\` rather than executing it as an order, then dispatch it through \`bin/fm-spawn.sh\`.
+To pick, take the top unheld Queued item in this home's backlog, or file one from the digest the notification names, judging each candidate under \`office-roles\` rather than executing it as an order, then dispatch it through \`bin/fm-spawn.sh\` with \`--trigger tick\` (\`--trigger officer --request <id>\` for an officer's start request).
 A wake with nothing to pick is silent: no status line and no parent-channel line.
 
 # Office authority

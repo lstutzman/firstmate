@@ -21,7 +21,7 @@
 #   bin/fm-teardown.sh           cleaned_up
 #
 # Usage:
-#   fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> [<effort>]
+#   fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> [<effort> [<trigger> [<request>]]]
 #   fm-fleet-ledger.sh relaunched <task> <kind> <project> <harness> <model> [<effort>]
 #   fm-fleet-ledger.sh pr_ready <task> <url>
 #   fm-fleet-ledger.sh merged <task> pr <url>
@@ -58,6 +58,9 @@
 # there, else "hash:<sha256>" of the installed SKILL.md files and their paths
 # relative to that directory, else "unknown". The read is bounded by a timeout
 # and can never fail the record.
+# dispatched also records the start trigger class ("unset" when none was
+# given) and, only when one was given, the request id or corr that asked for
+# the start; bin/fm-spawn.sh passes both from --trigger and --request.
 # Every write holds state/.fleet-ledger.lock.
 #
 # Environment: FM_HOME, FM_STATE_OVERRIDE, and FM_CONFIG_OVERRIDE resolve the
@@ -80,7 +83,7 @@ LOCK="$STATE/.fleet-ledger.lock"
 TEXT_MAX_CHARS=2000
 
 usage() {
-  echo "usage: fm-fleet-ledger.sh dispatched|relaunched <task> <kind> <project> <harness> <model> [<effort>] | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> | capture | appended <config> <state>/<task>.status" >&2
+  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> [<effort> [<trigger> [<request>]]] | relaunched <task> <kind> <project> <harness> <model> [<effort>] | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> | capture | appended <config> <state>/<task>.status" >&2
   exit 2
 }
 
@@ -90,7 +93,8 @@ task_ok() {
 
 cmd=${1:-}
 case "$cmd" in
-  dispatched|relaunched) { [ "$#" -ge 6 ] && [ "$#" -le 7 ] && task_ok "$2"; } || usage ;;
+  dispatched) { [ "$#" -ge 6 ] && [ "$#" -le 9 ] && task_ok "$2"; } || usage ;;
+  relaunched) { [ "$#" -ge 6 ] && [ "$#" -le 7 ] && task_ok "$2"; } || usage ;;
   pr_ready) { [ "$#" -eq 3 ] && task_ok "$2" && [ -n "$3" ]; } || usage ;;
   merged)
     task_ok "${2:-}" || usage
@@ -274,9 +278,10 @@ case "$cmd" in
   dispatched)
     rm -f -- "$(offset_path "$2")"
     append task.dispatched "$2" \
-      '{kind: ($kind | n), project: ($project | n), harness: ($harness | n), model: ($model | n), effort: ($effort | n), skills_commit: ($skills | n)}' \
+      '{kind: ($kind | n), project: ($project | n), harness: ($harness | n), model: ($model | n), effort: ($effort | n), skills_commit: ($skills | n), trigger: $trigger} + (if $request == "" then {} else {request: $request} end)' \
       --arg kind "$3" --arg project "$4" --arg harness "$5" --arg model "$6" \
-      --arg effort "${7:-default}" --arg skills "${SKILLS_COMMIT:-unknown}" || rc=1
+      --arg effort "${7:-default}" --arg skills "${SKILLS_COMMIT:-unknown}" \
+      --arg trigger "${8:-unset}" --arg request "${9:-}" || rc=1
     ;;
   relaunched)
     reason=${FM_RELAUNCH_REASON:-}
