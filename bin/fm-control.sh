@@ -1557,6 +1557,25 @@ do_relaunch() {
       fm_brief_include_body "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/brief-include.md" \
         "$(basename "$(fm_meta_get "$META" project)")" "$KIND" >/dev/null \
         || die "task $ID's home brief additions (config/brief-include.md) cannot be rendered, so its replacement could not launch; fix the include before relaunching"
+      # fm-spawn --relaunch refuses a backlog row that is not dispatchable
+      # (a captain hold, a block); check the same row here, before the stop.
+      if ! declare -F fm_backlog_row_dispatchable >/dev/null 2>&1; then
+        # shellcheck source=bin/fm-tasks-axi-lib.sh
+        . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+        # shellcheck source=bin/fm-backlog-transition-lib.sh
+        . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+      fi
+      if fm_backlog_transition_applies "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$DATA" "$KIND"; then
+        if ! fm_backlog_row_probe "$DATA" "$ID"; then
+          [ "$FM_BACKLOG_ROW_RESULT" = not_found ] \
+            && die "task $ID has no backlog item in this home, which bin/fm-spawn.sh will not relaunch; the agent was not touched"
+          die "task $ID's backlog item could not be read before relaunch ($FM_BACKLOG_ROW_ERROR); the agent was not touched"
+        fi
+        fm_backlog_row_dispatchable "$FM_BACKLOG_ROW_STATE" \
+          || die "task $ID's backlog item reads '$FM_BACKLOG_ROW_STATE' (state, held, blocked), which bin/fm-spawn.sh will not relaunch; the agent was not touched. Answer or release a captain hold first (bin/fm-captain-hold.sh answer $ID --decision-file - --release ...)"
+      elif [ "$?" -eq 2 ]; then
+        die "task $ID's backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR), which bin/fm-spawn.sh will not relaunch; the agent was not touched"
+      fi
       ;;
     secondmate)
       # The charter in the secondmate's own home is its instruction source and

@@ -3074,7 +3074,7 @@ EOF
   open=$(status_open_decisions "$status_file")
   if [ -n "$open" ] && [ -z "$own_keys" ]; then
     if [ -n "$carried_by" ]; then
-      fail "origin $origin still has open captain decisions in its status stream; one that a call already held elsewhere covers ($carried_by) is closed with fm-send.sh $origin --resolve-key <key>, never held again; hold a captain task of its own only for a separate question, or answer it, before attesting"
+      fail "origin $origin still has open captain decisions in its status stream; one that a call already held elsewhere covers ($carried_by) is closed with fm-send.sh $origin --resolve-key <key> --answerer <firstmate|captain-relay>, never held again; hold a captain task of its own only for a separate question, or answer it, before attesting"
     fi
     fail "origin $origin still has open captain decisions in its status stream; hold a captain task for what remains, or answer them, before attesting"
   fi

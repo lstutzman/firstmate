@@ -496,6 +496,14 @@ SERVER
   { pr 11 'feat: one (PC-1)' fm/one staging "$now"; pr 16 'fix: hot (PC-2)' fm/hot main "$now"; } > "$dir/pulls.jsonl"
   assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "another PR into main still counts"
 
+  # FLEET-832: a landing pile (head landing/...) carries its members and is never stacked, so it is left out of the group
+  { pr 8753 'feat: member (PC-1)' fm/member staging "$now"; pr 8805 'landing: pile cx936 (PC-2)' landing/pile-cx936 staging "$now"; } > "$dir/pulls.jsonl"
+  assert_equals "green" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a member beside its own landing pile is green"
+  { pr 8753 'feat: member (PC-1)' fm/member staging "$now"; pr 8796 'feat: other (PC-2)' fm/other staging "$now"; pr 8805 'landing: pile cx936 (PC-1, PC-2)' landing/pile-cx936 staging "$now"; } > "$dir/pulls.jsonl"
+  out=$(verdict)
+  assert_equals "red" "$(jq -r '.[0].colour' <<<"$out")" "two unstacked members beside a landing pile are still red"
+  assert_equals "1 (limit max 0): o/r#8753, o/r#8796 unstacked" "$(jq -r '.[0].checks[0].result' <<<"$out")" "the landing pile is not in the reported group"
+
   # red: a blocked-by link relates PRs that share no parent
   { pr 21 'fix (PC-4)' fm/four staging "$now"; pr 22 'fix (PC-5)' fm/five staging "$now"; } > "$dir/pulls.jsonl"
   assert_equals "red" "$(jq -r '.[0].colour' <<<"$(verdict)")" "a blocks relation makes two PRs related"

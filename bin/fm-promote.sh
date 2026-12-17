@@ -49,7 +49,7 @@
 # no-mistakes mode only (bin/fm-project-mode.sh --pr; bin/fm-dod-lib.sh's
 # fm_pr_text_valid owns where it is accepted); the ship's Definition of done then
 # carries it.
-# Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--upstream-consent <host>/<owner>/<repo>] [--closes <issue>]
+# Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--upstream-consent <host>/<owner>/<repo>] [--closes <issue>] [--pr-drain <class>]
 # --upstream-consent records the captain's one-off approval for this task to
 # publish to firstmate's own upstream repository; promotion applies the same
 # self-repository publication gate as bin/fm-spawn.sh (bin/fm-role-lib.sh), so
@@ -58,6 +58,13 @@
 # inferred; it renders into the Definition of done and the task record exactly as
 # bin/fm-brief.sh --closes does (bin/fm-dod-lib.sh's fm_closes_valid owns where
 # it is accepted).
+# --pr-drain <class> declares the promoted ship's PR drain class exactly as
+# bin/fm-brief.sh --pr-drain does (bin/fm-brief.sh owns the class list and
+# bin/fm-pr-drain.py class validates it): the delivery contract carries a
+# `PR drain: <class>` line, which bin/fm-pr-drain.py reads from brief.md. An
+# absent flag means a non-exempt ship. The security and cve classes are refused
+# here because their Linear proof (fm-brief.sh --linear) is not available to a
+# promotion.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -99,6 +106,7 @@ UPSTREAM_CONSENT=
 UPSTREAM_CONSENT_SET=0
 CLOSES=
 CLOSES_SET=0
+PR_DRAIN=
 POS=()
 want_value=
 for a in "$@"; do
@@ -112,6 +120,7 @@ for a in "$@"; do
       branch-prefix) BRANCH_PREFIX=$a ;;
       upstream-consent) UPSTREAM_CONSENT=$a; UPSTREAM_CONSENT_SET=1 ;;
       closes) CLOSES=$a; CLOSES_SET=1 ;;
+      pr-drain) PR_DRAIN=$a ;;
     esac
     want_value=
     continue
@@ -125,6 +134,8 @@ for a in "$@"; do
     --branch-prefix=*) BRANCH_PREFIX=${a#--branch-prefix=} ;;
     --closes) want_value="closes" ;;
     --closes=*) CLOSES=${a#--closes=}; CLOSES_SET=1 ;;
+    --pr-drain) want_value="pr-drain" ;;
+    --pr-drain=*) PR_DRAIN=${a#--pr-drain=} ;;
     --upstream-consent) want_value="upstream-consent" ;;
     --upstream-consent=*) UPSTREAM_CONSENT=${a#--upstream-consent=}; UPSTREAM_CONSENT_SET=1 ;;
     *) POS+=("$a") ;;
@@ -263,6 +274,18 @@ if [ "$CLOSES_SET" -eq 1 ]; then
   [ -n "$CLOSES" ] || { echo "error: --closes requires a positive issue number" >&2; exit 1; }
   fm_closes_valid "$CLOSES" "$MODE" "$FORGE" "fm-promote.sh $ID --closes" || exit 1
 fi
+if [ -n "$PR_DRAIN" ]; then
+  python3 "$SCRIPT_DIR/fm-pr-drain.py" class "$PR_DRAIN" || {
+    echo "error: --pr-drain must be an exemption class (cve, security, sdlc-fix, brittle-test, gate-speed, lee-explicit) or a landing job (restack, red-gate-fix, returned-pr-fix, review), or production-outage (skips the CI-slots cap only; the drain still holds its PR) (got '$PR_DRAIN')" >&2
+    exit 1
+  }
+  case "$PR_DRAIN" in
+    security | cve)
+      echo "error: --pr-drain $PR_DRAIN needs the Linear proof that bin/fm-brief.sh --linear takes, which a promotion cannot check; dispatch a fresh ship brief instead" >&2
+      exit 1
+      ;;
+  esac
+fi
 # The same self-repository publication gate bin/fm-spawn.sh applies to a fresh
 # ship spawn runs here on the recorded project: a promoted scout reaches no
 # greater upstream authority than the spawn path would grant.
@@ -388,14 +411,18 @@ EOF
   fi
   printf '\n'
   fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CONSENT" "$PR_TEXT" "$CLOSES"
+  [ -z "$PR_DRAIN" ] || printf '\nPR drain: %s\n' "$PR_DRAIN"
   fm_complaint_step "FM_HOME=$(promote_shell_quote "$FM_HOME") $(promote_shell_quote "$FM_ROOT/bin/fm-complain.sh")"
   case "$MODE:$FORGE" in
     local-only:* | *:gerrit | *:external) ;;
     *)
-      printf '%s\n' "$(fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "${PROMOTE_PROJECT:+$(basename "$PROMOTE_PROJECT")}")"
+      case "$PR_DRAIN" in
+        '' | production-outage) printf '%s\n' "$(fm_pr_drain_rule "$FM_ROOT" "$BRANCH" "${PROMOTE_PROJECT:+$(basename "$PROMOTE_PROJECT")}")" ;;
+      esac
       # A project that declares CI slots or a PR freeze never holds a ship start: the worker runs the pre-PR check
       # (bin/fm-pr-drain.py gate), which holds for a no-PR order, a PR freeze or a PR drain that is on.
       if [ -n "$PROMOTE_PROJECT" ] &&
+        { [ -z "$PR_DRAIN" ] || ! python3 "$FM_ROOT/bin/fm-pr-drain.py" slots-class "$PR_DRAIN"; } &&
         { [ -n "$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$FM_ROOT/bin/fm-project-mode.sh" --ci-slots "$(basename "$PROMOTE_PROJECT")" 2>/dev/null)" ] ||
           [ -s "$CONFIG/pr-freeze" ]; }; then
         printf '\n%s\n' "$(fm_ci_slots_gate_rule "$FM_ROOT" "$BRANCH" "$(basename "$PROMOTE_PROJECT")" "$ID")"

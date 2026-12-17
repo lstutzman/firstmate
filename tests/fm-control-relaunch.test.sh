@@ -4019,6 +4019,56 @@ test_herdr_reclaim_of_a_secondmate_names_its_own_owner() {
   pass "reclaim: a herdr secondmate whose endpoint is gone is sent to its own respawn owner"
 }
 
+# FLEET-831: the backlog row spawn will refuse on is checked in the relaunch
+# preflight, so a held row refuses while the agent is still running.
+test_relaunch_of_a_held_backlog_row_refuses_before_the_agent_stops() {
+  local dir out rc=0
+  command -v tasks-axi >/dev/null 2>&1 || {
+    pass "skipped: tasks-axi is not installed, so the backlog transition is inert"
+    return 0
+  }
+  fm_tasks_axi_compatible || {
+    pass "skipped: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so dispatch refuses automatic backlog transitions"
+    return 0
+  }
+  dir=$(new_case heldrow rl42)
+  add_ship_task "$dir" rl42 claude
+  seed_backlog "$dir" rl42 in_flight
+  tasks-axi hold rl42 --reason "captain decision pending" --kind captain \
+    --file "$dir/home/data/backlog.md" >/dev/null || fail "could not hold the fixture row"
+
+  out=$(run_control "$dir" rl42 relaunch --note "picking the work back up") || rc=$?
+  expect_code 1 "$rc" "a relaunch of a held backlog row should refuse"
+  assert_contains "$out" "in_flight yes no" "the refusal should name the row state"
+  assert_contains "$out" "agent was not touched" "the refusal should say the agent was left alone"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a refused relaunch must not stop the agent"
+  pass "fm-control relaunch: a held backlog row refuses before the agent is stopped"
+}
+
+# FLEET-831: a backlog that has no row for the task refuses in the relaunch
+# preflight too, as bin/fm-spawn.sh would after the stop.
+test_relaunch_of_a_missing_backlog_row_refuses_before_the_agent_stops() {
+  local dir out rc=0
+  command -v tasks-axi >/dev/null 2>&1 || {
+    pass "skipped: tasks-axi is not installed, so the backlog transition is inert"
+    return 0
+  }
+  fm_tasks_axi_compatible || {
+    pass "skipped: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so dispatch refuses automatic backlog transitions"
+    return 0
+  }
+  dir=$(new_case missingrow rl43)
+  add_ship_task "$dir" rl43 claude
+  seed_backlog "$dir" other-task queued
+
+  out=$(run_control "$dir" rl43 relaunch --note "picking the work back up") || rc=$?
+  expect_code 1 "$rc" "a relaunch with no backlog row should refuse"
+  assert_contains "$out" "no backlog item" "the refusal should name the missing row"
+  assert_contains "$out" "agent was not touched" "the refusal should say the agent was left alone"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a refused relaunch must not stop the agent"
+  pass "fm-control relaunch: a missing backlog row refuses before the agent is stopped"
+}
+
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it() {
   local dir out rc=0
   command -v tasks-axi >/dev/null 2>&1 || {
@@ -4269,6 +4319,8 @@ test_rex_claude_resume_is_off_unless_the_home_opts_in
 test_herdr_reclaim_keeps_the_task_whole
 test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
+test_relaunch_of_a_held_backlog_row_refuses_before_the_agent_stops
+test_relaunch_of_a_missing_backlog_row_refuses_before_the_agent_stops
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_moves_a_drifted_item_back_in_flight
 test_away_branch_relaunch_accepts_existing_dispatchable_items
