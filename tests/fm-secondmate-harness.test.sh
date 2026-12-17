@@ -2922,7 +2922,7 @@ test_spawn_quarantines_pending_rereads_on_cleanup_failure() {
     printf 'hidden-quarantine-%s\n' "$n" > "$dir/.hidden-snapshot"
   done
   fakebin=$(make_launch_capturing_tmux "$w/tmux-spawn-quarantine")
-  real_rm=$(command -v rm)
+  real_rm=$(PATH="$BASE_PATH" command -v rm)
   cat > "$fakebin/rm" <<SH
 #!/usr/bin/env bash
 case "\$*" in
