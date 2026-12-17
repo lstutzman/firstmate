@@ -5514,8 +5514,12 @@ spawn_codex_hook_preflight() {
   local kept="Task $ID was not launched and its backlog item stays queued."
   [ "$KIND" = ship ] || kept="Task $ID was not launched."
   [ "$RELAUNCH" -eq 0 ] || kept="Task $ID was not relaunched and its task record is unchanged."
+  local remedy="the operator reviews them in an interactive codex session's /hooks (trust or disable)"
+  case "$verdict" in
+  *' project-untrusted'*) remedy="the operator must first trust the project folder in that CODEX_HOME (Codex lists a project's hooks only for a trusted folder), then review them in an interactive codex session's /hooks (trust or disable)" ;;
+  esac
   if [ "$status" -eq 1 ]; then
-    echo "error: spawn refused: codex $KIND $ID would run without the operator's hook guards, because these enabled Codex hooks are not trusted: $(printf '%s' "$verdict" | tr '\n' ';'). Firstmate never writes Codex's trust store: the operator reviews them in an interactive codex session's /hooks (trust or disable), then dispatch again, or run this task on another harness. $kept" >&2
+    echo "error: spawn refused: codex $KIND $ID would run without the operator's hook guards, because these enabled Codex hooks are not trusted: $(printf '%s' "$verdict" | tr '\n' ';'). Firstmate never writes Codex's trust store: $remedy, then dispatch again, or run this task on another harness. $kept" >&2
   else
     echo "error: spawn refused: codex $KIND $ID cannot be launched with its hook guards proven trusted ($verdict). Fix the Codex install or its hook configuration, then dispatch again, or run this task on another harness. $kept" >&2
   fi

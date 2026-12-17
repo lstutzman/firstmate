@@ -68,6 +68,7 @@ assert_grep 'spawn refused' "$TMP_ROOT/ship-untrusted.out" 'untrusted: expected 
 assert_grep 'plugin@x:hooks/hooks.json:post_tool_use:2:0 modified' "$TMP_ROOT/ship-untrusted.out" 'the refusal must name the modified hook'
 assert_grep '/p/.codex/hooks.json:stop:0:0 untrusted' "$TMP_ROOT/ship-untrusted.out" 'the refusal must name the untrusted hook'
 assert_grep 'stays queued' "$TMP_ROOT/ship-untrusted.out" 'the refusal must say the item stays queued'
+assert_no_grep 'trust the project folder' "$TMP_ROOT/ship-untrusted.out" 'a refusal without a project-untrusted line must keep only the /hooks remedy'
 [ ! -s "$TMP_ROOT/ship-untrusted.launch" ] || fail 'a refused codex ship still sent a launch'
 [ ! -e "$home/state/ship-untrusted.meta" ] || fail 'a refused codex ship wrote a task record'
 pass 'a codex ship with an untrusted or modified enabled hook is refused by name with nothing launched or recorded'
@@ -109,6 +110,7 @@ printf '%s\n' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}
 spawn ship-project-hidden "$trusted" --mode no-mistakes --yolo off
 [ "$rc" -ne 0 ] || fail "a codex ship whose project hooks Codex did not list spawned: $(cat "$TMP_ROOT/ship-project-hidden.out")"
 assert_grep "$proj_real/.codex/hooks.json project-untrusted" "$TMP_ROOT/ship-project-hidden.out" 'the refusal must name the unlisted project hooks file'
+assert_grep 'trust the project folder in that CODEX_HOME' "$TMP_ROOT/ship-project-hidden.out" 'a project-untrusted refusal must name trusting the project folder as the remedy'
 [ ! -s "$TMP_ROOT/ship-project-hidden.launch" ] || fail 'a codex ship with unlisted project hooks still sent a launch'
 [ ! -e "$home/state/ship-project-hidden.meta" ] || fail 'a codex ship with unlisted project hooks wrote a task record'
 project_listed=$(hooks_file project-listed '[
