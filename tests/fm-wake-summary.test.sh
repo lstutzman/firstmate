@@ -280,7 +280,7 @@ test_turn_ended_inside_a_watched_job_wait_folds_and_every_other_case_wakes() {
   assert_contains "$out" "no-action - turn ended inside a watched job wait" "the fold names its reason"
 
   # (b) no record: the watcher owns nothing (PC-5950)
-  /usr/bin/trash "$state/w4.job-wait"
+  rm -f "$state/w4.job-wait"
   rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
   assert_contains "$out" "ACTION - turn-ended row" "a job wait with no .job-wait record still wakes"
 
