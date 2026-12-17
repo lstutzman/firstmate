@@ -2857,6 +2857,9 @@ job_wait_steer_if_done() {  # <task>
   date +%s > "$check"
   log=$(fm_meta_get "$rec" log); marker=$(fm_meta_get "$rec" marker); host=$(fm_meta_get "$rec" host)
   [ -n "$log" ] && [ -n "$marker" ] || return 0
+  # The path reaches a remote shell, so only plain path characters pass; the same set fm-status.sh enforces.
+  case "$log" in *[!A-Za-z0-9._/+~-]*) return 0 ;; esac
+  [ ! -L "$check" ] && [ ! -L "$sent" ] || return 0
   # shellcheck disable=SC2088 # a worker names its log with a literal leading ~/
   case "$log" in "~/"*) rest=${log#"~/"} ;; *) rest='' ;; esac
   if [ -n "$host" ]; then

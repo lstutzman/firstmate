@@ -131,6 +131,7 @@ if [ -n "$WAIT_LOG$WAIT_MARKER$WAIT_HOST" ]; then
   [ "$WAIT_JOB" -eq 1 ] || die "--wait-log, --wait-marker and --wait-host belong with --wait-job"
   [ -n "$WAIT_LOG" ] && [ -n "$WAIT_MARKER" ] || die "--wait-log and --wait-marker go together"
   case "$WAIT_LOG$WAIT_MARKER" in *$'\n'* | *$'\r'*) die "--wait-log and --wait-marker must be one line" ;; esac
+  case "$WAIT_LOG" in *[!A-Za-z0-9._/+~-]*) die "--wait-log may hold only A-Za-z0-9._/+~- : $WAIT_LOG" ;; esac
   case "$WAIT_HOST" in
   '') ;;
   -* | *[!A-Za-z0-9._@-]*) die "--wait-host must be an ssh host name (A-Za-z0-9._@-, no leading dash): $WAIT_HOST" ;;

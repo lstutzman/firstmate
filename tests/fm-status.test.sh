@@ -98,6 +98,7 @@ test_wait_job_names_its_log_in_a_record_tied_to_the_line() {
   expect_refused "wait-log without marker" paused --wait-job --wait-log /x "why"
   expect_refused "wait-marker without log" paused --wait-job --wait-marker m "why"
   expect_refused "multi-line marker" paused --wait-job --wait-log /x --wait-marker $'a\nb' "why"
+  expect_refused "log with shell characters" paused --wait-job --wait-log '/x;id' --wait-marker m "why"
   expect_refused "bad host" paused --wait-job --wait-log /x --wait-marker m --wait-host '-oProxyCommand=x' "why"
   pass "--wait-log, --wait-marker and --wait-host write a record tied to the status line; malformed ones are refused"
 }
