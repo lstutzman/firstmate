@@ -145,6 +145,7 @@ The dated JSON file contains the complete discovery report under [progress-run.s
 | `filler` | The extra discovery pass, or `null` |
 | `coverage` | Read failures or unsupported inputs; an empty array means all configured sources were read |
 | `top_of_mind` | One line per fresh Top of Mind ask: the ask and its start request or the reason it is listed instead |
+| `log_replies` | Top of Mind asks said only on the Captain's Log with no work or links, each `{id, words}`; they are never started automatically, are also listed in `excluded`, and the digest lists them under "Captain's Log replies, not started automatically: judge each" so a new directive gets a judgement |
 | `linear_coverage` | Linear discovery counts described under [Progress officer](#progress-officer) |
 
 Each work record has `id`, `title`, `owner_home`, nullable `linear_id`, all linked `linear_ids`, nullable `authorising_class`, nullable `tag_source`, `reason`, `evidence`, numeric `priority` (0 means unspecified), nullable `rank`, and nullable `execute`.
