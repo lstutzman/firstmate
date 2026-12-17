@@ -21,6 +21,7 @@ A direct-PR worker pushes that commit to its PR branch, and a local-only worker 
 A no-mistakes worker re-validates it with /no-mistakes so the pipeline stays the one publisher; it never pushes from its copy.
 In no-mistakes mode the earlier `done [at=<epoch>]: {summary}` is the pipeline handoff and is not gated.
 Tell the captain the PR's full `https://...` URL copied from the worker's ready line, the resolved checks-green crew-state line, or the task's `pr=` metadata, a concise outcome summary, and the no-mistakes risk level when applicable.
+A ship brief tells the worker to write `Closes FLEET-<n>` in the PR body when the task finishes a FLEET item, because Linear moves the item to Done on merge; `Refs FLEET-<n>` is only for partial work and leaves it open.
 When a worker reports `done: branch <branch> pushed, no PR (CI slots)`, run `bin/fm-ready-branch.sh <task> <branch>`, which records the branch and returns the ship's pool copy once the branch is pushed and the copy is clean; run it again when a released branch holds and reports a new done line.
 A worker that reports `done: branch <branch> pushed, no PR (no-PR order)` has finished a task whose brief ordered no pull request: tell the captain the pushed branch, and never record or release it, so no pull request opens for it.
 On every heartbeat and after any PR of that project lands, run `bin/fm-ready-branch.sh list`, which prints `<task-id> <branch> <project>`, and re-run `python3 bin/fm-pr-drain.py gate <project-dir> <project-name> <task-id>` for each parked branch, with its own task id.

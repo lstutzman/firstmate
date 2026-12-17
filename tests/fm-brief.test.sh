@@ -2378,7 +2378,7 @@ test_ship_brief_carries_the_linear_closing_line_rule() {
   assert_grep '`Closes FLEET-<n>`' "$home/data/brief-lc-ship/brief.md" \
     "ship brief lost the PR-body line that closes a FLEET item on merge"
   # shellcheck disable=SC2016 # Literal backticks must remain unexpanded.
-  assert_grep '`Refs FLEET-<n>` does not close' "$home/data/brief-lc-ship/brief.md" \
+  assert_grep '`Refs FLEET-<n>` does not close it, so use it only for partial work' "$home/data/brief-lc-ship/brief.md" \
     "ship brief must say a Refs line leaves the item open"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-lc-scout some-proj --scout >/dev/null 2>&1 \
     || fail "fm-brief.sh scout scaffold exited non-zero"
