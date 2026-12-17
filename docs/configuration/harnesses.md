@@ -267,8 +267,7 @@ Malformed values and unreadable files refuse before spawn mutation, and the sett
 The fallback uses a model reviewer in the workspace-write sandbox, which starts with network access disabled and reviews writes outside the working directory.
 It remedies a managed policy that leaves bypass launches with user-reviewed approvals even when its sandbox bypass applies.
 Firstmate targets current CLIs rather than detecting versions or emulating older approval flags.
-Crew and scout launches still request hook disablement and retain their notification wiring, while secondmates retain their primary-session hooks.
-A managed policy can override the requested hook disablement, so it may still require an operator's hook review.
+Crew and scout launches first read Codex's hook inventory: with every enabled hook trusted they launch with hooks on, otherwise the ship or scout refuses naming the untrusted hooks; both retain their notification wiring, while secondmates retain their primary-session hooks.
 See the [current verification and limits](../verification/runtime-backends.md#codex-automatic-approval-review) for observed task-channel and network access.
 
 ## Claude permission mode (config/claude-permission-mode)

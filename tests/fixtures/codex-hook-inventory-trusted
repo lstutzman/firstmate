@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Test-seam inventory for bin/fm-spawn.sh (tests/lib.sh arms it): every hook trusted.
+printf 'trusted 0\n'

@@ -98,9 +98,10 @@ launch_cmd() {  # <name>
   esac
 }
 
-# codex's crewmate launch in bin/fm-spawn.sh carries --disable hooks because the
-# hook-trust modal ("N hooks are new or changed") opens on "Review hooks" and
-# firstmate's key plane has no arrow navigation to move off it. Without the flag
+# This guard launches codex outside bin/fm-spawn.sh, without its hook-trust
+# preflight, so its own recipe carries --disable hooks: the hook-trust modal
+# ("N hooks are new or changed") opens on "Review hooks" and firstmate's key
+# plane has no arrow navigation to move off it. Without the flag
 # this guard parks on that dialog for the whole timeout and reports the doorbell
 # unhonored, which is a dialog verdict rather than a doorbell one, so pin the
 # switch here instead of letting the codex check go quietly unprovable again.

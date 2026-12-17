@@ -3377,25 +3377,23 @@ launch_template() {
     # naming it is passed. A record that cannot be published stops the spawn.
     printf '%s' '__MODELFLAG____EFFORTFLAG____BRIEFDOORBELL__'
     ;;
-  # --disable hooks (equivalent to -c features.hooks=false) requests that codex
-  # turn its whole lifecycle-hook layer off for CREWMATE and SCOUT launches only.
-  # Without it a crewmate launch parks forever on codex's hook-trust modal
-  # ("N hooks are new or changed"), whose selection sits on "Review hooks" -
-  # neither trusting nor declining. Firstmate's key plane carries Enter, Escape
-  # and Ctrl-C with no arrow navigation, so the selection cannot be moved, and
-  # pre-accepting the prompt by writing codex's own trust store would manufacture
-  # an operator consent that was never given. The hooks it asks about are the
-  # OPERATOR's machine-level ~/.codex/hooks.json plus any project-local
-  # .codex/hooks.json, and a crewmate needs none of them: its turn-end signal is
-  # the -c notify= program on this same launch (verified still firing with hooks
-  # disabled, codex-cli 0.151.0), and firstmate's own .codex/hooks.json registers
-  # PRIMARY-session infrastructure that already stands down in a child worktree.
-  # This is the opposite of --dangerously-bypass-hook-trust, which RUNS untrusted
-  # hooks; when honored, disabling the feature runs none of them and leaves the
-  # operator's ~/.codex untouched. An unknown feature name is a hard codex error, so a future
-  # release that drops this flag stops the launch rather than silently restoring
-  # the modal. A managed policy can override the requested disablement, so its
-  # effective hook state is not guaranteed.
+  # __CODEXHOOKFLAG__ is empty or `--disable hooks ` (equivalent to
+  # -c features.hooks=false) for CREWMATE and SCOUT launches; the hook-trust
+  # preflight below (spawn_codex_hook_preflight) decides which. Codex parks a
+  # launch forever on its "Hooks need review" modal whenever an enabled hook in
+  # the operator's ~/.codex/hooks.json, a plugin, or the project's
+  # .codex/hooks.json lacks persisted trust: its selection sits on "Review
+  # hooks" and Firstmate's key plane carries Enter, Escape and Ctrl-C with no
+  # arrow navigation. Pre-accepting the prompt by writing codex's own trust
+  # store would manufacture an operator consent that was never given, so the
+  # preflight asks Codex for its read-only hook inventory instead. When every
+  # enabled hook is trusted, the worker launches with its hooks ON, so the
+  # operator's machine guards (secret scans, the footgun guard, pre-edit
+  # checks) fire in it; a ship or scout otherwise refuses. A launch that skips
+  # the preflight keeps `--disable hooks `, the opposite of
+  # --dangerously-bypass-hook-trust, which RUNS untrusted hooks. A crewmate's
+  # turn-end signal is the -c notify= program on this same launch, so it does
+  # not depend on either posture.
   # --approve-for-me uses Codex's automatic approval review with its workspace-write
   # sandbox. When selected, it replaces complete bypass because managed settings
   # can override its approval component while accepting the sandbox bypass. The
@@ -3405,12 +3403,13 @@ launch_template() {
   # A secondmate is a firstmate PRIMARY in its own home, and its turn-end guard,
   # session-start digest, and cd/arm seatbelts are exactly those project hooks
   # (docs/turnend-guard.md, docs/sessionstart-nudge.md, docs/cd-guard.md), so the
-  # secondmate launch deliberately keeps hooks on but shares this approval posture.
+  # secondmate launch always keeps hooks on, runs no preflight, and shares this
+  # approval posture.
   codex)
     if [ "$kind" = secondmate ]; then
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     else
-      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c __CODEXNOTIFY__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ __CODEXHOOKFLAG__-c __CODEXNOTIFY__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
     ;;
   opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT='\''{"permission":{"*":"allow"}__EFFORTFLAG__}'\'' __OPENCODEBIN__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
@@ -5480,6 +5479,55 @@ if [ "$KIND" = ship ]; then
   if [ "$BRANCH" != "$STANDING_BRANCH$ID" ]; then
     echo "notice: $ID ships branch=$BRANCH while $PROJ_NAME registers the ship-branch prefix '$STANDING_BRANCH' (branch $STANDING_BRANCH$ID) - the task's branch and PR will read as firstmate-authored; proceed only on a current explicit captain instruction or an intake judgment you can state" >&2
   fi
+fi
+
+# Codex hook-trust preflight (launch_template's codex comment owns why). A
+# pane-backed codex ship or scout, fresh or relaunched, asks the installed Codex
+# for the hook inventory it would load for this project, under the worker's own
+# CODEX_HOME, after the brief and delivery checks and before any endpoint,
+# worktree, record, or backlog move exists.
+# bin/fm-codex-hook-inventory.sh owns the read-only exchange and the verdict.
+# All enabled hooks trusted: the worker launches with hooks on. Otherwise the
+# ship or scout refuses (exit 1, nothing created, a ship's item still queued)
+# naming each hook or the read failure.
+# FM_CODEX_HOOK_INVENTORY names a replacement inventory command, honored only
+# while FM_TEST_SEAM=1 (tests/lib.sh arms both with a trusted stub so launch
+# suites need no installed Codex); tests/fm-spawn-codex-hook-trust.test.sh
+# unsets it to drive the real helper.
+CODEX_HOOK_FLAG='--disable hooks '
+spawn_codex_hook_preflight() {
+  local verdict status=0 inventory="$SCRIPT_DIR/fm-codex-hook-inventory.sh"
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ -n "${FM_CODEX_HOOK_INVENTORY:-}" ]; then
+    inventory=$FM_CODEX_HOOK_INVENTORY
+  fi
+  if [ -z "$WORKER_ACCOUNT" ]; then
+    verdict=$("$inventory" "$PROJ_ABS") || status=$?
+  elif [ -n "$WORKER_ACCOUNT_ROOT" ]; then
+    verdict=$(CODEX_HOME=$WORKER_ACCOUNT_ROOT "$inventory" "$PROJ_ABS") || status=$?
+  else
+    verdict=$(env -u CODEX_HOME "$inventory" "$PROJ_ABS") || status=$?
+  fi
+  if [ "$status" -eq 0 ]; then
+    CODEX_HOOK_FLAG=
+    return 0
+  fi
+  local kept="Task $ID was not launched and its backlog item stays queued."
+  [ "$KIND" = ship ] || kept="Task $ID was not launched."
+  [ "$RELAUNCH" -eq 0 ] || kept="Task $ID was not relaunched and its task record is unchanged."
+  local remedy="the operator reviews them in an interactive codex session's /hooks (trust or disable)"
+  case "$verdict" in
+  *' project-untrusted'*) remedy="the operator must first trust the project folder in that CODEX_HOME (Codex lists a project's hooks only for a trusted folder), then review them in an interactive codex session's /hooks (trust or disable)" ;;
+  esac
+  if [ "$status" -eq 1 ]; then
+    echo "error: spawn refused: codex $KIND $ID would run without the operator's hook guards, because these enabled Codex hooks are not trusted: $(printf '%s' "$verdict" | tr '\n' ';'). Firstmate never writes Codex's trust store: $remedy, then dispatch again, or run this task on another harness. $kept" >&2
+  else
+    echo "error: spawn refused: codex $KIND $ID cannot be launched with its hook guards proven trusted ($verdict). Fix the Codex install or its hook configuration, then dispatch again, or run this task on another harness. $kept" >&2
+  fi
+  exit 1
+}
+if [ "$HARNESS" = codex ] && [ "$RAW_LAUNCH" -eq 0 ] && [ "$BACKEND" != t3code ] &&
+  { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then
+  spawn_codex_hook_preflight
 fi
 
 BRIEF_DIR_REAL=$(cd "$(dirname "$BRIEF")" && pwd -P)
@@ -8921,6 +8969,7 @@ case "$LAUNCH" in
   ;;
 esac
 LAUNCH=${LAUNCH//__CODEXAPPROVALFLAG__/$CODEX_APPROVAL_FLAG}
+LAUNCH=${LAUNCH//__CODEXHOOKFLAG__/$CODEX_HOOK_FLAG}
 if [ "$KEEP_AI_TRAILERS" = 1 ]; then
   LAUNCH=${LAUNCH//__CLAUDEATTRIBUTION__/}
 else

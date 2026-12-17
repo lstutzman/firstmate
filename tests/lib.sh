@@ -75,6 +75,14 @@ export FM_TEST_BRIEF_AGE=off
 FM_HARNESS_SAFETY_TABLE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/harness-safety-permissive"
 export FM_HARNESS_SAFETY_TABLE
 
+# A codex ship or scout spawn first reads the installed Codex's hook inventory
+# (bin/fm-codex-hook-inventory.sh); a host without codex, or with an untrusted
+# hook, would refuse every codex ship in the launch suites, so the seam above
+# swaps in an inventory that reports every hook trusted. Suites that drive the
+# real helper against the fixture codex stub unset it.
+FM_CODEX_HOOK_INVENTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fixtures/codex-hook-inventory-trusted"
+export FM_CODEX_HOOK_INVENTORY
+
 # Clear the task-worker marker bin/fm-spawn.sh exports into ship and scout
 # panes. This suite builds git-init fixture repositories whose primary checkout
 # it runs a copied bin/fm-test-run.sh in, and that runner refuses the primary
