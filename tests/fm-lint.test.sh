@@ -2762,7 +2762,7 @@ test_default_heavy_roots_cover_every_root_the_cap_kills() {
   local -a heavy=(
     bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh
     bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh
-    bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh
+    bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh bin/fm-send.sh
   )
   if ! fm_lint_bounds_supported; then
     pass "SKIP (bounds unsupported here): default heavy roots"

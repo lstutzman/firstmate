@@ -186,7 +186,9 @@
 # is also killed at the cap for bin/fm-backlog-handoff.sh, bin/fm-bootstrap.sh,
 # bin/fm-pr-merge.sh, bin/fm-watch.sh, bin/fm-teardown.sh,
 # tests/fm-progress-sweep.test.sh and tests/fm-daemon.test.sh, while
-# bin/fm-office.sh completes at 7.3 GB. Those ten roots (HEAVY_ROOTS) therefore
+# bin/fm-office.sh completes at 7.3 GB. FLEET-869: the full run on bin/fm-send.sh
+# also reaches the 8 GiB cap, after about 58 s (Deep Thought, OOM kill 03:01Z
+# 2026-12-18). Those eleven roots (HEAVY_ROOTS) therefore
 # go straight to the fallback forms when a memory bound (the cgroup cap or the
 # bounded address-space limit) is active, so no run spends a full attempt that
 # the cap ends; every other root keeps the full attempt first. An unbounded run
@@ -239,7 +241,7 @@ FALLBACK_SOURCE_INCLUDE=SC1091,SC2034,SC2153
 # Roots whose source-following dataflow is measured above the per-root memory
 # cap (FLEET-500, FLEET-515), so a bounded run lints them in the fallback forms
 # at once. FM_LINT_HEAVY_ROOTS replaces the list (space separated, root-relative).
-HEAVY_ROOTS=${FM_LINT_HEAVY_ROOTS-bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh}
+HEAVY_ROOTS=${FM_LINT_HEAVY_ROOTS-bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh bin/fm-send.sh}
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
