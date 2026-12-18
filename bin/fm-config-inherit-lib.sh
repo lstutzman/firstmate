@@ -467,22 +467,30 @@ fm_inherit_receipt_put_prior() {
 
 # fm_brief_include_drop_base_runs <base-file> <own> <out>
 # Copy <own> to <out> without any contiguous run of lines that is a whole copy
-# of the base, and without any line that is byte-identical to a base line when
-# it is 40 bytes or longer and does not start with "<!-- " (a project or kind
-# marker, whose pairs must stay balanced). Every other line stays exactly as it
-# is, so an edited line of an older base copy survives and its unchanged lines go.
+# of the base, and without any line that is byte-identical to a base line in the
+# same context when it is 40 bytes or longer and does not start with "<!-- " (a
+# project or kind marker, whose pairs must stay balanced). The same context is
+# the same enclosing project and kind markers (or none) and outside a code fence
+# on both sides. Every other line stays exactly as it is, so an edited line of an
+# older base copy survives and its unchanged lines go.
 fm_brief_include_drop_base_runs() {
   local final=1
   [ "$(tail -c 1 "$2" | wc -l | tr -d ' ')" = 1 ] || final=0
   LC_ALL=C awk -v final="$final" '
-    FNR == NR { base[++n] = $0; inbase[$0] = 1; next }
-    { own[++m] = $0 }
+    FNR == 1 { p = ""; k = ""; f = 0 }
+    /^<!-- \/project -->$/ { p = "" }
+    /^<!-- project: .* -->$/ { p = $0 }
+    /^<!-- \/kind -->$/ { k = "" }
+    /^<!-- kind: .* -->$/ { k = $0 }
+    { if ($0 ~ /^[ \t]*```/) { f = !f; ctx = "" } else ctx = f ? "" : p SUBSEP k SUBSEP $0 }
+    FNR == NR { base[++n] = $0; if (ctx != "") inbase[ctx] = 1; next }
+    { own[++m] = $0; key[m] = ctx }
     END {
       for (i = 1; i <= m; ) {
         hit = (n > 0 && i + n - 1 <= m)
         for (k = 1; hit && k <= n; k++) if (own[i + k - 1] != base[k]) hit = 0
         if (hit) { i += n; continue }
-        if (length(own[i]) >= 40 && substr(own[i], 1, 5) != "<!-- " && own[i] in inbase) { i++; continue }
+        if (length(own[i]) >= 40 && substr(own[i], 1, 5) != "<!-- " && key[i] in inbase) { i++; continue }
         out[++o] = own[i++]
       }
       for (j = 1; j <= o; j++) printf "%s%s", out[j], (j < o || final) ? "\n" : ""

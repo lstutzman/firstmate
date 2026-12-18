@@ -278,14 +278,16 @@ test_compose_keeps_own_lines_that_repeat_a_line() {
 
 # FLEET-866: a home that edited one line inside its old base copy leaves that
 # copy unproven (its prefix hash fails), so it survived whole after the next base
-# change. Each unchanged line of it that is 40 bytes or longer is a copy of a base
-# line and goes; the edited line, short lines and <!-- --> markers stay.
+# change. Each unchanged line of it that is 40 bytes or longer and sits in the
+# same block context as its base line goes; the edited line, short lines, fenced
+# lines and <!-- --> markers stay.
 test_compose_drops_unchanged_lines_of_an_edited_older_base_copy() {
   local d="$TMP_ROOT/edited-old" n sha i
   mkdir -p "$d"
   : > "$d/old"
   for i in 1 2 3 4; do printf 'Rule %s: keep every worker visible and report only through the status script.\n' "$i" >> "$d/old"; done
-  printf '%s\n' '---' '```' '<!-- project: some-long-project-name, another-long-project-name -->' \
+  printf '%s\n' '---' '```' 'A fenced example line that is long enough to count as one.' '```' \
+    '<!-- project: some-long-project-name, another-long-project-name -->' \
     'A project line that is long enough to count as a base line.' '<!-- /project -->' >> "$d/old"
   { cat "$d/old"; printf '%s\n' 'Rule 5: a base line added by the newer base for every home to follow.'; } > "$d/base"
   n=$(LC_ALL=C wc -c < "$d/old" | tr -d ' ')
@@ -295,7 +297,8 @@ test_compose_drops_unchanged_lines_of_an_edited_older_base_copy() {
   compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out"
   { cat "$d/base"
     printf '%s\n' 'Rule 2: always keep every worker visible and report only through the status script.' \
-      '---' '```' '<!-- project: some-long-project-name, another-long-project-name -->' '<!-- /project -->' \
+      '---' '```' 'A fenced example line that is long enough to count as one.' '```' \
+      '<!-- project: some-long-project-name, another-long-project-name -->' '<!-- /project -->' \
       'own A' '```' 'own B'
   } > "$d/want"
   cmp -s "$d/out" "$d/want" \
@@ -303,7 +306,34 @@ test_compose_drops_unchanged_lines_of_an_edited_older_base_copy() {
   cp "$d/out" "$d/dest"
   compose_into "$d/base" "$d/dest" 0 - "$d/out2"
   cmp -s "$d/out" "$d/out2" || fail "a line-dropped file changed on the next compose"
-  pass "compose drops unchanged long lines of an edited older base copy and keeps edits, short lines and markers"
+  pass "compose drops unchanged long lines of an edited older base copy and keeps edits, short lines, fences and markers"
+}
+
+# FLEET-866: a repeated base line goes only in the same block context and at 40
+# bytes or more. A copy under another project or kind block, an untagged copy of
+# a tagged base line, a fenced copy and a 39-byte copy all stay.
+test_compose_line_drop_keeps_copies_in_another_context_or_under_40_bytes() {
+  local d="$TMP_ROOT/line-context" l39 l40 lp lu
+  mkdir -p "$d"
+  l39='A base line that is exactly 39 bytes...'
+  l40='A base line that is exactly 40 bytes....'
+  lp='A project-tagged base line that is long enough to count.'
+  lu='An untagged base line that is long enough to count here.'
+  [ "${#l39}" = 39 ] && [ "${#l40}" = 40 ] || fail "threshold fixture lengths are wrong"
+  printf '%s\n' "$l39" "$l40" "$lu" '<!-- project: alpha -->' "$lp" '<!-- /project -->' \
+    '<!-- kind: ship -->' "$lu" '<!-- /kind -->' > "$d/base"
+  printf '%s\n' 'own start' "$l39" "$l40" "$lp" '<!-- project: beta -->' "$lp" "$lu" '<!-- /project -->' \
+    '<!-- kind: scout -->' "$lu" '<!-- /kind -->' '```' "$lu" '```' \
+    '<!-- project: alpha -->' "$lp" '<!-- /project -->' '<!-- kind: ship -->' "$lu" '<!-- /kind -->' "$lu" > "$d/dest"
+  compose_into "$d/base" "$d/dest" 0 - "$d/out"
+  { cat "$d/base"
+    printf '%s\n' 'own start' "$l39" "$lp" '<!-- project: beta -->' "$lp" "$lu" '<!-- /project -->' \
+      '<!-- kind: scout -->' "$lu" '<!-- /kind -->' '```' "$lu" '```' \
+      '<!-- project: alpha -->' '<!-- /project -->' '<!-- kind: ship -->' '<!-- /kind -->'
+  } > "$d/want"
+  cmp -s "$d/out" "$d/want" \
+    || fail "the line drop ignored block context or the 40-byte threshold"$'\n'"got:"$'\n'"$(cat "$d/out")"
+  pass "compose drops a repeated base line only in the same context and at 40 bytes or more"
 }
 
 # FLEET-866: the drop can leave a project block empty (its marker pair stays).
@@ -388,6 +418,7 @@ test_compose_heals_a_repeated_base_without_trailing_newline
 test_compose_keeps_an_unproven_older_base_as_own_lines
 test_compose_keeps_own_lines_that_repeat_a_line
 test_compose_drops_unchanged_lines_of_an_edited_older_base_copy
+test_compose_line_drop_keeps_copies_in_another_context_or_under_40_bytes
 test_brief_include_body_tolerates_an_empty_project_block
 test_overlapping_local_pushes_do_not_duplicate_the_base
 
