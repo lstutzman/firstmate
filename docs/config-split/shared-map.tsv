@@ -53,6 +53,7 @@ h2	supervision.md	Codex done head latch
 h2	supervision.md	Process-event publish once
 h2	supervision.md	Status-then-work brief opening
 h2	supervision.md	Steering-inbox busy time bound
+h2	supervision.md	Steering-inbox doorbell recovery
 h2	supervision.md	Heartbeat progress sweep
 h2	away-and-alarms.md	Away-mode supervisor backend
 h2	away-and-alarms.md	Away-mode wedge alarm channels
@@ -63,6 +64,7 @@ h2	away-and-alarms.md	Parked-gate notice
 h2	away-and-alarms.md	Wedge evidence guards
 h2	away-and-alarms.md	Worker-declared wait deferral
 h2	away-and-alarms.md	Validating-run deferral
+h2	away-and-alarms.md	Pause cadence
 h2	away-and-alarms.md	Pause ceiling
 h2	away-and-alarms.md	Superseded declared-wait wake
 h2	away-and-alarms.md	Silent paused rechecks
