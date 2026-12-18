@@ -110,8 +110,9 @@ wait_pane_captures() {
 # terminal wait, a `sleep` child of its own (doorbell_sleep, <POLL> seconds), so
 # the watcher is observed going to sleep with a new child pid: the first new
 # pid ends the poll in progress at the call, each later one ends one more whole
-# poll. Only sleeps of 0.2 s or more count; the watcher's short internal
-# sleeps never reach that. The liveness beacon cannot say this
+# poll. Only an exact `sleep 0.2` counts, so the watcher must run with
+# FM_POLL=0.2 and every other sleep it forks (the FM_SIGNAL_GRACE linger,
+# signal_settle_wait) must use another value. The liveness beacon cannot say this
 # (wait_poll_cycle): its mtime has whole-second resolution and the watcher
 # touches it twice at the top of one poll, so a touch pair straddling a second
 # boundary reads as two polls and the wait returns before the scan ran.
@@ -125,7 +126,7 @@ wait_poll_end() {  # <state> <pid> [cycles]
       seen="$seen$child "
       args=$(ps -o args= -p "$child" 2>/dev/null) || continue
       case "$args" in
-        'sleep 0.'[2-9]*|'sleep '[1-9]*) n=$((n + 1)) ;;
+        'sleep 0.2') n=$((n + 1)) ;;
       esac
     done
     [ "$n" -lt "$want" ] || return 0
