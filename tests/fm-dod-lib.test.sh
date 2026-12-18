@@ -889,6 +889,51 @@ mkdir -p "$EXT_CFG"
 # shellcheck disable=SC2016 # Backticks are literal adapter text.
 printf '%s\n' 'Run `review-tool upload --draft` and stop at a draft with checks green.' > "$EXT_CFG/external-review.md"
 
+ev_limit_file() {  # <name> <command> [<directive line>...]: an evidence file whose first lines are the directive lines
+  local f="$EV_CONFIG/ready-evidence/$1" cmd=$2 l
+  shift 2
+  { for l in "$@"; do printf '%s\n' "$l"; done; printf '%s\n' "$cmd"; } > "$f"
+}
+
+ev_run_limit() {  # <name> [<env timeout>]: run the set without the fixture's env limit; prints its refusal
+  (
+    unset FM_READY_EVIDENCE_TIMEOUT
+    [ -z "${2:-}" ] || export FM_READY_EVIDENCE_TIMEOUT=$2
+    FM_CONFIG_OVERRIDE=$EV_CONFIG fm_dod_ready_evidence_run "$1" "$TMP_ROOT/evpass" https://github.com/o/r/pull/30 abc123
+  )
+}
+
+ev_limit_secs() {  # <name> [<env timeout>]: the limit the run applies, read from the timed call
+  (
+    fm_run_timed() { printf '%s\n' "$1" > "$TMP_ROOT/ev-limit"; return 0; }
+    ev_run_limit "$@" || true
+    cat "$TMP_ROOT/ev-limit"
+  )
+}
+
+test_a_directive_on_the_evidence_file_sets_its_own_limit() {
+  local reason
+  ev_limit_file dirpass 'sleep 3' '# fm-ready-evidence-timeout: 6'
+  ev_run_limit dirpass || fail "a 6 s directive did not let a 3 s command pass"
+  ev_limit_file dirfail 'sleep 4' '# fm-ready-evidence-timeout: 2'
+  reason=$(ev_run_limit dirfail) && fail "a 2 s directive let a 4 s command pass"
+  assert_contains "$reason" "timed out after 2s" "the directive's limit was not the one reported"
+  ev_limit_file dirnone 'true'
+  [ "$(ev_limit_secs dirnone)" = 30 ] || fail "no directive did not keep the 30 s default"
+  ev_limit_file dirbad 'true' '# fm-ready-evidence-timeout: nope'
+  [ "$(ev_limit_secs dirbad)" = 30 ] || fail "a non-numeric directive was not ignored"
+  ev_limit_file dirlong 'true' '# fm-ready-evidence-timeout: 12345'
+  [ "$(ev_limit_secs dirlong)" = 30 ] || fail "a 5-digit directive was not ignored"
+  ev_limit_file dirlate 'true' '# x' '# x' '# x' '# x' '# x' '# fm-ready-evidence-timeout: 9'
+  [ "$(ev_limit_secs dirlate)" = 30 ] || fail "a directive beyond line 5 was not ignored"
+  ev_limit_file dirline5 'true' '# x' '# x' '# x' '# x' '# fm-ready-evidence-timeout: 9'
+  [ "$(ev_limit_secs dirline5)" = 9 ] || fail "a directive on line 5 was not honored"
+  ev_limit_file direnv 'sleep 3' '# fm-ready-evidence-timeout: 2'
+  ev_run_limit direnv 7 || fail "FM_READY_EVIDENCE_TIMEOUT did not beat the directive"
+  [ "$(ev_limit_secs direnv 7)" = 7 ] || fail "the env limit was not the one applied"
+  pass "a directive on the first five lines sets the limit; the env var wins; 30 is the default"
+}
+
 test_external_forge_is_direct_pr_only() {
   local out
   fm_forge_valid_for_mode external direct-PR test 2>/dev/null || fail "forge=external direct-PR was refused"
@@ -1169,6 +1214,7 @@ test_an_ungated_done_needs_no_record
 test_evidence_uses_the_forge_recorded_head
 test_evidence_that_cannot_run_is_a_fail
 test_no_binding_records_nothing_and_keeps_todays_gate
+test_a_directive_on_the_evidence_file_sets_its_own_limit
 
 test_external_forge_is_direct_pr_only
 test_external_rule_one_forbids_every_task_push

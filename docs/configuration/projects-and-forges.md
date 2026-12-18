@@ -239,7 +239,8 @@ Registration runs it before `bin/fm-pr-check.sh` hands a PR to its `merger=` hom
 Each run records its verdict in the task's metadata as one `ready_evidence=<pass|fail> <head> <url> [<line>]` line, and a fail refuses the registration.
 Every other done check, such as `bin/fm-crew-state.sh` and fleet snapshots, only reads that record and never runs a command: a recorded fail reads blocked with its line, and a done whose URL or head has no matching record reads blocked as not yet checked until registration runs the evidence.
 The file lives in captain-private config rather than the project or the worker's copy, because a worker that can edit its own evidence check has no check.
-A missing file, a missing clone, a malformed token, or a run longer than `FM_READY_EVIDENCE_TIMEOUT` seconds is a fail.
+A missing file, a missing clone, a malformed token, or a run longer than its limit is a fail.
+The limit is `FM_READY_EVIDENCE_TIMEOUT` when set, else the `# fm-ready-evidence-timeout: <seconds>` line in the command set's first five lines, else 30 seconds.
 A local-only project has no registration step, so it must not register ready evidence.
 Like `merger=`, the registry is not inherited, so every home that checks the project's handoffs must carry the token and the file.
 A project with no `ready-evidence=` token keeps today's done gate exactly.
