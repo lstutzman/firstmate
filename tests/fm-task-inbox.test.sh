@@ -865,7 +865,9 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
         sample=$'first line of draft\n\n'"${draft_rule}────"$'\n'"$prefix"
         screen=$(printf '%s\n' "$rule" $'❯\302\240first line of draft' '' \
           "  $draft_rule" '  ────' "  $prefix" "$rule")
-        expected_rc=2
+        # Not classified pending, so the ring's own pre-send check finds the
+        # draft and defers (composer-not-empty) with nothing typed.
+        expected_rc=1
         ;;
       pi-quote) agent=pi; sample="❯ $prefix" ;;
     esac
@@ -878,7 +880,10 @@ test_herdr_ring_submits_its_own_truncated_doorbell() {
   agent=claude; lower_rule=1; screen=$transcript_screen; drop_enter="$dir/dropped-enter"
   : > "$log"; printf '%s' "$prefix" > "$composer"
   ring_herdr || fail "a lost Enter should trigger a confirmed retry"
-  [ "$(sed -n '/^ENTER$/,$p' "$log")" = $'ENTER\nREAD\nENTER\n'"SUBMIT: $prefix" ] \
+  # The fork's retry also reads the viewport for a plugin band before its
+  # Enter, so more than one READ may sit between the two Enters.
+  [ "$(sed -n '/^ENTER$/,$p' "$log" | sed -n 2p)" = READ ] \
+    && [ "$(sed -n '/^ENTER$/,$p' "$log" | sed '/^READ$/d')" = $'ENTER\nENTER\n'"SUBMIT: $prefix" ] \
     && [ ! -s "$composer" ] || fail "the retry must read back the composer between Enters: $(cat "$log")"
   pass "inbox: Herdr Claude recovers a wrapped or clipped doorbell and leaves other input untouched"
 }
