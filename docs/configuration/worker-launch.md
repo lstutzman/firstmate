@@ -247,7 +247,8 @@ A file with no tag line is emitted unchanged, so tagging only removes text from 
 
 The primary's file is inherited by every secondmate home as a base: the home's copy is the primary's text followed by the home's own lines.
 Each push replaces only that base, so add a home's own rules below it; an edit inside the base is kept, re-appended below the next base rather than lost.
-A home whose file predates inheritance keeps its whole file as its own lines, less a leading copy of the primary's text, so text it duplicated differently appears twice once and is pruned by hand.
+A home's own lines never keep a whole copy of the primary's text: each push drops every exact copy of it, so a file that repeats the base heals to one copy and keeps every other line.
+A home whose file predates inheritance keeps its whole file as its own lines on the same terms, so text it duplicated differently appears twice once and is pruned by hand.
 Removing the primary's file leaves each home exactly its own lines.
 `bin/fm-config-inherit-lib.sh` owns the composition on both the local and remote routes.
 

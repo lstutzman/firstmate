@@ -182,10 +182,163 @@ test_remote_failed_publish_keeps_the_old_base_recognised() {
   pass "a remote push that fails before publishing keeps the old base recognised on the next push"
 }
 
+# fm_brief_include_compose is called with the real function: <base> <dest>
+# <prior-bytes> <prior-sha256> <out>; the prior pair is what the generation
+# record proves, "0 -" when it proves nothing.
+compose_into() {  # <base> <dest> <prior-bytes> <prior-sha> <out>
+  fm_brief_include_compose "$@" || fail "compose failed"
+}
+
+test_compose_is_idempotent_across_repeats_and_base_changes() {
+  local d="$TMP_ROOT/idem" base2 sha n
+  mkdir -p "$d"
+  printf '%s\n' "base one" "base two" > "$d/base"
+  printf '%s\n' "own A" "own B" > "$d/dest"
+  n=$(LC_ALL=C wc -c < "$d/base" | tr -d ' ')
+  compose_into "$d/base" "$d/dest" 0 - "$d/out1"
+  cp "$d/out1" "$d/dest"
+  sha=$(fm_inherit_sha256 "$d/base")
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out2"
+  cp "$d/out2" "$d/dest"
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out3"
+  expect_bytes "$d/out3" $'base one\nbase two\nown A\nown B\n' "a third compose with the same base changed the file"
+  base2="$d/base2"
+  printf '%s\n' "base one revised" "base two" "base three" > "$base2"
+  cp "$d/out3" "$d/dest"
+  compose_into "$base2" "$d/dest" "$n" "$sha" "$d/out4"
+  expect_bytes "$d/out4" $'base one revised\nbase two\nbase three\nown A\nown B\n' \
+    "a changed base kept a copy of the old base"
+  pass "compose is idempotent across repeats and a changed base"
+}
+
+test_compose_heals_a_file_with_the_base_repeated() {
+  local d="$TMP_ROOT/heal" n sha
+  mkdir -p "$d"
+  printf '%s\n' "base one" "base two" > "$d/base"
+  { cat "$d/base" "$d/base" "$d/base"; printf '%s\n' "own A" "" "own B"; } > "$d/dest"
+  n=$(LC_ALL=C wc -c < "$d/base" | tr -d ' ')
+  sha=$(fm_inherit_sha256 "$d/base")
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out"
+  expect_bytes "$d/out" $'base one\nbase two\nown A\n\nown B\n' \
+    "a file with the base three times was not healed to one base plus its own lines"
+  cp "$d/out" "$d/dest"
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out2"
+  cmp -s "$d/out" "$d/out2" || fail "a healed file changed on the next compose"
+  pass "compose heals a file that repeats the base, keeping the own lines once and in order"
+}
+
+test_compose_heals_a_repeated_prior_base() {
+  local d="$TMP_ROOT/heal-prior" n sha
+  mkdir -p "$d"
+  printf '%s\n' "rule one" "rule two old" > "$d/old"
+  printf '%s\n' "rule one" "rule two" > "$d/base"
+  { cat "$d/old" "$d/old"; printf '%s\n' "own A"; } > "$d/dest"
+  n=$(LC_ALL=C wc -c < "$d/old" | tr -d ' ')
+  sha=$(fm_inherit_sha256 "$d/old")
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out"
+  expect_bytes "$d/out" $'rule one\nrule two\nown A\n' "a repeated prior base was kept as own lines"
+  pass "compose drops a repeated copy of the prior base when its bytes are proven"
+}
+
+test_compose_heals_a_repeated_base_without_trailing_newline() {
+  local d="$TMP_ROOT/heal-no-newline" sha
+  mkdir -p "$d"
+  printf '%s' "a" > "$d/base"
+  printf '%s\n' "a" "a" "own" > "$d/dest"
+  sha=$(fm_inherit_sha256 "$d/base")
+  compose_into "$d/base" "$d/dest" 1 "$sha" "$d/out"
+  expect_bytes "$d/out" $'a\nown\n' "a repeated base without a trailing newline left a stray blank line"
+  pass "compose heals a repeated base that has no trailing newline"
+}
+
+test_compose_keeps_an_unproven_older_base_as_own_lines() {
+  local d="$TMP_ROOT/keep-old"
+  mkdir -p "$d"
+  printf '%s\n' "rule one" "rule two" > "$d/base"
+  { printf '%s\n' "rule one" "rule two old"; printf '%s\n' "own A"; } > "$d/dest"
+  compose_into "$d/base" "$d/dest" 0 - "$d/out"
+  expect_bytes "$d/out" $'rule one\nrule two\nrule one\nrule two old\nown A\n' \
+    "an unproven older base was guessed at instead of kept as own lines"
+  pass "compose keeps an older base it cannot prove as own lines"
+}
+
+test_compose_keeps_own_lines_that_repeat_a_line() {
+  local d="$TMP_ROOT/keep-repeat"
+  mkdir -p "$d"
+  printf '%s\n' "rule one" "---" "" > "$d/base"
+  { printf '%s\n' "rule one" "---" ""; printf $'own A\n```\ncode\n```\nown A\n```\nmore\n```\n---\n\n\nown B'; } > "$d/dest"
+  compose_into "$d/base" "$d/dest" 0 - "$d/out"
+  expect_bytes "$d/out" $'rule one\n---\n\nown A\n```\ncode\n```\nown A\n```\nmore\n```\n---\n\n\nown B' \
+    "own lines that repeat a line, a base line, a fence or a blank line were altered"
+  pass "compose keeps own lines that repeat a line, fences, rules and blanks, and a missing final newline"
+}
+
+# State A of FLEET-854: the local route writes the file, then the generation
+# record. A second push that overlaps that gap reads a record that does not
+# match the file, so a base that changed again is kept as the home's own lines.
+# P1 is held between its file write and its record commit; P2 pushes a newer
+# base meanwhile, which also changes the primary file P1 is still recording.
+# The lock the remote route takes makes P2 wait for P1's record, and a snapshot
+# of the base keeps that record on the base P1 wrote.
+test_overlapping_local_pushes_do_not_duplicate_the_base() {
+  local rec primary second d="$TMP_ROOT/overlap"
+  rec=$(new_home_pair overlap)
+  primary=${rec%%|*}
+  second=${rec#*|}
+  mkdir -p "$d"
+  printf '%s\n' "base v1" > "$primary/config/brief-include.md"
+  printf '%s\n' "own A" > "$second/config/brief-include.md"
+  : > "$d/r0"
+  push_local "$primary" "$second" "$d/r0" || fail "initial overlap push failed"
+  printf '%s\n' "base v2" > "$primary/config/brief-include.md"
+  # Each push is its own process, as every real caller is, so the lock sees two owners.
+  cat > "$d/push.sh" <<'PUSH'
+set -u
+root=$1 primary=$2 second=$3 mode=$4 dir=$5
+. "$root/bin/fm-config-inherit-lib.sh"
+if [ "$mode" = hold ]; then
+  orig=$(declare -f fm_inherit_receipt_commit)
+  eval "orig_${orig}"
+  fm_inherit_receipt_commit() {
+    : > "$dir/p1.paused"
+    until [ -e "$dir/p1.release" ]; do sleep 0.05; done
+    orig_fm_inherit_receipt_commit "$@"
+  }
+fi
+FM_INHERITABLE_CONFIG=brief-include.md FM_CONFIG_INHERIT_REPORT="$dir/$mode.report" \
+  propagate_inheritable_config "$primary/config" "$second/config" "$primary"
+: > "$dir/$mode.done"
+PUSH
+  bash "$d/push.sh" "$ROOT" "$primary" "$second" hold "$d" &
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
+  timeout 30 bash -c 'until [ -e "$1" ]; do sleep 0.05; done' _ "$d/p1.paused" || fail "the first push never reached its record commit"
+  printf '%s\n' "base v3" > "$primary/config/brief-include.md"
+  bash "$d/push.sh" "$ROOT" "$primary" "$second" free "$d" &
+  # Unlocked, the second push finishes while the first is held. Locked, it waits.
+  for _ in $(seq 1 30); do
+    [ -e "$d/free.done" ] && break
+    sleep 0.1
+  done
+  : > "$d/p1.release"
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
+  timeout 30 bash -c 'until [ -e "$1" ] && [ -e "$2" ]; do sleep 0.05; done' _ "$d/hold.done" "$d/free.done" \
+    || fail "an overlapping push never finished"
+  expect_bytes "$second/config/brief-include.md" $'base v3\nown A\n' \
+    "overlapping local pushes kept an older base copy as the home's own lines"
+  pass "overlapping local pushes leave one base copy and the home's own lines"
+}
+
 test_local_push_keeps_child_lines
 test_local_first_push_does_not_duplicate_a_verbatim_copy
 test_base_without_trailing_newline_is_stable
 test_remote_push_keeps_child_lines
 test_remote_failed_publish_keeps_the_old_base_recognised
+test_compose_is_idempotent_across_repeats_and_base_changes
+test_compose_heals_a_file_with_the_base_repeated
+test_compose_heals_a_repeated_prior_base
+test_compose_heals_a_repeated_base_without_trailing_newline
+test_compose_keeps_an_unproven_older_base_as_own_lines
+test_compose_keeps_own_lines_that_repeat_a_line
+test_overlapping_local_pushes_do_not_duplicate_the_base
 
 echo "# all fm-brief-include-inheritance tests passed"

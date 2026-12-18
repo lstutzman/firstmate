@@ -465,9 +465,40 @@ fm_inherit_receipt_put_prior() {
   fi
 }
 
+# fm_brief_include_drop_base_runs <base-file> <own> <out>
+# Copy <own> to <out> without any contiguous run of lines that is a whole copy
+# of the base. Every other line stays exactly as it is.
+fm_brief_include_drop_base_runs() {
+  local final=1
+  [ "$(tail -c 1 "$2" | wc -l | tr -d ' ')" = 1 ] || final=0
+  awk -v final="$final" '
+    FNR == NR { base[++n] = $0; next }
+    { own[++m] = $0 }
+    END {
+      for (i = 1; i <= m; ) {
+        hit = (n > 0 && i + n - 1 <= m)
+        for (k = 1; hit && k <= n; k++) if (own[i + k - 1] != base[k]) hit = 0
+        if (hit) { i += n; continue }
+        out[++o] = own[i++]
+      }
+      for (j = 1; j <= o; j++) printf "%s%s", out[j], (j < o || final) ? "\n" : ""
+    }
+  ' "$1" "$2" >"$3"
+}
+
+# fm_brief_include_trim_sep <work-dir>
+# Drop the one newline that separated a stripped <work>/prefix without a final
+# newline from the own lines in <work>/own.
+fm_brief_include_trim_sep() {
+  [ "$(tail -c 1 "$1/prefix" | wc -l | tr -d ' ')" = 0 ] || return 0
+  [ "$(head -c 1 "$1/own" | wc -l | tr -d ' ')" = 1 ] || return 0
+  tail -c +2 "$1/own" >"$1/own.trim" && mv -f "$1/own.trim" "$1/own"
+}
+
 # fm_brief_include_compose <base-file-or-empty> <dest> <prior-bytes> <prior-sha256> <out>
 # Write the composed brief include to <out>: the base bytes, then the home's own
-# lines from <dest>. The own lines are what follows the first <prior-bytes>
+# lines from <dest>, less any whole copy of the base inside them
+# (fm_brief_include_drop_base_runs). The own lines are what follows the first <prior-bytes>
 # bytes of <dest> when those bytes still hash to <prior-sha256> (the base last
 # published there); otherwise what follows a leading copy of the current base;
 # otherwise the whole of <dest>, so an edit inside the old base is re-appended
@@ -489,10 +520,20 @@ fm_brief_include_compose() {
       cp "$base" "$work/prefix" || status=1
     fi
     tail -c +"$((strip + 1))" "$dest" >"$work/own" || status=1
-    if [ "$status" -eq 0 ] && [ "$strip" -gt 0 ] \
-      && [ "$(tail -c 1 "$work/prefix" | wc -l | tr -d ' ')" = 0 ] \
-      && [ "$(head -c 1 "$work/own" | wc -l | tr -d ' ')" = 1 ]; then
-      tail -c +2 "$work/own" >"$work/own.trim" && mv -f "$work/own.trim" "$work/own" || status=1
+    [ "$status" -ne 0 ] || [ "$strip" -eq 0 ] || fm_brief_include_trim_sep "$work" || status=1
+    # Heal a file that repeats the base: drop a whole copy of the prior base
+    # (known by its bytes and sha256) from the start of the own lines, and every
+    # whole copy of the current base. Any other line is the home's own.
+    while [ "$status" -eq 0 ] && [ "$strip" -eq "$prior_bytes" ] 2>/dev/null && [ "$strip" -gt 0 ] \
+      && head -c "$strip" "$work/own" >"$work/prefix" 2>/dev/null \
+      && [ "$(LC_ALL=C wc -c <"$work/prefix" | tr -d ' ')" = "$strip" ] \
+      && [ "$(fm_inherit_sha256 "$work/prefix")" = "$prior_sha" ]; do
+      { tail -c +"$((strip + 1))" "$work/own" >"$work/own.heal" && mv -f "$work/own.heal" "$work/own" \
+        && fm_brief_include_trim_sep "$work"; } || status=1
+    done
+    if [ "$status" -eq 0 ] && [ "$base_bytes" -gt 0 ] && [ -s "$work/own" ]; then
+      fm_brief_include_drop_base_runs "$base" "$work/own" "$work/own.heal" \
+        && mv -f "$work/own.heal" "$work/own" || status=1
     fi
   fi
   if [ "$status" -eq 0 ]; then
@@ -511,10 +552,44 @@ fm_brief_include_compose() {
 }
 
 # propagate_brief_include <src> <source-present> <dest-config>
+# Run the local route's composed write under the destination's inherit lock, the
+# one fm-remote-inherit.sh takes for the same item, so a push never reads a
+# generation record while another push is between its file write and its
+# record commit. A destination config dir that does not exist yet has nothing to
+# race on and takes no lock.
+propagate_brief_include() {
+  local dest_config=$3 lock='' snap='' rc
+  if [ -d "$dest_config" ] && [ ! -L "$dest_config" ]; then
+    type fm_lock_acquire_wait >/dev/null 2>&1 \
+      || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-wake-lib.sh"
+    lock="$dest_config/.fm-inherit-$FM_BRIEF_INCLUDE_FILE.lock"
+    if ! fm_lock_acquire_wait "$lock"; then
+      warn_inheritable_config_error "$FM_BRIEF_INCLUDE_FILE" "$dest_config" "cannot lock inherited destination"
+      record_inheritable_config_result "$FM_BRIEF_INCLUDE_FILE" error "cannot lock inherited destination"
+      return 1
+    fi
+  fi
+  # Compose and record from one snapshot of the base: the record is committed
+  # after the file write, and a primary edit in between must not be recorded as
+  # a base the home's file never carried.
+  if [ "$2" = 1 ] && [ -f "$1" ] && snap=$(mktemp "${TMPDIR:-/tmp}/fm-inherit-base.XXXXXX" 2>/dev/null) && cp "$1" "$snap" 2>/dev/null; then
+    propagate_brief_include_locked "$snap" "$2" "$3"
+  else
+    [ -z "$snap" ] || rm -f "$snap"
+    snap=''
+    propagate_brief_include_locked "$@"
+  fi
+  rc=$?
+  [ -z "$snap" ] || rm -f "$snap"
+  [ -z "$lock" ] || fm_lock_release "$lock" || true
+  return "$rc"
+}
+
+# propagate_brief_include_locked <src> <source-present> <dest-config>
 # The local route's composed write of brief-include.md, recorded through the
 # same per-item report as every other item. An empty composition leaves no
 # destination file; the receipt records the base published, or its absence.
-propagate_brief_include() {
+propagate_brief_include_locked() {
   local src=$1 present=$2 dest_config=$3 item=$FM_BRIEF_INCLUDE_FILE dest receipt base='' prior stage reason status
   dest="$dest_config/$item"
   receipt="$dest_config/.fm-inherit-$item.generation"
