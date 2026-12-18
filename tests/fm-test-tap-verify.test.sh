@@ -181,6 +181,96 @@ EOF
   pass "fm_test_run calls fm_test_after_case after every case, and its failure fails the suite"
 }
 
+test_fm_test_run_concurrent_runs_cases_together_and_replays_in_plan_order() {
+  local suite out rc=0
+  suite="$TMP_ROOT/lib-concurrent.sh"
+  # Each case waits for the other's marker, so the suite can only pass when two
+  # cases run at the same moment; the bound only ends a serial run's wait.
+  cat > "$suite" <<EOF
+#!/usr/bin/env bash
+set -u
+# shellcheck disable=SC1091
+. "$ROOT/tests/lib.sh"
+meet() {  # <mine> <theirs>
+  local i=0
+  : > "$TMP_ROOT/meet-\$1"
+  while [ ! -e "$TMP_ROOT/meet-\$2" ]; do
+    i=\$((i + 1))
+    [ "\$i" -lt 100 ] || fail "\$1 never saw \$2 running"
+    sleep 0.1
+  done
+}
+test_alpha() { meet alpha beta; pass "alpha"; }
+test_beta() { meet beta alpha; pass "beta"; }
+test_gamma() { pass "gamma"; }
+fm_test_run_concurrent 2 test_alpha test_beta test_gamma
+EOF
+  rm -f "$TMP_ROOT"/meet-alpha "$TMP_ROOT"/meet-beta
+  out=$(run_verify "$suite") || rc=$?
+  [ "$rc" -eq 0 ] || fail "two cases that wait for each other must pass when run concurrently, got exit $rc: $out"
+  assert_contains "$out" "3 planned, 3 ok, complete, exit 0" "the concurrent suite did not keep its plan and marker: $out"
+  [ "$(printf '%s\n' "$out" | grep -n '^ok - ' | cut -d: -f2- | tr '\n' ' ')" = "ok - alpha ok - beta ok - gamma " ] \
+    || fail "concurrent cases must replay their ok lines in plan order: $out"
+  pass "fm_test_run_concurrent runs cases at the same time and replays them in plan order"
+}
+
+test_fm_test_run_concurrent_failed_case_fails_the_suite() {
+  local suite out rc=0
+  suite="$TMP_ROOT/lib-concurrent-fail.sh"
+  cat > "$suite" <<EOF
+#!/usr/bin/env bash
+set -u
+# shellcheck disable=SC1091
+. "$ROOT/tests/lib.sh"
+test_alpha() { pass "alpha"; }
+test_beta() { fail "beta broke"; }
+test_gamma() { sleep 0.3; pass "gamma"; }
+fm_test_run_concurrent 3 test_alpha test_beta test_gamma
+EOF
+  out=$(run_verify "$suite") || rc=$?
+  [ "$rc" -ne 0 ] || fail "a concurrent suite with a failing case must fail: $out"
+  assert_contains "$out" "not ok - beta broke" "the failing case's reason must reach the output: $out"
+  assert_contains "$out" "ok - alpha" "a case before the failure keeps its ok line: $out"
+  assert_not_contains "$out" "ok - gamma" "the suite must stop at the first failed case: $out"
+  pass "fm_test_run_concurrent fails the suite at the first failed case in plan order"
+}
+
+test_fm_test_run_concurrent_never_runs_more_than_three_cases() {
+  local suite out rc=0 seen
+  suite="$TMP_ROOT/lib-concurrent-cap.sh"
+  seen="$TMP_ROOT/cap-seen"
+  rm -rf "$seen"; mkdir -p "$seen"
+  # Each case registers itself, counts the cases registered at that moment and
+  # records the highest count; the first three hold the slots long enough for a
+  # fourth to start if the request for 8 were honoured.
+  cat > "$suite" <<EOF
+#!/usr/bin/env bash
+set -u
+# shellcheck disable=SC1091
+. "$ROOT/tests/lib.sh"
+slot() {  # <n>
+  local n=\$1 live
+  : > "$seen/live-\$n"
+  live=\$(find "$seen" -name 'live-*' | wc -l | tr -d '[:space:]')
+  printf '%s\n' "\$live" >> "$seen/counts"
+  sleep 0.5
+  rm -f "$seen/live-\$n"
+  pass "slot \$n"
+}
+test_one() { slot 1; }
+test_two() { slot 2; }
+test_three() { slot 3; }
+test_four() { slot 4; }
+test_five() { slot 5; }
+fm_test_run_concurrent 8 test_one test_two test_three test_four test_five
+EOF
+  out=$(run_verify "$suite") || rc=$?
+  [ "$rc" -eq 0 ] || fail "a capped concurrent suite must pass, got exit $rc: $out"
+  [ "$(sort -n "$seen/counts" | tail -1)" = 3 ] \
+    || fail "a request for 8 jobs must run exactly 3 cases at once, counts: $(tr '\n' ' ' < "$seen/counts")"
+  pass "fm_test_run_concurrent runs at most three cases at once, whatever is requested"
+}
+
 test_failure_prints_error_annotation() {
   local suite out rc=0
   suite="$TMP_ROOT/gha.sh"
@@ -202,3 +292,6 @@ test_fm_test_run_declares_plan_from_names
 test_fm_test_run_early_function_exit_fails
 test_fm_test_run_calls_the_after_case_hook_after_every_case
 test_failure_prints_error_annotation
+test_fm_test_run_concurrent_runs_cases_together_and_replays_in_plan_order
+test_fm_test_run_concurrent_failed_case_fails_the_suite
+test_fm_test_run_concurrent_never_runs_more_than_three_cases

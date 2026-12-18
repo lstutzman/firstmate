@@ -201,6 +201,76 @@ fm_test_run() {
   printf 'FM_TEST_COMPLETE\n'
 }
 
+# fm_test_run_concurrent <jobs> <test-function>...
+# Opt-in. fm_test_run is the default runner and is unchanged; one suite
+# (tests/fm-watch-triage-pause.test.sh) calls this one.
+# The fm_test_run contract (plan, one ok line per case, FM_TEST_COMPLETE, a
+# failed case fails the suite), with the cases running in concurrent subshells,
+# at most <jobs> at a time and never more than 3: gate hosts and CI share their
+# CPUs. Output is replayed in plan order, so the stream reads as a serial run.
+# A case starts as soon as a slot is free.
+# Only for a suite whose cases share nothing: every case builds its own fixture
+# directory, state directory and environment, and none reads a variable an
+# earlier case set, because each case now starts from this shell's state at the
+# call, not from the previous case's. Cases that wait on a watcher's polls gain
+# the most. A case that fails exits its own subshell; this function stops the
+# suite at the first failed case in plan order and signals the cases still
+# running (the run's cleanup trap reaps their processes).
+# bin/fm-test-run.sh owns which scripts may run concurrently with each other
+# (--jobs, the proven-isolated set and the concurrent-safe families, 4 workers
+# at most for watcher-wake-lock); this runner never changes that, and a portable
+# serial CI lane still runs one script at a time.
+fm_test_run_concurrent() {
+  local jobs=$1 root name kind idx=0 i rc done_count
+  local -a pids=() names=()
+  shift
+  [ "$#" -gt 0 ] || fail "fm_test_run_concurrent: no tests registered"
+  case "$jobs" in ''|*[!0-9]*|0) jobs=1 ;; esac
+  [ "$jobs" -le 3 ] || jobs=3
+  for name in "$@"; do
+    kind=$(type -t "$name" 2>/dev/null || true)
+    [ "$kind" = function ] || fail "fm_test_run_concurrent: $name is not a function"
+  done
+  root=$(fm_test_tmproot fm-test-concurrent) || fail "fm_test_run_concurrent: no scratch directory"
+  printf '1..%s\n' "$#"
+  for name in "$@"; do
+    # A slot is free when fewer than <jobs> started cases have no .rc file yet.
+    while :; do
+      done_count=$(find "$root" -maxdepth 1 -name '*.rc' | wc -l | tr -d '[:space:]')
+      [ $((idx - done_count)) -ge "$jobs" ] || break
+      sleep 0.1
+    done
+    {
+      (
+        "$name"
+        if declare -F fm_test_after_case >/dev/null; then
+          fm_test_after_case
+        fi
+      ) > "$root/$idx.out" 2> "$root/$idx.err"
+      rc=$?
+      printf '%s\n' "$rc" > "$root/$idx.rc.tmp"
+      mv "$root/$idx.rc.tmp" "$root/$idx.rc"
+    } &
+    pids[idx]=$!
+    names[idx]=$name
+    idx=$((idx + 1))
+  done
+  i=0
+  while [ "$i" -lt "$idx" ]; do
+    wait "${pids[i]}" || true
+    rc=$(cat "$root/$i.rc" 2>/dev/null || echo 1)
+    cat "$root/$i.out"
+    cat "$root/$i.err" >&2
+    if [ "$rc" -ne 0 ]; then
+      kill "${pids[@]:$((i + 1))}" 2>/dev/null || true
+      printf 'not ok - %s exited %s\n' "${names[i]}" "$rc" >&2
+      exit 1
+    fi
+    i=$((i + 1))
+  done
+  printf 'FM_TEST_COMPLETE\n'
+}
+
 # Harness argument assertions reuse the emitted prefix rather than duplicating
 # its per-spawn env-file path. The dispatch suite executes it separately to prove
 # credential preservation, hooks-path selection and invalid-count refusal.
