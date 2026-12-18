@@ -1280,6 +1280,48 @@ test_scan_reports_a_refusal_once_and_retries() {
   pass "the scan reports a refused registration once and records the PR on a later retry"
 }
 
+# A ready-evidence refusal that starts "deferred:" is a "not yet, by design"
+# signal: the scan marks it and stays quiet, while an ordinary refusal, or one
+# whose "deferred:" text is only on a later output line, wakes.
+test_scan_stays_quiet_on_a_deferred_ready_evidence_refusal() {
+  local dir state out head reason
+  head=0123456789abcdef0123456789abcdef01234567
+  for reason in deferred ordinary later; do
+    dir=$(make_case "scan-ready-$reason")
+    state="$dir/home/state"
+    write_task_meta "$dir"
+    mkdir -p "$dir/project" "$dir/home/config/ready-evidence"
+    printf '%s\n' '- project [no-mistakes ready-evidence=pc] - fixture (added 2026-01-01)' > "$dir/home/data/projects.md"
+    if [ "$reason" = deferred ]; then
+      printf '%s\n' 'echo "deferred: PR 9 is stacked on feature/x"' 'exit 1' > "$dir/home/config/ready-evidence/pc"
+    elif [ "$reason" = later ]; then
+      printf '%s\n' 'echo "no review marker"' 'echo "note: deferred: PR 9 is stacked on feature/x"' 'exit 1' > "$dir/home/config/ready-evidence/pc"
+    else
+      printf '%s\n' 'echo "no review marker"' 'exit 1' > "$dir/home/config/ready-evidence/pc"
+    fi
+    printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/9 checks green' > "$state/task-a.status"
+    out=$(FM_TEST_GH_HEAD=$head run_check_entry "$dir" scan 2> "$dir/stderr") \
+      || fail "the $reason scan failed: $(cat "$dir/stderr")"
+    if [ "$reason" = deferred ]; then
+      [ -z "$out" ] || fail "a deferred refusal was reported: $out"
+      grep -F 'pr-register' "$state/.wake-queue" >/dev/null 2>&1 && fail "a deferred refusal queued a wake"
+      [ "$(cat "$state/task-a.pr-register-refused")" = https://github.com/o/r/pull/9 ] \
+        || fail "a deferred refusal wrote no refused marker"
+      ! grep -q '^pr=' "$state/task-a.meta" || fail "a deferred refusal was recorded"
+      printf '%s\n' 'exit 0' > "$dir/home/config/ready-evidence/pc"
+      out=$(FM_TEST_GH_HEAD=$head run_check_entry "$dir" scan 2> "$dir/stderr") \
+        || fail "the retry scan failed: $(cat "$dir/stderr")"
+      grep -qxF 'pr=https://github.com/o/r/pull/9' "$state/task-a.meta" \
+        || fail "a deferred PR was not registered once its evidence passed"
+    else
+      case "$out" in *'no review marker'*) ;; *) fail "an ordinary refusal was not reported: $out" ;; esac
+      [ "$(grep -c 'check: pr-register: task-a reported' "$state/.wake-queue")" = 1 ] \
+        || fail "an ordinary refusal did not queue its wake"
+    fi
+  done
+  pass "a deferred ready-evidence refusal is marked and silent, an ordinary or later-line one still wakes"
+}
+
 # A refused task whose draft is now ready is recorded within two sweeps even
 # when a hanging registration sorts ahead of it and takes the first sweep.
 test_scan_retries_refused_task_behind_a_hanging_registration() {
@@ -6579,6 +6621,7 @@ test_moved_on_worker_pr_head_not_on_the_forge_refuses
 test_merge_rerecord_refreshes_before_refusing
 test_scan_records_a_pr_reported_in_a_done_line
 test_scan_reports_a_refusal_once_and_retries
+test_scan_stays_quiet_on_a_deferred_ready_evidence_refusal
 test_scan_retries_refused_task_behind_a_hanging_registration
 test_scan_rotates_past_a_hanging_registration
 test_scan_bounds_the_remote_refresh_by_its_budget

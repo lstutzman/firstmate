@@ -94,6 +94,8 @@ test_wait_job_names_its_log_in_a_record_tied_to_the_line() {
   assert_equals '~/fm-scratch/x/run4.log' "$(sed -n 's/^log=//p' "$rec")" "record log"
   assert_equals '== done' "$(sed -n 's/^marker=//p' "$rec")" "record marker"
   assert_equals deepthought "$(sed -n 's/^host=//p' "$rec")" "record host"
+  expect_refused "wait tag typed into the text" paused "[wait=job] [at=1]: tests"
+  expect_refused "stamp typed into the text" paused "  [at=1]: tests"
   expect_refused "wait-log off wait-job" paused --wait-log /x --wait-marker m "why"
   expect_refused "wait-log without marker" paused --wait-job --wait-log /x "why"
   expect_refused "wait-marker without log" paused --wait-job --wait-marker m "why"

@@ -24,7 +24,8 @@
 #   - --key takes A-Za-z0-9._- only, --corr exactly 16 hex digits, --until a UTC minute that parses;
 #   - the text is one non-empty line; words that are not options are joined with single spaces, so an
 #     unquoted note works. A word starting with a dash is an option, so text that holds one goes after
-#     `--` as exactly one quoted argument.
+#     `--` as exactly one quoted argument;
+#   - pause-verb text must not start with a typed [wait=job] or [at=<epoch>] tag: the options add them.
 # Home resolution: FM_HOME (default: the code root), with FM_STATE_OVERRIDE and FM_CONFIG_OVERRIDE
 # for the state and config directories, as bin/fm-brief.sh resolves them.
 # Exit codes: 0 appended; 2 refused (nothing written); 1 the append itself failed.
@@ -107,6 +108,14 @@ done
 [ "$HAVE_TEXT" -eq 1 ] || die "the line of text is missing"
 case "$TEXT" in *$'\n'* | *$'\r'*) die "the text must be one line" ;; esac
 case "$TEXT" in *[![:space:]]*) ;; *) die "the text is empty" ;; esac
+if [ "$STATE_WORD" = "$PAUSED" ]; then
+  lead=${TEXT#"${TEXT%%[![:space:]]*}"}
+  case "$lead" in
+  \[wait=job\]* | \[at=[0-9]*\]*)
+    die "the text starts with a status tag; declare the wait with the command and let it add the tag and the stamp: $PAUSED --wait-job --wait-log <log> --wait-marker <marker> --until <YYYY-MM-DDTHH:MMZ> \"<job>\""
+    ;;
+  esac
+fi
 
 waiting=0
 case "$STATE_WORD" in blocked | needs-decision | "$PAUSED") waiting=1 ;; esac
