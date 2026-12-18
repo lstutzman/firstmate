@@ -1332,7 +1332,7 @@ test_reheld_captain_call_starts_its_own_resurface_window() {
 # config/pause-cadence gives only an ordinary un-parked crew the plain first
 # sight. A secondmate's endpoint is never read and a lane parked on review is
 # woken by bin/fm-park.sh's tick alone, so both keep the absorbed handling they
-# have without the flag (docs/configuration.md, "Pause cadence").
+# have without the flag (docs/configuration/away-and-alarms.md, "Pause cadence").
 test_pause_cadence_keeps_secondmate_and_review_park_absorbed() {
   local FM_CONFIG_OVERRIDE="$TMP_ROOT/opt-in-config"
   export FM_CONFIG_OVERRIDE
