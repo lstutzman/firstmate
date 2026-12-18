@@ -240,6 +240,7 @@ Each run records its verdict in the task's metadata as one `ready_evidence=<pass
 Every other done check, such as `bin/fm-crew-state.sh` and fleet snapshots, only reads that record and never runs a command: a recorded fail reads blocked with its line, and a done whose URL or head has no matching record reads blocked as not yet checked until registration runs the evidence.
 The file lives in captain-private config rather than the project or the worker's copy, because a worker that can edit its own evidence check has no check.
 A missing file, a missing clone, a malformed token, or a run longer than its limit is a fail.
+A command that prints a first line starting `deferred:` and exits 1 says "not yet, by design" (for example a lower stack member, admitted only at its top): the registration is still refused, but the scan in `bin/fm-pr-check.sh` marks it and queues no `check: pr-register` wake, and retries it on every sweep.
 The limit is `FM_READY_EVIDENCE_TIMEOUT` when set, else the `# fm-ready-evidence-timeout: <seconds>` line in the command set's first five lines, else 30 seconds.
 A local-only project has no registration step, so it must not register ready evidence.
 Like `merger=`, the registry is not inherited, so every home that checks the project's handoffs must carry the token and the file.
@@ -274,8 +275,8 @@ Dispatch is three steps.
 1. Release the dependency edge with `bin/fm-tasks-axi.sh unblock <child> --by <parent>` and note `stacked on <parent> <PR URL>` in the item, because `bin/fm-spawn.sh` refuses a blocked backlog item.
 2. Scaffold the brief with `bin/fm-brief.sh <child> <repo> --mode <mode> --stacked-on <parent-branch>`, plus the project's usual `--branch-prefix` and other flags.
    It writes the `Base branch:` line and a `Stacked on:` line under `# Setup`.
-   The Definition of done tells the worker to open its PR against the parent, to restack with `git rebase --onto origin/<parent-branch> <old parent head> <branch>` when the parent moves, and to republish with a pinned lease.
-   On direct-PR that is `git push --force-with-lease=<branch>:<last pushed sha>`; on no-mistakes it is a new `no-mistakes axi run` with the same `--base-branch`.
+   The Definition of done tells the worker to open its PR against the parent, to merge `origin/<parent-branch>` into its branch (a normal merge, never a rebase) when the parent moves, and to republish without a force-push.
+   On direct-PR that is a plain `git push origin <branch>`; on no-mistakes it is a new `no-mistakes axi run` with the same `--base-branch`.
    `bin/fm-dod-lib.sh` (`fm_stack_valid`, `fm_stack_note`) owns the rules and the text: no-mistakes or direct-PR on no forge, never local-only.
 3. Spawn with `bin/fm-spawn.sh <child> <project> --mode <mode> --yolo <on|off> --base-branch <parent-branch>`, the same branch the brief names.
 

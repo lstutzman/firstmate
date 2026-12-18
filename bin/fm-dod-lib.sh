@@ -373,11 +373,11 @@ fm_stack_note() {  # <mode> <stacked-on> <branch>
   printf -v stack_q '%q' "$stack"
   printf -v branch_q '%q' "$branch"
   if [ "$mode" = no-mistakes ]; then
-    republish="start a new \`no-mistakes axi run\` with the same \`--base-branch $stack_q\`, which republishes the rebased branch"
+    republish="start a new \`no-mistakes axi run\` with the same \`--base-branch $stack_q\`, which republishes the merged branch"
   else
-    republish="republish with a lease pinned to your last pushed head: \`git push --force-with-lease=$branch_q:<last pushed sha> origin $branch_q\`"
+    republish="republish with a plain \`git push origin $branch_q\`"
   fi
-  printf '%s\n' "This task is a stacked PR: it builds on the unmerged PR whose head branch is \`$stack\`, so your PR's base is \`$stack\`. Put \`Stacked on: <parent PR URL>\` in the PR body. Whenever firstmate tells you the parent changed, and before you report done, run \`git fetch origin $stack_q\`; if it moved, restack with \`git rebase --onto origin/$stack_q <old parent head> $branch_q\`, then $republish. Never force-push \`$stack\`, the parent's base or another session's branch. When the parent merges and its head branch is deleted, GitHub retargets your PR to the parent's base; rebase onto that base and republish against it. If your PR is still based on a merged or deleted parent branch, retarget it with \`gh pr edit <your PR number> --base <parent's base>\` and recheck it before you report it ready. Never ask for a merge while your PR's base is a merged parent's branch."
+  printf '%s\n' "This task is a stacked PR: it builds on the unmerged PR whose head branch is \`$stack\`, so your PR's base is \`$stack\`. Put \`Stacked on: <parent PR URL>\` in the PR body. Whenever firstmate tells you the parent changed, and before you report done, run \`git fetch origin $stack_q\`; if it moved, merge it in with \`git merge origin/$stack_q\` (a normal merge commit, never a rebase), then $republish. Never force-push \`$stack\`, the parent's base or another session's branch. When the parent merges and its head branch is deleted, GitHub retargets your PR to the parent's base; merge the new base with \`git merge origin/<parent's base>\` and republish against it. If your PR is still based on a merged or deleted parent branch, retarget it with \`gh pr edit <your PR number> --base <parent's base>\` and recheck it before you report it ready. Never ask for a merge while your PR's base is a merged parent's branch."
 }
 
 fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<forge>] [<base>]

@@ -312,6 +312,17 @@ pr_check_scan() {
     else
       marker=$refused
       err=$(printf '%s\n' "$err" | sed -n 's/^error: //p' | head -1)
+      case $err in
+      *' refused '*' at '*': deferred: '*)
+        # A ready-evidence command's own "not yet, by design" (a stacked lower member): mark it and retry silently each sweep.
+        if [ ! -f "$marker" ] || [ -L "$marker" ] || [ "$(cat "$marker")" != "$url" ]; then
+          if tmp=$(mktemp "$STATE/.pr-register-refused.XXXXXX"); then
+            { printf '%s\n' "$url" > "$tmp" && mv -f -- "$tmp" "$marker"; } || rm -f -- "$tmp"
+          fi
+        fi
+        continue
+        ;;
+      esac
       note="it was not recorded: ${err:-registration failed}"
     fi
     if [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(cat "$marker")" = "$url" ]; then

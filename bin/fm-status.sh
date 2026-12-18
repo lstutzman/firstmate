@@ -107,6 +107,14 @@ done
 [ "$HAVE_TEXT" -eq 1 ] || die "the line of text is missing"
 case "$TEXT" in *$'\n'* | *$'\r'*) die "the text must be one line" ;; esac
 case "$TEXT" in *[![:space:]]*) ;; *) die "the text is empty" ;; esac
+if [ "$STATE_WORD" = "$PAUSED" ]; then
+  lead=${TEXT#"${TEXT%%[![:space:]]*}"}
+  case "$lead" in
+  \[wait=job\]* | \[at=[0-9]*\]*)
+    die "the text starts with a status tag; declare the wait with the command and let it add the tag and the stamp: $PAUSED --wait-job --wait-log <log> --wait-marker <marker> --until <YYYY-MM-DDTHH:MMZ> \"<job>\""
+    ;;
+  esac
+fi
 
 waiting=0
 case "$STATE_WORD" in blocked | needs-decision | "$PAUSED") waiting=1 ;; esac

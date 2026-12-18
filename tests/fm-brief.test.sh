@@ -2011,7 +2011,7 @@ test_stacked_on_renders_the_stack_and_is_bounded() {
     assert_grep 'This task is a stacked PR: it builds on the unmerged PR whose head branch is `feature/pc-1-parent`, so your PR'"'"'s base is `feature/pc-1-parent`.' "$brief" \
       "the stacked $mode brief does not say the PR is stacked on the parent"
     # shellcheck disable=SC2016
-    assert_grep 'restack with `git rebase --onto origin/feature/pc-1-parent <old parent head> fm/'"$id"'`' "$brief" \
+    assert_grep 'merge it in with `git merge origin/feature/pc-1-parent` (a normal merge commit, never a rebase)' "$brief" \
       "the stacked $mode brief does not say how to restack"
     # shellcheck disable=SC2016
     assert_grep 'Never force-push `feature/pc-1-parent`, the parent'"'"'s base or another session'"'"'s branch.' "$brief" \
@@ -2029,8 +2029,10 @@ test_stacked_on_renders_the_stack_and_is_bounded() {
       || fail "the stacked $mode brief still claims an unconditional retarget to the default branch"
   done
   # shellcheck disable=SC2016
-  assert_grep '--force-with-lease=fm/brief-stacked-direct-pr:<last pushed sha> origin fm/brief-stacked-direct-pr' "$home/data/brief-stacked-direct-pr/brief.md" \
-    "the stacked direct-PR brief does not name the pinned-lease republish"
+  assert_grep 'republish with a plain `git push origin fm/brief-stacked-direct-pr`' "$home/data/brief-stacked-direct-pr/brief.md" \
+    "the stacked direct-PR brief does not name the plain-push republish"
+  ! grep -q -e 'force-with-lease' -e 'git rebase --onto' "$home/data/brief-stacked-direct-pr/brief.md" \
+    || fail "the stacked direct-PR brief still tells the worker to rebase or force-push"
   # shellcheck disable=SC2016
   assert_grep 'start a new `no-mistakes axi run` with the same `--base-branch feature/pc-1-parent`' "$home/data/brief-stacked-no-mistakes/brief.md" \
     "the stacked no-mistakes brief does not republish through a new run on the parent base"
