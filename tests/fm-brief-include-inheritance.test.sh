@@ -10,6 +10,9 @@ set -u
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-config-inherit-lib.sh"
 
+# shellcheck source=/dev/null
+. "$ROOT/bin/fm-brief-include-lib.sh"
+
 BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 TMP_ROOT=$(fm_test_tmproot fm-brief-include)
 
@@ -273,6 +276,81 @@ test_compose_keeps_own_lines_that_repeat_a_line() {
   pass "compose keeps own lines that repeat a line, fences, rules and blanks, and a missing final newline"
 }
 
+# FLEET-866: a home that edited one line inside its old base copy leaves that
+# copy unproven (its prefix hash fails), so it survived whole after the next base
+# change. Each unchanged line of it that is 40 bytes or longer and sits in the
+# same block context as its base line goes; the edited line, short lines, fenced
+# lines and <!-- --> markers stay.
+test_compose_drops_unchanged_lines_of_an_edited_older_base_copy() {
+  local d="$TMP_ROOT/edited-old" n sha i
+  mkdir -p "$d"
+  : > "$d/old"
+  for i in 1 2 3 4; do printf 'Rule %s: keep every worker visible and report only through the status script.\n' "$i" >> "$d/old"; done
+  printf '%s\n' '---' '```' 'A fenced example line that is long enough to count as one.' '```' \
+    '<!-- project: some-long-project-name, another-long-project-name -->' \
+    'A project line that is long enough to count as a base line.' '<!-- /project -->' >> "$d/old"
+  { cat "$d/old"; printf '%s\n' 'Rule 5: a base line added by the newer base for every home to follow.'; } > "$d/base"
+  n=$(LC_ALL=C wc -c < "$d/old" | tr -d ' ')
+  sha=$(fm_inherit_sha256 "$d/old")
+  # The home's file: the old base with Rule 2 edited, then its own lines.
+  { sed 's/^Rule 2: keep/Rule 2: always keep/' "$d/old"; printf '%s\n' 'own A' '```' 'own B'; } > "$d/dest"
+  compose_into "$d/base" "$d/dest" "$n" "$sha" "$d/out"
+  { cat "$d/base"
+    printf '%s\n' 'Rule 2: always keep every worker visible and report only through the status script.' \
+      '---' '```' 'A fenced example line that is long enough to count as one.' '```' \
+      '<!-- project: some-long-project-name, another-long-project-name -->' '<!-- /project -->' \
+      'own A' '```' 'own B'
+  } > "$d/want"
+  cmp -s "$d/out" "$d/want" \
+    || fail "an edited older base copy kept unchanged long lines or lost a kept one"$'\n'"got:"$'\n'"$(cat "$d/out")"
+  cp "$d/out" "$d/dest"
+  compose_into "$d/base" "$d/dest" 0 - "$d/out2"
+  cmp -s "$d/out" "$d/out2" || fail "a line-dropped file changed on the next compose"
+  pass "compose drops unchanged long lines of an edited older base copy and keeps edits, short lines, fences and markers"
+}
+
+# FLEET-866: a repeated base line goes only in the same block context and at 40
+# bytes or more. A copy under another project or kind block, an untagged copy of
+# a tagged base line, a fenced copy and a 39-byte copy all stay.
+test_compose_line_drop_keeps_copies_in_another_context_or_under_40_bytes() {
+  local d="$TMP_ROOT/line-context" l39 l40 lp lu
+  mkdir -p "$d"
+  l39='A base line that is exactly 39 bytes...'
+  l40='A base line that is exactly 40 bytes....'
+  lp='A project-tagged base line that is long enough to count.'
+  lu='An untagged base line that is long enough to count here.'
+  [ "${#l39}" = 39 ] && [ "${#l40}" = 40 ] || fail "threshold fixture lengths are wrong"
+  printf '%s\n' "$l39" "$l40" "$lu" '<!-- project: alpha -->' "$lp" '<!-- /project -->' \
+    '<!-- kind: ship -->' "$lu" '<!-- /kind -->' > "$d/base"
+  printf '%s\n' 'own start' "$l39" "$l40" "$lp" '<!-- project: beta -->' "$lp" "$lu" '<!-- /project -->' \
+    '<!-- kind: scout -->' "$lu" '<!-- /kind -->' '```' "$lu" '```' \
+    '<!-- project: alpha -->' "$lp" '<!-- /project -->' '<!-- kind: ship -->' "$lu" '<!-- /kind -->' "$lu" > "$d/dest"
+  compose_into "$d/base" "$d/dest" 0 - "$d/out"
+  { cat "$d/base"
+    printf '%s\n' 'own start' "$l39" "$lp" '<!-- project: beta -->' "$lp" "$lu" '<!-- /project -->' \
+      '<!-- kind: scout -->' "$lu" '<!-- /kind -->' '```' "$lu" '```' \
+      '<!-- project: alpha -->' '<!-- /project -->' '<!-- kind: ship -->' '<!-- /kind -->'
+  } > "$d/want"
+  cmp -s "$d/out" "$d/want" \
+    || fail "the line drop ignored block context or the 40-byte threshold"$'\n'"got:"$'\n'"$(cat "$d/out")"
+  pass "compose drops a repeated base line only in the same context and at 40 bytes or more"
+}
+
+# FLEET-866: the drop can leave a project block empty (its marker pair stays).
+# fm_brief_include_body must still render it.
+test_brief_include_body_tolerates_an_empty_project_block() {
+  local d="$TMP_ROOT/empty-block" want repo
+  mkdir -p "$d"
+  printf '%s\n' 'A line before the block that is long enough to count.' \
+    '<!-- project: widget -->' '<!-- /project -->' 'A line after the block that is long enough to count.' > "$d/inc"
+  want=$'A line before the block that is long enough to count.\nA line after the block that is long enough to count.'
+  for repo in widget other; do
+    [ "$(fm_brief_include_body "$d/inc" "$repo" ship)" = "$want" ] \
+      || fail "an empty project block broke the include body for $repo"
+  done
+  pass "an empty project block renders cleanly"
+}
+
 # State A of FLEET-854: the local route writes the file, then the generation
 # record. A second push that overlaps that gap reads a record that does not
 # match the file, so a base that changed again is kept as the home's own lines.
@@ -339,6 +417,9 @@ test_compose_heals_a_repeated_prior_base
 test_compose_heals_a_repeated_base_without_trailing_newline
 test_compose_keeps_an_unproven_older_base_as_own_lines
 test_compose_keeps_own_lines_that_repeat_a_line
+test_compose_drops_unchanged_lines_of_an_edited_older_base_copy
+test_compose_line_drop_keeps_copies_in_another_context_or_under_40_bytes
+test_brief_include_body_tolerates_an_empty_project_block
 test_overlapping_local_pushes_do_not_duplicate_the_base
 
 echo "# all fm-brief-include-inheritance tests passed"
