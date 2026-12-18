@@ -310,6 +310,7 @@ FM_INHERITABLE_CONFIG=brief-include.md FM_CONFIG_INHERIT_REPORT="$dir/$mode.repo
 : > "$dir/$mode.done"
 PUSH
   bash "$d/push.sh" "$ROOT" "$primary" "$second" hold "$d" &
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
   timeout 30 bash -c 'until [ -e "$1" ]; do sleep 0.05; done' _ "$d/p1.paused" || fail "the first push never reached its record commit"
   printf '%s\n' "base v3" > "$primary/config/brief-include.md"
   bash "$d/push.sh" "$ROOT" "$primary" "$second" free "$d" &
@@ -319,6 +320,7 @@ PUSH
     sleep 0.1
   done
   : > "$d/p1.release"
+  # shellcheck disable=SC2016 # positional params expand in the child shell.
   timeout 30 bash -c 'until [ -e "$1" ] && [ -e "$2" ]; do sleep 0.05; done' _ "$d/hold.done" "$d/free.done" \
     || fail "an overlapping push never finished"
   expect_bytes "$second/config/brief-include.md" $'base v3\nown A\n' \
