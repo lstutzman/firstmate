@@ -467,18 +467,22 @@ fm_inherit_receipt_put_prior() {
 
 # fm_brief_include_drop_base_runs <base-file> <own> <out>
 # Copy <own> to <out> without any contiguous run of lines that is a whole copy
-# of the base. Every other line stays exactly as it is.
+# of the base, and without any line that is byte-identical to a base line when
+# it is 40 bytes or longer and does not start with "<!-- " (a project or kind
+# marker, whose pairs must stay balanced). Every other line stays exactly as it
+# is, so an edited line of an older base copy survives and its unchanged lines go.
 fm_brief_include_drop_base_runs() {
   local final=1
   [ "$(tail -c 1 "$2" | wc -l | tr -d ' ')" = 1 ] || final=0
-  awk -v final="$final" '
-    FNR == NR { base[++n] = $0; next }
+  LC_ALL=C awk -v final="$final" '
+    FNR == NR { base[++n] = $0; inbase[$0] = 1; next }
     { own[++m] = $0 }
     END {
       for (i = 1; i <= m; ) {
         hit = (n > 0 && i + n - 1 <= m)
         for (k = 1; hit && k <= n; k++) if (own[i + k - 1] != base[k]) hit = 0
         if (hit) { i += n; continue }
+        if (length(own[i]) >= 40 && substr(own[i], 1, 5) != "<!-- " && own[i] in inbase) { i++; continue }
         out[++o] = own[i++]
       }
       for (j = 1; j <= o; j++) printf "%s%s", out[j], (j < o || final) ? "\n" : ""
@@ -497,8 +501,9 @@ fm_brief_include_trim_sep() {
 
 # fm_brief_include_compose <base-file-or-empty> <dest> <prior-bytes> <prior-sha256> <out>
 # Write the composed brief include to <out>: the base bytes, then the home's own
-# lines from <dest>, less any whole copy of the base inside them
-# (fm_brief_include_drop_base_runs). The own lines are what follows the first <prior-bytes>
+# lines from <dest>, less any whole copy of the base inside them and any long
+# line that repeats a base line (fm_brief_include_drop_base_runs). The own lines
+# are what follows the first <prior-bytes>
 # bytes of <dest> when those bytes still hash to <prior-sha256> (the base last
 # published there); otherwise what follows a leading copy of the current base;
 # otherwise the whole of <dest>, so an edit inside the old base is re-appended
