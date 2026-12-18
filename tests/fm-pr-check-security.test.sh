@@ -1281,11 +1281,12 @@ test_scan_reports_a_refusal_once_and_retries() {
 }
 
 # A ready-evidence refusal that starts "deferred:" is a "not yet, by design"
-# signal: the scan marks it and stays quiet, while an ordinary refusal wakes.
+# signal: the scan marks it and stays quiet, while an ordinary refusal, or one
+# whose "deferred:" text is only on a later output line, wakes.
 test_scan_stays_quiet_on_a_deferred_ready_evidence_refusal() {
   local dir state out head reason
   head=0123456789abcdef0123456789abcdef01234567
-  for reason in deferred ordinary; do
+  for reason in deferred ordinary later; do
     dir=$(make_case "scan-ready-$reason")
     state="$dir/home/state"
     write_task_meta "$dir"
@@ -1293,6 +1294,8 @@ test_scan_stays_quiet_on_a_deferred_ready_evidence_refusal() {
     printf '%s\n' '- project [no-mistakes ready-evidence=pc] - fixture (added 2026-01-01)' > "$dir/home/data/projects.md"
     if [ "$reason" = deferred ]; then
       printf '%s\n' 'echo "deferred: PR 9 is stacked on feature/x"' 'exit 1' > "$dir/home/config/ready-evidence/pc"
+    elif [ "$reason" = later ]; then
+      printf '%s\n' 'echo "no review marker"' 'echo "note: deferred: PR 9 is stacked on feature/x"' 'exit 1' > "$dir/home/config/ready-evidence/pc"
     else
       printf '%s\n' 'echo "no review marker"' 'exit 1' > "$dir/home/config/ready-evidence/pc"
     fi
@@ -1316,7 +1319,7 @@ test_scan_stays_quiet_on_a_deferred_ready_evidence_refusal() {
         || fail "an ordinary refusal did not queue its wake"
     fi
   done
-  pass "a deferred ready-evidence refusal is marked and silent, an ordinary one still wakes"
+  pass "a deferred ready-evidence refusal is marked and silent, an ordinary or later-line one still wakes"
 }
 
 # A refused task whose draft is now ready is recorded within two sweeps even
