@@ -104,6 +104,39 @@ wait_pane_captures() {
   return 1
 }
 
+# wait_poll_end <state> <pid> [cycles]: 0 once <pid>'s watcher has run <cycles>
+# (default 1) whole polls since the call, 1 if it exits first or does not get
+# there within the 120 s hang bound. A poll ends when the watcher forks its
+# terminal wait, a `sleep` child of its own (doorbell_sleep, <POLL> seconds), so
+# the watcher is observed going to sleep with a new child pid: the first new
+# pid ends the poll in progress at the call, each later one ends one more whole
+# poll. Only an exact `sleep 0.2` counts, so the watcher must run with
+# FM_POLL=0.2 and every other sleep it forks (the FM_SIGNAL_GRACE linger,
+# signal_settle_wait) must use another value. The liveness beacon cannot say this
+# (wait_poll_cycle): its mtime has whole-second resolution and the watcher
+# touches it twice at the top of one poll, so a touch pair straddling a second
+# boundary reads as two polls and the wait returns before the scan ran.
+# <state> is unused; it keeps the wait_poll_cycle call shape.
+wait_poll_end() {  # <state> <pid> [cycles]
+  local pid=$2 cycles=${3:-1} want i=0 seen=" " child args n=0
+  want=$((cycles + 1))
+  while [ "$i" -lt 2400 ]; do
+    for child in $(pgrep -P "$pid" -x sleep 2>/dev/null); do
+      case "$seen" in *" $child "*) continue ;; esac
+      seen="$seen$child "
+      args=$(ps -o args= -p "$child" 2>/dev/null) || continue
+      case "$args" in
+        'sleep 0.2') n=$((n + 1)) ;;
+      esac
+    done
+    [ "$n" -lt "$want" ] || return 0
+    is_live_non_zombie "$pid" || return 1
+    sleep 0.05
+    i=$((i + 1))
+  done
+  return 1
+}
+
 # Every wait_for_exit budget in this file is 100 ticks (10s), not because any
 # watcher takes that long to decide, but because fm-watch.sh does bounded
 # startup work before its first poll: a tighter budget reaps the process while

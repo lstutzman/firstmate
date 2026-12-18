@@ -92,7 +92,7 @@ test_nonterminal_stale_paused_absorbed_then_resurfaced() {
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_PAUSE_RESURFACE_SECS=999 FM_POLL=0.2 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_poll_end "$state" "$pid"; then
     reap "$pid"; fail "watcher exited for a fresh declared pause (should absorb): $(cat "$out")"
   fi
   [ ! -s "$out" ] || fail "fresh paused stale printed a wake reason during absorb"
@@ -163,10 +163,10 @@ test_own_work_wait_keeps_first_alert_then_long_cadence() {
       PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
         FM_FAKE_TMUX_CURRENT_COMMAND=grok \
         FM_FAKE_CREW_STATE='state: paused · source: status-log · waiting for own work' \
-        watch_bg "$state" "$fakebin" "$dir/recheck.out" env \
+        watch_bg "$state" "$fakebin" "$dir/recheck.out" env FM_POLL=0.2 \
           FM_STALE_ESCALATE_SECS=240 FM_PAUSE_RESURFACE_SECS=999
       pid=$!
-      wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "$wait_kind repeated an alert: $(cat "$dir/recheck.out")"; }
+      wait_poll_end "$state" "$pid" || { reap "$pid"; fail "$wait_kind repeated an alert: $(cat "$dir/recheck.out")"; }
       [ ! -s "$dir/recheck.out" ] || { reap "$pid"; fail "$wait_kind printed a repeated alert"; }
       [ ! -s "$state/.wake-queue" ] || { reap "$pid"; fail "$wait_kind queued a repeated alert"; }
       [ ! -e "$state/.wedge-escalations-$key" ] || { reap "$pid"; fail "$wait_kind counted a wedge"; }
@@ -238,7 +238,7 @@ test_exited_declared_pause_is_bounded_but_live_gate_surfaces() {
       FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_PAUSE_RESURFACE_SECS=240 FM_POLL=0.2 FM_SIGNAL_GRACE=1 \
       FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" >> "$out" &
     pid=$!
-    if wait_poll_cycle "$state" "$pid"; then
+    if wait_poll_end "$state" "$pid"; then
       reap "$pid"
     elif kill -0 "$pid" 2>/dev/null; then
       reap "$pid"
@@ -319,7 +319,7 @@ test_exited_declared_pause_is_bounded_but_live_gate_surfaces() {
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_STALE_ESCALATE_SECS=240 FM_PAUSE_RESURFACE_SECS=999 FM_POLL=0.2 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" >> "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_poll_end "$state" "$pid"; then
     reap "$pid"
     fail "live external-decision gate escalated on the wedge timer after its immediate surface: $(cat "$out")"
   fi
@@ -418,7 +418,7 @@ parked_watch_round() {  # <state> <fakebin> <out> <capture> <window> <exit|absor
     return 0
   fi
   while [ "$cycles" -lt 4 ]; do
-    wait_poll_cycle "$state" "$pid" 300 || { reap "$pid"; return 1; }
+    wait_poll_end "$state" "$pid" || { reap "$pid"; return 1; }
     cycles=$((cycles + 1))
   done
   reap "$pid"
@@ -656,7 +656,7 @@ hold_watch_churn() {  # <dir> <out> <capture> <label> <count>
     printf '%s %s\n' "$label" "$i" > "$capture"
     c=0
     while [ "$c" -lt 3 ]; do
-      wait_poll_cycle "$state" "$HOLD_WATCH_PID" 300 \
+      wait_poll_end "$state" "$HOLD_WATCH_PID" \
         || { reap "$HOLD_WATCH_PID"; return 1; }
       c=$((c + 1))
     done
@@ -963,7 +963,7 @@ test_secondmate_nonpaused_stale_remains_suppressed() {
   PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_STATE_OVERRIDE="$state" FM_POLL=0.2 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_poll_end "$state" "$pid"; then
     reap "$pid"; fail "watcher surfaced an ordinary secondmate stale pane: $(cat "$out")"
   fi
   [ ! -s "$out" ] || { reap "$pid"; fail "ordinary secondmate stale pane printed a wake reason: $(cat "$out")"; }
@@ -985,9 +985,9 @@ test_secondmate_unpause_clears_pause_tracking() {
   : > "$state/.stale-$key"
   : > "$state/.stale-since-$key"
   : > "$state/.wedge-escalations-$key"
-  watch_bg "$state" "$fakebin" "$out"
+  watch_bg "$state" "$fakebin" "$out" env FM_POLL=0.2
   pid=$!
-  wait_poll_cycle "$state" "$pid" || fail "watcher exited while reconciling a resumed secondmate: $(cat "$out")"
+  wait_poll_end "$state" "$pid" || fail "watcher exited while reconciling a resumed secondmate: $(cat "$out")"
   [ ! -e "$state/.paused-$key" ] || { reap "$pid"; fail "resumed secondmate retained the pause marker"; }
   [ ! -e "$state/.stale-$key" ] || { reap "$pid"; fail "resumed secondmate retained stale tracking"; }
   [ ! -e "$state/.wedge-escalations-$key" ] || { reap "$pid"; fail "resumed secondmate retained wedge tracking"; }
@@ -1025,7 +1025,7 @@ test_nonterminal_stale_pause_transitions_reclassify_unchanged_hash() {
   kill -0 "$pid" 2>/dev/null || { reap "$pid"; fail "a stale hash that entered pause was wedge-escalated: $(cat "$out")"; }
   [ -e "$state/.paused-$key" ] || { reap "$pid"; fail "unchanged stale hash did not enter paused mode"; }
   [ ! -e "$state/.stale-since-$key" ] || { reap "$pid"; fail "pause transition retained its wedge timer"; }
-  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "a stale hash that entered pause was wedge-escalated: $(cat "$out")"; }
+  wait_poll_end "$state" "$pid" || { reap "$pid"; fail "a stale hash that entered pause was wedge-escalated: $(cat "$out")"; }
   reap "$pid"
   ack_stopped_cycle "$state" || fail "could not acknowledge the intentional entered-pause watcher stop"
 
@@ -1046,7 +1046,7 @@ test_nonterminal_stale_pause_transitions_reclassify_unchanged_hash() {
   kill -0 "$pid" 2>/dev/null || { reap "$pid"; fail "a stale hash that left pause did not resume wedge tracking: $(cat "$out")"; }
   [ ! -e "$state/.paused-$key" ] || { reap "$pid"; fail "unchanged stale hash retained paused mode after resume"; }
   [ -s "$state/.stale-since-$key" ] || { reap "$pid"; fail "unchanged stale hash did not restart wedge tracking after resume"; }
-  wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "a stale hash that left pause did not resume wedge tracking: $(cat "$out")"; }
+  wait_poll_end "$state" "$pid" || { reap "$pid"; fail "a stale hash that left pause did not resume wedge tracking: $(cat "$out")"; }
   reap "$pid"
   unset FM_FAKE_CREW_STATE
   pass "unchanged stale hashes reclassify when a crew enters or leaves pause"
@@ -1072,7 +1072,7 @@ test_nonterminal_paused_rechecks_authoritative_state() {
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_STALE_ESCALATE_SECS=999 FM_POLL=0.2 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_poll_end "$state" "$pid"; then
     reap "$pid"; fail "an active run behind a declared pause surfaced instead of resuming wedge tracking: $(cat "$out")"
   fi
   [ ! -e "$state/.paused-$key" ] || { reap "$pid"; fail "authoritative active run retained paused mode"; }
@@ -1123,7 +1123,7 @@ test_paused_authoritative_working_preserves_wedge_timer() {
     FM_PAUSE_RESURFACE_SECS=999 FM_POLL=0.2 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_poll_end "$state" "$pid"; then
     reap "$pid"; fail "a still-declared wait wedge-escalated past the threshold under a working verdict: $(cat "$out")"
   fi
   reap "$pid"
@@ -1174,7 +1174,7 @@ test_captain_held_never_rechecked_while_away_record_exists() {
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_PAUSE_RESURFACE_SECS=240 FM_POLL=0.2 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_poll_end "$state" "$pid" || ! wait_poll_end "$state" "$pid"; then
     reap "$pid"; fail "watcher rechecked a captain-held item while the away-posture record exists: $(cat "$out")"
   fi
   [ ! -s "$out" ] || fail "a captain-held recheck was printed while the away-posture record exists"
@@ -1276,7 +1276,7 @@ test_live_captain_held_first_sight_silenced_by_away_record() {
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_PAUSE_RESURFACE_SECS=999 FM_POLL=0.2 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_poll_end "$state" "$pid" || ! wait_poll_end "$state" "$pid" || ! wait_poll_end "$state" "$pid"; then
     reap "$pid"; fail "a live captain-held pane surfaced on first sight while the away-posture record exists: $(cat "$out")"
   fi
   [ ! -s "$state/.wake-queue" ] || fail "a live captain-held pane was queued while the away-posture record exists"
@@ -1321,7 +1321,7 @@ test_afk_one_shot_never_hands_off_captain_held_under_away_record() {
     FM_STATE_OVERRIDE="$state" FM_POLL=0.2 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  if ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_poll_end "$state" "$pid" || ! wait_poll_end "$state" "$pid" || ! wait_poll_end "$state" "$pid"; then
     reap "$pid"; fail "the daemon-owned one-shot handed off a captain-held pane while the away-posture record exists: $(cat "$out")"
   fi
   [ ! -s "$state/.wake-queue" ] || fail "the daemon-owned one-shot queued a captain-held pane while the away-posture record exists"
@@ -1373,7 +1373,7 @@ test_paused_until_near_future_is_quiet_before_the_cadence() {
   local dir state
   dir=$(paused_until_fixture until-near-future "$(( $(date +%s) + 120 ))" 60); state="$dir/state"
   until_watch "$dir" 240
-  if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
+  if ! wait_poll_end "$state" "$UNTIL_PID" || ! wait_poll_end "$state" "$UNTIL_PID"; then
     reap "$UNTIL_PID"; fail "a declared wait with a near-future until time was rechecked before that time: $(cat "$dir/watch.out")"
   fi
   [ ! -s "$state/.wake-queue" ] || fail "a declared wait with a near-future until time was queued for a recheck"
@@ -1412,7 +1412,7 @@ test_paused_until_that_passed_is_rechecked_before_the_cadence() {
   ack_stopped_cycle "$state" || fail "could not acknowledge the due recheck"
   : > "$dir/watch.out"
   until_watch "$dir" 999
-  if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
+  if ! wait_poll_end "$state" "$UNTIL_PID" || ! wait_poll_end "$state" "$UNTIL_PID"; then
     reap "$UNTIL_PID"; fail "the due recheck repeated on every poll instead of once per declaration: $(cat "$dir/watch.out")"
   fi
   reap "$UNTIL_PID"
@@ -1442,7 +1442,7 @@ test_pause_ceiling_dated_overdue_pause_opens_one_decision() {
   ack_stopped_cycle "$state" || fail "could not acknowledge the due recheck"
   : > "$dir/watch.out"
   until_watch "$dir" 240
-  if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
+  if ! wait_poll_end "$state" "$UNTIL_PID" || ! wait_poll_end "$state" "$UNTIL_PID"; then
     reap "$UNTIL_PID"; fail "the due recheck repeated on every poll instead of once per declaration: $(cat "$dir/watch.out")"
   fi
   reap "$UNTIL_PID"
@@ -1479,7 +1479,7 @@ test_confirmed_park_record_keeps_an_overdue_declared_wait_quiet() {
   printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=1\n' > "$state/until.review-park"
   touch "$state/.last-check"
   UNTIL_CREW_STATE='state: paused · source: review-park · parked on review' UNTIL_AGENT_CMD=zsh until_watch "$dir" 999
-  if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
+  if ! wait_poll_end "$state" "$UNTIL_PID" || ! wait_poll_end "$state" "$UNTIL_PID"; then
     reap "$UNTIL_PID"; fail "a confirmed park record did not keep the watcher polling: $(cat "$dir/watch.out")"
   fi
   [ ! -s "$state/.wake-queue" ] || fail "a confirmed park record let a declared wait wake the supervisor"
@@ -1632,7 +1632,7 @@ test_overdue_terminal_status_ignores_pane_display_churn() {
   printf 'idle, waiting for the reset; display changed\n' > "$dir/pane.txt"
   until_watch "$dir" 240
   pid=$UNTIL_PID
-  if ! wait_poll_cycle "$state" "$pid" || ! wait_poll_cycle "$state" "$pid"; then
+  if ! wait_poll_end "$state" "$pid" || ! wait_poll_end "$state" "$pid"; then
     reap "$pid"; fail "terminal overdue pause repeated a stale wake after pane display changed: $(cat "$dir/watch.out")"
   fi
   [ ! -s "$dir/watch.out" ] || fail "pane display churn printed another stale wake"
@@ -1695,8 +1695,8 @@ test_undated_pause_overdue_bound() {
   printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-until_status"
   export FM_PAUSE_UNDATED_MAX_SECS=60 FM_PAUSE_RESURFACE_SECS=240
   until_watch "$dir" 240
-  wait_poll_cycle "$state" "$UNTIL_PID" || { reap "$UNTIL_PID"; fail "fresh undated pause exited before its ceiling"; }
-  wait_poll_cycle "$state" "$UNTIL_PID" || { reap "$UNTIL_PID"; fail "undated pause exited before its ceiling"; }
+  wait_poll_end "$state" "$UNTIL_PID" || { reap "$UNTIL_PID"; fail "fresh undated pause exited before its ceiling"; }
+  wait_poll_end "$state" "$UNTIL_PID" || { reap "$UNTIL_PID"; fail "undated pause exited before its ceiling"; }
   [ -z "$(status_open_decisions "$statusf")" ] || fail "undated pause opened a decision before its bound"
 
   set_mtime "$(( $(date +%s) - 61 ))" "$statusf"
@@ -1764,7 +1764,7 @@ test_silent_recheck_flag_on_absorbs_unchanged_pause() {
   key=$(watch_window_key test:fm-until)
   before=$(cat "$state/.paused-resurfaced-$key")
   until_watch "$dir" 240
-  if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
+  if ! wait_poll_end "$state" "$UNTIL_PID" || ! wait_poll_end "$state" "$UNTIL_PID"; then
     reap "$UNTIL_PID"; fail "an unchanged paused recheck woke the supervisor with the flag on: $(cat "$dir/watch.out")"
   fi
   reap "$UNTIL_PID"
@@ -1808,7 +1808,7 @@ test_silent_recheck_flag_on_absorbs_unchanged_pause_for_a_live_ship_agent() {
   dir=$(silent_recheck_case silent-live-ship on 'paused: rate limit resets, until 2999-01-01T00:00Z, then resuming'); state="$dir/state"
   printf 'window=test:fm-until\nkind=ship\nharness=grok\nbackend=tmux\n' > "$state/until.meta"
   FM_FAKE_TMUX_CURRENT_COMMAND=grok until_watch "$dir" 240
-  if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
+  if ! wait_poll_end "$state" "$UNTIL_PID" || ! wait_poll_end "$state" "$UNTIL_PID"; then
     reap "$UNTIL_PID"; fail "an unchanged paused recheck woke the supervisor for a live ship agent with the flag on: $(cat "$dir/watch.out")"
   fi
   reap "$UNTIL_PID"
@@ -1822,7 +1822,7 @@ test_silent_recheck_flag_on_absorbs_a_ticking_pane_for_a_live_ship_agent() {
   printf 'idle, waiting for the reset 12:01\n' > "$dir/pane.txt"
   printf '%s' "$(hash_text 'idle, waiting for the reset 12:01')" > "$state/.hash-$(watch_window_key test:fm-until)"
   FM_FAKE_TMUX_CURRENT_COMMAND=grok until_watch "$dir" 240
-  if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
+  if ! wait_poll_end "$state" "$UNTIL_PID" || ! wait_poll_end "$state" "$UNTIL_PID"; then
     reap "$UNTIL_PID"; fail "a changed pane on an unchanged paused declaration woke the supervisor with the flag on: $(cat "$dir/watch.out")"
   fi
   reap "$UNTIL_PID"
@@ -2150,7 +2150,7 @@ superseded_pause_round() {  # <dir> <crew-state-line> <exit|absorb> [busy]
   if [ "$mode" = exit ]; then
     wait_for_exit "$pid" 100 || { reap "$pid"; return 1; }
   else
-    wait_poll_cycle "$state" "$pid" 100 || { reap "$pid"; return 1; }
+    wait_poll_end "$state" "$pid" || { reap "$pid"; return 1; }
     reap "$pid"
   fi
 }
@@ -2478,7 +2478,7 @@ test_control_parked_unreadable_endpoint_never_escalates_in_away_mode() {
   printf '%s\n' 'quiet prompt 1' > "$capture"
   HOLD_PANE_COMMAND='' FM_STALE_ESCALATE_SECS=1 hold_watch_launch "$dir" "$out" "$capture"
   while [ "$c" -lt 6 ]; do
-    wait_poll_cycle "$state" "$HOLD_WATCH_PID" 300 \
+    wait_poll_end "$state" "$HOLD_WATCH_PID" \
       || { reap "$HOLD_WATCH_PID"; fail "watcher left the loop for an unreadable parked endpoint in away mode: $(cat "$out")"; }
     c=$((c + 1))
   done
@@ -2493,7 +2493,11 @@ if [ -n "${FM_TEST_ONLY:-}" ]; then
   exit 0
 fi
 
-fm_test_run \
+# The cases are independent (each builds its own fixture directory and reads
+# nothing an earlier case set; the FM_FAKE_CREW_STATE, HOLD_WATCH_PID and
+# UNTIL_PID they set are read only after the same case sets them), and the time
+# goes on watcher polls, so three run at once.
+fm_test_run_concurrent 3 \
   test_required_captain_hold_tests_fail_without_tasks_axi \
   test_nonterminal_stale_not_working_surfaced \
   test_nonterminal_stale_paused_absorbed_then_resurfaced \
