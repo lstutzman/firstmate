@@ -70,6 +70,7 @@ The reserved classes below are fixed in the code, so no line here can admit one.
 ## Duplicates and the found count
 
 - Duplicates, recurrences, and new items follow the shared [filing rules](contract.md#file).
+  One exception: a code-review finding whose Surgeon item or bundle a person closed (Done, Released, Canceled or Duplicate) is tracked by that item and not filed again, unless the reviewer marked it fixed on or after the night the item was last seen open; then it recurs as usual (FLEET-885).
 - A finding already on its bundle is not a new sighting of the bundle, but it keeps its own found count, which rises once a day it is seen.
 - The found count is a priority lever: score = severity weight x log2(1 + found), with weights critical 8, high 4, medium 2, low 1.
   The score orders what is filed and started (highest first), and the digest shows it.
