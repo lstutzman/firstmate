@@ -57,6 +57,7 @@ write_pages() {  # <dir>: the fleet app's pages, one file per GET path.
     {severity: "critical", file: "E.cs", summary: "no id given"}],
     filings: {filed: [{finding: "f2", issue: "PC-80"}, {finding: "", issue: "PC-81"}], digested: [], commented: [], failed: null, filing_error: false}}}' \
     > "$d/_api_runs_nightly-review_results_R2"
+  jq -n '{runs: [{run: {runId: "R2", startedAt: "2026-10-23T04:37:00Z"}}]}' > "$d/_api_runs_nightly-review_results"
   jq -n '{runs: [], latestPlan: null, latest: {run: {run_id: "sweep-20261023T0417Z", intake: {bugs: [
     {fp: "b1", title: "Crash on save", disposition: "new", severity: "P1", occurrences: 4, cause: "null ref"},
     {fp: "b2", title: "Same crash again", disposition: "duplicate", severity: "P1"},
@@ -615,12 +616,11 @@ test_review_findings_are_bundled_by_area_and_ticked_off() {
   assert_equals Done "$(cat "$LDIR/state.$infra")" "and stays closed"
   assert_equals 1 "$(grep -c '^issue create .*--verify' "$LINEAR_LOG")" "the recurrence opens one new bundle"
   local next
-  next=$(row "$json" review c1 .filing.issue)
-  [ -n "$next" ] && [ "$next" != "$infra" ] && [ "$next" != null ] || fail "the previous finding moves to the new bundle (got '$next')"
-  assert_equals "$infra" "$(row "$json" review c1 .filing.recurrence_of)" "naming the closed bundle"
-  assert_contains "$(cat "$LDIR/bodies")" "recurred, was in $infra" "its line names the closed bundle"
-  assert_equals "$next" "$(row "$json" review c8 .filing.issue)" "the new related finding goes there too"
-  pass "fm-officer surgeon: review findings of a closed bundle go to a new bundle naming it; the closed one is never reopened"
+  next=$(row "$json" review c8 .filing.issue)
+  [ -n "$next" ] && [ "$next" != "$infra" ] && [ "$next" != null ] || fail "the new finding goes to a new bundle (got '$next')"
+  assert_equals "$infra tracked" "$(row "$json" review c1 '[.tracked,.filing.action]|join(" ")')" "a finding the closed bundle lists stays tracked by it (FLEET-885)"
+  assert_not_contains "$(cat "$LDIR/bodies")" "recurred, was in $infra" "and is not filed again as a recurrence"
+  pass "fm-officer surgeon: review findings of a closed bundle stay tracked by it; a new one goes to a new bundle; the closed one is never reopened"
 }
 
 test_duplicates_bump_the_found_count_through_local_jev() {
@@ -1257,6 +1257,172 @@ test_closed_search_hit_files_a_recurrence() {
   pass "fm-officer surgeon: a closed item found by fingerprint search makes a recurrence line, never a reopen"
 }
 
+# FLEET-885: the reviewer lists a finding under `filings` only in the run that filed it (F-896 on 2026-11-23, PC-5698); on every
+# later night the same finding comes back with no filing, so the Surgeon filed it again (PC-5785 ... PC-6337) after PC-5698 was
+# Released as by design. The lane state keeps the item the reviewer named, so it stays tracked.
+review_run() {  # <world> <home> <day> <findings json> <filings json> <resolved json>: one run on <day> against the same lane.
+  jq -n --argjson f "$4" --argjson g "$5" --argjson r "$6" \
+    '{run: {}, summary: {}, shared: null, result: {findings: $f, filings: $g, resolved: $r}}' > "$TMP_ROOT/$1/pages/_api_runs_nightly-review_results_R2"
+  run_surgeon_next_day "$2" "$1" "$3" "$(( $(date -d "$3" +%s) / 86400 - $(date -d "$DATE" +%s) / 86400 ))" >/dev/null || fail "the run on $3 must succeed"
+}
+
+test_a_finding_the_reviewer_filed_once_stays_tracked_after_its_item_is_released() {
+  local home json one='[{"id":"f2","severity":"high","file":"B.cs","summary":"unchecked null"}]'
+  make_world tracked "$LINEAR_ON"; home=$WORLD_HOME
+  echo Released > "$LDIR/state.PC-80"
+  # day 1 is the fixture run: f2 comes with a reviewer filing, PC-80
+  run_surgeon "$home" >/dev/null || fail "the first run must succeed"
+  assert_equals PC-80 "$(jq -r '.review_items[$k].issue' --arg k "$(fp review nightly-review f2)" "$home/data/officers/surgeon/review-state.json")" "the lane state keeps the item the reviewer filed"
+  review_run tracked "$home" "$DATE2" "$one" '{"filed":[],"digested":[],"commented":[]}' '[]'
+  json="$home/data/officers/surgeon/$DATE2.json"
+  assert_equals "PC-80 real" "$(row "$json" review f2 '[.tracked,.class]|join(" ")')" "with no filing the next night, the finding is still tracked by the released item"
+  assert_equals "" "$(row "$json" review f2 '.filing // "" | tostring | select(. != "")')" "and is not filed again"
+  assert_not_contains "$(cat "$LDIR/bodies")" "unchecked null (medium); recurred" "no recurrence line is written"
+  review_run tracked "$home" "$DATE3" "$one" '{"filed":[],"digested":[],"commented":[]}' '[]'
+  assert_equals "PC-80" "$(row "$home/data/officers/surgeon/$DATE3.json" review f2 .tracked)" "and it stays tracked on every later night"
+  pass "fm-officer surgeon: a review finding tracked once stays tracked when its item is released and the reviewer keeps reporting it"
+}
+
+test_a_review_finding_the_reviewer_marked_fixed_and_that_returns_is_a_recurrence() {
+  local home json one='[{"id":"f2","severity":"high","file":"B.cs","summary":"unchecked null"}]'
+  make_world refixed "$LINEAR_ON"; home=$WORLD_HOME
+  echo Done > "$LDIR/state.PC-80"
+  run_surgeon "$home" >/dev/null || fail "the first run must succeed"
+  review_run refixed "$home" "$DATE2" '[]' '{"filed":[],"digested":[],"commented":[]}' '["f2"]'
+  review_run refixed "$home" "$DATE3" "$one" '{"filed":[],"digested":[],"commented":[]}' '[]'
+  json="$home/data/officers/surgeon/$DATE3.json"
+  assert_equals "null" "$(row "$json" review f2 '.tracked|tostring')" "a finding the reviewer marked fixed is not held by its old item when it returns"
+  assert_equals "bundled" "$(row "$json" review f2 .filing.action)" "so it is filed again, as a regression"
+  pass "fm-officer surgeon: a fixed review finding that returns is filed again"
+}
+
+test_a_review_finding_the_reviewer_filed_again_after_a_fix_stays_tracked_by_the_new_item() {
+  local home json one='[{"id":"f2","severity":"high","file":"B.cs","summary":"unchecked null"}]'
+  make_world refiled "$LINEAR_ON"; home=$WORLD_HOME
+  run_surgeon "$home" >/dev/null || fail "the first run must succeed"
+  review_run refiled "$home" "$DATE2" '[]' '{"filed":[],"digested":[],"commented":[]}' '["f2"]'
+  review_run refiled "$home" "$DATE3" "$one" '{"filed":[{"finding":"f2","issue":"PC-90"}],"digested":[],"commented":[]}' '[]'
+  review_run refiled "$home" 2026-10-26 "$one" '{"filed":[],"digested":[],"commented":[]}' '[]'
+  json="$home/data/officers/surgeon/2026-10-26.json"
+  assert_equals "PC-90" "$(row "$json" review f2 .tracked)" "the item the reviewer filed after the fix holds the finding"
+  assert_equals "" "$(row "$json" review f2 '.filing // "" | tostring | select(. != "")')" "and the Surgeon files no duplicate of it"
+  pass "fm-officer surgeon: a review finding the reviewer filed again after a fix stays tracked by the new item"
+}
+
+# FLEET-885: F-896 (fingerprint 60d01119d47e) was filed by the reviewer as PC-5698 on 2026-11-23, a night the lane never kept.
+test_an_item_a_past_review_run_filed_is_joined_from_the_run_history() {
+  local home json d
+  make_world backfill "$LINEAR_ON"; home=$WORLD_HOME
+  d="$TMP_ROOT/backfill/pages"
+  echo Released > "$LDIR/state.PC-5698"
+  set_pages backfill '[{"id":"F-896","severity":"high","file":"Auth.cs","summary":"otp resend reuses the code"}]' '[]'
+  jq -n '{runs: [{run: {runId: "R2", startedAt: "2026-10-23T04:37:00Z"}}, {run: {runId: "R0", startedAt: "2026-10-20T04:37:00Z"}}]}' \
+    > "$d/_api_runs_nightly-review_results"
+  jq -n '{run: {}, result: {findings: [{id: "F-896", severity: "high", file: "Auth.cs", summary: "otp resend reuses the code"}],
+    filings: {filed: [{finding: "F-896", issue: "PC-5698"}], digested: [], commented: []}}}' > "$d/_api_runs_nightly-review_results_R0"
+  run_surgeon "$home" >/dev/null || fail "surgeon run must succeed"
+  json="$home/data/officers/surgeon/$DATE.json"
+  assert_equals "PC-5698" "$(row "$json" review F-896 .tracked)" "the item an earlier review run filed tracks the finding"
+  assert_equals "" "$(row "$json" review F-896 '.filing // "" | tostring | select(. != "")')" "so it is not filed again"
+  assert_not_contains "$(cat "$LDIR/bodies" 2>/dev/null)" "otp resend reuses the code" "no Linear item names it"
+  run_surgeon_next_day "$home" backfill >/dev/null || fail "the next run must succeed"
+  assert_equals "PC-5698" "$(row "$home/data/officers/surgeon/$DATE2.json" review F-896 .tracked)" "it stays tracked the next night"
+  assert_equals 1 "$(grep -c 'nightly-review/results/R0' "$TMP_ROOT/backfill/curl.calls")" "the earlier run is read once"
+  pass "fm-officer surgeon: an item an earlier review run filed is joined from the run history"
+}
+
+test_a_review_finding_whose_closed_item_the_search_finds_is_not_filed_again() {
+  local home json
+  make_world revclosed "$LINEAR_ON"; home=$WORLD_HOME
+  set_pages revclosed '[{"id":"r1","severity":"high","file":"R.cs","summary":"Crash on save"}]' '[]'
+  fp review nightly-review r1 > "$LDIR/exists.txt"
+  echo Canceled > "$LDIR/state.PC-55"
+  run_surgeon "$home" >/dev/null || fail "surgeon run must succeed"
+  json="$home/data/officers/surgeon/$DATE.json"
+  assert_equals "PC-55 tracked" "$(row "$json" review r1 '[.tracked,.filing.action]|join(" ")')" "a review finding whose Surgeon item was canceled is tracked by it"
+  assert_not_contains "$(cat "$LDIR/bodies" 2>/dev/null)" "recurred, was in PC-55" "no recurrence is filed"
+  run_surgeon_next_day "$home" revclosed >/dev/null || fail "the next run must succeed"
+  assert_equals "PC-55" "$(row "$home/data/officers/surgeon/$DATE2.json" review r1 .tracked)" "and it stays tracked the next night"
+  assert_not_contains "$(cat "$LDIR/bodies" 2>/dev/null)" "recurred, was in PC-55" "still with no recurrence"
+  pass "fm-officer surgeon: a review finding whose closed item the search finds is not filed again"
+}
+
+test_a_review_finding_whose_bundle_was_released_is_not_filed_again() {
+  local home json issue
+  make_world revbundle "$LINEAR_ON"; home=$WORLD_HOME
+  touch "$LDIR/persist-state"
+  set_pages revbundle '[{"id":"r1","severity":"high","file":"R.cs","summary":"otp resend reuses the code"}]' '[]'
+  run_surgeon "$home" >/dev/null || fail "the first sighting must run"
+  issue=$(row "$home/data/officers/surgeon/$DATE.json" review r1 .filing.issue)
+  [ -n "$issue" ] && [ "$issue" != null ] || fail "the first sighting is bundled"
+  echo Released > "$LDIR/state.$issue"
+  run_surgeon_next_day "$home" revbundle >/dev/null || fail "the next run must succeed"
+  json="$home/data/officers/surgeon/$DATE2.json"
+  assert_equals "$issue tracked" "$(row "$json" review r1 '[.tracked,.filing.action]|join(" ")')" "the released bundle tracks the finding"
+  assert_not_contains "$(cat "$LDIR/bodies")" "recurred, was in $issue" "no new part names it as a recurrence"
+  review_run revbundle "$home" "$DATE3" '[{"id":"r1","severity":"high","file":"R.cs","summary":"otp resend reuses the code"}]' \
+    '{"filed":[],"digested":[],"commented":[]}' '[]'
+  assert_equals "$issue" "$(row "$home/data/officers/surgeon/$DATE3.json" review r1 .tracked)" "and on every later night"
+  pass "fm-officer surgeon: a review finding whose bundle was released is not filed again"
+}
+
+test_a_returned_review_finding_whose_bundle_is_closed_after_the_fix_is_not_filed_again() {
+  local home json issue one='[{"id":"r1","severity":"high","file":"R.cs","summary":"otp resend reuses the code"}]' none='{"filed":[],"digested":[],"commented":[]}'
+  make_world refixclosed "$LINEAR_ON"; home=$WORLD_HOME
+  touch "$LDIR/persist-state"
+  set_pages refixclosed "$one" '[]'
+  run_surgeon "$home" >/dev/null || fail "the first sighting must run"
+  issue=$(row "$home/data/officers/surgeon/$DATE.json" review r1 .filing.issue)
+  [ -n "$issue" ] && [ "$issue" != null ] || fail "the first sighting is bundled"
+  review_run refixclosed "$home" "$DATE2" '[]' "$none" '["r1"]'
+  review_run refixclosed "$home" "$DATE3" "$one" "$none" '[]'
+  echo Released > "$LDIR/state.$issue"
+  review_run refixclosed "$home" 2026-10-26 "$one" "$none" '[]'
+  json="$home/data/officers/surgeon/2026-10-26.json"
+  assert_equals "$issue tracked" "$(row "$json" review r1 '[.tracked,.filing.action]|join(" ")')" "a bundle closed after the fix and the return holds the finding"
+  assert_not_contains "$(cat "$LDIR/bodies")" "recurred, was in $issue" "no recurrence is filed"
+  review_run refixclosed "$home" 2026-10-27 "$one" "$none" '[]'
+  assert_equals "$issue" "$(row "$home/data/officers/surgeon/2026-10-27.json" review r1 .tracked)" "and on the next night"
+  pass "fm-officer surgeon: a returned review finding whose bundle is closed after the fix is not filed again"
+}
+
+test_a_review_finding_that_returns_after_its_bundle_was_fixed_and_closed_recurs() {
+  local home json issue one='[{"id":"r1","severity":"high","file":"R.cs","summary":"otp resend reuses the code"}]' none='{"filed":[],"digested":[],"commented":[]}'
+  make_world fixclosed "$LINEAR_ON"; home=$WORLD_HOME
+  touch "$LDIR/persist-state"
+  set_pages fixclosed "$one" '[]'
+  run_surgeon "$home" >/dev/null || fail "the first sighting must run"
+  issue=$(row "$home/data/officers/surgeon/$DATE.json" review r1 .filing.issue)
+  [ -n "$issue" ] && [ "$issue" != null ] || fail "the first sighting is bundled"
+  review_run fixclosed "$home" "$DATE2" '[]' "$none" '["r1"]'
+  echo Done > "$LDIR/state.$issue"
+  review_run fixclosed "$home" 2026-10-26 "$one" "$none" '[]'
+  json="$home/data/officers/surgeon/2026-10-26.json"
+  assert_equals "null" "$(row "$json" review r1 '.tracked|tostring')" "a regression after the fix and the close is not held by the closed bundle"
+  assert_contains "$(cat "$LDIR/bodies")" "recurred, was in $issue" "it is filed again as a recurrence"
+  pass "fm-officer surgeon: a review finding that returns after its bundle was fixed and closed recurs"
+}
+
+test_review_history_past_the_read_cap_is_a_named_gap() {
+  local home out
+  make_world histcap "$LINEAR_ON"; home=$WORLD_HOME
+  jq -n '{runs: [range(0; 46) | {run: {runId: "H\(.)", startedAt: "2026-09-01T04:37:00Z"}}]}' \
+    > "$TMP_ROOT/histcap/pages/_api_runs_nightly-review_results"
+  out=$(run_surgeon "$home") || fail "surgeon run must succeed"
+  assert_contains "$out" "Coverage gap: review history of nightly-review: 1 earlier run(s) wait for the next run (at most 45 read a run)" "runs past the cap are named"
+  pass "fm-officer surgeon: review history past the read cap is a named gap"
+}
+
+test_a_review_finding_with_no_filing_and_no_earlier_item_is_filed() {
+  local home json
+  make_world untracked "$LINEAR_ON"; home=$WORLD_HOME
+  set_pages untracked '[{"id":"n1","severity":"high","file":"N.cs","summary":"never tracked"}]' '[]'
+  run_surgeon "$home" >/dev/null || fail "surgeon run must succeed"
+  json="$home/data/officers/surgeon/$DATE.json"
+  assert_equals "null bundled" "$(row "$json" review n1 '[(.tracked|tostring),.filing.action]|join(" ")')" "a new fingerprint is still filed"
+  pass "fm-officer surgeon: a new review finding is still filed"
+}
+
 # --- the visual review source: the nightly findings file, filed as defects or held for Lee ---
 
 VSTAMP1=2026-10-23T02:10:00+00:00
@@ -1793,6 +1959,16 @@ test_unreadable_rubric_leaves_items_to_start_later
 test_reserved_classes_match_the_action_not_the_word
 test_one_item_gets_one_start_request_a_run
 test_closed_search_hit_files_a_recurrence
+test_a_finding_the_reviewer_filed_once_stays_tracked_after_its_item_is_released
+test_a_review_finding_the_reviewer_marked_fixed_and_that_returns_is_a_recurrence
+test_a_review_finding_with_no_filing_and_no_earlier_item_is_filed
+test_a_returned_review_finding_whose_bundle_is_closed_after_the_fix_is_not_filed_again
+test_a_review_finding_that_returns_after_its_bundle_was_fixed_and_closed_recurs
+test_review_history_past_the_read_cap_is_a_named_gap
+test_a_review_finding_the_reviewer_filed_again_after_a_fix_stays_tracked_by_the_new_item
+test_an_item_a_past_review_run_filed_is_joined_from_the_run_history
+test_a_review_finding_whose_closed_item_the_search_finds_is_not_filed_again
+test_a_review_finding_whose_bundle_was_released_is_not_filed_again
 test_visual_defects_are_filed_once_and_wording_is_held
 test_visual_repeat_bumps_the_found_line_and_an_unchanged_file_adds_nothing
 test_visual_held_only_run_makes_no_linear_call
