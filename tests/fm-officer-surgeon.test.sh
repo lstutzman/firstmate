@@ -1257,6 +1257,55 @@ test_closed_search_hit_files_a_recurrence() {
   pass "fm-officer surgeon: a closed item found by fingerprint search makes a recurrence line, never a reopen"
 }
 
+# FLEET-885: the reviewer lists a finding under `filings` only in the run that filed it (F-896 on 2026-11-23, PC-5698); on every
+# later night the same finding comes back with no filing, so the Surgeon filed it again (PC-5785 ... PC-6337) after PC-5698 was
+# Released as by design. The lane state keeps the item the reviewer named, so it stays tracked.
+review_run() {  # <world> <home> <day> <findings json> <filings json> <resolved json>: one run on <day> against the same lane.
+  jq -n --argjson f "$4" --argjson g "$5" --argjson r "$6" \
+    '{run: {}, summary: {}, shared: null, result: {findings: $f, filings: $g, resolved: $r}}' > "$TMP_ROOT/$1/pages/_api_runs_nightly-review_results_R2"
+  run_surgeon_next_day "$2" "$1" "$3" "$(( $(date -d "$3" +%s) / 86400 - $(date -d "$DATE" +%s) / 86400 ))" >/dev/null || fail "the run on $3 must succeed"
+}
+
+test_a_finding_the_reviewer_filed_once_stays_tracked_after_its_item_is_released() {
+  local home json one='[{"id":"f2","severity":"high","file":"B.cs","summary":"unchecked null"}]'
+  make_world tracked "$LINEAR_ON"; home=$WORLD_HOME
+  echo Released > "$LDIR/state.PC-80"
+  # day 1 is the fixture run: f2 comes with a reviewer filing, PC-80
+  run_surgeon "$home" >/dev/null || fail "the first run must succeed"
+  assert_equals PC-80 "$(jq -r '.review_items[$k]' --arg k "$(fp review nightly-review f2)" "$home/data/officers/surgeon/review-state.json")" "the lane state keeps the item the reviewer filed"
+  review_run tracked "$home" "$DATE2" "$one" '{"filed":[],"digested":[],"commented":[]}' '[]'
+  json="$home/data/officers/surgeon/$DATE2.json"
+  assert_equals "PC-80 real" "$(row "$json" review f2 '[.tracked,.class]|join(" ")')" "with no filing the next night, the finding is still tracked by the released item"
+  assert_equals "" "$(row "$json" review f2 '.filing // "" | tostring | select(. != "")')" "and is not filed again"
+  assert_not_contains "$(cat "$LDIR/bodies")" "unchecked null (medium); recurred" "no recurrence line is written"
+  review_run tracked "$home" "$DATE3" "$one" '{"filed":[],"digested":[],"commented":[]}' '[]'
+  assert_equals "PC-80" "$(row "$home/data/officers/surgeon/$DATE3.json" review f2 .tracked)" "and it stays tracked on every later night"
+  pass "fm-officer surgeon: a review finding tracked once stays tracked when its item is released and the reviewer keeps reporting it"
+}
+
+test_a_review_finding_the_reviewer_marked_fixed_and_that_returns_is_a_recurrence() {
+  local home json one='[{"id":"f2","severity":"high","file":"B.cs","summary":"unchecked null"}]'
+  make_world refixed "$LINEAR_ON"; home=$WORLD_HOME
+  echo Done > "$LDIR/state.PC-80"
+  run_surgeon "$home" >/dev/null || fail "the first run must succeed"
+  review_run refixed "$home" "$DATE2" '[]' '{"filed":[],"digested":[],"commented":[]}' '["f2"]'
+  review_run refixed "$home" "$DATE3" "$one" '{"filed":[],"digested":[],"commented":[]}' '[]'
+  json="$home/data/officers/surgeon/$DATE3.json"
+  assert_equals "null" "$(row "$json" review f2 '.tracked|tostring')" "a finding the reviewer marked fixed is not held by its old item when it returns"
+  assert_equals "bundled" "$(row "$json" review f2 .filing.action)" "so it is filed again, as a regression"
+  pass "fm-officer surgeon: a fixed review finding that returns is filed again"
+}
+
+test_a_review_finding_with_no_filing_and_no_earlier_item_is_filed() {
+  local home json
+  make_world untracked "$LINEAR_ON"; home=$WORLD_HOME
+  set_pages untracked '[{"id":"n1","severity":"high","file":"N.cs","summary":"never tracked"}]' '[]'
+  run_surgeon "$home" >/dev/null || fail "surgeon run must succeed"
+  json="$home/data/officers/surgeon/$DATE.json"
+  assert_equals "null bundled" "$(row "$json" review n1 '[(.tracked|tostring),.filing.action]|join(" ")')" "a new fingerprint is still filed"
+  pass "fm-officer surgeon: a new review finding is still filed"
+}
+
 # --- the visual review source: the nightly findings file, filed as defects or held for Lee ---
 
 VSTAMP1=2026-10-23T02:10:00+00:00
@@ -1793,6 +1842,9 @@ test_unreadable_rubric_leaves_items_to_start_later
 test_reserved_classes_match_the_action_not_the_word
 test_one_item_gets_one_start_request_a_run
 test_closed_search_hit_files_a_recurrence
+test_a_finding_the_reviewer_filed_once_stays_tracked_after_its_item_is_released
+test_a_review_finding_the_reviewer_marked_fixed_and_that_returns_is_a_recurrence
+test_a_review_finding_with_no_filing_and_no_earlier_item_is_filed
 test_visual_defects_are_filed_once_and_wording_is_held
 test_visual_repeat_bumps_the_found_line_and_an_unchanged_file_adds_nothing
 test_visual_held_only_run_makes_no_linear_call

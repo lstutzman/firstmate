@@ -87,6 +87,8 @@ A won't-fix finding is always low. A finding the source already put in Linear (a
 or `duplicate_of` on the sweeper bug) is `tracked`: reported, never filed again. A sweeper
 Linear item counts from any earlier run too: each earlier run that filed or updated one is
 read once (GET /api/sweeper-results/<run id>) and kept in the lane state (`sweeper_items`).
+A review finding's item counts from any earlier night too: the reviewer names it only in the run that filed it, so the lane state
+keeps it (`review_items`) until the reviewer marks the finding fixed; a fixed finding that returns files a recurrence (FLEET-885).
 A real finding whose source gave no key is fingerprinted from its normalised
 title plus location (digits dropped), and filed like any other.
 Each finding also carries `found` (times seen, from the item's Found line) and
@@ -744,6 +746,25 @@ def description(f, date, near=None, recurrence=None):
     # No trailing newline: Linear trims it, and `create --verify` then reports a mismatch on a good create.
     marker = "\nvisual-review-fp:%s" % f["evidence"]["visual_review_fp"] if f["source"] == "visual" else ""
     return "\n".join(lines) + marker + "\nsurgeon-fp:%s" % f["fingerprint"]
+
+
+def carry_review_tracking(state, findings):
+    """Keeps the Linear item the reviewer filed for a review finding, so the finding stays tracked on later nights.
+
+    The reviewer lists a finding under `filings` only in the run that filed it; every later run reports the same finding with
+    no filing, and the Surgeon filed it again even when the first item was closed as by design (FLEET-885). The item is kept in
+    the lane state (`review_items`, by fingerprint) and applied to the finding when the run has none. A finding the reviewer
+    once marked fixed (`review` state) is a real reappearance, so the old item no longer holds it and it files a recurrence.
+    """
+    items = state.setdefault("review_items", {})
+    seen = state.get("review", {})
+    for f in findings:
+        if f["source"] != "review" or not f["fingerprint"]:
+            continue
+        if f["tracked"]:
+            items[f["fingerprint"]] = f["tracked"]
+        elif f["fingerprint"] in items and seen.get(f["fingerprint"], {}).get("state") != "fixed":
+            f["tracked"] = items[f["fingerprint"]]
 
 
 def update_review_state(state, findings, resolved, date):
@@ -1671,6 +1692,7 @@ def main(argv):
                                                      read_json(os.path.join(out, LEDGER_FILE), {}), args.date, args.writes)
     findings, overridden = apply_overrides(findings + visual, overrides)
     gaps = gaps + visual_gaps
+    carry_review_tracking(state, findings)
     update_review_state(state, findings, resolved, args.date)
     apply_found(findings, found, read_json(os.path.join(out, LEDGER_FILE), {}))
     marks = {"marked": [], "would_mark": [], "skipped": [], "stopped": None, "noted": False}
