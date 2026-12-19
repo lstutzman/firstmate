@@ -3,6 +3,7 @@
 file	officers.md	Officers
 file	officers-progress.md	Progress officer reference
 h2	home-and-state.md	Remote scratch hosts
+h2	backlog-and-decisions.md	Keep the row of a slice PR
 h2	backlog-and-decisions.md	Captain-hold deadline defaults
 h2	supervision.md	Wake auto-acknowledge
 h2	supervision.md	Idle worker compaction
