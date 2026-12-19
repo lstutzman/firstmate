@@ -1961,6 +1961,18 @@ test_hold_closes_the_origin_key_on_the_origin_stream() {
   grep -F 'captain-held' "$home/state/ok-ext.status" >/dev/null \
     && fail "an external-cause hold wrote a captain-held transfer"
 
+  # A later line the watcher has not classified leaves the append to the watcher:
+  # that is not a failure, so no actionable line and exactly one transfer.
+  printf '%s\n' 'needs-decision [at=1] [key=lag-k] [cause=decision]: host steps' \
+    'working [at=2]: still going' > "$home/state/ok-lag.status"
+  run_captain "$home" hold ok-lag-call --title "Lagging" --reason "captain must decide lag-k" \
+    --repo sample --origin ok-lag --origin-key lag-k >/dev/null 2> "$err" \
+    || fail "a lagging origin stream failed the hold: $(cat "$err")"
+  grep -E '^actionable: .*ok-lag' "$err" >/dev/null \
+    && fail "an append left for the watcher was reported as a failure: $(cat "$err")"
+  [ "$(grep -c 'captain-held \[key=lag-k\]' "$home/state/ok-lag.status")" = 1 ] \
+    || fail "a lagging origin stream did not get exactly one transfer: $(cat "$home/state/ok-lag.status")"
+
   # An append that fails leaves the hold durable and says so on stderr.
   printf '%s\n' 'needs-decision [at=1] [key=ro-k] [cause=decision]: host steps' > "$home/state/ok-ro.status"
   chmod 444 "$home/state/ok-ro.status"

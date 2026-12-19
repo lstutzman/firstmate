@@ -1735,6 +1735,7 @@ EOF
 # The hold is already durable, so an append failure is only reported.
 transfer_origin_key() {  # <origin> <origin-key> <hold-task-id> <cause>
   local origin=$1 key=$2 id=$3 cause=$4 status_file rc=0
+  # An external cause is a declared wait, not a captain call, so the origin key is not transferred.
   [ -n "$key" ] && [ "$cause" != external ] || return 0
   status_file="$STATE/$origin.status"
   [ -f "$status_file" ] || return 0
@@ -1742,7 +1743,7 @@ transfer_origin_key() {  # <origin> <origin-key> <hold-task-id> <cause>
     | awk -F'\t' -v k="$key" '$1 == k { f = 1 } END { exit !f }' || return 0
   fm_wake_status_append_self_announced "$STATE" "$status_file" \
     "captain-held [key=$key]: tracked by $id" || rc=$?
-  [ "$rc" -eq 0 ] \
+  [ "$rc" -ne 2 ] \
     || printf 'actionable: could not append the captain-held transfer for %s/%s to %s; append it with the self-announced status append, or answer the call\n' \
       "$origin" "$key" "$status_file" >&2
   return 0
