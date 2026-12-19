@@ -834,6 +834,100 @@ test_teardown_keeps_captain_hold_when_project_is_not_a_clone_root() {
   pass "teardown keeps the captain hold when the project is not a clone root"
 }
 
+# Opt-in config/retain-on-slice: a merged ship PR whose body has an exact
+# `Slice of: PC-123` line landed one slice of an unfinished item, so its row
+# stays open (Queued). The item's finishing PR has no such line and closes.
+# Install a gh stub that answers `pr view ... --json body` with FM_FAKE_PR_BODY
+# (or fails when FM_FAKE_PR_BODY_FAIL=1) and logs each body read.
+slice_case() {  # <name> <config: 1|0> <kind>
+  local case_dir
+  case_dir=$(make_case "$1")
+  write_meta "$case_dir" no-mistakes "${3:-ship}"
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  [ "${2:-1}" != 1 ] || : > "$case_dir/config/retain-on-slice"
+  cat > "$case_dir/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+case "${1:-} ${2:-}" in
+  "pr view")
+    case " $* " in
+      *" --json body "*)
+        printf 'body-read\n' >> "${FM_FAKE_PR_BODY_LOG:?}"
+        [ "${FM_FAKE_PR_BODY_FAIL:-0}" != 1 ] || { echo "error: no network" >&2; exit 1; }
+        printf '%s\n' "${FM_FAKE_PR_BODY:-}"
+        exit 0 ;;
+    esac
+    echo "error: pull request not found" >&2 ; exit 1 ;;
+esac
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/gh"
+  seed_backlog_in_flight "$case_dir" "${3:-ship}"
+  printf '%s\n' "$case_dir"
+}
+
+test_slice_pr_retains_the_row_when_opted_in() {
+  local case_dir out
+  case_dir=$(slice_case slice-retain 1)
+  out=$(FM_FAKE_PR_BODY_LOG="$case_dir/body.log" \
+    FM_FAKE_PR_BODY=$'Testing\n\nSlice of: PC-123\n\nRisk' run_teardown "$case_dir" 2>&1) \
+    || fail "teardown of a slice PR failed: $out"
+  [ "$(backlog_row_state "$case_dir")" = queued ] \
+    || fail "a slice PR's row did not stay Queued: $(backlog_row_state "$case_dir")"
+  printf '%s\n' "$out" | grep -F "landed one slice of an unfinished item" >/dev/null \
+    || fail "teardown did not warn that the row was retained for a slice: $out"
+  printf '%s\n' "$out" | grep -F "Dispatch the next slice" >/dev/null \
+    || fail "the stays-open reminder does not read right for a slice: $out"
+  pass "teardown retains the row of a slice PR when the home opts in"
+}
+
+test_non_slice_pr_closes_when_opted_in() {
+  local case_dir out body
+  for body in $'Testing\n\nCloses PC-123' $'Slice of: PC-123 and more' $'  Slice of: PC-123' $'Slice of: pc-123' $'Slice of PC-123'; do
+    case_dir=$(slice_case "slice-close-$(printf '%s' "$body" | cksum | cut -d' ' -f1)" 1)
+    out=$(FM_FAKE_PR_BODY_LOG="$case_dir/body.log" FM_FAKE_PR_BODY=$body run_teardown "$case_dir" 2>&1) \
+      || fail "teardown failed for a non-slice body: $out"
+    [ "$(backlog_row_state "$case_dir")" = "done" ] \
+      || fail "a body without an exact Slice of line did not close the row: [$body]"
+  done
+  pass "a PR body without an exact Slice of line closes as before"
+}
+
+test_unreadable_pr_body_refuses_when_opted_in() {
+  local case_dir out rc=0
+  case_dir=$(slice_case slice-unreadable 1)
+  out=$(FM_FAKE_PR_BODY_LOG="$case_dir/body.log" FM_FAKE_PR_BODY_FAIL=1 \
+    run_teardown "$case_dir" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "teardown went ahead with an unreadable PR body: $out"
+  printf '%s\n' "$out" | grep -F "PR body could not be read to check for a slice" >/dev/null \
+    || fail "teardown did not say why it refused: $out"
+  [ "$(backlog_row_state "$case_dir")" != "done" ] || fail "the row closed on a refused teardown"
+  [ -e "$case_dir/state/task-x1.meta" ] || fail "a refused teardown removed the task record"
+  pass "an unreadable PR body refuses teardown with nothing changed"
+}
+
+test_slice_check_is_inert_without_the_config_or_for_other_tasks() {
+  local case_dir out
+  case_dir=$(slice_case slice-no-config 0)
+  out=$(FM_FAKE_PR_BODY_LOG="$case_dir/body.log" FM_FAKE_PR_BODY='Slice of: PC-123' \
+    run_teardown "$case_dir" 2>&1) || fail "teardown failed without the config: $out"
+  [ "$(backlog_row_state "$case_dir")" = "done" ] || fail "a slice PR retained without config/retain-on-slice"
+  assert_absent "$case_dir/body.log" "the PR body was read without config/retain-on-slice"
+
+  case_dir=$(slice_case slice-scout 1 scout)
+  mkdir -p "$case_dir/data/task-x1"
+  printf '# report\n' > "$case_dir/data/task-x1/report.md"
+  out=$(FM_FAKE_PR_BODY_LOG="$case_dir/body.log" FM_FAKE_PR_BODY='Slice of: PC-123' \
+    run_teardown "$case_dir" --force 2>&1) || fail "scout teardown failed: $out"
+  assert_absent "$case_dir/body.log" "the PR body was read for a non-ship task"
+
+  case_dir=$(slice_case slice-no-pr 1)
+  sed -i '/^pr=/d' "$case_dir/state/task-x1.meta"
+  out=$(FM_FAKE_PR_BODY_LOG="$case_dir/body.log" FM_FAKE_PR_BODY='Slice of: PC-123' \
+    run_teardown "$case_dir" 2>&1) || fail "teardown with no PR failed: $out"
+  assert_absent "$case_dir/body.log" "the PR body was read for a task with no PR"
+  pass "the slice check is inert without the config, for non-ship tasks and without a PR"
+}
+
 # The task's gate-edit grant (bin/fm-gate-grant.sh) ends with its cleanup; the
 # log that records the decision stays under data/<id>/.
 test_teardown_removes_the_gate_grant() {
@@ -7563,6 +7657,10 @@ test_local_only_fork_remote_allows
 test_teardown_closes_the_backlog_item_itself
 test_teardown_leaves_item_open_when_project_is_not_a_clone_root
 test_teardown_keeps_captain_hold_when_project_is_not_a_clone_root
+test_slice_pr_retains_the_row_when_opted_in
+test_non_slice_pr_closes_when_opted_in
+test_unreadable_pr_body_refuses_when_opted_in
+test_slice_check_is_inert_without_the_config_or_for_other_tasks
 test_teardown_removes_the_gate_grant
 test_teardown_removes_the_no_pr_order
 test_teardown_logs_edits_made_after_the_pr_registered

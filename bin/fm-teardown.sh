@@ -37,7 +37,9 @@
 # captain's own question. The same retention applies when the row's released
 # captain answer recorded a phase that is no longer a backlog item
 # (bin/fm-captain-hold.sh `phases-open` owns that predicate), so a step named
-# for after the merge is never archived as done with the row.
+# for after the merge is never archived as done with the row. A home with
+# config/retain-on-slice also retains a ship task's row when its PR body has an
+# exact `Slice of: <KEY>-<n>` line, and refuses when that body cannot be read.
 # NOTE: this uses `open`'s silent default and depends only on its unchanged
 # 0/1/2 exit-code contract. The optional `--identity` output that bin/fm-watch.sh
 # asks for prints only on an exit 0 and changes nothing read here.
@@ -837,6 +839,7 @@ fi
 # destructive step, so "cannot tell" can refuse while everything is intact.
 TEARDOWN_BACKLOG_TRANSITION=close
 TEARDOWN_RETAINED_FOR_PHASES=0
+TEARDOWN_RETAINED_FOR_SLICE=0
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
   TEARDOWN_CAPTAIN_OPEN_STATUS=0
   TEARDOWN_CAPTAIN_OPEN_OUT=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
@@ -872,6 +875,28 @@ if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
         exit 1
         ;;
     esac
+  fi
+  # A home that opts in with config/retain-on-slice keeps the row of a ship task
+  # whose merged PR body carries an exact `Slice of: <KEY>-<n>` line: that PR
+  # landed one slice of an item that is not finished, so closing the row as done
+  # would leave the item with no lane. The item's finishing PR has no such line
+  # and closes normally. An unreadable body refuses, like the phases read above.
+  if [ "$TEARDOWN_BACKLOG_TRANSITION" = close ] && [ "$TEARDOWN_META_KIND" = ship ] \
+     && [ -e "$CONFIG/retain-on-slice" ]; then
+    TEARDOWN_SLICE_PR=$(grep '^pr=' "$META" | tail -1 | cut -d= -f2- || true)
+    if [ -n "$TEARDOWN_SLICE_PR" ] && fm_pr_url_parse "$TEARDOWN_SLICE_PR" \
+       && [ "$FM_PR_PROVIDER" = github ]; then
+      if ! TEARDOWN_SLICE_BODY=$(GH_HOST=$FM_PR_HOST gh pr view "$FM_PR_NUMBER" \
+          --repo "$FM_PR_PATH" --json body -q .body 2>/dev/null); then
+        echo "error: task $ID cannot be torn down because its PR body could not be read to check for a slice ($TEARDOWN_SLICE_PR); nothing was changed - retry once the PR is readable rather than risk closing the row of an unfinished item" >&2
+        exit 1
+      fi
+      if grep -Eq $'^Slice of: [A-Z]+-[0-9]+\r?$' <<<"$TEARDOWN_SLICE_BODY"; then
+        TEARDOWN_BACKLOG_TRANSITION=retain
+        TEARDOWN_RETAINED_FOR_SLICE=1
+        echo "warning: task $ID's PR body has a 'Slice of:' line, so it landed one slice of an unfinished item; its row stays open (Queued) instead of closing as done (config/retain-on-slice)" >&2
+      fi
+    fi
   fi
 fi
 
@@ -2028,6 +2053,8 @@ backlog_refresh_reminder() {
     printf '%s\n' "Backlog: $ID left open because landed work could not be checked (project $PROJ is not a clone root)${PR_URL:+; its PR is $PR_URL}. Confirm what landed, then close it in $backlog_display with bin/fm-tasks-axi.sh."
   elif [ "$BACKLOG_CLOSED" = 1 ] && [ "$BACKLOG_TRANSITION" = retain ] && [ "$TEARDOWN_RETAINED_FOR_PHASES" = 1 ]; then
     printf '%s\n' "Backlog: $ID stays open in $backlog_display (Queued): its released captain answer names a phase with no open backlog item. File the step, then close it with bin/fm-tasks-axi.sh."
+  elif [ "$BACKLOG_CLOSED" = 1 ] && [ "$BACKLOG_TRANSITION" = retain ] && [ "$TEARDOWN_RETAINED_FOR_SLICE" = 1 ]; then
+    printf '%s\n' "Backlog: $ID stays open in $backlog_display (Queued): its PR landed one slice of an unfinished item. Dispatch the next slice, or close it with bin/fm-tasks-axi.sh once the item is finished."
   elif [ "$BACKLOG_CLOSED" = 1 ] && [ "$BACKLOG_TRANSITION" = retain ]; then
     printf '%s\n' "Backlog: $ID stays open in $backlog_display, still held for the captain with its deliverable recorded. Relay the question and close it only with bin/fm-captain-hold.sh answer."
   elif [ "$BACKLOG_CLOSED" = 1 ]; then

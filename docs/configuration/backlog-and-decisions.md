@@ -75,6 +75,17 @@ Like lifecycle transitions, it addresses this home's backlog and archive from an
 It also guards note edits: an `update` that sets a body is refused when the existing note cannot be read or the new body drops its text, unless `--replace` or `--archive-body` is given, and `--append <text>` adds a line after the existing note ([body-edit contract](../../bin/fm-tasks-axi.sh)).
 Bootstrap reports a code-root `data/backlog.md` or `data/done-archive.md` that is not this home's own file as a `BACKLOG_RECONCILE: code-root ...` line, even in a read-only session.
 
+## Keep the row of a slice PR (config/retain-on-slice)
+
+The optional local, gitignored `config/retain-on-slice` presence flag opts this home into keeping a backlog row open when a slice of its item merges.
+Create an empty file to enable it.
+With the flag present, `bin/fm-teardown.sh` reads the body of a ship task's recorded GitHub PR just before it closes the row.
+A body with an exact `Slice of: <KEY>-<number>` line (for example `Slice of: PC-123`) returns the row to Queued with a warning instead of closing it as done, because the item is not finished.
+The PR that finishes the item has no such line and closes the row as before.
+If the body cannot be read, teardown refuses and changes nothing, so a retry decides on real data.
+With the flag absent (the default), teardown never reads the PR body.
+The flag is home-local and not inherited by secondmate homes.
+
 ## Open-decision reminders (config/open-decision-reminders)
 
 The optional local, gitignored `config/open-decision-reminders` presence flag enables a default-off watcher backstop for unanswered keyed `needs-decision` and `blocked` records.
