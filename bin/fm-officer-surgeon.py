@@ -87,8 +87,11 @@ A won't-fix finding is always low. A finding the source already put in Linear (a
 or `duplicate_of` on the sweeper bug) is `tracked`: reported, never filed again. A sweeper
 Linear item counts from any earlier run too: each earlier run that filed or updated one is
 read once (GET /api/sweeper-results/<run id>) and kept in the lane state (`sweeper_items`).
-A review finding's item counts from any earlier night too: the reviewer names it only in the run that filed it, so the lane state
-keeps it (`review_items`) until the reviewer marks the finding fixed; a fixed finding that returns files a recurrence (FLEET-885).
+A review finding's item counts from any earlier night too: the reviewer names it only in the run that filed it, so each earlier
+review run is read once (GET /api/runs/<job>/results) and the lane state keeps the item (`review_items`) until the reviewer marks
+the finding fixed after that night; a fixed finding that returns files a recurrence (FLEET-885). A review finding the reviewer
+never marked fixed whose Surgeon item or bundle is closed (Done, Released, Canceled or Duplicate) is tracked by that item, not
+filed again: a person already judged it. A closed match of a nightly or sweeper finding still files a recurrence.
 A real finding whose source gave no key is fingerprinted from its normalised
 title plus location (digits dropped), and filed like any other.
 Each finding also carries `found` (times seen, from the item's Found line) and
@@ -294,14 +297,59 @@ def e2e_invalid(detail):
     return None
 
 
+def review_filed(result):
+    """{finding id: Linear id} the reviewer filed, digested or commented in one run."""
+    filings = result.get("filings") if isinstance(result.get("filings"), dict) else {}
+    return {text(x.get("finding"), 100): text(x.get("issue"), 20)
+            for k in ("filed", "digested", "commented") for x in dicts(filings.get(k)) if text(x.get("finding")) and text(x.get("issue"))}
+
+
+def review_history(app, job, state, gaps):
+    """Keeps in the lane state (`review_items`) the Linear item the reviewer filed for a finding on an earlier night.
+
+    The reviewer names an item only in the run that filed it (PC-5698 for F-896 on 2026-11-23), so each earlier run of the
+    job (GET /api/runs/<job>/results, oldest first so the newest item wins) is read once: its row's own result, else one
+    GET of the run's result. A run that cannot be read is a named gap and tried again next run.
+    """
+    got, doc = fetch(app, "/api/runs/%s/results" % job["id"])
+    if got != "read":
+        gaps.append("fleet app review history of %s %s, so items the reviewer filed on earlier nights are not joined" % (job["id"], got))
+        return
+    items = state.setdefault("review_items", {})
+    done = set(state.setdefault("review_runs_read", []))
+    rows = sorted(dicts(doc.get("runs")), key=lambda r: text((r.get("run") or {}).get("startedAt") if isinstance(r.get("run"), dict) else "", 40))
+    failed = reads = 0
+    for row in rows:
+        run = row.get("run") if isinstance(row.get("run"), dict) else {}
+        rid = text(run.get("runId") or row.get("runId"), 128)
+        if rid and (rid in done or rid == job["run"]):
+            continue
+        result = row.get("result") if isinstance(row.get("result"), dict) else None
+        if result is None and rid:
+            if reads >= SWEEP_HISTORY_READS:
+                continue
+            reads += 1
+            _, detail = fetch(app, "/api/runs/%s/results/%s" % (job["id"], rid))
+            result = detail.get("result") if isinstance(detail, dict) and isinstance(detail.get("result"), dict) else None
+        if result is None:
+            failed += 1
+            continue
+        since = text(run.get("startedAt"), 10)
+        for key, issue in review_filed(result).items():
+            items[fingerprint("review", job["id"], key)] = {"issue": issue, "since": since}
+        if rid:
+            done.add(rid)
+    if failed:
+        gaps.append("fleet app: %d earlier review run(s) of %s unreadable, so their Linear items are not joined yet" % (failed, job["id"]))
+    state["review_runs_read"] = sorted(done)
+
+
 def judge_review(job, detail):
     """(findings, fingerprints the reviewer marked resolved)."""
     result = detail.get("result")
     if not isinstance(result, dict):
         return [], []
-    filings = result.get("filings") if isinstance(result.get("filings"), dict) else {}
-    filed = {text(x.get("finding"), 100): text(x.get("issue"), 20)
-             for k in ("filed", "digested", "commented") for x in dicts(filings.get(k)) if text(x.get("finding"))}
+    filed = review_filed(result)
     resolved = set()
     for x in result.get("resolved") if isinstance(result.get("resolved"), list) else []:
         rid = text(x if isinstance(x, str) else x.get("id") or x.get("finding") if isinstance(x, dict) else "", 100)
@@ -517,6 +565,7 @@ def intake(app, staging_repo, lane=None, runs_dir=""):
             gaps.append("fleet app result of %s %s" % (ref["id"], state))
             continue
         if kind == "review":
+            review_history(app, ref, lane if lane is not None else {}, gaps)
             found, fixed = judge_review(ref, detail)
             findings += found
             resolved += fixed
@@ -748,13 +797,13 @@ def description(f, date, near=None, recurrence=None):
     return "\n".join(lines) + marker + "\nsurgeon-fp:%s" % f["fingerprint"]
 
 
-def carry_review_tracking(state, findings):
-    """Keeps the Linear item the reviewer filed for a review finding, so the finding stays tracked on later nights.
+def carry_review_tracking(state, findings, date):
+    """Keeps the Linear item that tracks a review finding, so the finding stays tracked on later nights.
 
     The reviewer lists a finding under `filings` only in the run that filed it; every later run reports the same finding with
     no filing, and the Surgeon filed it again even when the first item was closed as by design (FLEET-885). The item is kept in
-    the lane state (`review_items`, by fingerprint) and applied to the finding when the run has none. A finding the reviewer
-    once marked fixed (`review` state) is a real reappearance, so the old item no longer holds it and it files a recurrence.
+    the lane state (`review_items`, by fingerprint, with the night it was kept) and applied to the finding when the run has
+    none. A finding the reviewer marked fixed after that night is a real reappearance: the old item no longer holds it.
     """
     items = state.setdefault("review_items", {})
     seen = state.get("review", {})
@@ -762,9 +811,53 @@ def carry_review_tracking(state, findings):
         if f["source"] != "review" or not f["fingerprint"]:
             continue
         if f["tracked"]:
-            items[f["fingerprint"]] = f["tracked"]
-        elif f["fingerprint"] in items and seen.get(f["fingerprint"], {}).get("state") != "fixed":
-            f["tracked"] = items[f["fingerprint"]]
+            items[f["fingerprint"]] = {"issue": f["tracked"], "since": date}
+        elif f["fingerprint"] in items:
+            kept, fixed = items[f["fingerprint"]], seen.get(f["fingerprint"], {}).get("fixed_on")
+            if not fixed or fixed < kept["since"]:
+                f["tracked"] = kept["issue"]
+
+
+def review_hold(state, date):
+    """hold(f, item): a review finding the reviewer never marked fixed, matched by fingerprint to a closed item (Done,
+    Released, Canceled or Duplicate), is tracked by it, never filed again: a person already judged it (FLEET-885)."""
+    def hold(f, ident):
+        if f["source"] != "review" or state.get("review", {}).get(f["fingerprint"], {}).get("fixed_on"):
+            return False
+        f["tracked"], f["filing"] = ident, {"action": "tracked", "issue": ident}
+        state.setdefault("review_items", {})[f["fingerprint"]] = {"issue": ident, "since": date}
+        return True
+    return hold
+
+
+class Bundles(lib.Bundles):
+    """The library's bundles, except that a review finding whose bundle or matched item is closed is held (review_hold)
+    instead of going to the area's open bundle as a recurrence; nightly and sweeper findings still recur."""
+
+    def __init__(self, filer, cap, area, hold):
+        super().__init__(filer, cap, area=area)
+        self.hold = hold
+
+    def place(self, f):
+        b = self.bundles.get(self.member_of.get(f["fingerprint"], ""))
+        if b and b.get("closed") and b.get("issue") and self.hold(f, b["issue"]):
+            return "tracked"
+        return super().place(f)
+
+    def requeue(self, f, old):
+        if f.get("bundle") and f["filing"]["action"] == "exists" and self.hold(f, old):
+            return True
+        return super().requeue(f, old)
+
+    def check(self, b):
+        writable = super().check(b)
+        if not writable:
+            queue = self.pending.get(self.key_of(b), [])
+            for f, note in list(queue):
+                if note == lib.RECUR + b["issue"] and self.hold(f, b["issue"]):
+                    queue.remove((f, note))
+                    self.member_of[f["fingerprint"]] = b["fp"]
+        return writable
 
 
 def update_review_state(state, findings, resolved, date):
@@ -817,7 +910,7 @@ def file_findings(findings, args, date, out, state, found, jev, gaps, marks=None
         fallback = VISUAL_AREA_FALLBACK if f["source"] == "visual" else args.triage_label
         return area_for(f["location"], f["title"] + " " + f["summary"], names["names"], fallback, not f.get("special")) or args.triage_label
 
-    bundles = lib.Bundles(filer, args.bundle_cap, area=area)
+    bundles = Bundles(filer, args.bundle_cap, area, review_hold(state, date))
     bundles_for = [f for f in todo if f["fingerprint"] and not f.get("special")]
     for f in bundles_for:
         f["bundle"] = {"family": FAMILY[f["source"]], "area": None}
@@ -1692,7 +1785,7 @@ def main(argv):
                                                      read_json(os.path.join(out, LEDGER_FILE), {}), args.date, args.writes)
     findings, overridden = apply_overrides(findings + visual, overrides)
     gaps = gaps + visual_gaps
-    carry_review_tracking(state, findings)
+    carry_review_tracking(state, findings, args.date)
     update_review_state(state, findings, resolved, args.date)
     apply_found(findings, found, read_json(os.path.join(out, LEDGER_FILE), {}))
     marks = {"marked": [], "would_mark": [], "skipped": [], "stopped": None, "noted": False}
