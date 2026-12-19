@@ -405,9 +405,10 @@
 # keeps the recorded key; a hold with none recorded adds nothing),
 # so a consumer can tell which plain needs-decision key the open hold already
 # covers and card only the hold; the key fold ignores the field. A hold with both
-# --origin and --origin-key also closes that key on the origin's own stream with
-# `captain-held [key=<k>]: tracked by <task>`, so the origin's lane no longer reads as
-# waiting on it. A `hold --until` adds the
+# --origin and --origin-key, and a cause other than external, also closes that key
+# on the origin's own stream with `captain-held [key=<k>]: tracked by <task>` when it
+# is still open there, so the origin's lane no longer reads as waiting on it.
+# A `hold --until` adds the
 # structured `[until=YYYY-MM-DD]` field to that line, which the parent watcher's
 # open-decision reminders read to keep the relayed key quiet until that date
 # (bin/fm-watch.sh open_decision_reminder_tick). A `hold --until <date> --standing`

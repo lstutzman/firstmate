@@ -64,6 +64,8 @@ It works in this order:
 4. It verifies the captain-hold annotations and timestamp.
 5. In a secondmate home, it publishes the verified hold to the parent channel: a `needs-decision`, or for `--cause external` (a wait on another home, not the captain) a `paused` line that opens no decision, and that first closes the same key's open `needs-decision` when an active decision hold is re-held as external. The script header owns the line shapes.
 6. When `--origin` is supplied, it records the origin on the task, replacing any previous association only after the backend hold succeeds.
+7. When `--origin` and `--origin-key` are both supplied and the cause is not `external`, it closes that key on the origin's status stream with the same `captain-held [key=<key>]` transfer line `complete` writes, if the key is still open there.
+   A failed append prints an `actionable:` line, and the hold stays durable.
 
 Publishing the stamp first ensures a snapshot cannot observe a newly captain-held task without the timestamp that defines its age.
 
