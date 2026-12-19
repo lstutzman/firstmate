@@ -1558,8 +1558,8 @@ do_relaunch() {
         "$(basename "$(fm_meta_get "$META" project)")" "$KIND" >/dev/null \
         || die "task $ID's home brief additions (config/brief-include.md) cannot be rendered, so its replacement could not launch; fix the include before relaunching"
       # fm-spawn --relaunch refuses a backlog row that is not dispatchable
-      # (a captain hold, a block); check the same row here, before the stop.
-      if ! declare -F fm_backlog_row_dispatchable >/dev/null 2>&1; then
+      # (a block, a hold that is not a captain or external hold); check the same row here, before the stop.
+      if ! declare -F fm_backlog_row_relaunchable >/dev/null 2>&1; then
         # shellcheck source=bin/fm-tasks-axi-lib.sh
         . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
         # shellcheck source=bin/fm-backlog-transition-lib.sh
@@ -1571,8 +1571,8 @@ do_relaunch() {
             && die "task $ID has no backlog item in this home, which bin/fm-spawn.sh will not relaunch; the agent was not touched"
           die "task $ID's backlog item could not be read before relaunch ($FM_BACKLOG_ROW_ERROR); the agent was not touched"
         fi
-        fm_backlog_row_dispatchable "$FM_BACKLOG_ROW_STATE" \
-          || die "task $ID's backlog item reads '$FM_BACKLOG_ROW_STATE' (state, held, blocked), which bin/fm-spawn.sh will not relaunch; the agent was not touched. Answer or release a captain hold first (bin/fm-captain-hold.sh answer $ID --decision-file - --release ...)"
+        fm_backlog_row_relaunchable "$FM_BACKLOG_ROW_STATE" "${FM_BACKLOG_ROW_HOLD_KIND:-}" \
+          || die "task $ID's backlog item reads '$FM_BACKLOG_ROW_STATE' (state, held, blocked), which bin/fm-spawn.sh will not relaunch; the agent was not touched. A held in-flight row relaunches only when its hold is a captain or external hold; any other hold, a block, or a row that is not in flight must be resolved first"
       elif [ "$?" -eq 2 ]; then
         die "task $ID's backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR), which bin/fm-spawn.sh will not relaunch; the agent was not touched"
       fi

@@ -811,8 +811,20 @@ fm_backlog_row_dispatchable() {
   esac
 }
 
+# A relaunch replaces the worker of a row that is already in flight. A captain
+# or external hold on it is not the relaunch's to touch, so it is accepted and
+# left as it is. A blocked row, a queued or done row, or a hold of any other
+# kind still refuses.
+fm_backlog_row_relaunchable() {  # <row-state> <hold-kind>
+  fm_backlog_row_dispatchable "$1" && return 0
+  case "$1:${2:-}" in
+    in_flight\ yes\ no:captain|in_flight\ yes\ no:external) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 fm_backlog_dispatch_transition() {
-  local meta=$1 data=$2 id=$3 state=$4 row row_status
+  local meta=$1 data=$2 id=$3 state=$4 relaunch=${5:-} row row_status
   fm_backlog_record_present "$meta" "task record" "$state" || return 1
   fm_backlog_row_probe "$data" "$id"
   row_status=$?
@@ -825,12 +837,17 @@ fm_backlog_dispatch_transition() {
     return "$row_status"
   fi
   row=$FM_BACKLOG_ROW_STATE
-  if ! fm_backlog_row_dispatchable "$row"; then
+  if [ "$relaunch" = relaunch ]; then
+    fm_backlog_row_relaunchable "$row" "$FM_BACKLOG_ROW_HOLD_KIND" || {
+      FM_BACKLOG_TRANSITION_ERROR="backlog item $id is not dispatchable in state $row"
+      return 1
+    }
+  elif ! fm_backlog_row_dispatchable "$row"; then
     FM_BACKLOG_TRANSITION_ERROR="backlog item $id is not dispatchable in state $row"
     return 1
   fi
   case "$row" in
-    in_flight\ no\ no) return 0 ;;
+    in_flight\ no\ no|in_flight\ yes\ no) return 0 ;;
     queued\ no\ no) fm_backlog_start "$data" "$id" ;;
   esac
 }
