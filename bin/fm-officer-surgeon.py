@@ -318,7 +318,7 @@ def review_history(app, job, state, gaps):
     items = state.setdefault("review_items", {})
     done = set(state.setdefault("review_runs_read", []))
     rows = sorted(dicts(doc.get("runs")), key=lambda r: text((r.get("run") or {}).get("startedAt") if isinstance(r.get("run"), dict) else "", 40))
-    failed = reads = 0
+    failed = reads = deferred = 0
     for row in rows:
         run = row.get("run") if isinstance(row.get("run"), dict) else {}
         rid = text(run.get("runId") or row.get("runId"), 128)
@@ -327,6 +327,7 @@ def review_history(app, job, state, gaps):
         result = row.get("result") if isinstance(row.get("result"), dict) else None
         if result is None and rid:
             if reads >= SWEEP_HISTORY_READS:
+                deferred += 1
                 continue
             reads += 1
             _, detail = fetch(app, "/api/runs/%s/results/%s" % (job["id"], rid))
@@ -336,11 +337,15 @@ def review_history(app, job, state, gaps):
             continue
         since = text(run.get("startedAt"), 10)
         for key, issue in review_filed(result).items():
-            items[fingerprint("review", job["id"], key)] = {"issue": issue, "since": since}
+            fp = fingerprint("review", job["id"], key)
+            if since >= items.get(fp, {}).get("since", ""):
+                items[fp] = {"issue": issue, "since": since}
         if rid:
             done.add(rid)
     if failed:
         gaps.append("fleet app: %d earlier review run(s) of %s unreadable, so their Linear items are not joined yet" % (failed, job["id"]))
+    if deferred:
+        gaps.append("review history of %s: %d earlier run(s) wait for the next run (at most %d read a run)" % (job["id"], deferred, SWEEP_HISTORY_READS))
     state["review_runs_read"] = sorted(done)
 
 
@@ -819,10 +824,12 @@ def carry_review_tracking(state, findings, date):
 
 
 def review_hold(state, date):
-    """hold(f, item): a review finding the reviewer never marked fixed, matched by fingerprint to a closed item (Done,
-    Released, Canceled or Duplicate), is tracked by it, never filed again: a person already judged it (FLEET-885)."""
-    def hold(f, ident):
-        if f["source"] != "review" or state.get("review", {}).get(f["fingerprint"], {}).get("fixed_on"):
+    """hold(f, item, since): a review finding matched by fingerprint to a closed item (Done, Released, Canceled or Duplicate),
+    found closed on the night `since`, is tracked by it, never filed again: a person already judged it (FLEET-885). A finding
+    the reviewer marked fixed on or after that night (any night, when it is not known) is a real reappearance and still recurs."""
+    def hold(f, ident, since):
+        fixed = state.get("review", {}).get(f["fingerprint"], {}).get("fixed_on")
+        if f["source"] != "review" or (fixed and fixed >= since):
             return False
         f["tracked"], f["filing"] = ident, {"action": "tracked", "issue": ident}
         state.setdefault("review_items", {})[f["fingerprint"]] = {"issue": ident, "since": date}
@@ -840,12 +847,12 @@ class Bundles(lib.Bundles):
 
     def place(self, f):
         b = self.bundles.get(self.member_of.get(f["fingerprint"], ""))
-        if b and b.get("closed") and b.get("issue") and self.hold(f, b["issue"]):
+        if b and b.get("closed") and b.get("issue") and self.hold(f, b["issue"], b.get("checked", "")):
             return "tracked"
         return super().place(f)
 
     def requeue(self, f, old):
-        if f.get("bundle") and f["filing"]["action"] == "exists" and self.hold(f, old):
+        if f.get("bundle") and f["filing"]["action"] == "exists" and self.hold(f, old, ""):
             return True
         return super().requeue(f, old)
 
@@ -854,7 +861,7 @@ class Bundles(lib.Bundles):
         if not writable:
             queue = self.pending.get(self.key_of(b), [])
             for f, note in list(queue):
-                if note == lib.RECUR + b["issue"] and self.hold(f, b["issue"]):
+                if note == lib.RECUR + b["issue"] and self.hold(f, b["issue"], b["checked"]):
                     queue.remove((f, note))
                     self.member_of[f["fingerprint"]] = b["fp"]
         return writable

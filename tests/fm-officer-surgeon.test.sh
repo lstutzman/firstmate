@@ -1366,6 +1366,36 @@ test_a_review_finding_whose_bundle_was_released_is_not_filed_again() {
   pass "fm-officer surgeon: a review finding whose bundle was released is not filed again"
 }
 
+test_a_returned_review_finding_whose_bundle_is_closed_after_the_fix_is_not_filed_again() {
+  local home json issue one='[{"id":"r1","severity":"high","file":"R.cs","summary":"otp resend reuses the code"}]' none='{"filed":[],"digested":[],"commented":[]}'
+  make_world refixclosed "$LINEAR_ON"; home=$WORLD_HOME
+  touch "$LDIR/persist-state"
+  set_pages refixclosed "$one" '[]'
+  run_surgeon "$home" >/dev/null || fail "the first sighting must run"
+  issue=$(row "$home/data/officers/surgeon/$DATE.json" review r1 .filing.issue)
+  [ -n "$issue" ] && [ "$issue" != null ] || fail "the first sighting is bundled"
+  review_run refixclosed "$home" "$DATE2" '[]' "$none" '["r1"]'
+  review_run refixclosed "$home" "$DATE3" "$one" "$none" '[]'
+  echo Released > "$LDIR/state.$issue"
+  review_run refixclosed "$home" 2026-10-26 "$one" "$none" '[]'
+  json="$home/data/officers/surgeon/2026-10-26.json"
+  assert_equals "$issue tracked" "$(row "$json" review r1 '[.tracked,.filing.action]|join(" ")')" "a bundle closed after the fix and the return holds the finding"
+  assert_not_contains "$(cat "$LDIR/bodies")" "recurred, was in $issue" "no recurrence is filed"
+  review_run refixclosed "$home" 2026-10-27 "$one" "$none" '[]'
+  assert_equals "$issue" "$(row "$home/data/officers/surgeon/2026-10-27.json" review r1 .tracked)" "and on the next night"
+  pass "fm-officer surgeon: a returned review finding whose bundle is closed after the fix is not filed again"
+}
+
+test_review_history_past_the_read_cap_is_a_named_gap() {
+  local home out
+  make_world histcap "$LINEAR_ON"; home=$WORLD_HOME
+  jq -n '{runs: [range(0; 46) | {run: {runId: "H\(.)", startedAt: "2026-09-01T04:37:00Z"}}]}' \
+    > "$TMP_ROOT/histcap/pages/_api_runs_nightly-review_results"
+  out=$(run_surgeon "$home") || fail "surgeon run must succeed"
+  assert_contains "$out" "Coverage gap: review history of nightly-review: 1 earlier run(s) wait for the next run (at most 45 read a run)" "runs past the cap are named"
+  pass "fm-officer surgeon: review history past the read cap is a named gap"
+}
+
 test_a_review_finding_with_no_filing_and_no_earlier_item_is_filed() {
   local home json
   make_world untracked "$LINEAR_ON"; home=$WORLD_HOME
@@ -1915,6 +1945,8 @@ test_closed_search_hit_files_a_recurrence
 test_a_finding_the_reviewer_filed_once_stays_tracked_after_its_item_is_released
 test_a_review_finding_the_reviewer_marked_fixed_and_that_returns_is_a_recurrence
 test_a_review_finding_with_no_filing_and_no_earlier_item_is_filed
+test_a_returned_review_finding_whose_bundle_is_closed_after_the_fix_is_not_filed_again
+test_review_history_past_the_read_cap_is_a_named_gap
 test_a_review_finding_the_reviewer_filed_again_after_a_fix_stays_tracked_by_the_new_item
 test_an_item_a_past_review_run_filed_is_joined_from_the_run_history
 test_a_review_finding_whose_closed_item_the_search_finds_is_not_filed_again
