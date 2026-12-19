@@ -145,6 +145,7 @@ endpoint (tests).
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -480,15 +481,23 @@ def pre_open_hold(task, repo):
         return f'unknown {repo} config/pr-open-check names no command'
     timeout = float(os.environ.get('FM_PR_OPEN_CHECK_TIMEOUT', PRE_OPEN_TIMEOUT))
     try:
-        run = subprocess.run([*argv, task], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired:
-        return f'unknown {repo} pre-open check timed out after {timeout:g}s'
+        run = subprocess.Popen([*argv, task], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               text=True, start_new_session=True)
     except (OSError, ValueError) as error:
         return f'unknown {repo} pre-open check failed to run: {error}'.replace('\n', ' ')[:200]
+    try:
+        stdout, _ = run.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(run.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        run.wait()
+        return f'unknown {repo} pre-open check timed out after {timeout:g}s'
     if run.returncode == 0:
         return None
     if run.returncode == 1:
-        first = (run.stdout.strip().splitlines() or [''])[0].strip().removeprefix('hold: ').strip()
+        first = (stdout.strip().splitlines() or [''])[0].strip().removeprefix('hold: ').strip()
         return f'hold {first or "the home pre-open check holds this PR opening"}'
     return f'unknown {repo} pre-open check exited {run.returncode}'
 

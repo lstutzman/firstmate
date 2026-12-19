@@ -147,7 +147,7 @@ An optional `project <name>` line limits it to one registered project; without i
 An optional `until-live <version-url>` line makes the freeze clear itself: it holds while the JSON `version` field at that URL differs from the project's `origin/<default branch>:VERSION` in the local clone, and `gate` prints `open` once they match.
 A malformed file, an unreadable URL or a missing `VERSION` prints `unknown <owner/repo> <why>`, never `open`, and the brief treats `unknown` as `hold`.
 A brief for a `--no-pr` task, or for a project with a `config/pr-freeze` file, carries the check even without CI slots.
-The optional local `config/pr-open-check` (same config directory and inheritance as `config/pr-freeze`) names a home's own pre-open check: one line holding a command, `#` comments allowed.
+The optional local `config/pr-open-check` (same config directory as `config/pr-freeze`, but read from this home's config directory only and not inherited by secondmates, unlike `config/pr-freeze`) names a home's own pre-open check: one line holding a command, `#` comments allowed.
 `gate` runs it as `<command...> <task-id>` after the task order and the freeze and before the drain, for every task with an id and a github.com repository, drain-exempt classes included, so the home's command decides its own exemptions (FLEET-895).
 Exit 0 changes nothing, exit 1 prints `hold <first stdout line>` (a leading `hold: ` is stripped) and exits 1, and any other exit, a crash, an unreadable file or a timeout prints `unknown <owner/repo> <why>`, which the brief treats as `hold`.
 The command has 90 seconds, or `FM_PR_OPEN_CHECK_TIMEOUT` seconds when set.

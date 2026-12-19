@@ -976,7 +976,9 @@ SH
   assert_equals "hold no prefix here" "$(PRE_OPEN_MODE=holdbare gate_for plain)" "a reason with no hold: prefix was altered"
   assert_contains "$(PRE_OPEN_MODE=fail gate_for plain)" "unknown o/r pre-open check exited 2" "another exit code did not read unknown"
   assert_contains "$(PRE_OPEN_MODE=crash gate_for plain)" "unknown o/r pre-open check exited 127" "a crash did not read unknown"
+  local started=$SECONDS
   assert_contains "$(PRE_OPEN_MODE=slow FM_PR_OPEN_CHECK_TIMEOUT=1 gate_for plain)" "unknown o/r pre-open check timed out after 1s" "a timeout did not read unknown"
+  (( SECONDS - started < 4 )) || fail "a timed-out check with a child process held gate for $((SECONDS - started))s"
   printf '%s\n' "$TMP_ROOT/no-such-command" > "$cfg"
   assert_contains "$(gate_for plain)" "unknown o/r pre-open check failed to run" "a missing command did not read unknown"
   printf '%s\n' "$check" > "$cfg"
