@@ -37,7 +37,9 @@
 # captain's own question. The same retention applies when the row's released
 # captain answer recorded a phase that is no longer a backlog item
 # (bin/fm-captain-hold.sh `phases-open` owns that predicate), so a step named
-# for after the merge is never archived as done with the row.
+# for after the merge is never archived as done with the row. A home with
+# config/retain-on-slice also retains a ship task's row when its PR body has an
+# exact `Slice of: <KEY>-<n>` line, and refuses when that body cannot be read.
 # NOTE: this uses `open`'s silent default and depends only on its unchanged
 # 0/1/2 exit-code contract. The optional `--identity` output that bin/fm-watch.sh
 # asks for prints only on an exit 0 and changes nothing read here.
