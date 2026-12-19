@@ -1903,6 +1903,90 @@ test_hold_answer_closes_originating_decision_key() {
   pass "answering or releasing a hold closes the needs-decision key it was raised from"
 }
 
+# A hold raised from an origin's own open needs-decision key carries that call, so
+# the origin's status stream gets the same captain-held transfer line `complete`
+# writes. Without it the origin's lane reads as parked on a call already held.
+test_hold_closes_the_origin_key_on_the_origin_stream() {
+  local home status open verb n err
+  home=$(make_home origin-key-transfer)
+  status="$home/state/ok-origin.status"
+  err="$home/hold.err"
+  printf '%s\n' \
+    'needs-decision [at=1] [key=k] [cause=policy]: host steps' \
+    'needs-decision [at=2] [key=j] [cause=decision]: a separate call' \
+    'needs-decision [at=3] [key=closed-k] [cause=decision]: already answered' \
+    'resolved [at=4] [key=closed-k]: answered' > "$status"
+
+  run_captain "$home" hold ok-call --title "Carry k" --reason "captain must decide k" \
+    --repo sample --origin ok-origin --origin-key k >/dev/null 2> "$err" \
+    || fail "origin-key hold failed: $(cat "$err")"
+  verb=$(bash -c '. "$1"; status_key_closing_verb "$2" "$3"' _ "$ROOT/bin/fm-classify-lib.sh" "$status" k)
+  [ "$verb" = captain-held ] || fail "the hold left key k closed by '$verb', not captain-held: $(cat "$status")"
+  open=$(bash -c '. "$1"; status_open_decisions "$2"' _ "$ROOT/bin/fm-classify-lib.sh" "$status")
+  printf '%s\n' "$open" | grep -E '^k	' >/dev/null && fail "key k stayed open on the origin stream: $open"
+  printf '%s\n' "$open" | grep -E '^j	' >/dev/null \
+    || fail "the hold closed a key it was not raised from: $open"
+  sed -E 's/ \[at=[0-9]+\]//' "$status" | grep -Fx 'captain-held [key=k]: tracked by ok-call' >/dev/null \
+    || fail "the transfer line is not the form complete writes: $(cat "$status")"
+
+  # A re-hold of the same occurrence appends nothing more.
+  run_captain "$home" hold ok-call --title "Carry k" --reason "captain must decide k" \
+    --repo sample --origin ok-origin --origin-key k >/dev/null 2>&1 || fail "origin-key re-hold failed"
+  n=$(grep -c 'captain-held \[key=k\]' "$status")
+  [ "$n" = 1 ] || fail "a re-hold appended the transfer again ($n lines): $(cat "$status")"
+
+  # A key that is already closed gets no append.
+  run_captain "$home" hold ok-closed --title "Carry closed" --reason "captain must decide it" \
+    --repo sample --origin ok-origin --origin-key closed-k >/dev/null 2>&1 || fail "closed-key hold failed"
+  grep -F 'captain-held [key=closed-k]' "$status" >/dev/null \
+    && fail "a transfer was appended over an already closed key: $(cat "$status")"
+
+  # Without --origin-key nothing is known to close: the key stays open.
+  run_captain "$home" hold ok-plain --title "Plain" --reason "captain must decide j" \
+    --repo sample --origin ok-origin >/dev/null 2>&1 || fail "hold without origin key failed"
+  open=$(bash -c '. "$1"; status_open_decisions "$2"' _ "$ROOT/bin/fm-classify-lib.sh" "$status")
+  printf '%s\n' "$open" | grep -E '^j	' >/dev/null || fail "a hold with no origin key closed key j: $open"
+  grep -F 'captain-held [key=j]' "$status" >/dev/null && fail "a hold with no origin key wrote a transfer"
+
+  # A missing origin status file gets no append and the hold still succeeds.
+  run_captain "$home" hold ok-nostatus --title "No status" --reason "captain must decide k" \
+    --repo sample --origin ok-ghost --origin-key k >/dev/null 2>&1 || fail "hold with no origin status failed"
+  [ ! -e "$home/state/ok-ghost.status" ] || fail "a missing origin status file was created"
+
+  # An external cause is a declared wait, not a call: no transfer.
+  printf '%s\n' 'needs-decision [at=1] [key=ext-k] [cause=external]: waiting' > "$home/state/ok-ext.status"
+  run_captain "$home" hold ok-ext-call --title "External" --reason "waits on another home" \
+    --repo sample --cause external --origin ok-ext --origin-key ext-k >/dev/null 2>&1 \
+    || fail "external hold failed"
+  grep -F 'captain-held' "$home/state/ok-ext.status" >/dev/null \
+    && fail "an external-cause hold wrote a captain-held transfer"
+
+  # A later line the watcher has not classified leaves the append to the watcher:
+  # that is not a failure, so no actionable line and exactly one transfer.
+  printf '%s\n' 'needs-decision [at=1] [key=lag-k] [cause=decision]: host steps' \
+    'working [at=2]: still going' > "$home/state/ok-lag.status"
+  run_captain "$home" hold ok-lag-call --title "Lagging" --reason "captain must decide lag-k" \
+    --repo sample --origin ok-lag --origin-key lag-k >/dev/null 2> "$err" \
+    || fail "a lagging origin stream failed the hold: $(cat "$err")"
+  grep -E '^actionable: .*ok-lag' "$err" >/dev/null \
+    && fail "an append left for the watcher was reported as a failure: $(cat "$err")"
+  [ "$(grep -c 'captain-held \[key=lag-k\]' "$home/state/ok-lag.status")" = 1 ] \
+    || fail "a lagging origin stream did not get exactly one transfer: $(cat "$home/state/ok-lag.status")"
+
+  # An append that fails leaves the hold durable and says so on stderr.
+  printf '%s\n' 'needs-decision [at=1] [key=ro-k] [cause=decision]: host steps' > "$home/state/ok-ro.status"
+  chmod 444 "$home/state/ok-ro.status"
+  run_captain "$home" hold ok-ro-call --title "Read only" --reason "captain must decide ro-k" \
+    --repo sample --origin ok-ro --origin-key ro-k >/dev/null 2> "$err" \
+    || fail "an append failure failed the hold: $(cat "$err")"
+  chmod 644 "$home/state/ok-ro.status"
+  grep -E '^actionable: .*ok-ro.*ro-k' "$err" >/dev/null \
+    || fail "an append failure printed no actionable line: $(cat "$err")"
+  [ "$(grep -cE "^- \[ \] ok-ro-call -" "$home/data/backlog.md")" = 1 ] \
+    || fail "the failed append left the hold undurable"
+  pass "a hold closes the origin's open key on the origin stream with the captain-held transfer"
+}
+
 test_secondmate_reconcile_publishes_before_request_retirement() {
   local parent mate channel evidence out show rc request
   parent=$(make_home reconcile-parent-channel)
@@ -3673,6 +3757,7 @@ test_secondmate_home_publishes_holds_and_answers
 test_external_hold_publishes_a_declared_wait_not_a_decision
 test_external_rehold_closes_the_earlier_decision
 test_hold_answer_closes_originating_decision_key
+test_hold_closes_the_origin_key_on_the_origin_stream
 test_secondmate_reconcile_publishes_before_request_retirement
 test_bound_channel_answers_close_at_answer_time
 test_lavish_release_choice_needs_its_phases

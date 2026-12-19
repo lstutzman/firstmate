@@ -404,7 +404,11 @@
 # the structured `[origin-key=<key>]` field to that line (a re-hold of the same occurrence
 # keeps the recorded key; a hold with none recorded adds nothing),
 # so a consumer can tell which plain needs-decision key the open hold already
-# covers and card only the hold; the key fold ignores the field. A `hold --until` adds the
+# covers and card only the hold; the key fold ignores the field. A hold with both
+# --origin and --origin-key, and a cause other than external, also closes that key
+# on the origin's own stream with `captain-held [key=<k>]: tracked by <task>` when it
+# is still open there, so the origin's lane no longer reads as waiting on it.
+# A `hold --until` adds the
 # structured `[until=YYYY-MM-DD]` field to that line, which the parent watcher's
 # open-decision reminders read to keep the relayed key quiet until that date
 # (bin/fm-watch.sh open_decision_reminder_tick). A `hold --until <date> --standing`
@@ -1726,6 +1730,26 @@ $ids
 EOF
 }
 
+# Close <origin-key> on the origin's own status stream with the captain-held
+# transfer line `complete` writes, when this hold carries a call still open there.
+# A missing or unreadable stream, a closed key or an external wait appends nothing.
+# The hold is already durable, so an append failure is only reported.
+transfer_origin_key() {  # <origin> <origin-key> <hold-task-id> <cause>
+  local origin=$1 key=$2 id=$3 cause=$4 status_file rc=0
+  # An external cause is a declared wait, not a captain call, so the origin key is not transferred.
+  [ -n "$key" ] && [ "$cause" != external ] || return 0
+  status_file="$STATE/$origin.status"
+  [ -f "$status_file" ] || return 0
+  status_open_decisions "$status_file" 2>/dev/null \
+    | awk -F'\t' -v k="$key" '$1 == k { f = 1 } END { exit !f }' || return 0
+  fm_wake_status_append_self_announced "$STATE" "$status_file" \
+    "captain-held [key=$key]: tracked by $id" || rc=$?
+  [ "$rc" -ne 2 ] \
+    || printf 'actionable: could not append the captain-held transfer for %s/%s to %s; append it with the self-announced status append, or answer the call\n' \
+      "$origin" "$key" "$status_file" >&2
+  return 0
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local cause=decision parent_verb origin_key='' existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
@@ -1939,6 +1963,7 @@ command_hold() {
   publish_parent_hold "$id" "$occurrence" "$parent_verb" "$reason" "$cause" "$until" "$origin_key"
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
+    transfer_origin_key "$origin" "$origin_key" "$id" "$cause"
   fi
   # Page at filing (not on an identical repeat); a failed page is published at once.
   if [ -n "$CUTOFF" ] && [ "$cutoff_repeat" = 0 ]; then
