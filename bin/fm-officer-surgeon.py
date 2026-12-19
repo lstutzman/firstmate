@@ -825,7 +825,7 @@ def carry_review_tracking(state, findings, date):
 
 def review_hold(state, date):
     """hold(f, item, since): a review finding matched by fingerprint to a closed item (Done, Released, Canceled or Duplicate),
-    found closed on the night `since`, is tracked by it, never filed again: a person already judged it (FLEET-885). A finding
+    last seen open on the night `since`, is tracked by it, never filed again: a person already judged it (FLEET-885). A finding
     the reviewer marked fixed on or after that night (any night, when it is not known) is a real reappearance and still recurs."""
     def hold(f, ident, since):
         fixed = state.get("review", {}).get(f["fingerprint"], {}).get("fixed_on")
@@ -847,7 +847,7 @@ class Bundles(lib.Bundles):
 
     def place(self, f):
         b = self.bundles.get(self.member_of.get(f["fingerprint"], ""))
-        if b and b.get("closed") and b.get("issue") and self.hold(f, b["issue"], b.get("checked", "")):
+        if b and b.get("closed") and b.get("issue") and self.hold(f, b["issue"], b.get("open_on", "")):
             return "tracked"
         return super().place(f)
 
@@ -857,11 +857,15 @@ class Bundles(lib.Bundles):
         return super().requeue(f, old)
 
     def check(self, b):
+        since = b.get("checked", "")
         writable = super().check(b)
-        if not writable:
+        if writable:
+            b.pop("open_on", None)
+        else:
+            b.setdefault("open_on", since)
             queue = self.pending.get(self.key_of(b), [])
             for f, note in list(queue):
-                if note == lib.RECUR + b["issue"] and self.hold(f, b["issue"], b["checked"]):
+                if note == lib.RECUR + b["issue"] and self.hold(f, b["issue"], b["open_on"]):
                     queue.remove((f, note))
                     self.member_of[f["fingerprint"]] = b["fp"]
         return writable

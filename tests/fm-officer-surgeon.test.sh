@@ -1386,6 +1386,23 @@ test_a_returned_review_finding_whose_bundle_is_closed_after_the_fix_is_not_filed
   pass "fm-officer surgeon: a returned review finding whose bundle is closed after the fix is not filed again"
 }
 
+test_a_review_finding_that_returns_after_its_bundle_was_fixed_and_closed_recurs() {
+  local home json issue one='[{"id":"r1","severity":"high","file":"R.cs","summary":"otp resend reuses the code"}]' none='{"filed":[],"digested":[],"commented":[]}'
+  make_world fixclosed "$LINEAR_ON"; home=$WORLD_HOME
+  touch "$LDIR/persist-state"
+  set_pages fixclosed "$one" '[]'
+  run_surgeon "$home" >/dev/null || fail "the first sighting must run"
+  issue=$(row "$home/data/officers/surgeon/$DATE.json" review r1 .filing.issue)
+  [ -n "$issue" ] && [ "$issue" != null ] || fail "the first sighting is bundled"
+  review_run fixclosed "$home" "$DATE2" '[]' "$none" '["r1"]'
+  echo Done > "$LDIR/state.$issue"
+  review_run fixclosed "$home" 2026-10-26 "$one" "$none" '[]'
+  json="$home/data/officers/surgeon/2026-10-26.json"
+  assert_equals "null" "$(row "$json" review r1 '.tracked|tostring')" "a regression after the fix and the close is not held by the closed bundle"
+  assert_contains "$(cat "$LDIR/bodies")" "recurred, was in $issue" "it is filed again as a recurrence"
+  pass "fm-officer surgeon: a review finding that returns after its bundle was fixed and closed recurs"
+}
+
 test_review_history_past_the_read_cap_is_a_named_gap() {
   local home out
   make_world histcap "$LINEAR_ON"; home=$WORLD_HOME
@@ -1946,6 +1963,7 @@ test_a_finding_the_reviewer_filed_once_stays_tracked_after_its_item_is_released
 test_a_review_finding_the_reviewer_marked_fixed_and_that_returns_is_a_recurrence
 test_a_review_finding_with_no_filing_and_no_earlier_item_is_filed
 test_a_returned_review_finding_whose_bundle_is_closed_after_the_fix_is_not_filed_again
+test_a_review_finding_that_returns_after_its_bundle_was_fixed_and_closed_recurs
 test_review_history_past_the_read_cap_is_a_named_gap
 test_a_review_finding_the_reviewer_filed_again_after_a_fix_stays_tracked_by_the_new_item
 test_an_item_a_past_review_run_filed_is_joined_from_the_run_history
