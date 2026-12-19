@@ -10,6 +10,7 @@ h2	supervision.md	Watcher backstop timer
 h2	away-and-alarms.md	Fleet quota and secondmate alarm
 h2	away-and-alarms.md	Lee-step host
 h2	worker-launch.md	Worker dependency setup
+h2	worker-launch.md	Home spawn gate
 h2	worker-launch.md	Model overlay
 h2	projects-and-forges.md	Merger home
 h2	projects-and-forges.md	Merge method
