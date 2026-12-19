@@ -131,6 +131,7 @@ With `config/rex-claude-resume` set to `on`, a Claude worker relaunched on Rex r
    An omp secondmate replacement likewise passes its [per-secondmate omp profile](configuration/worker-launch.md#per-secondmate-omp-profile) file check before the old agent stops.
    Ship and scout replacements also pass the [worker tool exclusion checks](configuration/harnesses.md#worker-tool-exclusions-configcrew-exclude-tools) at this step.
    Where `bin/fm-spawn.sh --relaunch` would check the task's backlog row, a ship or scout relaunch checks it here too, so a missing, unreadable, held, or blocked row refuses before the old agent stops.
+   The one exception is an unblocked in-flight row whose hold is a captain or external hold: it relaunches, and the relaunch leaves that hold untouched ([`fm_backlog_row_relaunchable`](../bin/fm-backlog-transition-lib.sh) owns the check).
 2. **Safe checkpoint.**
    The recorded worktree must exist and be a worktree root; its head and dirty state are recorded.
    For a `kind=secondmate` task, the home's identity marker must match and its child records must be readable, so a relaunch can never strand child work behind an unreadable home.

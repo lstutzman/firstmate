@@ -1067,6 +1067,45 @@ SH
   pass "dispatch refuses held In-flight rows before relaunch"
 }
 
+# Drives the dispatch commit directly: a relaunch of a captain-held In-flight
+# row is accepted and must not unhold, restart or otherwise rewrite the row.
+test_relaunch_commit_leaves_a_captain_held_in_flight_row_untouched() {
+  local case_dir item home before after rc
+  item=atomic-relaunch-held-c7
+  case_dir=$(make_home relaunch-held-commit "$item")
+  home=$(home_of "$case_dir")
+  add_item "$case_dir" "$item"
+  start_item "$case_dir" "$item"
+  tasks-axi hold "$item" --reason "captain decision pending" --kind captain \
+    --file "$(backlog_of "$case_dir")" >/dev/null
+  : > "$home/state/$item.meta"
+  before=$(tasks-axi show "$item" --file "$(backlog_of "$case_dir")" 2>&1)
+  rc=0
+  (
+    # shellcheck source=bin/fm-tasks-axi-lib.sh
+    . "$ROOT/bin/fm-tasks-axi-lib.sh"
+    # shellcheck source=bin/fm-backlog-transition-lib.sh
+    . "$ROOT/bin/fm-backlog-transition-lib.sh"
+    cd "$home" || exit 9
+    fm_backlog_atomic_transition dispatch "$home/state/$item.meta" "$home/data" "$item" "$home/state" relaunch
+  ) || rc=$?
+  [ "$rc" -eq 0 ] || fail "relaunch commit refused a captain-held In-flight row (rc $rc)"
+  after=$(tasks-axi show "$item" --file "$(backlog_of "$case_dir")" 2>&1)
+  [ "$before" = "$after" ] || fail "relaunch commit changed the held row"$'\n'"$before"$'\n'"$after"
+
+  rc=0
+  (
+    . "$ROOT/bin/fm-tasks-axi-lib.sh"
+    . "$ROOT/bin/fm-backlog-transition-lib.sh"
+    cd "$home" || exit 9
+    fm_backlog_atomic_transition dispatch "$home/state/$item.meta" "$home/data" "$item" "$home/state"
+  ) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a new dispatch accepted a held In-flight row"
+  after=$(tasks-axi show "$item" --file "$(backlog_of "$case_dir")" 2>&1)
+  [ "$before" = "$after" ] || fail "refused new dispatch changed the held row"
+  pass "relaunch commit keeps a captain-held In-flight row untouched; new dispatch still refuses it"
+}
+
 test_dispatch_reads_the_row_from_the_backlog_root() {
   local case_dir id out
   id=atomic-dispatch-root-b2
@@ -3226,6 +3265,7 @@ test_dispatch_refuses_a_pending_authoritative_close
 test_dispatch_refuses_a_held_row_before_creating_resources
 test_dispatch_refuses_a_blocked_row_before_creating_resources
 test_dispatch_refuses_a_held_in_flight_row_before_relaunch
+test_relaunch_commit_leaves_a_captain_held_in_flight_row_untouched
 test_dispatch_reads_the_row_from_the_backlog_root
 test_recovery_uses_the_parent_of_a_trailing_slash_data_record
 test_completion_targets_a_nested_relative_data_directory

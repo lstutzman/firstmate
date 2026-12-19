@@ -4020,7 +4020,8 @@ test_herdr_reclaim_of_a_secondmate_names_its_own_owner() {
 }
 
 # FLEET-831: the backlog row spawn will refuse on is checked in the relaunch
-# preflight, so a held row refuses while the agent is still running.
+# preflight, so a row spawn would refuse stops before the agent does.
+# A hold with no kind is not a captain or external hold, so it still refuses.
 test_relaunch_of_a_held_backlog_row_refuses_before_the_agent_stops() {
   local dir out rc=0
   command -v tasks-axi >/dev/null 2>&1 || {
@@ -4034,15 +4035,65 @@ test_relaunch_of_a_held_backlog_row_refuses_before_the_agent_stops() {
   dir=$(new_case heldrow rl42)
   add_ship_task "$dir" rl42 claude
   seed_backlog "$dir" rl42 in_flight
-  tasks-axi hold rl42 --reason "captain decision pending" --kind captain \
+  tasks-axi hold rl42 --reason "kindless hold" \
     --file "$dir/home/data/backlog.md" >/dev/null || fail "could not hold the fixture row"
 
   out=$(run_control "$dir" rl42 relaunch --note "picking the work back up") || rc=$?
-  expect_code 1 "$rc" "a relaunch of a held backlog row should refuse"
+  expect_code 1 "$rc" "a relaunch of a row with a kindless hold should refuse"
   assert_contains "$out" "in_flight yes no" "the refusal should name the row state"
   assert_contains "$out" "agent was not touched" "the refusal should say the agent was left alone"
   [ "$(cat "$dir/fake/command")" = claude ] || fail "a refused relaunch must not stop the agent"
-  pass "fm-control relaunch: a held backlog row refuses before the agent is stopped"
+  pass "fm-control relaunch: a row with a kindless hold refuses before the agent is stopped"
+}
+
+# A captain hold on an in-flight row is the captain's call, not the relaunch's:
+# the relaunch goes ahead and leaves the hold exactly as it was.
+test_relaunch_of_a_captain_held_in_flight_row_keeps_the_hold() {
+  local dir out rc=0 before after
+  command -v tasks-axi >/dev/null 2>&1 || {
+    pass "skipped: tasks-axi is not installed, so the backlog transition is inert"
+    return 0
+  }
+  fm_tasks_axi_compatible || {
+    pass "skipped: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so dispatch refuses automatic backlog transitions"
+    return 0
+  }
+  dir=$(new_case captainheld rl44)
+  add_ship_task "$dir" rl44 claude
+  seed_backlog "$dir" rl44 in_flight
+  tasks-axi hold rl44 --reason "captain decision pending" --kind captain \
+    --file "$dir/home/data/backlog.md" >/dev/null || fail "could not hold the fixture row"
+  before=$(tasks-axi show rl44 --file "$dir/home/data/backlog.md" 2>&1)
+
+  out=$(run_control "$dir" rl44 relaunch --note "picking the work back up"); rc=$?
+  expect_code 0 "$rc" "a relaunch of a captain-held in-flight row should succeed"$'\n'"$out"
+  after=$(tasks-axi show rl44 --file "$dir/home/data/backlog.md" 2>&1)
+  [ "$before" = "$after" ] || fail "the relaunch changed the held row (hold reason, kind or stamp)"$'\n'"$before"$'\n'"$after"
+  pass "fm-control relaunch: a captain-held in-flight row relaunches and keeps its hold untouched"
+}
+
+# A held Queued row is not in flight, so no hold kind makes it relaunchable.
+test_relaunch_of_a_captain_held_queued_row_refuses() {
+  local dir out rc=0
+  command -v tasks-axi >/dev/null 2>&1 || {
+    pass "skipped: tasks-axi is not installed, so the backlog transition is inert"
+    return 0
+  }
+  fm_tasks_axi_compatible || {
+    pass "skipped: installed tasks-axi predates ${FM_TASKS_AXI_MIN}, so dispatch refuses automatic backlog transitions"
+    return 0
+  }
+  dir=$(new_case queuedheld rl45)
+  add_ship_task "$dir" rl45 claude
+  seed_backlog "$dir" rl45 queued
+  tasks-axi hold rl45 --reason "captain decision pending" --kind captain \
+    --file "$dir/home/data/backlog.md" >/dev/null || fail "could not hold the fixture row"
+
+  out=$(run_control "$dir" rl45 relaunch --note "x") || rc=$?
+  expect_code 1 "$rc" "a relaunch of a held queued row should refuse"
+  assert_contains "$out" "queued yes no" "the refusal should name the row state"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a refused relaunch must not stop the agent"
+  pass "fm-control relaunch: a held queued row refuses before the agent is stopped"
 }
 
 # FLEET-831: a backlog that has no row for the task refuses in the relaunch
@@ -4320,6 +4371,8 @@ test_herdr_reclaim_keeps_the_task_whole
 test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_relaunch_of_a_held_backlog_row_refuses_before_the_agent_stops
+test_relaunch_of_a_captain_held_in_flight_row_keeps_the_hold
+test_relaunch_of_a_captain_held_queued_row_refuses
 test_relaunch_of_a_missing_backlog_row_refuses_before_the_agent_stops
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_moves_a_drifted_item_back_in_flight
