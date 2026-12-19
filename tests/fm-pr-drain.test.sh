@@ -941,6 +941,67 @@ test_gate_holds_for_a_freeze_file() {
   pass "a freeze file holds without a task order, scopes to a named project, reads unknown when malformed, and yields to the task order's reason"
 }
 
+test_gate_runs_a_home_declared_pre_open_check() {
+  # config/pr-open-check names a command run as `<command...> <task-id>` after the no-PR order and the freeze, before the
+  # drain-exempt shortcut: exit 1 holds with its first stdout line, exit 0 changes nothing, any other exit, a crash or a
+  # timeout reads unknown, and no file is today's behaviour.
+  local check="$TMP_ROOT/pre-open-check.sh" cfg="$GATE_HOME/config/pr-open-check" out status
+  rm -f "$GATE_HOME/config/pr-freeze" "$GATE_HOME/state/"*.no-pr "$GATE_HOME/state/"*.meta
+  rm -rf "${GATE_HOME:?}/data/"*
+  mkdir -p "$GATE_HOME/data/plain"
+  printf '%s\n' '# Setup' > "$GATE_HOME/data/plain/brief.md"
+  cat > "$check" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$PRE_OPEN_LOG"
+case ${PRE_OPEN_MODE:-} in
+  hold) printf '%s\n' "hold: band 0 waits ($1)" 'second line'; exit 1 ;;
+  holdbare) printf '%s\n' 'no prefix here'; exit 1 ;;
+  fail) echo boom >&2; exit 2 ;;
+  slow) sleep 5 ;;
+  crash) exit 127 ;;
+esac
+exit 0
+SH
+  chmod +x "$check"
+  export PRE_OPEN_LOG="$TMP_ROOT/pre-open.log"
+  : > "$PRE_OPEN_LOG"
+  open_prs 3 0
+  assert_equals "open o/r" "$(gate_for plain)" "no config file changed the verdict"
+  printf '%s\n' "# the home's check" "$check extra" > "$cfg"
+  assert_equals "open o/r" "$(gate_for plain)" "an exit 0 check changed the verdict"
+  assert_equals "extra plain" "$(tail -n 1 "$PRE_OPEN_LOG")" "the check was not called as <command...> <task-id>"
+  out=$(PRE_OPEN_MODE=hold gate_for plain) && status=0 || status=$?
+  assert_equals "hold band 0 waits (extra)" "$out" "exit 1 did not hold with its first stdout line, hold: stripped"
+  assert_equals "1" "$status" "the pre-open hold did not exit 1"
+  assert_equals "hold no prefix here" "$(PRE_OPEN_MODE=holdbare gate_for plain)" "a reason with no hold: prefix was altered"
+  assert_contains "$(PRE_OPEN_MODE=fail gate_for plain)" "unknown o/r pre-open check exited 2" "another exit code did not read unknown"
+  assert_contains "$(PRE_OPEN_MODE=crash gate_for plain)" "unknown o/r pre-open check exited 127" "a crash did not read unknown"
+  assert_contains "$(PRE_OPEN_MODE=slow FM_PR_OPEN_CHECK_TIMEOUT=1 gate_for plain)" "unknown o/r pre-open check timed out after 1s" "a timeout did not read unknown"
+  printf '%s\n' "$TMP_ROOT/no-such-command" > "$cfg"
+  assert_contains "$(gate_for plain)" "unknown o/r pre-open check failed to run" "a missing command did not read unknown"
+  printf '%s\n' "$check" > "$cfg"
+  # The check runs for a drain-exempt class too, and while the drain is on.
+  declare_class t-exempt sdlc-fix
+  assert_equals "hold band 0 waits (t-exempt)" "$(PRE_OPEN_MODE=hold gate_for t-exempt)" "an exempt class skipped the check"
+  open_prs 8 0
+  assert_contains "$(PRE_OPEN_MODE=hold gate_for plain)" "hold band 0 waits" "the drain hold outranked the check's reason"
+  # A task no-PR order and a project freeze win over the check; no task id, no check.
+  : > "$PRE_OPEN_LOG"
+  printf '%s\n' 'Freeze' > "$GATE_HOME/config/pr-freeze"
+  assert_equals "hold Freeze" "$(PRE_OPEN_MODE=hold gate_for plain)" "the check outranked the freeze"
+  printf '%s\n' 'task order' > "$GATE_HOME/state/plain.no-pr"
+  assert_equals "hold task order" "$(PRE_OPEN_MODE=hold gate_for plain)" "the check outranked the task order"
+  assert_equals "" "$(cat "$PRE_OPEN_LOG")" "the check ran although the order or freeze already held"
+  rm -f "$GATE_HOME/config/pr-freeze" "$GATE_HOME/state/plain.no-pr"
+  open_prs 3 0
+  PRE_OPEN_MODE=hold FM_HOME="$GATE_HOME" "$DRAIN" gate "$PROJECT" r >/dev/null || fail "a gate with no task id ran the check"
+  assert_equals "" "$(cat "$PRE_OPEN_LOG")" "the check ran with no task id"
+  assert_equals "none" "$(PRE_OPEN_MODE=hold FM_HOME="$GATE_HOME" "$DRAIN" gate "$TMP_ROOT/other" r plain)" "the check ran off github.com"
+  rm -f "$cfg"
+  unset PRE_OPEN_LOG
+  pass "gate runs config/pr-open-check after the order and freeze: exit 1 holds, exit 0 opens, other exits and timeouts read unknown, exempt classes are checked, no file changes nothing"
+}
+
 test_freeze_until_live_follows_the_production_version() {
   open_prs 3 0
   rm -f "$GATE_HOME/state/t1.no-pr"
@@ -1006,6 +1067,7 @@ fm_test_run \
   test_branch_cap_is_twice_the_pr_cap_and_branch_prs_counts_every_working_branch \
   test_gate_holds_for_a_task_no_pr_order \
   test_gate_holds_for_a_freeze_file \
+  test_gate_runs_a_home_declared_pre_open_check \
   test_freeze_until_live_follows_the_production_version \
   test_brief_with_no_pr_passes_the_task_id_to_the_gate \
   test_label_held_prs_leave_the_slot_count \

@@ -89,12 +89,12 @@ lands) are left out, as is a branch whose comparison GitHub could not give. A br
 its commits in staging already and is not listed.
 gate is the worker's pre-PR check, run just before it opens a pull request (bin/fm-dod-lib.sh writes the step into
 a brief, passing the task id). It prints one line:
-  hold <reason>               exit 1: a no-PR order, a PR freeze or the PR drain applies, so the worker pushes its branch and stops
+  hold <reason>               exit 1: a no-PR order, a PR freeze, the home's pre-open check or the PR drain applies, so the worker pushes its branch and stops
   open <owner/repo>           no hold applies
   unknown <owner/repo> <why>  config/pr-freeze or the production version could not be read; never a silent open
   none                        the clone's origin is not on github.com (a task no-PR order still holds)
 No cap on open PRs exists: the CI slots cap running gates, never open PRs (Lee, main chat, 2026-11-24T07:55:24Z: "I don't
-want you limiting the number of slots or anything like that. We need to keep pressing."). Three things hold, in this order:
+want you limiting the number of slots or anything like that. We need to keep pressing."). Four things hold, in this order:
   state/<task-id>.no-pr       the task's own order (contents: the reason). bin/fm-brief.sh --no-pr writes the brief line,
                               bin/fm-spawn.sh writes the file at launch, bin/fm-teardown.sh removes it.
   config/pr-freeze            a project release freeze, same config directory as config/ci-slots. The first line is the
@@ -103,6 +103,11 @@ want you limiting the number of slots or anything like that. We need to keep pre
                               freeze once the JSON `version` field at that URL equals the project's
                               origin/<default branch>:VERSION (read from the local clone, no fetch); while they differ the
                               freeze holds. Any other line, a missing VERSION or an unreadable URL reads `unknown`.
+  config/pr-open-check        a home's own pre-open check, after the freeze and before the drain, for every class (the home's
+                              command decides its own exemptions). One line, `<command...>`, run as `<command...> <task-id>`
+                              with a FM_PR_OPEN_CHECK_TIMEOUT-second limit (default 90): exit 0 no hold, exit 1 `hold` with
+                              its first stdout line (a leading `hold: ` stripped), any other exit, a crash or a timeout
+                              `unknown`. No file, or no task id, is no check.
   the PR drain                while state() reads `on` for the project, gate prints `hold` for a task unless the task's
                               declared drain class is a drain exemption (DRAIN_OPEN: cve, security, sdlc-fix, brittle-test, gate-speed or a LANDING job). The class is the brief's
                               `PR drain: <class>` line (data/<task-id>/brief.md); a security or cve class that
@@ -453,9 +458,46 @@ def task_drain_class(task):
     return found[0]
 
 
+PRE_OPEN_TIMEOUT = 90
+
+
+def pre_open_hold(task, repo):
+    """None when no home check holds, `hold <reason>` or `unknown <repo> <why>` when config/pr-open-check does. The file
+    names one command (one line, `#` comments allowed), run as `<command...> <task-id>` with a stated timeout of
+    FM_PR_OPEN_CHECK_TIMEOUT seconds (default 90): exit 0 is no hold, exit 1 holds with its first stdout line (a leading
+    `hold: ` stripped), and any other exit, a crash or a timeout is `unknown`, which the brief treats as hold. A missing
+    file, or no task id, is no check."""
+    path = os.path.join(home_dir('config', 'FM_CONFIG_OVERRIDE'), 'pr-open-check')
+    if not task or not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding='utf-8') as handle:
+            lines = [line.strip() for line in handle if line.strip() and not line.strip().startswith('#')]
+        argv = lines[0].split() if lines else []
+    except (OSError, UnicodeDecodeError) as error:
+        return f'unknown {repo} config/pr-open-check is unreadable: {error}'.replace('\n', ' ')
+    if not argv:
+        return f'unknown {repo} config/pr-open-check names no command'
+    timeout = float(os.environ.get('FM_PR_OPEN_CHECK_TIMEOUT', PRE_OPEN_TIMEOUT))
+    try:
+        run = subprocess.run([*argv, task], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return f'unknown {repo} pre-open check timed out after {timeout:g}s'
+    except (OSError, ValueError) as error:
+        return f'unknown {repo} pre-open check failed to run: {error}'.replace('\n', ' ')[:200]
+    if run.returncode == 0:
+        return None
+    if run.returncode == 1:
+        first = (run.stdout.strip().splitlines() or [''])[0].strip().removeprefix('hold: ').strip()
+        return f'hold {first or "the home pre-open check holds this PR opening"}'
+    return f'unknown {repo} pre-open check exited {run.returncode}'
+
+
 def gate(project, name, task=None):
     """The worker's pre-PR check as one line: `hold <reason>` (a task no-PR order, a project freeze, then the PR drain),
     `unknown <owner/repo> <why>`, `open <owner/repo>`, or `none` off github.com.
+    After the freeze and before the drain, a home's config/pr-open-check command (pre_open_hold) may hold or read unknown,
+    for every class, drain-exempt ones included: the home's command decides its own exemptions.
     The PR drain holds a PR opening, never a ship start: while state() reads `on` for the project (only a project
     config/pr-drain-projects lists, which is PropertyCompass2 in practice), a task whose declared class is not a drain
     exemption (DRAIN_OPEN: not lee-explicit, which only skips the CI-slots and branch caps) gets `hold`. An unreadable drain state never holds (state() already says `unknown`).
@@ -469,6 +511,9 @@ def gate(project, name, task=None):
     frozen = freeze_hold(project, name)
     if frozen is not None:
         return frozen.replace('unknown ', f'unknown {repo} ', 1) if frozen.startswith('unknown ') else frozen
+    held = pre_open_hold(task, repo)
+    if held is not None:
+        return held
     if task_drain_class(task) in DRAIN_OPEN:
         return f'open {repo}'
     drain = state(project, name).split()
