@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--landing-exempt] [--reuse-brief] [--top-stream-override <reason>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--trigger <class>] [--request <id>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--landing-exempt] [--reuse-brief] [--top-stream-override <reason>] [--spawn-gate-override <reason>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--trigger <class>] [--request <id>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--trigger <class>] [--request <id>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] [--trigger <class>] [--request <id>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
@@ -315,6 +315,11 @@
 #   (bin/fm-top-stream-guard.py owns the rule). An exempt PR-drain class, a scout, a secondmate and
 #   a relaunch are never refused; --top-stream-override <reason> launches anyway and, once the
 #   launch succeeds, appends the reason to data/top-stream-overrides.log.
+#   Spawn gate: a fresh ship or scout (never a secondmate or a relaunch) first runs an executable config/spawn-gate as
+#   `config/spawn-gate <task-id> <project-dir> <kind>`, before anything is created. Exit 0 launches; exit 1 refuses
+#   (exit 1, its output printed); any other exit prints a warning and launches. --spawn-gate-override <reason> launches
+#   past a refusal and, once the launch succeeds, appends the reason to data/spawn-gate-overrides.log. No file, or a
+#   file that is not executable, changes nothing.
 #   Batch-overlap check: a fresh ship in a delivery mode that opens a PR (not local-only) is refused (exit 1,
 #   nothing created) unless bin/fm-batch-overlap.sh check finds it covered: a Fable 5.2 verdict from the last 24 hours
 #   lists it, or its brief has a "Batch-overlap: <reason>" line (that script owns the rule, the verdict format and the
@@ -1200,6 +1205,7 @@ REQUEST_SET=0
 REUSE_BRIEF=0
 LANDING_EXEMPT=0
 TOP_STREAM_OVERRIDE=
+SPAWN_GATE_OVERRIDE=
 # A capacity deferral leaves the brief in place for a later, intended retry, so it records the brief's hash;
 # the brief age check passes a retry of that same unchanged brief and still refuses an edited or never-deferred one.
 brief_hash() {  # <file>
@@ -1238,6 +1244,7 @@ for a in "$@"; do
       ;;
     dispatch-override) DISPATCH_OVERRIDE=$a ;;
     top-stream-override) TOP_STREAM_OVERRIDE=$a ;;
+    spawn-gate-override) SPAWN_GATE_OVERRIDE=$a ;;
     hermes-profile)
       HERMES_PROFILE=$a
       HERMES_PROFILE_SET=1
@@ -1308,6 +1315,8 @@ for a in "$@"; do
   --landing-exempt) LANDING_EXEMPT=1 ;;
   --top-stream-override) want_value='top-stream-override' ;;
   --top-stream-override=*) TOP_STREAM_OVERRIDE=${a#--top-stream-override=} ;;
+  --spawn-gate-override) want_value='spawn-gate-override' ;;
+  --spawn-gate-override=*) SPAWN_GATE_OVERRIDE=${a#--spawn-gate-override=} ;;
   --herdr-resume-lock-wait) HERDR_RESUME_LOCK_WAIT=1 ;;
   --harness) want_value=harness ;;
   --harness=*)
@@ -2614,6 +2623,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
   [ "$LANDING_EXEMPT" -eq 0 ] || shared_args+=(--landing-exempt)
   [ "$REUSE_BRIEF" -eq 0 ] || shared_args+=(--reuse-brief)
   [ -z "$TOP_STREAM_OVERRIDE" ] || shared_args+=(--top-stream-override "$TOP_STREAM_OVERRIDE")
+  [ -z "$SPAWN_GATE_OVERRIDE" ] || shared_args+=(--spawn-gate-override "$SPAWN_GATE_OVERRIDE")
   [ "$ACCOUNT_SET" -eq 0 ] || shared_args+=(--account "$ACCOUNT_ARG")
   for pair in "${POS[@]}"; do
     case "$pair" in
@@ -4935,6 +4945,26 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ]; then
   [ -z "$TOP_STREAM_OVERRIDE" ] || SPAWN_TOP_GUARD_ARGS+=(--override "$TOP_STREAM_OVERRIDE")
   SPAWN_TOP_GUARD_CONFIG=$(fm_project_capacity_config_dir "$FM_HOME" "$CONFIG") || SPAWN_TOP_GUARD_CONFIG=$CONFIG
   SPAWN_TOP_OVERRIDE_LINE=$(FM_HOME=$FM_HOME python3 "$FM_ROOT/bin/fm-top-stream-guard.py" check "$ID" "$SPAWN_TOP_GUARD_CONFIG" ${SPAWN_TOP_GUARD_ARGS[@]+"${SPAWN_TOP_GUARD_ARGS[@]}"}) || exit 1
+fi
+# Home-declared spawn gate (config/spawn-gate): a home's own pre-spawn check, so a scout or a hand spawn cannot skip it.
+# Called as <gate> <task-id> <project-dir> <kind> before anything is created: exit 0 launches, exit 1 refuses, any other
+# exit warns and launches. An override's log line is appended only after the launch succeeds (below, next to the ledger).
+SPAWN_GATE_OVERRIDE_LINE=
+if [ "$RELAUNCH" -eq 0 ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; } && [ -f "$CONFIG/spawn-gate" ] && [ -x "$CONFIG/spawn-gate" ]; then
+  spawn_gate_rc=0
+  SPAWN_GATE_OUT=$("$CONFIG/spawn-gate" "$ID" "$PROJ_ABS" "$KIND" 2>&1 </dev/null) || spawn_gate_rc=$?
+  case "$spawn_gate_rc" in
+  0) : ;;
+  1)
+    if [ -z "$SPAWN_GATE_OVERRIDE" ]; then
+      printf '%s\n' "$SPAWN_GATE_OUT" >&2
+      echo "error: spawn refused by config/spawn-gate for task $ID; fix what it names, or pass --spawn-gate-override '<one-line reason>' (logged to data/spawn-gate-overrides.log)" >&2
+      exit 1
+    fi
+    SPAWN_GATE_OVERRIDE_LINE="$(date -u +%Y-%m-%dT%H:%M:%SZ) $ID ${SPAWN_GATE_OVERRIDE//[$'\n\r']/ }"
+    ;;
+  *) echo "warning: spawn gate config/spawn-gate exited $spawn_gate_rc for task $ID; launching anyway" >&2 ;;
+  esac
 fi
 # Batch-overlap check (bin/fm-batch-overlap.sh owns the rule): a fresh ship that opens a PR needs a recent review
 # verdict or a brief line. FM_BATCH_OVERLAP_OVERRIDE logs a reason once the launch succeeds (below, next to the ledger);
@@ -9794,6 +9824,8 @@ LEDGER_TRIGGER_ARGS=()
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" "$LEDGER_EVENT" "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" "${EFFORT:-default}" "${LEDGER_TRIGGER_ARGS[@]}" || true
 [ -z "$SPAWN_TOP_OVERRIDE_LINE" ] || printf '%s\n' "$SPAWN_TOP_OVERRIDE_LINE" >>"$DATA/top-stream-overrides.log" ||
   echo "warning: could not append the top-stream override for task $ID to $DATA/top-stream-overrides.log" >&2
+[ -z "$SPAWN_GATE_OVERRIDE_LINE" ] || printf '%s\n' "$SPAWN_GATE_OVERRIDE_LINE" >>"$DATA/spawn-gate-overrides.log" ||
+  echo "warning: could not append the spawn-gate override for task $ID to $DATA/spawn-gate-overrides.log" >&2
 [ -z "$SPAWN_BATCH_OVERRIDE_LINE" ] || printf '%s\n' "$SPAWN_BATCH_OVERRIDE_LINE" >>"$DATA/batch-overlap-overrides.log" ||
   echo "warning: could not append the batch-overlap override for task $ID to $DATA/batch-overlap-overrides.log" >&2
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
