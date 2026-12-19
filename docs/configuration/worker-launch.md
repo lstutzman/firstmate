@@ -266,6 +266,16 @@ The text is static and never executed or expanded, and an edit takes effect when
 
 `bin/fm-branch-prompt.sh`'s header owns the placement rule and how it keeps the prompt cache stable.
 
+## Home spawn gate (config/spawn-gate)
+
+An executable `config/spawn-gate` file lets a home run its own check before every fresh ship or scout spawn.
+`bin/fm-spawn.sh` calls it as `config/spawn-gate <task-id> <project-dir> <kind>` (kind is `ship` or `scout`) before it creates anything.
+Exit 0 launches.
+Exit 1 refuses the spawn and prints the gate's output.
+Any other exit prints a warning and launches.
+A relaunch and a secondmate spawn never run it, and a missing or non-executable file changes nothing.
+`--spawn-gate-override "<reason>"` launches past a refusal and, once the launch succeeds, appends one line (time, task, reason) to `data/spawn-gate-overrides.log`.
+
 ## Herdr lifecycle spawn guard (config/herdr-lifecycle-spawn-guard)
 
 The optional local, gitignored `config/herdr-lifecycle-spawn-guard` presence flag opts this home into refusing, at spawn, a ship or scout brief that drives Herdr lifecycle without the Herdr isolation contract.
