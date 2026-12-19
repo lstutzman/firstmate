@@ -91,7 +91,7 @@ gate is the worker's pre-PR check, run just before it opens a pull request (bin/
 a brief, passing the task id). It prints one line:
   hold <reason>               exit 1: a no-PR order, a PR freeze, the home's pre-open check or the PR drain applies, so the worker pushes its branch and stops
   open <owner/repo>           no hold applies
-  unknown <owner/repo> <why>  config/pr-freeze or the production version could not be read; never a silent open
+  unknown <owner/repo> <why>  config/pr-freeze, the production version or the home's pre-open check could not be read; never a silent open
   none                        the clone's origin is not on github.com (a task no-PR order still holds)
 No cap on open PRs exists: the CI slots cap running gates, never open PRs (Lee, main chat, 2026-11-24T07:55:24Z: "I don't
 want you limiting the number of slots or anything like that. We need to keep pressing."). Four things hold, in this order:
