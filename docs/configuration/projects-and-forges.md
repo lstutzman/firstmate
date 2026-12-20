@@ -121,6 +121,7 @@ Records come from every local home on this machine and from a remote home's cach
 A home whose parent is on another machine cannot read the parent's tree, so it counts its own tree and the summaries it holds, and names the other homes' records as unread; the root home's count, which reads every home, is the fleet total.
 `bin/fm-spawn.sh` reads GitHub before it takes the project lock and the task records under it, and defers a fresh ship at or above the cap like a landing-lag deferral: it creates nothing, leaves the backlog item queued, prints one `deferred:` line naming the count, the cap and the three parts, and exits 75.
 A relaunch, a scout and a secondmate are never held, and neither is a project the drain does not list.
+A ship whose branch is already one of the counted working branches (an open PR's head, a parked branch or a ship in flight, for example a pushed stack child relaunched after its parent merged) is not held either, because it adds no working branch; it prints one `branch-cap: task <id> resumes counted branch <branch> at <n> of <cap>` line on stderr, and its branch still counts once.
 A production hotfix ship, one spawned with `--base-branch main` (the hotfix and emergency lanes), is never held either, because it adds no drift from staging (Lee, main chat, 2026-12-06T20:18:21Z: "We cannot have a hotfix take seven hours. If there had been an actual emergency ... it has to be able to be done in about less than 30 minutes").
 A ship spawned with `--landing-exempt` is held like any other fresh ship, because it still adds a branch.
 A ship that opens a pull request and declares a PR-drain exemption class with `bin/fm-brief.sh --pr-drain <class>` is not held either: `cve`, `security`, `sdlc-fix`, `brittle-test`, `gate-speed` or `lee-explicit` (the SDLC and gate-speed work, high and critical security fixes, and work Lee named), the list `bin/fm-pr-drain.py branch-exempt` reads from the drain's own exemption classes (Lee's standing rule, main chat 2026-12-06T13:55:34Z, routed by main, corr c7c59ca1084d78a8).
@@ -292,7 +293,7 @@ The stored brief is not rewritten, so the steer text states the new base and the
 
 The capacity guards treat a stacked ship like any other fresh ship.
 It holds one project place and one working branch, counted once under its branch name and then as an open PR.
-The landing lag and the branch cap hold it, because stacking does not reduce its branch count; only the `--base-branch main` hotfix lane is exempt.
+The landing lag and the branch cap hold it, because stacking does not reduce its branch count; only the `--base-branch main` hotfix lane is exempt, and the branch cap admits a ship that resumes an already-counted branch ([Branch cap](#branch-cap-configpr-drain-projects)).
 The project's merger lands each PR, and `bin/fm-pr-merge.sh --stack` merges a GitHub stacked pull request set in attended posture.
 GitHub retargets the child to the parent's base only when the parent's head branch is deleted on merge, so the Definition of done tells the worker to retarget a PR still based on a merged or deleted parent branch with `gh pr edit <n> --base <parent's base>` and recheck it before it reports the PR ready.
 The single-PR path of `bin/fm-pr-merge.sh` also refuses a GitHub PR whose base is a merged, closed or deleted parent branch, and prints that retarget command.
