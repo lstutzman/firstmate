@@ -29,9 +29,11 @@
 # its captain-held task is no longer an open status decision, so the hold stays
 # governed by its own lifecycle.
 #
-# A first-time record also calls bin/fm-post-merge-update.sh, which
-# fast-forwards every home when the merge was firstmate's own and this is the
-# primary home; a secondmate or office home's merge reaches the primary through
+# Every record, first-time or already-recorded, also calls
+# bin/fm-post-merge-update.sh launch, which fast-forwards every home when the
+# merge was firstmate's own and this is the primary home (its per-PR marker
+# makes the repeat a no-op, and the repeat covers a crash between the marker
+# commit and the first launch); a secondmate or office home's merge reaches the primary through
 # the parent-channel line above, which the primary's watcher scans.
 #
 # Sourced by bin/fm-pr-merge.sh, bin/fm-watch.sh, and tests. No side effects on
@@ -126,6 +128,8 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
     FM_MERGE_OUTCOME_ALREADY_RECORDED=true
     fm_lock_release "$lock"
     fm_merge_outcome_close_asks "$state" "$id" "$FM_PR_URL" || true
+    # A crash between the marker and the launch below leaves no other path to the update; launch is idempotent per PR.
+    "$_FM_MERGE_OUTCOME_LIB_DIR/fm-post-merge-update.sh" launch "$home" "$state" "$id" "$FM_PR_URL" >/dev/null 2>&1 || true
     return 0
   fi
 

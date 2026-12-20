@@ -82,6 +82,15 @@ report() {
   )
 }
 
+report_again() {  # <world> <id>: re-report the same task's merge
+  local w=$1 id=$2
+  (
+    # shellcheck source=bin/fm-merge-outcome-lib.sh
+    . "$w/root/bin/fm-merge-outcome-lib.sh"
+    PATH="$w/fakebin:$PATH" fm_merge_outcome_report "$w/home" "$w/home/state" "$id" "$FM_URL/9" self
+  )
+}
+
 scan() {  # <world> [home]
   PATH="$1/fakebin:$PATH" "$1/root/bin/fm-post-merge-update.sh" scan "${2:-$1/home}" "${2:-$1/home}/state"
 }
@@ -266,7 +275,30 @@ test_hung_child_read_does_not_hold_up_launch() {
   pass "a hung child gh read never holds up a merge the primary records"
 }
 
+# A crash after the notified marker but before the launch call must not lose
+# the update: the already-recorded path launches, and launch stays idempotent.
+test_crash_after_marker_still_starts_one_update() {
+  local w launch metas id=task-crash
+  w=$(new_world crash)
+  launch="$w/root/bin/fm-post-merge-update.sh"
+  cp "$launch" "$w/launch.real"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$launch"
+  report "$w" "$w/home" "$w/fmproject" "$FM_URL/9" || fail "first report failed"
+  settle
+  [ "$(calls "$w")" = 0 ] || fail "the failed launch still started an update"
+  cp "$w/launch.real" "$launch"
+  metas=("$w"/home/state/task-*.meta)
+  id=$(basename "${metas[0]}" .meta)
+  report_again "$w" "$id" || fail "second report failed"
+  wait_calls "$w" 1 || fail "the already-recorded path started no update"
+  report_again "$w" "$id" || fail "third report failed"
+  settle
+  [ "$(calls "$w")" = 1 ] || fail "expected one update after repeats, got $(calls "$w")"
+  pass "an already-recorded merge whose launch failed starts exactly one update"
+}
+
 fm_test_run test_firstmate_merge_starts_one_update \
+  test_crash_after_marker_still_starts_one_update \
   test_child_reported_merge_starts_one_update \
   test_same_pr_via_both_paths_starts_one \
   test_other_repo_unmerged_and_old_lines_start_none \

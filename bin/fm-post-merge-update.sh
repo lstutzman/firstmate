@@ -2,9 +2,9 @@
 # Fast-forward every firstmate home after a firstmate merge.
 #
 # Two paths start an update, and only the primary home ever acts on either:
-#   - launch: bin/fm-merge-outcome-lib.sh calls it once per merge it newly
-#     records (its notified marker already deduplicates a merge seen by both
-#     bin/fm-pr-merge.sh and the merge poll). The task's recorded project=
+#   - launch: bin/fm-merge-outcome-lib.sh calls it on every merge record,
+#     including one already recorded, so a crash between its notified marker
+#     and the launch is retried on the next report. The task's recorded project=
 #     (state/<id>.meta) must share firstmate's own repository lineage
 #     (fm_role_self_repo).
 #   - scan: bin/fm-watch.sh runs it every cycle. It reads only the bytes
