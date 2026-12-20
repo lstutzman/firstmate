@@ -126,6 +126,8 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
     FM_MERGE_OUTCOME_ALREADY_RECORDED=true
     fm_lock_release "$lock"
     fm_merge_outcome_close_asks "$state" "$id" "$FM_PR_URL" || true
+    # A crash between the marker and the launch below leaves no other path to the update; launch is idempotent per PR.
+    "$_FM_MERGE_OUTCOME_LIB_DIR/fm-post-merge-update.sh" launch "$home" "$state" "$id" "$FM_PR_URL" >/dev/null 2>&1 || true
     return 0
   fi
 
