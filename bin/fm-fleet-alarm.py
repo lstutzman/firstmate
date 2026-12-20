@@ -188,7 +188,8 @@ and a branch whose latest Navigator action is skipped (triaged and kept) raises 
 The home registered as navigator in data/secondmates.md supplies data/parked-release/releases.tsv (override FM_PARKED_RELEASE_RECORD).
 Its fields are epoch, UTC time, task, branch, action (released, returned, opened, expired, or skipped), and detail.
 The sibling exclude.tsv has task and reason. The sibling stacks.tsv has task, branch and parent: a stack child whose parent branch is
-owned or is the head of an open PR counts as owned, so it raises no orphan finding. Absent or unreadable files supply no records.
+owned or is the head of an open PR counts as owned (down a chain, in any row order), so it raises no orphan finding;
+it routes like its parent, or to the Navigator when the parent is only an open PR head. Absent or unreadable files supply no records.
 Failed or cut-short branch inventory reads freeze the findings and clocks for that repository. Reader failures raise the existing
 stuck-read:<owner/repo> tool finding after persist_polls polls. Partial ownership reads are named in the timer's RUN-RESULT summary.
 The branches-ahead reader runs last, reuses its answer for ten minutes, and trusts it for up to three hours if a refresh fails.
@@ -1566,10 +1567,17 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids, stacks=()):
     latest = {branch: (at, task, action, detail) for at, task, branch, action, detail in entries if at <= now}
     owned = {branch: label for _, branch, label in rows}
     # A stack child (stacks.tsv: task, branch, parent) waiting on a parent that is owned or an open PR head is owned too.
+    # It routes like its parent; a child of an open PR head alone has no owning home. Repeat until no child joins.
     heads = obs.get('heads') or ()
-    for task, branch, parent in stacks:
-        if parent in owned or parent in heads:
-            owned.setdefault(branch, f'{task} stack on {parent}')
+    grown = True
+    while grown:
+        grown = False
+        for task, branch, parent in stacks:
+            if branch in owned or (parent not in owned and parent not in heads):
+                continue
+            label = owned.get(parent, '')
+            owned[branch] = f"{task} {label.partition(' ')[2]}".rstrip() if label else ''
+            grown = True
 
     def kept(branch):
         return (not non_code(branch) and owned.get(branch, '').split(' ', 1)[0] not in excluded
