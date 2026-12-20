@@ -874,7 +874,8 @@ PY2
   assert_equals "ahead o/r 3
 branch fm/a 2
 branch fm/b 7
-branch fm/c 1" "$("$DRAIN" branches-ahead "$PROJECT")" "branches-ahead did not list, across pages, only the branches with commits ahead of staging and no open PR"
+branch fm/c 1
+open fm/has-pr" "$("$DRAIN" branches-ahead "$PROJECT")" "branches-ahead did not list, across pages, only the branches with commits ahead of staging and no open PR, then an open line for each open-PR head"
   assert_contains "$(FAKE_GH_FAIL=1 "$DRAIN" branches-ahead "$PROJECT")" "unknown o/r GitHub unreadable: HTTP 502" "an unreadable GitHub was read as no branches"
   printf '%s\n' 'not json' > "$GHDATA/refs-c2.json"
   assert_contains "$("$DRAIN" branches-ahead "$PROJECT")" "unknown o/r GitHub unreadable" "a cut-short second page was read as the whole list"

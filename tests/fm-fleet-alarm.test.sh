@@ -3320,6 +3320,26 @@ stuck_tick 1
 [ "$(stuck_events working 'stuck-orphan-o-r-fm-unskipped\]')" -eq 1 ] || fail 'a returned row after the skip must let the orphan alarm fire'
 pass 'a skipped Navigator row handles an orphan branch until a later row supersedes it'
 
+# A stack child listed in the Navigator's stacks.tsv is owned while its parent is owned or the head of an open PR (the open lines
+# of branches-ahead are never ahead branches). A parent that is neither, a missing row, or an unreadable file leaves it an orphan.
+stacks="${fm_record%/*}/stacks.tsv"
+stuck_rows 'row inflight fm/parent-owned task-p in home-y'
+stuck_ahead 'ahead o/r 5' 'branch fm/kid-owned 1' 'branch fm/kid-pr 1' 'branch fm/kid-landed 1' 'branch fm/kid-norow 1' 'branch fm/parent-owned 2' 'open fm/parent-pr' 'open fm/kid-pr'
+printf 'q-1\tfm/kid-owned\tfm/parent-owned\nq-2\tfm/kid-pr\tfm/parent-pr\nq-3\tfm/kid-landed\tfm/parent-landed\n' > "$stacks"
+stuck_tick 1
+stuck_tick $((25 * 3600))
+stuck_tick 1
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-kid-owned\]')" -eq 0 ] || fail 'a stack child of an owned parent must not alarm'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-kid-pr\]')" -eq 0 ] || fail 'a stack child of an open-PR head must not alarm'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-kid-landed\]')" -eq 1 ] || fail 'a stack child whose parent is neither owned nor an open PR head must alarm'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-kid-norow\]')" -eq 1 ] || fail 'a child with no stacks.tsv row must alarm'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-parent-pr\]')" -eq 0 ] || fail 'an open-PR head listed by an open line must never count as an ahead branch'
+printf '\377' > "$stacks"
+stuck_tick 1
+[ "$(stuck_events resolved 'stuck-orphan-o-r-fm-kid-pr\]')" -eq 0 ] || fail 'an unreadable stacks.tsv must supply no records, not clear or fire early'
+rm "$stacks"
+pass 'a stacks.tsv child of an owned parent or an open-PR head is owned; a landed parent, a missing row or an unreadable file leaves it an orphan'
+
 # Failed and partial reads preserve the previous findings and clocks.
 read_failures() { grep -c 'Stuck-branch reader failed' "$status" || true; }
 stuck_count 7
