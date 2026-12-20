@@ -3163,6 +3163,29 @@ stuck_count 8
 stuck_tick 1
 pass 'free places use the opener ceiling (threshold - 1) and inflight rows fill places'
 
+# A branch the Navigator released that is still running pre-PR checks (no PR, not pushed, no home row) takes its place until its
+# PR opens or the release ends: 6 eligible plus 1 released branch is the opener ceiling of 7, so nothing is overdue. With 6 eligible
+# and nothing released, the place is still overdue.
+stuck_rows 'row parked fm/waiting task-waiting on slarti'
+stuck_ahead 'ahead o/r 0'
+before=$(stuck_events working "$free_key")
+stuck_count 6
+stuck_tick 1
+stuck_record "$((at + 60))" task-prepr fm/prepr released 'free 1 eligible 6'
+stuck_tick 120
+stuck_ahead 'ahead o/r 0'
+stuck_tick 1
+stuck_tick 3600
+[ "$(stuck_events working "$free_key")" -eq "$before" ] || fail 'a released branch still running pre-PR checks must keep its place taken'
+stuck_record "$at" task-prepr fm/prepr opened 'https://example.test/o/r/pull/1'
+stuck_tick 1
+stuck_tick 1
+stuck_tick 1860
+[ "$(stuck_events working "$free_key")" -eq "$((before + 1))" ] || fail 'a branch whose PR opened must free its place when the count did not rise'
+stuck_count 8
+stuck_tick 1
+pass 'a released branch with no PR yet keeps its place taken until its PR opens or the release ends'
+
 # Free places with no parked branch left to release stay quiet: only excluded or in-flight work, then an empty queue.
 stuck_rows 'row parked fm/excluded-parked pc-6360-osm-credit on slarti' 'row inflight fm/busy task-busy on slarti'
 printf 'pc-6360-osm-credit\tsuperseded by the spec-locator fix\n' > "$TMP_ROOT/exclude.tsv"
@@ -3211,6 +3234,7 @@ stuck_tick 1
 # fm/next opens its PR while another PR merges, so the count stays 6. The cached branch list was read
 # before the release, so its absence proves nothing until the next read retires the used place.
 stuck_rows 'row parked fm/back task-back on slarti'
+stuck_record "$((at + 1))" task-next fm/next opened 'https://example.test/o/r/pull/2'
 stuck_tick 2
 stuck_tick 1801
 [ "$(stuck_events working "$free_key")" -eq "$((before + 1))" ] || fail 'a branch list read before the release must not free its place'
