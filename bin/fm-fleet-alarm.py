@@ -187,7 +187,9 @@ complete poll that saw it in that state. Screenshot and scratch branches and tas
 and a branch whose latest Navigator action is skipped (triaged and kept) raises no orphan finding.
 The home registered as navigator in data/secondmates.md supplies data/parked-release/releases.tsv (override FM_PARKED_RELEASE_RECORD).
 Its fields are epoch, UTC time, task, branch, action (released, returned, opened, expired, or skipped), and detail.
-The sibling exclude.tsv has task and reason. Absent or unreadable files supply no records.
+The sibling exclude.tsv has task and reason. The sibling stacks.tsv has task, branch and parent: a stack child whose parent branch is
+owned or is the head of an open PR counts as owned (down a chain, in any row order), so it raises no orphan finding;
+it routes like its parent, or to the Navigator when the parent is only an open PR head. Absent or unreadable files supply no records.
 Failed or cut-short branch inventory reads freeze the findings and clocks for that repository. Reader failures raise the existing
 stuck-read:<owner/repo> tool finding after persist_polls polls. Partial ownership reads are named in the timer's RUN-RESULT summary.
 The branches-ahead reader runs last, reuses its answer for ten minutes, and trusts it for up to three hours if a refresh fails.
@@ -1423,10 +1425,10 @@ def navigator_records(home_ids):
     if not path:
         home = next((home for home, name in home_ids.items() if name == 'navigator'), None)
         if home is None:
-            return [], set()
+            return [], set(), []
         path = Path(home) / 'data' / 'parked-release' / 'releases.tsv'
     path = Path(path)
-    entries, excluded = [], set()
+    entries, excluded, stacks = [], set(), []
     try:
         if path.is_file() and not path.is_symlink():
             with path.open('rb') as handle:
@@ -1448,7 +1450,16 @@ def navigator_records(home_ids):
             excluded = {line.split('\t', 1)[0] for line in exclude.read_text().splitlines()}
     except (OSError, UnicodeError):
         pass
-    return entries, excluded
+    try:
+        stack_file = path.with_name('stacks.tsv')
+        if stack_file.is_file() and not stack_file.is_symlink():
+            for line in stack_file.read_text().splitlines():
+                fields = line.split('\t')
+                if len(fields) >= 3 and all(fields[:3]):
+                    stacks.append(tuple(fields[:3]))
+    except (OSError, UnicodeError):
+        stacks = []
+    return entries, excluded, stacks
 
 
 def releases_by_repo(entries, observations, default_repo):
@@ -1547,7 +1558,7 @@ def release_text(repo, count, bounds, now, on_since=None):
     return f'released at {lift} (count not recorded); now {count}'
 
 
-def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
+def stuck_update(state, obs, now, cfg, entries, excluded, home_ids, stacks=()):
     """Advance branch findings from a complete poll and return (key, opens, text, target) changes."""
     repo, threshold, count, rows, partial, ahead = (obs[k] for k in ('repo', 'threshold', 'count', 'rows', 'partial', 'ahead'))
     if count is None or rows is None or partial or ahead is None:
@@ -1555,6 +1566,18 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids):
 
     latest = {branch: (at, task, action, detail) for at, task, branch, action, detail in entries if at <= now}
     owned = {branch: label for _, branch, label in rows}
+    # A stack child (stacks.tsv: task, branch, parent) waiting on a parent that is owned or an open PR head is owned too.
+    # It routes like its parent; a child of an open PR head alone has no owning home. Repeat until no child joins.
+    heads = obs.get('heads') or ()
+    grown = True
+    while grown:
+        grown = False
+        for task, branch, parent in stacks:
+            if branch in owned or (parent not in owned and parent not in heads):
+                continue
+            label = owned.get(parent, '')
+            owned[branch] = f"{task} {label.partition(' ')[2]}".rstrip() if label else ''
+            grown = True
 
     def kept(branch):
         return (not non_code(branch) and owned.get(branch, '').split(' ', 1)[0] not in excluded
@@ -1846,15 +1869,18 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None, top
         if not (cached and 0 <= time.time() - cached['at'] < STUCK_AHEAD_REFRESH):
             try:
                 out = read(['python3', BIN / 'fm-pr-drain.py', 'branches-ahead', obs['project']], 1).strip().splitlines()
-                if out and out[0].split() == ['ahead', repo, str(len(out) - 1)]:
-                    ahead = {branch: int(n) for kind, branch, n in (row.split() for row in out[1:])
-                             if kind == 'branch' and int(n) > 0}
-                    if len(ahead) == len(out) - 1:
-                        cached = ahead_cache[repo] = {'at': time.time(), 'ahead': ahead}
+                if out and out[0].split()[:2] == ['ahead', repo]:
+                    # `branch <name> <n>` lines come first, then `open <name>` lines (heads of open PRs, never ahead branches).
+                    rows = [row.split() for row in out[1:]]
+                    ahead = {row[1]: int(row[2]) for row in rows if len(row) == 3 and row[0] == 'branch' and int(row[2]) > 0}
+                    heads = {row[1] for row in rows if len(row) == 2 and row[0] == 'open'}
+                    if len(ahead) == len(out) - 1 - len(heads) and out[0].split()[2] == str(len(ahead)):
+                        cached = ahead_cache[repo] = {'at': time.time(), 'ahead': ahead, 'heads': sorted(heads)}
             except (ValueError, IndexError):
                 pass
         if cached and 0 <= time.time() - cached['at'] < STUCK_AHEAD_MAX_AGE:
             obs['ahead'], obs['ahead_at'] = cached['ahead'], cached['at']
+            obs['heads'] = set(cached.get('heads', ()))
         else:
             ahead_cache.pop(repo, None)
             findings['stuck-read:' + repo] = (f'Stuck-branch reader failed for {repo}: bin/fm-pr-drain.py branches-ahead gave no '
@@ -2182,11 +2208,11 @@ def check(channel):
                              for key in retired_parked_keys(STATE / 'fleet-alarm.status')]
             parked_keys_retired = True
         if stuck and 'config' not in raw:
-            entries, excluded = navigator_records(home_ids)
+            entries, excluded, stacks = navigator_records(home_ids)
             releases = releases_by_repo(entries, stuck, default_release_repo)
             for repo, obs in sorted(stuck.items()):
                 stuck_changes.extend(stuck_update(stuck_state.setdefault(repo, {}), obs, now, cfg,
-                                                 releases.get(repo, ()), excluded, home_ids))
+                                                 releases.get(repo, ()), excluded, home_ids, stacks))
         if stuck_changes and channel == 'timer':
             status_path = STATE / 'fleet-alarm.status'
             with status_path.open('a') as status:

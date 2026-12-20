@@ -81,7 +81,8 @@ bin/fm-project-capacity-lib.sh (fm_project_branches) owns the other two parts an
 ship at the cap.
 branches-ahead prints the remote branches that carry commits ahead of origin's `staging` and have no open PR, from
 GitHub's GraphQL API (read-only; bin/fm-fleet-alarm.py's stuck-branch alarm reads it; FM_PR_DRAIN_TIMEOUT bounds each page):
-  ahead <owner/repo> <n>      n such branches, then one `branch <name> <commits-ahead>` line for each
+  ahead <owner/repo> <n>      n such branches, then one `branch <name> <commits-ahead>` line for each, then one
+                              `open <name>` line for each branch that is the head of an open PR (not counted in n)
   unknown <owner/repo> <why>  GitHub could not be read, or a page of it was cut short
   none                        the clone's origin is not on github.com
 `staging`, the default branch and the landing vehicles (head branch under `landing/`: piles and release cuts, which Slarti
@@ -310,12 +311,12 @@ LANDING_HEAD = 'landing/'
 
 def branches_ahead(project):
     """Branches with commits ahead of staging and no open PR, as `ahead <owner/repo> <n>` and one `branch <name> <n>` line
-    each. Branch.compare(headRef: staging) takes the branch as base, so its behindBy is the branch's commits ahead of staging."""
+    each, then one `open <name>` line for every branch that is the head of an open PR (same read). Branch.compare(headRef: staging) takes the branch as base, so its behindBy is the branch's commits ahead of staging."""
     repo = repo_of(project)
     if not repo:
         return 'none'
     owner, name = repo.split('/')
-    found, after = [], None
+    found, heads, after = [], [], None
     try:
         for _ in range(AHEAD_PAGES):
             argv = ['gh', 'api', 'graphql', '-f', f'query={AHEAD_QUERY}', '-f', f'owner={owner}', '-f', f'name={name}']
@@ -328,13 +329,16 @@ def branches_ahead(project):
             data = json.loads(result.stdout)['data']['repository']
             skip = {PROMOTION_HEAD, (data.get('defaultBranchRef') or {}).get('name')}
             for node in data['refs']['nodes']:
+                if node['associatedPullRequests']['totalCount']:
+                    heads.append(node['name'])
                 ahead = (node.get('compare') or {}).get('behindBy')
                 if (isinstance(ahead, int) and ahead > 0 and node['name'] not in skip and not node['name'].startswith(LANDING_HEAD)
                         and not node['associatedPullRequests']['totalCount']):
                     found.append((node['name'], ahead))
             info = data['refs']['pageInfo']
             if not info['hasNextPage']:
-                return '\n'.join([f'ahead {repo} {len(found)}'] + [f'branch {n} {a}' for n, a in found])
+                return '\n'.join([f'ahead {repo} {len(found)}'] + [f'branch {n} {a}' for n, a in found]
+                                 + [f'open {n}' for n in heads])
             after = info['endCursor']
         raise ValueError(f'more than {AHEAD_PAGES} pages of branches')
     except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired, AttributeError) as error:

@@ -3320,6 +3320,46 @@ stuck_tick 1
 [ "$(stuck_events working 'stuck-orphan-o-r-fm-unskipped\]')" -eq 1 ] || fail 'a returned row after the skip must let the orphan alarm fire'
 pass 'a skipped Navigator row handles an orphan branch until a later row supersedes it'
 
+# A stack child listed in the Navigator's stacks.tsv is owned while its parent is owned or the head of an open PR (the open lines
+# of branches-ahead are never ahead branches). A parent that is neither, a missing row, or an unreadable file leaves it an orphan.
+stacks="${fm_record%/*}/stacks.tsv"
+stuck_rows 'row inflight fm/parent-owned task-p in home-y'
+stuck_ahead 'ahead o/r 7' 'branch fm/kid-owned 1' 'branch fm/kid-pr 1' 'branch fm/kid-landed 1' 'branch fm/kid-norow 1' 'branch fm/parent-owned 2' 'branch fm/chain-a 1' 'branch fm/chain-b 1' 'open fm/parent-pr' 'open fm/kid-pr'
+printf 'q-b\tfm/chain-b\tfm/chain-a\nq-a\tfm/chain-a\tfm/parent-pr\nq-1\tfm/kid-owned\tfm/parent-owned\nq-2\tfm/kid-pr\tfm/parent-pr\nq-3\tfm/kid-landed\tfm/parent-landed\n' > "$stacks"
+stuck_tick 1
+stuck_tick $((25 * 3600))
+stuck_tick 1
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-kid-owned\]')" -eq 0 ] || fail 'a stack child of an owned parent must not alarm'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-kid-pr\]')" -eq 0 ] || fail 'a stack child of an open-PR head must not alarm'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-kid-landed\]')" -eq 1 ] || fail 'a stack child whose parent is neither owned nor an open PR head must alarm'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-kid-norow\]')" -eq 1 ] || fail 'a child with no stacks.tsv row must alarm'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-parent-pr\]')" -eq 0 ] || fail 'an open-PR head listed by an open line must never count as an ahead branch'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-chain-a\]')" -eq 0 ] || fail 'a stack child of an open-PR head must not alarm'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-chain-b\]')" -eq 0 ] || fail 'a grandchild listed before its parent child must not alarm'
+printf '\377' > "$stacks"
+stuck_tick 1
+stuck_tick $((25 * 3600))
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-kid-owned\]')" -eq 1 ] || fail 'an unreadable stacks.tsv must supply no records, so an owned-parent child alarms'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-chain-b\]')" -eq 1 ] || fail 'an unreadable stacks.tsv must supply no records, so a grandchild alarms'
+rm "$stacks"
+pass 'a stacks.tsv child of an owned parent or an open-PR head is owned; a landed parent, a missing row or an unreadable file leaves it an orphan'
+
+# A released stack child with no PR routes like its parent: to the parent's owning home, or to the Navigator for an open-PR head.
+printf 'q-s\tfm/stack-slarti\tfm/parent-slarti\nq-n\tfm/stack-nav\tfm/parent-open\n' > "$stacks"
+stuck_rows 'row inflight fm/parent-slarti task-ps on slarti'
+stuck_ahead 'ahead o/r 3' 'branch fm/parent-slarti 2' 'branch fm/stack-slarti 1' 'branch fm/stack-nav 1' 'open fm/parent-open'
+stuck_record "$at" q-s fm/stack-slarti released
+stuck_record "$at" q-n fm/stack-nav released
+stuck_tick 1
+stuck_tick $((3 * 3600))
+[ "$(stuck_events working 'stuck-released-o-r-fm-stack-slarti\]')" -eq 1 ] || fail 'a released stack child must alarm after 3 hours'
+[ "$(stuck_events working 'stuck-released-o-r-fm-stack-nav\]')" -eq 1 ] || fail 'a released child of an open-PR head must alarm after 3 hours'
+assert_contains "$(cat "$HOME_FIX/send-fm-slarti")" 'fm/stack-slarti (q-s, slarti)' 'a stack child of a Slarti-held parent routes to Slarti'
+assert_contains "$(cat "$HOME_FIX/send-fm-navigator")" 'fm/stack-nav (q-n, no owning home)' 'a stack child of an open-PR head routes to the Navigator'
+[ "$(stuck_events working 'stuck-orphan-o-r-fm-stack-\(slarti\|nav\)\]')" -eq 0 ] || fail 'a released stack child must not be an orphan'
+rm "$stacks"
+pass 'a released stack child routes like its parent, or to the Navigator when the parent is only an open PR head'
+
 # Failed and partial reads preserve the previous findings and clocks.
 read_failures() { grep -c 'Stuck-branch reader failed' "$status" || true; }
 stuck_count 7
