@@ -177,8 +177,9 @@ vehicles, staging and the default branch left out), and the eligible count comes
 (the drain threshold, half the branch cap, minus 1) minus the eligible PR count and minus the inflight rows, never below 0, and none while the drain is on (it lifts only at its lift point). Each place starts aging when a complete poll first sees it free. A Navigator
 release between complete polls can account for a newly observed place. A place a release used is free again from the time of
 a later returned or expired record for that branch. It is retired once a branches-ahead read newer than the release no longer
-lists the branch and no home holds it, unless the release is the branch's latest record and younger than stuck_released_hours
-(a released branch still running pre-PR checks is unpushed, so it keeps its place until its PR opens or the release ends); a place the count still shows free then starts a new clock. Overdue places count only up
+lists the branch and no home holds it, unless that read shows no open PR for the branch and the release is its latest record and
+younger than stuck_released_hours (a released branch still running pre-PR checks is unpushed, so it keeps its place until its PR
+opens or the release ends); a place the count still shows free then starts a new clock. Overdue places count only up
 to the parked branches that could still be released (not scratch, not excluded, latest action not released), and each place
 ages from the later of its own start and the first complete poll that saw such a branch since none could be released. The
 repository finding clears when no place is overdue.
@@ -1596,7 +1597,7 @@ def stuck_update(state, obs, now, cfg, entries, excluded, home_ids, stacks=()):
     waits = unused_places(state, 0 if obs.get('drain') == 'on' else max(0, threshold - OPEN_CEILING_BELOW_DRAIN - count - inflight),
                           entries, now, latest,
                           lambda at, branch: (branch not in ahead and branch not in owned and obs['ahead_at'] > at
-                                              and (latest.get(branch, (0, '', ''))[2] != 'released'
+                                              and (branch in heads or latest.get(branch, (0, '', ''))[2] != 'released'
                                                    or now - at > cfg['stuck_released_hours'] * 3600)))
     if releasable:
         state.setdefault('releasable_since', now)
