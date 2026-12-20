@@ -86,6 +86,11 @@ SH
   ln -s "$ROOT/bin/fm-gate-refuse-lib.sh" "$fake/bin/fm-gate-refuse-lib.sh"
   # fm-pr-lib.sh: teardown uses its canonical task-ID validator for poll cleanup.
   ln -s "$ROOT/bin/fm-pr-lib.sh" "$fake/bin/fm-pr-lib.sh"
+  # Teardown publishes an unreported merge outcome before removing the poll;
+  # the authority read sources fm-afk-contract.sh.
+  ln -s "$ROOT/bin/fm-merge-outcome-lib.sh" "$fake/bin/fm-merge-outcome-lib.sh"
+  ln -s "$ROOT/bin/fm-merge-authority-lib.sh" "$fake/bin/fm-merge-authority-lib.sh"
+  ln -s "$ROOT/bin/fm-afk-contract.sh" "$fake/bin/fm-afk-contract.sh"
   # fm-dod-lib.sh (and the fm-brief-heading-lib.sh and fm-external-review-lib.sh
   # it sources from its own directory): teardown sources it for the shared
   # bounded remote-ref refresh before its landed-work check.
@@ -202,6 +207,11 @@ SH
   ln -s "$ROOT/bin/fm-gate-refuse-lib.sh" "$fake/bin/fm-gate-refuse-lib.sh"
   # fm-pr-lib.sh: teardown uses its canonical task-ID validator for poll cleanup.
   ln -s "$ROOT/bin/fm-pr-lib.sh" "$fake/bin/fm-pr-lib.sh"
+  # Teardown publishes an unreported merge outcome before removing the poll;
+  # the authority read sources fm-afk-contract.sh.
+  ln -s "$ROOT/bin/fm-merge-outcome-lib.sh" "$fake/bin/fm-merge-outcome-lib.sh"
+  ln -s "$ROOT/bin/fm-merge-authority-lib.sh" "$fake/bin/fm-merge-authority-lib.sh"
+  ln -s "$ROOT/bin/fm-afk-contract.sh" "$fake/bin/fm-afk-contract.sh"
   # fm-dod-lib.sh (and the fm-brief-heading-lib.sh and fm-external-review-lib.sh
   # it sources from its own directory): teardown sources it for the shared
   # bounded remote-ref refresh before its landed-work check.
