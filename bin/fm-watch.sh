@@ -2844,7 +2844,7 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
 # at the next check. A declaration with no named log is not covered.
 job_wait_steer_if_done() {  # <task>
   local task=$1 rec check sent
-  local last at log marker host rest tail_out last_line
+  local last at log marker host rest tail_out last_line err
   rec="$STATE/$task.job-wait"; check="$STATE/.job-wait-check-$task"; sent="$STATE/.job-wait-steered-$task"
   [ -f "$rec" ] || return 0
   last=$(status_wait_line "$STATE/$task.status")
@@ -2874,10 +2874,12 @@ job_wait_steer_if_done() {  # <task>
   last_line=$(printf '%s\n' "$tail_out" | grep -v '^[[:space:]]*$' | tail -n 1)
   case "$last_line" in *"$marker"*) ;; *) return 0 ;; esac
   # A plain text steer: fm-send's --notice is for secondmates only and refuses a crew task.
-  if ! "${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
+  # stdout is dropped, stderr kept: its last line says why a refused steer failed.
+  if ! err=$("${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
     "Your declared job wait is over: $log now ends with '$marker'. Read the log and carry on. Next time, start a run_in_background or Monitor wait so the end of the job wakes you." \
-    >/dev/null 2>&1; then
-    triage_log "steer to $task failed: its declared job log ends with the done marker; retrying at the next check"
+    2>&1 >/dev/null </dev/null); then
+    err=$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)
+    triage_log "steer to $task failed: ${err:-no error output}; its declared job log ends with the done marker, retrying at the next check"
     return 0
   fi
   printf '%s' "$at" > "$sent"
@@ -5949,6 +5951,12 @@ EOF
     last=$(status_wait_line "$STATE/$task.status")
     if ! status_is_wait_line "$last" && [ -e "$STATE/.paused-$key" ]; then
       clear_pause_tracking "$key"
+    fi
+    # A finished declared job is steered on this poll whatever the pane looks
+    # like: a busy-classed pane never reaches handle_paused_stale until
+    # BUSY_TURN_MAX_SECS. The 120 s check file and the sent marker throttle it.
+    if [ "$kind" != secondmate ] && [ -n "$task" ] && status_is_job_wait "$last"; then
+      job_wait_steer_if_done "$task"
     fi
     # An idle secondmate endpoint is healthy by design, so a mate is admitted to
     # the pane-stale path ONLY to serve a status-declared wait's bounded

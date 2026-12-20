@@ -2562,6 +2562,37 @@ test_finished_dated_job_wait_steers_the_worker() {
   pass "a dated [wait=job] pause whose named log already ends with its marker steers the worker before its declared time"
 }
 
+# The 2026-12-20 lateness: a busy-classed pane never reaches handle_paused_stale
+# before BUSY_TURN_MAX_SECS, so a finished job steered an hour late. The steer
+# runs from the poll itself; the default busy bound is kept, so a pass here
+# cannot come from the bound crossing.
+test_finished_job_wait_steers_a_busy_pane_on_the_next_poll() {
+  local dir
+  dir=$(job_done_steer_case job-done-busy-steer $'compiling\n== done' 0)
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
+    || fail "a busy pane with a finished job wait surfaced"
+  [ "$(grep -c '^parked ' "$dir/send.log" 2>/dev/null || echo 0)" -eq 1 ] \
+    || fail "a busy pane's finished job wait was not steered on the next poll: $(cat "$dir/send.log" 2>/dev/null)"
+  pass "a finished [wait=job] pause on a busy-classed pane is steered on the next poll, not after the busy bound"
+}
+
+# A refused steer keeps fm-send's last stderr line in the triage log, so the
+# cause of a repeated failure is visible; the steer is retried, never marked sent.
+test_failed_job_wait_steer_logs_the_send_error() {
+  local dir state
+  dir=$(job_done_steer_case job-done-send-fails $'compiling\n== done' 0)
+  state="$dir/state"
+  printf '#!/usr/bin/env bash\necho "noise" >&2\necho "error: pane is gone" >&2\nexit 1\n' > "$dir/fake-send.sh"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
+    || fail "a failing steer surfaced"
+  grep -qF 'steer to parked failed: error: pane is gone;' "$state/.watch-triage.log" \
+    || fail "the failed steer's triage line lost fm-send's error: $(grep 'steer to' "$state/.watch-triage.log" 2>/dev/null)"
+  [ ! -e "$state/.job-wait-steered-parked" ] || fail "a failed steer was recorded as sent"
+  pass "a failed job-wait steer logs fm-send's last error line and stays unsent"
+}
+
 test_running_job_wait_does_not_steer() {
   local dir
   dir=$(job_done_steer_case job-running-no-steer $'compiling\nstill going' 0)
@@ -3064,6 +3095,8 @@ fm_test_run_concurrent 3 \
   test_plain_pause_keeps_the_long_cadence \
   test_finished_job_wait_steers_the_worker \
   test_finished_dated_job_wait_steers_the_worker \
+  test_finished_job_wait_steers_a_busy_pane_on_the_next_poll \
+  test_failed_job_wait_steer_logs_the_send_error \
   test_running_job_wait_does_not_steer \
   test_stale_job_wait_record_is_not_authoritative \
   test_control_park_bound_is_off_without_the_switch \
