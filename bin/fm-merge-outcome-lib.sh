@@ -29,9 +29,11 @@
 # its captain-held task is no longer an open status decision, so the hold stays
 # governed by its own lifecycle.
 #
-# A first-time record also calls bin/fm-post-merge-update.sh, which
-# fast-forwards every home when the merge was firstmate's own and this is the
-# primary home; a secondmate or office home's merge reaches the primary through
+# Every record, first-time or already-recorded, also calls
+# bin/fm-post-merge-update.sh launch, which fast-forwards every home when the
+# merge was firstmate's own and this is the primary home (its per-PR marker
+# makes the repeat a no-op, and the repeat covers a crash between the marker
+# commit and the first launch); a secondmate or office home's merge reaches the primary through
 # the parent-channel line above, which the primary's watcher scans.
 #
 # Sourced by bin/fm-pr-merge.sh, bin/fm-watch.sh, and tests. No side effects on
