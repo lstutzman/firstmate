@@ -3953,26 +3953,31 @@ run_teardown_with_forge() {  # <dir> <task-id> [teardown args...]
     "$TEARDOWN" "$@"
 }
 
+seed_unreported_merge_lane() {  # <dir> <url>
+  local dir=$1 url=$2 state="$1/home/state"
+  fm_write_meta "$state/task-a.meta" \
+    'window=firstmate:fm-task-a' \
+    'endpoint_task_id=task-a' \
+    "worktree=$dir/missing-worktree" \
+    "project=$dir/project" \
+    'kind=ship' \
+    'mode=local-only' \
+    "pr=$url"
+  seed_canonical_poll "$dir" task-a "$url"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/tmux"
+  chmod +x "$dir/fakebin/tmux"
+  touch "$state/.last-watcher-beat"
+}
+
 test_teardown_publishes_an_unreported_merge() {
-  local dir state url replies rc
+  local dir state url replies rc mode
   url=https://github.com/o/r/pull/1
   for mode in plain forced; do
     dir=$(make_case "teardown-unreported-merge-$mode")
     state="$dir/home/state"
     replies="$state/parent-replies.status"
     seed_secondmate_home "$dir"
-    fm_write_meta "$state/task-a.meta" \
-      'window=firstmate:fm-task-a' \
-      'endpoint_task_id=task-a' \
-      "worktree=$dir/missing-worktree" \
-      "project=$dir/project" \
-      'kind=ship' \
-      'mode=local-only' \
-      "pr=$url"
-    seed_canonical_poll "$dir" task-a "$url"
-    printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/tmux"
-    chmod +x "$dir/fakebin/tmux"
-    touch "$state/.last-watcher-beat"
+    seed_unreported_merge_lane "$dir" "$url"
     rc=0
     if [ "$mode" = forced ]; then
       FM_TEST_GH_STATE=MERGED run_teardown_with_forge "$dir" task-a --force \
@@ -3994,48 +3999,70 @@ test_teardown_publishes_an_unreported_merge() {
   dir=$(make_case teardown-unreported-merge-unreadable)
   state="$dir/home/state"
   seed_secondmate_home "$dir"
-  fm_write_meta "$state/task-a.meta" \
-    'window=firstmate:fm-task-a' \
-    'endpoint_task_id=task-a' \
-    "worktree=$dir/missing-worktree" \
-    "project=$dir/project" \
-    'kind=ship' \
-    'mode=local-only' \
-    "pr=$url"
-  seed_canonical_poll "$dir" task-a "$url"
-  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/tmux"
-  chmod +x "$dir/fakebin/tmux"
-  touch "$state/.last-watcher-beat"
+  seed_unreported_merge_lane "$dir" "$url"
   rc=0
   FM_TEST_GH_FAIL=1 run_teardown_with_forge "$dir" task-a \
     > "$dir/teardown.out" 2> "$dir/teardown.err" || rc=$?
   [ "$rc" -ne 0 ] || fail "teardown-unreported-merge-unreadable: teardown went ahead on an unreadable forge"
-  assert_grep 'REFUSED' "$dir/teardown.err" "teardown-unreported-merge-unreadable: no refusal"
+  assert_grep 'REFUSED: cannot read' "$dir/teardown.err" "teardown-unreported-merge-unreadable: no refusal"
   [ -f "$state/task-a.meta" ] && [ -f "$state/task-a.check.sh" ] \
     || fail "teardown-unreported-merge-unreadable: refusal changed lane state"
+
+  # --force on an unreadable forge warns and tears the lane down.
+  dir=$(make_case teardown-unreported-merge-unreadable-forced)
+  state="$dir/home/state"
+  seed_secondmate_home "$dir"
+  seed_unreported_merge_lane "$dir" "$url"
+  rc=0
+  FM_TEST_GH_FAIL=1 run_teardown_with_forge "$dir" task-a --force \
+    > "$dir/teardown.out" 2> "$dir/teardown.err" || rc=$?
+  [ "$rc" -eq 0 ] || fail "teardown-unreported-merge-unreadable-forced: teardown failed: $(cat "$dir/teardown.err")"
+  assert_grep 'warning: could not read the forge' "$dir/teardown.err" \
+    "teardown-unreported-merge-unreadable-forced: no warning"
+  assert_poll_absent "$state" task-a
+  [ ! -e "$state/task-a.meta" ] || fail "teardown-unreported-merge-unreadable-forced: teardown left task metadata"
+
+  # A merge whose outcome cannot be published (a mate home with no parent
+  # binding has no upward channel) keeps the lane, so the watcher can retry;
+  # --force warns and tears the lane down.
+  for mode in plain forced; do
+    dir=$(make_case "teardown-unreported-merge-unpublished-$mode")
+    state="$dir/home/state"
+    printf '%s\n' mate-x > "$dir/home/.fm-secondmate-home"
+    seed_unreported_merge_lane "$dir" "$url"
+    rc=0
+    if [ "$mode" = forced ]; then
+      FM_TEST_GH_STATE=MERGED run_teardown_with_forge "$dir" task-a --force \
+        > "$dir/teardown.out" 2> "$dir/teardown.err" || rc=$?
+      [ "$rc" -eq 0 ] || fail "teardown-unreported-merge-unpublished-$mode: teardown failed: $(cat "$dir/teardown.err")"
+      assert_grep 'warning: could not publish the merge outcome' "$dir/teardown.err" \
+        "teardown-unreported-merge-unpublished-$mode: no warning"
+      assert_poll_absent "$state" task-a
+      [ ! -e "$state/task-a.meta" ] || fail "teardown-unreported-merge-unpublished-$mode: teardown left task metadata"
+    else
+      FM_TEST_GH_STATE=MERGED run_teardown_with_forge "$dir" task-a \
+        > "$dir/teardown.out" 2> "$dir/teardown.err" || rc=$?
+      [ "$rc" -ne 0 ] || fail "teardown-unreported-merge-unpublished-$mode: teardown went ahead with an unpublished merge"
+      assert_grep 'merged but its outcome could not be published' "$dir/teardown.err" \
+        "teardown-unreported-merge-unpublished-$mode: no refusal"
+      [ -f "$state/task-a.meta" ] && [ -f "$state/task-a.check.sh" ] \
+        || fail "teardown-unreported-merge-unpublished-$mode: refusal changed lane state"
+      [ ! -e "$state/task-a.pr-poll-merge-notified" ] \
+        || fail "teardown-unreported-merge-unpublished-$mode: an unpublished merge was marked notified"
+    fi
+  done
 
   # A merge that is still open does not block teardown.
   dir=$(make_case teardown-unreported-merge-open)
   state="$dir/home/state"
   seed_secondmate_home "$dir"
-  fm_write_meta "$state/task-a.meta" \
-    'window=firstmate:fm-task-a' \
-    'endpoint_task_id=task-a' \
-    "worktree=$dir/missing-worktree" \
-    "project=$dir/project" \
-    'kind=ship' \
-    'mode=local-only' \
-    "pr=$url"
-  seed_canonical_poll "$dir" task-a "$url"
-  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/tmux"
-  chmod +x "$dir/fakebin/tmux"
-  touch "$state/.last-watcher-beat"
+  seed_unreported_merge_lane "$dir" "$url"
   FM_TEST_GH_STATE=OPEN run_teardown_with_forge "$dir" task-a \
     > "$dir/teardown.out" 2> "$dir/teardown.err" \
     || fail "teardown-unreported-merge-open: teardown of an open PR failed: $(cat "$dir/teardown.err")"
   [ ! -e "$state/task-a.pr-poll-merge-notified" ] \
     || fail "teardown-unreported-merge-open: an open PR was marked merged"
-  pass "teardown publishes an unreported merge, refuses on an unreadable forge, ignores an open PR"
+  pass "teardown publishes an unreported merge, refuses or warns on an unreadable forge or failed publication, ignores an open PR"
 }
 
 test_teardown_removes_poll_artifacts() {
