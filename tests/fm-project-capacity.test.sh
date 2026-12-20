@@ -2198,6 +2198,38 @@ test_branch_cap_counts_a_branch_once_when_its_ship_already_has_an_open_pr() {
   pass "a branch counts once: a ship or parked branch with an open PR, two records on one branch and a remote ship are not counted twice"
 }
 
+test_branch_cap_admits_a_ship_resuming_a_branch_already_counted() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case branch-cap-resume task-c task-d)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  # 15 working branches, one of them fm/task-c: parked, its PR-less lane unable to unpark (the parent merged).
+  branch_ships "$home" "$case_dir/project" park 5 "ready_branch=fm/{id}"
+  branch_ships "$home" "$case_dir/project" live 1
+  write_live "$home" old-lane "$case_dir/project" "ready_branch=fm/task-c"
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' FM_PROJECTS_OVERRIDE='' FM_CONFIG_OVERRIDE='' \
+    PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project" 2>&1)
+  assert_equals "branches o/r 16/16 open=9 parked=6 in_flight=1" "$out" "the fixture is not at the branch cap"
+  # A ship resuming fm/task-c adds no working branch, so the cap does not hold it.
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "a ship resuming an already-counted branch was held at the cap: $out"
+  assert_contains "$out" "spawned task-c" "the ship resuming a counted branch did not launch"
+  assert_contains "$out" "branch-cap: task task-c resumes counted branch fm/task-c at 16 of 16" "the resume did not say why the cap let it through"
+  # Its own record joins the parked one on the same branch: still counted once.
+  out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" FM_STATE_OVERRIDE='' FM_DATA_OVERRIDE='' FM_PROJECTS_OVERRIDE='' FM_CONFIG_OVERRIDE='' \
+    PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project" 2>&1)
+  assert_contains "$out" "branches o/r 16/16 " "the resumed branch was counted twice: $out"
+  # A ship that needs a new branch at the cap is still deferred.
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  rc=0
+  out=$(spawn_ship "$case_dir" task-d "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a ship needing a new branch at the cap was not deferred: $out"
+  assert_contains "$out" "deferred: project project has 16 working branches" "the new-branch ship was not deferred by the cap"
+  assert_nothing_created "$case_dir" "$home" task-d "$before" "$worktrees"
+  pass "a ship resuming a branch that is already counted is not held by the branch cap and does not double-count it; a new branch still is"
+}
+
 test_branch_cap_reports_the_same_total_from_every_home_that_can_see_the_fleet() {
   local case_dir root mate bound mate_project bound_project want dir
   case_dir=$(make_case branch-cap-same)
@@ -2326,5 +2358,6 @@ test_branch_cap_holds_an_unqualified_security_or_cve_ship_whatever_the_drain_sta
 test_branch_cap_names_every_unreadable_source_and_never_counts_it_as_zero
 test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries
 test_branch_cap_counts_a_branch_once_when_its_ship_already_has_an_open_pr
+test_branch_cap_admits_a_ship_resuming_a_branch_already_counted
 test_branch_cap_reports_the_same_total_from_every_home_that_can_see_the_fleet
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read
