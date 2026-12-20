@@ -5130,7 +5130,10 @@ elif [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
     echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: its project identity cannot be resolved; launching task $ID anyway" >&2
   else
     fm_project_branch_records "$SPAWN_BRANCH_LOCK" "$PROJ_ABS" "$STATE" "$ID"
-    if [ "$FM_BRANCH_TOTAL" -ge "$FM_BRANCH_CAP" ]; then
+    if [ "$FM_BRANCH_TOTAL" -ge "$FM_BRANCH_CAP" ] && fm_branch_is_counted "$BRANCH"; then
+      # The branch is already one of the counted working branches, so this ship adds none.
+      echo "branch-cap: task $ID resumes counted branch $BRANCH at $FM_BRANCH_TOTAL of $FM_BRANCH_CAP" >&2
+    elif [ "$FM_BRANCH_TOTAL" -ge "$FM_BRANCH_CAP" ]; then
       echo "deferred: project $(basename "$PROJ_ABS") has $FM_BRANCH_TOTAL working branches, at or above its cap of $FM_BRANCH_CAP (2 x the PR cap): ${FM_BRANCH_OPEN:-unread} open PRs, $FM_BRANCH_PARKED parked branches with no PR (${FM_BRANCH_PARKED_IDS:-none}) and $FM_BRANCH_INFLIGHT ships in flight (${FM_BRANCH_INFLIGHT_IDS:-none})${FM_BRANCH_UNREAD:+; not read: $FM_BRANCH_UNREAD}; task $ID was not launched and its backlog item stays queued - dispatch it again once a PR lands or a branch is cleaned up" >&2
       note_brief_deferred
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"

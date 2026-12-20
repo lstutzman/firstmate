@@ -765,6 +765,17 @@ EOF
   return 0
 }
 
+# Whether <branch> is a working branch the count above already holds (an open PR's head, a parked
+# branch or a ship in flight), after fm_project_branch_records. A ship that resumes such a branch (a
+# stack child whose parent merged, its branch already pushed) adds no working branch, so the branch
+# cap never holds it; it is counted once by name, never twice. Returns 1 for a new or empty name.
+# <branch>
+fm_branch_is_counted() {
+  [ -n "$1" ] || return 1
+  case "${FM_BRANCH_SEEN:-}" in *$'\n'"$1"$'\n'*) return 0 ;; esac
+  return 1
+}
+
 # Both reads in one call, for a caller that holds no lock (bin/fm-branch-cap.sh). Returns 1 only when
 # fm_project_branch_prs does.
 fm_project_branches() {  # <project-lock> <project-dir> <first-state> <own-id>
