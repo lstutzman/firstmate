@@ -437,6 +437,8 @@ for _teardown_source in \
   fm-classify-lib.sh \
   fm-gate-refuse-lib.sh \
   fm-pr-lib.sh \
+  fm-merge-outcome-lib.sh \
+  fm-merge-authority-lib.sh \
   fm-public-followup-lib.sh \
   fm-x-lib.sh \
   fm-env-lib.sh \
@@ -477,6 +479,12 @@ unset _teardown_source
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# Merge outcome publication and authority read, shared with bin/fm-watch.sh. Both
+# are analysis boundaries here, as there: each reaches the wake and parent libraries.
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/fm-merge-outcome-lib.sh"
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-public-followup-lib.sh
 . "$SCRIPT_DIR/fm-public-followup-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
@@ -1704,6 +1712,48 @@ retire_busy_state() {
     "$SCRIPT_DIR/fm-busy-event.sh" retire "$state_dir" "$id" --gen "$gen"
   elif [ -f "$state_dir/$id.busy-gen" ]; then
     "$SCRIPT_DIR/fm-busy-event.sh" retire "$state_dir" "$id" --current-gen
+  fi
+}
+
+# The armed merge poll is the only record of a merge nobody has published yet
+# (the merge entrypoint died after the forge accepted it, or another party
+# merged), and the cleanup below deletes it. Publish that outcome first, exactly
+# as bin/fm-watch.sh does. An unreadable forge or a failed publication refuses
+# teardown while every record is intact; --force publishes best-effort.
+publish_unreported_merge_outcome() {
+  local provider url host path number out read_rc=0 report_rc=0 authority
+  [ "$KIND" != secondmate ] || return 0
+  fm_pr_poll_snapshot_capture "$STATE" "$ID" "$SCRIPT_DIR/fm-pr-poll.sh" || return 0
+  provider=$FM_PR_POLL_SNAPSHOT_PROVIDER
+  url=$FM_PR_POLL_SNAPSHOT_URL
+  host=$FM_PR_POLL_SNAPSHOT_HOST
+  path=$FM_PR_POLL_SNAPSHOT_PATH
+  number=$FM_PR_POLL_SNAPSHOT_NUMBER
+  if fm_pr_poll_merge_already_notified "$STATE" "$ID" "$provider" "$host" "$path" "$number"; then
+    return 0
+  fi
+  # --baseline exits 3 on an unreadable forge, so unknown is not read as open.
+  out=$(fm_run_timed 60 "$SCRIPT_DIR/fm-pr-poll.sh" --baseline \
+    "$provider" "$url" "$host" "$path" "$number") || read_rc=$?
+  if [ "$read_rc" -ne 0 ]; then
+    if [ "$FORCE" = "--force" ]; then
+      echo "warning: could not read the forge for $url; its merge outcome, if any, is not published." >&2
+      return 0
+    fi
+    echo "REFUSED: cannot read $url from the forge to learn whether task $ID merged; the armed poll is its only merge record. Nothing was changed." >&2
+    return 1
+  fi
+  [ "$out" = merged ] || return 0
+  fm_merge_authority_read "$STATE" "$ID" "$provider" "$host" "$path" "$number" || true
+  authority=$FM_MERGE_AUTHORITY
+  fm_merge_outcome_report "$FM_HOME" "$STATE" "$ID" "$url" poll "$authority" || report_rc=$?
+  if [ "$report_rc" -ne 0 ]; then
+    if [ "$FORCE" = "--force" ]; then
+      echo "warning: could not publish the merge outcome for $url (rc=$report_rc); continuing under --force." >&2
+      return 0
+    fi
+    echo "REFUSED: $url merged but its outcome could not be published (rc=$report_rc); keeping the armed poll so the watcher can retry. Nothing was changed." >&2
+    return 1
   fi
 }
 
@@ -4194,6 +4244,8 @@ if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
     fi
   fi
 fi
+
+publish_unreported_merge_outcome || exit 1
 
 # A Herdr close may reposition shared workspace order, so the whole
 # destructive sequence below (pane close, worktree return, record removal)
