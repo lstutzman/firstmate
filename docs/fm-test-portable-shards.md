@@ -29,8 +29,8 @@ That is about 140 s less wall time, with the same 21 shards and no workflow chan
 The portable parallel hints retain their previous values so the Pi typecheck stays in parallel shard 3, which has its required prerequisite check.
 `tests/fm-watch-triage-pause.test.sh` is the one serial row refreshed after that window (FLEET-813).
 It gained the control-park and job-wait cases on 2026-12-15 to 2026-12-17, so its 796430 ms hint modeled shard 3 at 1076 s while the shard ran 1338 s on a green run (50036750433) and timed out at the 27-minute step limit on run 50039575761, where that script alone took 1332300 ms.
-Its row is now the mean of six green runs that ran the current case set (50012995159, 50021337975, 50029140163, 50030629714, 50035501890, 50036750433: 1237017, 1096345, 1044538, 1092658, 1042301, 1063816 ms), 1096112 ms.
-The same change lowers the script's own run time by cutting the watcher poll in its launches from 1 s to 0.2 s, as `tests/fm-watch-triage-busy.test.sh` already does; the next refresh from CI artifacts will show that saving, so the row is deliberately not discounted for it.
+That refresh set the row to 1096112 ms, the mean of six green runs that ran the current case set (50012995159, 50021337975, 50029140163, 50030629714, 50035501890, 50036750433), and cut the watcher poll in its launches from 1 s to 0.2 s.
+After PR 615's three-at-a-time change, the row is now the mean of six green pull-request runs on 2026-12-19 (50432136729, 50459376572, 50476362087, 50496057817, 50524040598, 50541933866: 430800, 374170, 275954, 545121, 287435, 363810 ms), 379548 ms (FLEET-901).
 
 The earlier 2026-12-05 portable serial refresh used twelve green runs on `lstutzman/firstmate` (47447627249, 47447581652, 47377862941, 47365347512, 47348165805, 47342596512, 47337375723, 47336954670, 47333406709, 47326824250, 47323975759, 47265184673), covering all 387 serial members at the time.
 It used the slowest successful `duration_ms` per script from those runs' `fm-test-timing-portable-serial-*` artifacts and replaced the split-file, `tests/fm-mail-check.test.sh` and unhinted rows that were still estimates.
