@@ -19,12 +19,13 @@
 # worded to avoid every action word is not caught here (cl-keeper owns that rule).
 
 # Imperative action verbs that ask the captain to act with their own hands: the verb opens the
-# text or a clause, or follows "then", "please" or "you (must|need to|should|can)". A first-person
+# text, a clause or an enumerator ("1) "), or follows "then", "please", "you" or "you|lee|captain
+# (must|needs to|has to|should|can|to)". A first-person
 # "I run it on your yes" is an approval and does not match.
 fm_probe_text_asks_action() {  # <text> -> 0 when it reads as a step for the captain
   local verbs='run|click|toggle|paste|press|log ?in|sign ?in|turn (it |this |that )?(on|off)|switch (it |this )?(on|off)|set|change|enable|disable|open (the )?(settings|browser|console|dashboard|portal)'
   printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | grep -Eq \
-    "(^|[.;:,(!]|[^a-z](then|please|and|you|you (must|need to|have to|should|can|to)))[[:space:]]*($verbs)([^a-z]|\$)"
+    "(^|[.;:,(!)]|(^|[^a-z])(then|please|and|you|(you|lee|captain) (must|needs? to|ha(ve|s) to|should|can|to)))[[:space:]]*($verbs)([^a-z]|\$)"
 }
 
 # fm_probe_gate <cause> <asks-action 0|1> <probed> <probe-unsafe> <approval 0|1>

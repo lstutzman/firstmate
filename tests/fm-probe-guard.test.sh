@@ -25,6 +25,12 @@ test_status_refused_without_probe() {
     assert_contains "$err" 'No probe, no card' "the refusal for $cause names the rule"
     [ ! -e "$FILE" ] || fail "a refused $cause ask wrote a status line"
   done
+  for ask in '1) turn off On PR open in Linear settings, 2) leave it. Recommend 1' \
+    'Lee needs to click four screens in Linear' 'Recommend 1) set the flag' 'the captain must toggle it'; do
+    rm -f "$FILE"
+    st needs-decision --cause policy --key k "$ask" >/dev/null 2>&1 && fail "an unprobed policy ask was accepted: $ask"
+    [ ! -e "$FILE" ] || fail "a refused ask wrote a status line: $ask"
+  done
   rm -f "$FILE"
   st blocked --cause policy "run the migration on staging" >/dev/null 2>&1 && fail 'a blocked policy ask to run something was accepted unprobed'
   [ ! -e "$FILE" ] || fail 'a refused blocked ask wrote a status line'
