@@ -877,10 +877,10 @@ path.write_text(json.dumps(value))
 PY_KID
 printf 'working: still going\n' > "$TMP_ROOT/mate/state/kid-fresh.status"
 printf 'working: old\n' > "$TMP_ROOT/mate/state/kid-old.status"
-touch -d '3 hours ago' "$TMP_ROOT/mate/state/kid-old.status"
+TZ=UTC touch -t "$(date -u -r "$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S)" "$TMP_ROOT/mate/state/kid-old.status"
 printf 'working: not a held child\n' > "$TMP_ROOT/mate/state/stranger.status"
 [ -z "$(run_alarm check)" ] || fail 'a child status written within the silence window is activity, not silence'
-touch -d '3 hours ago' "$TMP_ROOT/mate/state/kid-fresh.status"
+TZ=UTC touch -t "$(date -u -r "$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S)" "$TMP_ROOT/mate/state/kid-fresh.status"
 assert_contains "$(run_alarm check)" 'holding work silent' 'a mate whose own line and every held child status are old still alarms (an unlisted status file does not count)'
 rm -f "$TMP_ROOT"/mate/state/kid-*.status "$TMP_ROOT/mate/state/stranger.status"
 mate 0 0 0

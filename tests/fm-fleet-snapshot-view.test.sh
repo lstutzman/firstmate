@@ -1286,7 +1286,7 @@ EOF
     any(.endpoints[]; .id == "terminal-ship" and (.status_write_epoch | type) == "number"
           and .status_write_epoch >= $now - 60 and .status_write_epoch <= $now + 5)
   ' >/dev/null || fail "an endpoint row must carry its status file's write time: $out"
-  touch -d '3 hours ago' "$home/state/terminal-ship.status"
+  TZ=UTC touch -t "$(date -u -r "$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S)" "$home/state/terminal-ship.status"
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
   printf '%s' "$out" | jq -e --argjson now "$(date +%s)" '
     any(.endpoints[]; .id == "terminal-ship" and .status_write_epoch < $now - 10000 and .status_write_epoch > $now - 11000)
