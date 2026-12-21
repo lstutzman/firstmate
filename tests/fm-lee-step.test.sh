@@ -23,9 +23,9 @@ assert_not_contains "$out" 'ssh' 'no ssh to the machine the session is already o
 assert_contains "$out" 'No fleet-admin recipe: no recipe swaps the disk' 'the step prints why no recipe covers it'
 out=$(step --cause tool slartibartfast /x/a.sh 2>&1 >/dev/null)
 assert_not_contains "$out" 'lee-step-host is unset' 'a configured Lee-step host raises no note'
-out=$(step --cause credential lee@SLARTIBARTFAST.local /x/a.sh)
+out=$(step --cause credential --probed 'agent token read ok' lee@SLARTIBARTFAST.local /x/a.sh)
 assert_contains "$out" $'\nbash /x/a.sh' 'user@host and a domain suffix still match the Lee-step host, case-insensitively'
-out=$(step --cause policy deepthought /x/swap.sh "it's here")
+out=$(step --cause policy --probe-unsafe "no safe write" deepthought /x/swap.sh "it's here")
 want_ssh="ssh -t deepthought 'bash /x/swap.sh it\\'\\''s\\ here'"
 assert_contains "$out" "$want_ssh" 'a host other than the Lee-step host gets one ssh -t line with the remote command single-quoted'
 # The ssh line round-trips: a shell parses the remote command back to the original words.
@@ -51,7 +51,7 @@ step h /x/a.sh >/dev/null 2>&1 && fail 'a step with no --cause must be refused'
 step --cause physical h >/dev/null 2>&1 && fail 'a step with no script must be refused'
 step --cause sudo 'h;rm' /x/a.sh >/dev/null 2>&1 && fail 'a host with shell metacharacters must be refused'
 for ok in credential policy tool physical; do
-  step --cause "$ok" otherhost /x/a.sh >/dev/null || fail "cause '$ok' must be accepted"
+  step --cause "$ok" --probed 'agent token read ok' otherhost /x/a.sh >/dev/null || fail "cause '$ok' must be accepted"
 done
 # A sudo step is refused unless it states that no fleet-admin recipe covers it.
 err=$(step --cause sudo otherhost /x/a.sh 2>&1 >/dev/null) && fail 'a sudo step with no --no-recipe must be refused'
