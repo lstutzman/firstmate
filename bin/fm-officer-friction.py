@@ -790,6 +790,12 @@ def clean(text):
     return CORR_RE.sub("", URL_RE.sub("<url>", text or ""))
 
 
+# A rate limit named as a pacing rule the agent keeps ("paced one per 30s under GitHub's rate limit") is no refusal.
+PACING_RE = re.compile(
+    r"\b(?:pac(?:ed|ing)|(?:stay|staying|kept?|keeping) (?:under|within)|respect(?:s|ed|ing)?|avoid(?:s|ed|ing)?"
+    r"|(?:under|within) (?:the|a|an|\w+'s))\b[^.;\n]{0,60}?rate[- ]limit", re.I)
+
+
 def classify(text, rules=RULES):
     """(cause, sub, position of the match) by the first rule that matches."""
     for cause, sub, pattern in rules:
@@ -801,6 +807,8 @@ def classify(text, rules=RULES):
             if (re.search(r"merge[- ]word|Lee'?s (?:word|go|approval|sign-?off)|needs? Lee'?s", candidate, re.I)
                     and not re.search(r"command not found|no such command", candidate, re.I)):
                 continue
+        if sub == "rate-limit" and rules is RULES:
+            candidate = PACING_RE.sub(lambda m: " " * len(m.group(0)), candidate)
         m = pattern.search(candidate)
         if m:
             return cause, sub, m.start()
@@ -1026,14 +1034,20 @@ def drop_text_heredocs(command):
 
 def plausible_tool(name, command, bodies):
     """Whether `name` from a "command not found" line is an installable command a person could add:
-    not a dotted field name or a name no command has, not a shell function the session itself defined (a test helper, a function
-    used outside its script), and not a word the command that ran held only as a `name:` label
+    not a dotted field name or a name no command has, not a .sh script name, not a heredoc delimiter, not a shell function
+    the session itself defined or sourced (a test helper, a function used outside its script), and not a word the command that ran held only as a `name:` label
     or quoted text (a command that never names it reached it through a script: a real miss)."""
     if re.fullmatch(r"[A-Za-z_]+(?:\.[A-Za-z_]+)+", name) or not re.fullmatch(r"[A-Za-z0-9][\w+.-]*", name):
         return False
     if re.fullmatch(r"[0-9a-fA-F]{8,}", name):  # a hex id (a run or session id), not a command
         return False
     esc = re.escape(name)
+    if name.endswith(".sh"):  # a script file called by bare name is a PATH slip, not a tool to install
+        return False
+    if re.search(r"<<-?[ \t]*['\"]?%s['\"]?(?!\w)" % esc, "%s\n%s" % (command or "", bodies or "")):
+        return False    # a heredoc delimiter a shell ran as a command, from a misplaced terminator
+    if "_" in name and re.search(r"(?m)^\s*(?:source|\.)\s+\S", bodies or ""):
+        return False    # a snake_case function a sourced file was meant to define, called where it was not
     if re.search(r"(?m)^\s*(?:function\s+%s\b|%s\s*\(\s*\))" % (esc, esc), bodies or ""):
         return False
     word = r"(?<![\w.$-])%s(?![\w.-])" % esc

@@ -7,7 +7,7 @@ grader is an exact class match, so the run is model-free, offline and determinis
 digest's scrubbed excerpt (tokens, URLs, emails, addresses and long hex ids redacted, at most 140 characters),
 never a transcript. Labels were set by hand, blind to the classifier's output.
 
-Provenance: a frozen sample of 123 unique events from the friction digests of 2026-10-23 to 2026-12-06 (status
+Provenance: a frozen sample of 123 unique events (plus 5 FLEET-771 cases that carry the session `command` and `bodies` plausible_tool reads) from the friction digests of 2026-10-23 to 2026-12-06 (status
 lines and Captain's Log cards that name a cause, and every distinct "command not found" name). A line whose label
 could not be read from its 140-character excerpt was left out. "noise" is an event the officer must not count: a
 "command not found" name that is a shell function firstmate defines, a firstmate script name or test helper, or not a
@@ -59,7 +59,7 @@ def decide(off, case, functions):
         line = "bash: line 1: %s: command not found" % tool
         pattern = dict(off.HIT_PATTERNS)["missing-tool"]
         m = pattern.search(line)
-        if m is None or not off.plausible_tool(tool, None, ""):
+        if m is None or not off.plausible_tool(tool, case.get("command"), case.get("bodies", "")):
             return "noise"
         ev = off.hit_event("missing-tool", m)
         scanned = {"sessions": [{"events": [ev], "machine": None}]}

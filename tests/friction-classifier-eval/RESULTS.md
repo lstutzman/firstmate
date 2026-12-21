@@ -33,4 +33,4 @@ The rules in `bin/fm-officer-friction.py` therefore stay unchanged, and only the
 
 ## CI floor
 
-`tests/fm-friction-classifier-eval.test.sh` fails when test accuracy drops below 0.737, which pins the current baseline of 45/61.
+`tests/fm-friction-classifier-eval.test.sh` fails when test accuracy drops below 0.78, which pins the current baseline of 50/64 (FLEET-771 added five cases and fixed them).
