@@ -30,6 +30,10 @@
 # refused check changes nothing and sends nothing. It needs a recorded local
 # task selector and a text steer (not --key, --fire-and-forget or --notice). The
 # stored brief is not rewritten, so the steer text should say the new base.
+# A lone '-' as the text reads the message from stdin (fm-send.sh <target> - < file),
+# newlines kept, one trailing newline dropped. It is refused, with nothing sent,
+# when stdin is a terminal or holds only whitespace. '-' among other words is
+# literal text, as is any other body.
 # Special keys instead of text: fm-send.sh <target> --key Enter
 # Key support is backend-specific: tmux/herdr support Escape, Enter, and C-c;
 # Orca supports Enter and C-c only; T3 Code maps Escape and C-c to a native
@@ -769,6 +773,26 @@ while :; do
   *) break ;;
   esac
 done
+# A lone '-' body reads the message from stdin. Everything after this point,
+# including the printed FM_PENDING_REPLY_EXISTING_CORR resend command, sees the
+# real text, never the '-'. A tty or empty stdin is refused, nothing is sent.
+if [ $# -eq 1 ] && [ "$1" = - ]; then
+  if [ -t 0 ]; then
+    echo "error: a lone '-' body reads the message from stdin, but stdin is a terminal; pipe or redirect the text in; nothing was sent" >&2
+    exit 1
+  fi
+  FM_SEND_STDIN_BODY=$(cat; printf x) || {
+    echo "error: could not read the message from stdin; nothing was sent" >&2
+    exit 1
+  }
+  FM_SEND_STDIN_BODY=${FM_SEND_STDIN_BODY%x}
+  if [ -z "${FM_SEND_STDIN_BODY//[[:space:]]/}" ]; then
+    echo "error: a lone '-' body reads the message from stdin, but stdin was empty; nothing was sent" >&2
+    exit 1
+  fi
+  FM_SEND_STDIN_BODY=${FM_SEND_STDIN_BODY%$'\n'}
+  set -- "$FM_SEND_STDIN_BODY"
+fi
 if [ "$RESOLVE_ANSWERER_SET" -eq 1 ] && [ -z "$RESOLVE_KEYS" ]; then
   echo "error: --answerer only labels a --resolve-key close; nothing was sent" >&2
   exit 1

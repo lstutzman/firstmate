@@ -718,6 +718,74 @@ test_unwritable_inbox_fails_loudly() {
   pass "fm-send inbox: an unwritable record is a loud local failure that leaves no false expectation"
 }
 
+test_lone_dash_body_reads_stdin() {
+  local dir err rc body n
+  # Piped multi-line stdin is the message, newlines kept, one trailing newline dropped.
+  dir=$(setup_case dash-stdin)
+  err="$dir/send.err"
+  printf 'first\nsecond: line\n\nfourth\n' >"$dir/in.txt"
+  run_send "$dir" "$err" -- t1 - <"$dir/in.txt"
+  rc=$?
+  expect_code 0 "$rc" "a lone '-' body with piped stdin should succeed"
+  body=$(record_body _ "$dir/home/state/t1.inbox/001.msg")
+  [ "$body" = $'first\nsecond: line\n\nfourth' ] ||
+    fail "the stdin body did not round-trip:"$'\n'"$body"
+
+  # The same body also works after an option.
+  dir=$(setup_case dash-stdin-opt)
+  err="$dir/send.err"
+  fm_write_secondmate_meta "$dir/home/state/domain.meta" "$dir/home" "sess:fm-domain"
+  run_send "$dir" "$err" -- fm-domain --notice - <<<'noticed text'
+  expect_code 0 $? "a lone '-' after --notice to a secondmate should read stdin"
+  body=$(record_body _ "$dir/home/state/domain.inbox/001.msg")
+  assert_contains "$body" "noticed text" "the --notice stdin body should be recorded"
+
+  # A tty stdin is refused and nothing is delivered.
+  dir=$(setup_case dash-tty)
+  err="$dir/send.err"
+  : >"$dir/send.log"
+  python3 - "$SEND" "$dir" "$err" <<'PY2'
+import os, pty, subprocess, sys
+send, d, err = sys.argv[1:4]
+m, sl = pty.openpty()
+env = dict(os.environ, PATH=d + "/fakebin:" + os.environ["PATH"], FM_ROOT_OVERRIDE=d + "/home",
+           FM_HOME=d + "/home", FM_SEND_LOG=d + "/send.log", FM_SEND_SETTLE="0")
+with open(err, "w") as e:
+    rc = subprocess.run([send, "t1", "-"], stdin=sl, stdout=subprocess.DEVNULL, stderr=e, env=env).returncode
+open(d + "/tty.rc", "w").write(str(rc))
+PY2
+  [ "$(cat "$dir/tty.rc")" != 0 ] || fail "a lone '-' with a tty stdin should refuse"
+  assert_contains "$(cat "$err")" "stdin is a terminal" "the tty refusal should be explicit"
+  [ ! -d "$dir/home/state/t1.inbox" ] || fail "a tty '-' still wrote an inbox record"
+  [ ! -s "$dir/send.log" ] || fail "a tty '-' still typed something"
+
+  # Empty and whitespace-only stdin are refused and nothing is delivered.
+  for n in empty blank; do
+    dir=$(setup_case "dash-$n")
+    err="$dir/send.err"
+    if [ "$n" = empty ]; then : >"$dir/in.txt"; else printf ' \n\t\n' >"$dir/in.txt"; fi
+    run_send "$dir" "$err" -- t1 - <"$dir/in.txt"
+    rc=$?
+    [ "$rc" -ne 0 ] || fail "a lone '-' with $n stdin should refuse"
+    assert_contains "$(cat "$err")" "stdin was empty" "the $n stdin refusal should be explicit"
+    [ ! -d "$dir/home/state/t1.inbox" ] || fail "an $n stdin '-' still wrote an inbox record"
+    [ ! -s "$dir/send.log" ] || fail "an $n stdin '-' still typed something"
+  done
+
+  # '-' among other words, and a plain body, stay literal; stdin is ignored.
+  dir=$(setup_case dash-literal)
+  err="$dir/send.err"
+  run_send "$dir" "$err" -- t1 'a - b' <<<'ignored stdin'
+  expect_code 0 $? "a body containing '-' should send"
+  body=$(record_body _ "$dir/home/state/t1.inbox/001.msg")
+  [ "$body" = 'a - b' ] || fail "a body containing '-' changed: $body"
+  run_send "$dir" "$err" -- t1 - extra <<<'ignored stdin'
+  expect_code 0 $? "'-' followed by more words should send literally"
+  body=$(record_body _ "$dir/home/state/t1.inbox/002.msg")
+  [ "$body" = '- extra' ] || fail "'- extra' changed: $body"
+  pass "fm-send inbox: a lone '-' body reads stdin, refuses tty or empty stdin, and other bodies stay literal"
+}
+
 test_empty_message_refused() {
   local dir err rc
   # The lived defect: an empty marked secondmate steer used to deliver a
@@ -785,3 +853,4 @@ test_meta_lock_contention_fails_bounded
 test_delivery_lock_serializes_enqueue
 test_unwritable_inbox_fails_loudly
 test_empty_message_refused
+test_lone_dash_body_reads_stdin
