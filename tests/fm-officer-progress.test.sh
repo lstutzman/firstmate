@@ -167,6 +167,7 @@ def changes(request, query, body):
 def graphql(request):
     payload = json.loads(request.data)
     if "OfficerLinkedPr" in payload["query"]:
+        with (root / "linear" / "pr-link-calls").open("a") as log: log.write(payload["variables"]["id"] + "\n")
         if (root / "linear" / "pr-links-status").exists():
             raise urllib.error.HTTPError(request.full_url, int((root / "linear" / "pr-links-status").read_text()), "fixture", {}, None)
         links = json.loads((root / "linear" / "pr-links.json").read_text()) if (root / "linear" / "pr-links.json").exists() else {}
@@ -2058,6 +2059,9 @@ PYFIX
   assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-201") | .triage.action + " " + .triage.why' "$file")" \
     'an item assigned to Lee stays held when its linked-PR read is rate limited'
   assert_contains "$(jq -r '.coverage[]' "$file")" 'triage stopped at PC-201' 'the rate-limited read is named as a gap'
+  assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-202") | .triage.action + " " + .triage.why' "$file")" \
+    'a later item assigned to Lee stays held'
+  assert_equals 1 "$(wc -l < "$WORLD/linear/pr-link-calls")" 'one RATE_LIMITED answer stops every later linked-PR read in the run'
   pass 'fm-officer-progress: a rate-limited linked-PR read stops triage writes with a gap and keeps the Lee item held'
 }
 

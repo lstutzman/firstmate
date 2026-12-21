@@ -378,13 +378,16 @@ class Linear:
 
     def __init__(self, budget=DEFAULT_MAX_LINEAR_CALLS, job=None):
         self.n, self.budget, self.job = 0, budget, job
+        self.rate_limited = False
         self.teams = {}
         self.pr_links = {}  # item -> whether a GitHub pull request is linked to it, read once a run
 
     def reset(self, budget):
-        self.n, self.budget = 0, budget
+        self.n, self.budget, self.rate_limited = 0, budget, False
 
     def reserve(self):
+        if self.rate_limited:
+            raise LinearError("RATE_LIMITED", "Linear answered RATE_LIMITED earlier in this run")
         if self.n >= self.budget:
             raise LinearError("CALL_BUDGET", "Linear call budget of %d reached" % self.budget)
         self.n += 1
@@ -396,6 +399,7 @@ class Linear:
             return progress.graphql(progress.linear_header(), query, variables, time.monotonic() + 30, job, operation)
         except RuntimeError as exc:
             code = "RATE_LIMITED" if "rate limited" in str(exc) else "READ_ERROR"
+            self.rate_limited = code == "RATE_LIMITED"
             raise LinearError(code, str(exc)) from None
 
     def filing_team(self, team):
@@ -411,7 +415,8 @@ class Linear:
 
     def linked_pr(self, ident):
         """Whether a GitHub pull request is attached to the item. A read that fails (other than a rate limit or the
-        call budget, which raise) answers False without caching it, so the item stays held by its assignee."""
+        call budget, which raise, and keep raising without a request once Linear has rate-limited the run) answers
+        False without caching it, so the item stays held by its assignee."""
         if ident not in self.pr_links:
             query = "query OfficerLinkedPr($id:String!){issue(id:$id){attachments(first:50){nodes{sourceType url}}}}"
             try:
@@ -437,6 +442,7 @@ class Linear:
             raise LinearError("NO_JSON", "linear-axi %s returned no JSON (exit %d)" % (" ".join(args[0:2]), proc.returncode))
         if not doc.get("ok"):
             error = doc.get("error") if isinstance(doc.get("error"), dict) else {}
+            self.rate_limited = error.get("code") == "RATE_LIMITED"
             raise LinearError(error.get("code", "unknown"), str(error.get("message", ""))[:120], doc)
         return doc.get("data") or {}
 
