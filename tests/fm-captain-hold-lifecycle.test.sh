@@ -1669,6 +1669,16 @@ EOF
     || fail "re-hold with a different cause failed"
   [ "$(grep -c 'captain-hold-cause-call-1' "$channel")" = 1 ] \
     || fail "a re-hold with a different cause duplicated the parent decision: $(cat "$channel")"
+  tasks_in "$mate" add probe-call "Turn off the automation" --kind ship --repo sample >/dev/null \
+    || fail "could not create probe captain call"
+  # No probe, no card: a policy call asking the captain to click is refused unprobed (bin/fm-probe-lib.sh).
+  if run_captain "$mate" hold probe-call --reason "click Settings and turn off the automation. 1) done, 2) not. Recommend 1" --cause policy >/dev/null 2>"$mate/probe-err"; then
+    fail "an unprobed policy ask for the captain to click was accepted"
+  fi
+  assert_grep 'No probe, no card' "$mate/probe-err" "the hold refusal did not state the probe rule"
+  run_captain "$mate" hold probe-call --reason "click Settings and turn off the automation. 1) done, 2) not. Recommend 1" --cause policy \
+    --probed "no-op write with the agent token returned 403" >/dev/null || fail "a probed policy hold was refused"
+  assert_grep '(probed: no-op write with the agent token returned 403)' <(cat "$channel") "the probe text did not reach the parent card"
   sed -i.bak 's/\(captain-hold-mate-call-2\]\) \[cause=decision\]/\1/' "$channel" && rm -f "$channel.bak"
   grep -F 'captain-hold-mate-call-2' "$channel" | grep -qF 'cause=' && fail "legacy hold fixture still carries a cause"
   run_captain "$mate" hold mate-call --reason "second release choice" >/dev/null \

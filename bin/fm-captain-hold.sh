@@ -23,6 +23,8 @@
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--origin-key <key>] [--until YYYY-MM-DD [--standing]] \
 #     [--cause <policy|credential|sudo|tool|decision|physical|external>]   (why the ask exists; default decision)
+#     [--probed <result> | --probe-unsafe <why> | --approval]   (a credential or policy reason that asks the captain to act
+#       is refused without --probed or --probe-unsafe; --approval says the captain gives only a yes/no word; bin/fm-probe-lib.sh)
 #     [--recommend <answer> --default-by <YYYY-MM-DDTHH:MM:SSZ> --class <class> [--touches <path>]...]
 #     [--cutoff <YYYY-MM-DDTHH:MM[:SS]Z> [--release-blocking]]   (UTC decision cutoff; see DECISION CUTOFF)
 #   fm-captain-hold.sh answer <task-id> --decision-file <path|-> [--release (--phases-filed <id>[,<id>...] | --no-phases)]   (- reads stdin)
@@ -448,6 +450,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-hold-reason-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# shellcheck source=bin/fm-probe-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/fm-probe-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
@@ -1753,7 +1758,7 @@ transfer_origin_key() {  # <origin> <origin-key> <hold-task-id> <cause>
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local cause=decision parent_verb origin_key='' existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
-  local clear_default=0 standing=0
+  local clear_default=0 standing=0 probed='' probe_unsafe='' approval=0 asks_action=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1766,6 +1771,9 @@ command_hold() {
       --until) shift; until=${1:-} ;;
       --standing) standing=1 ;;
       --cause) shift; cause=${1:-} ;;
+      --probed) shift; probed=${1:-} ;;
+      --probe-unsafe) shift; probe_unsafe=${1:-} ;;
+      --approval) approval=1 ;;
       --recommend) shift; DEFAULT_RECOMMEND=${1:-} ;;
       --default-by) shift; DEFAULT_BY=${1:-} ;;
       --class) shift; DEFAULT_CLASS=${1:-} ;;
@@ -1782,6 +1790,9 @@ command_hold() {
   [ "$(status_line_cause "needs-decision [cause=$cause]:")" = "$cause" ] \
     || fail "--cause must be one of policy, credential, sudo, tool, decision, physical, external: $cause"
   [ -n "$reason" ] || fail "reason must not be empty"
+  ! fm_probe_text_asks_action "$reason" || asks_action=1
+  fm_probe_gate "$cause" "$asks_action" "$probed" "$probe_unsafe" "$approval" || exit 2
+  reason="$reason$(fm_probe_suffix "$probed" "$probe_unsafe")"
   require_decision_shape "$cause" "$reason" "$until" "$DEFAULT_RECOMMEND"
   if [ -n "$CUTOFF" ]; then
     CUTOFF=$(normalize_cutoff "$CUTOFF") || fail "--cutoff must be a UTC ISO 8601 time ending in Z (YYYY-MM-DDTHH:MM[:SS]Z): $CUTOFF"

@@ -2,6 +2,7 @@
 # fm-status.sh - a worker's status line, built and checked in code.
 #
 # Usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>]
+#                     [--probed <result> | --probe-unsafe <why> | --approval]
 #                     [--wait-job [--wait-log <path> --wait-marker <text> [--wait-host <host>]]] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] "<one short line>"
 #
 # Appends one line to <state>/<task-id>.status, rings the opt-in fast-wake doorbell (config/watch-fast-wake),
@@ -26,6 +27,11 @@
 #     unquoted note works. A word starting with a dash is an option, so text that holds one goes after
 #     `--` as exactly one quoted argument;
 #   - pause-verb text must not start with a typed [wait=job] or [at=<epoch>] tag: the options add them.
+#   - --probed, --probe-unsafe and --approval belong on blocked and needs-decision only. A cause credential
+#     or policy line whose text asks the captain to act (run, click, set, change) is refused without
+#     --probed "<what was tried with which agent credential and what came back>" or --probe-unsafe "<why>";
+#     the probe text is appended to the line. --approval says the captain gives only a yes/no word and an
+#     agent then runs the action. bin/fm-probe-lib.sh owns the rule.
 # Home resolution: FM_HOME (default: the code root), with FM_STATE_OVERRIDE and FM_CONFIG_OVERRIDE
 # for the state and config directories, as bin/fm-brief.sh resolves them.
 # Exit codes: 0 appended; 2 refused (nothing written); 1 the append itself failed.
@@ -35,10 +41,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_HOME="${FM_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-probe-lib.sh
+. "$SCRIPT_DIR/fm-probe-lib.sh"
 
 die() {
   echo "fm-status.sh: $*" >&2
-  echo "usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--wait-job [--wait-log <path> --wait-marker <text> [--wait-host <host>]]] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] \"<one short line>\"" >&2
+  echo "usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--probed <result> | --probe-unsafe <why> | --approval] [--wait-job [--wait-log <path> --wait-marker <text> [--wait-host <host>]]] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] \"<one short line>\"" >&2
   exit 2
 }
 
@@ -66,11 +74,14 @@ WAIT_JOB=0
 WAIT_LOG=''
 WAIT_MARKER=''
 WAIT_HOST=''
+PROBED=''
+PROBE_UNSAFE=''
+APPROVAL=0
 TEXT=''
 HAVE_TEXT=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-  --key | --cause | --dep | --until | --corr | --wait-log | --wait-marker | --wait-host)
+  --key | --cause | --dep | --until | --corr | --wait-log | --wait-marker | --wait-host | --probed | --probe-unsafe)
     [ "$#" -ge 2 ] || die "$1 needs a value"
     case "$1" in
     --key) KEY=$2 ;;
@@ -81,8 +92,14 @@ while [ "$#" -gt 0 ]; do
     --wait-log) WAIT_LOG=$2 ;;
     --wait-marker) WAIT_MARKER=$2 ;;
     --wait-host) WAIT_HOST=$2 ;;
+    --probed) PROBED=$2 ;;
+    --probe-unsafe) PROBE_UNSAFE=$2 ;;
     esac
     shift 2
+    ;;
+  --approval)
+    APPROVAL=1
+    shift
     ;;
   --wait-job)
     WAIT_JOB=1
@@ -127,6 +144,10 @@ if [ -n "$CAUSE" ]; then
   *) die "unknown cause '$CAUSE'; use policy, credential, sudo, tool, decision, physical or external" ;;
   esac
 fi
+if [ -n "$PROBED$PROBE_UNSAFE" ] || [ "$APPROVAL" -eq 1 ]; then
+  case "$STATE_WORD" in blocked | needs-decision) ;; *) die "--probed, --probe-unsafe and --approval belong on blocked or needs-decision, not $STATE_WORD" ;; esac
+  case "$PROBED$PROBE_UNSAFE" in *$'\n'* | *$'\r'*) die "the probe text must be one line" ;; esac
+fi
 if [ -n "$DEP" ]; then
   [ "$waiting" -eq 1 ] || die "--dep belongs on blocked, needs-decision or $PAUSED, not $STATE_WORD"
   case "$DEP" in
@@ -135,6 +156,14 @@ if [ -n "$DEP" ]; then
   *) die "--dep must be <kind>/<ref>: $DEP" ;;
   esac
 fi
+case "$STATE_WORD" in
+blocked | needs-decision)
+  asks=0
+  ! fm_probe_text_asks_action "$TEXT" || asks=1
+  fm_probe_gate "$CAUSE" "$asks" "$PROBED" "$PROBE_UNSAFE" "$APPROVAL" || exit 2
+  TEXT="${TEXT%"${TEXT##*[![:space:]]}"}$(fm_probe_suffix "$PROBED" "$PROBE_UNSAFE")"
+  ;;
+esac
 if [ "$WAIT_JOB" -eq 1 ] && [ "$STATE_WORD" != "$PAUSED" ]; then
   die "--wait-job belongs on $PAUSED only"
 fi
