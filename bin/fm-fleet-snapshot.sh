@@ -61,6 +61,8 @@
 #     state, source, detail, and raw line separately. Remote secondmate rows use
 #     an explicit unknown value because their endpoint liveness belongs to
 #     supervision rather than this snapshot path.
+#     paths.status_log.last_write_epoch is the status file's mtime (null when
+#     absent or unreadable): when the child last wrote its status.
 #     paths.status_log.last_event is historical wake-event data only, never
 #     current state. Free-text status fields are capped at 4096 characters with
 #     a truncation suffix; open-decision keys and membership are preserved.
@@ -94,7 +96,10 @@
 #     observed status file's mtime instead: freshness is how fresh this snapshot's
 #     own observation is, never when a worker emitted the event.
 #     Each structured-home record carries active_children, decisions_open, holds,
-#     queued, landed, endpoints, counts, and omitted. counts.held_in_flight is the
+#     queued, landed, endpoints, counts, and omitted. Each endpoints row carries
+#     status_write_epoch from its task's paths.status_log.last_write_epoch, so the
+#     alarm can count a remote mate's recent child status writes as activity.
+#     counts.held_in_flight is the
 #     untruncated number of in-flight items waiting on a live captain hold, and
 #     counts.dated_wait_in_flight is the number of in-flight items in a declared wait whose
 #     time is still ahead and that no other wait count holds: a non-captain hold with hold-until
@@ -447,9 +452,12 @@ crew_state_json() {  # <id> <captured-meta> <captured-status> <pinned-meta-copy>
 
 
 status_event_json() {  # <observed-status-log> [<contract-path>]
-  local log=$1 path=${2:-$1} present=0 raw='' verb='' note='' epoch=null age=null
+  local log=$1 path=${2:-$1} present=0 raw='' verb='' note='' epoch=null age=null write=null
   if [ -f "$log" ]; then
     present=1
+    # The captured copy keeps the original's write time (cp -p): when the child last wrote its status.
+    write=$(file_mtime_epoch "$log")
+    case "$write" in ''|*[!0-9]*) write=null ;; esac
     raw=$(last_nonempty_line "$log" || true)
     verb=$(status_line_verb "$raw")
     note=$(status_line_note "$raw")
@@ -467,9 +475,10 @@ status_event_json() {  # <observed-status-log> [<contract-path>]
     --arg verb "$verb" \
     --rawfile note "$SNAPSHOT_TASK_DIR/$(basename "$path").event-note" \
     --argjson age "$age" \
+    --argjson write "$write" \
     --argjson present "$(bool_json "$present")" \
     'def bounded: if length > 4096 then .[:4079] + " [text truncated]" else . end;
-     {path:$path,present:$present,kind:"event_history",last_event:{state:$verb,note:($note | bounded),raw:($raw | bounded),age_seconds:$age}}'
+     {path:$path,present:$present,kind:"event_history",last_write_epoch:$write,last_event:{state:$verb,note:($note | bounded),raw:($raw | bounded),age_seconds:$age}}'
 }
 
 first_pr_url_in_file() {  # <file>
@@ -1386,6 +1395,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
              blocked:($row != null and (($row.unresolved_blocker_ids // []) | length) > 0),
              parked:(.pr.ready_branch_waiting == true)}][:$ships_n]),
         endpoints:([$tasks[] | {id,kind,state:.current_state.state,source:.current_state.source,
+          status_write_epoch:(.paths.status_log.last_write_epoch // null),
           age_seconds:(if .current_state.state == "done" and .current_state.source == "status-log" and .paths.status_log.last_event.state == "done" then (.paths.status_log.last_event.age_seconds // null) else null end),
           endpoint:(.endpoint + {target:((.endpoint.target // null) | if . == null then null else trunc(240) end)})}][:$child_n]),
         stream:{

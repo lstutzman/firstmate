@@ -86,7 +86,7 @@ A card that carries a quota alarm ends with a `Claude quota context (not an alar
 With no successful traffic in the last 60 minutes, the carrying condition is skipped; with none in the last 15 minutes, the card says so; the pool condition still applies either way.
 The quota reader does not expose enabled status, so the pool uses reading freshness rather than verified account enablement.
 Mean remaining capacity does not predict how long the pool can sustain a workload.
-Silence is measured from the later of the second mate's spawn and its newest stamped parent-channel line that main did not append itself; main's own answers, hold transfers, and no-reply or remote-reply continuity escalations do not count.
+Silence is measured from the latest of the second mate's spawn, its newest stamped parent-channel line that main did not append itself, and the last write to any of its children's task status files (`state/<child>.status` in its home; for a remote home, each endpoint's `status_write_epoch` in its summary); main's own answers, hold transfers, and no-reply or remote-reply continuity escalations do not count, and a missing or unreadable child status file adds nothing.
 The watcher republishes home summaries on its own, so a fresh summary does not prove the agent is awake.
 A spawn-failure line main writes at launch falls inside the spawn window; a legacy mate with no `spawn_gen` and no stamped line of its own alarms on the first check.
 A Claude account with no reading is reported as unknown and left out of the pool mean.

@@ -1281,6 +1281,16 @@ EOF
       and any(.endpoints[]; .id == "terminal-ship" and .state == "done"
                 and (.age_seconds | type) == "number" and .age_seconds >= 5000 and .age_seconds < 5600)
   ' >/dev/null || fail "a done endpoint must carry the age of its done line: $out"
+  # The alarm counts a child's recent status write as the mate's activity, so each row carries the write time.
+  printf '%s' "$out" | jq -e --argjson now "$(date +%s)" '
+    any(.endpoints[]; .id == "terminal-ship" and (.status_write_epoch | type) == "number"
+          and .status_write_epoch >= $now - 60 and .status_write_epoch <= $now + 5)
+  ' >/dev/null || fail "an endpoint row must carry its status file's write time: $out"
+  TZ=UTC touch -t "$(date -u -r "$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S)" "$home/state/terminal-ship.status"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e --argjson now "$(date +%s)" '
+    any(.endpoints[]; .id == "terminal-ship" and .status_write_epoch < $now - 10000 and .status_write_epoch > $now - 11000)
+  ' >/dev/null || fail "an endpoint row must follow the status file's write time, not the snapshot time: $out"
   pass "home-summary excludes kind=secondmate from unowned_current and terminal_in_flight"
 }
 

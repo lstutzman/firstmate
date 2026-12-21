@@ -685,6 +685,38 @@ jq -e '(.not_collected.far // null) == null' "$HOME_FIX/state/.fleet-alarm.json"
 rm -f "$HOME_FIX/remote-delay" "$HOME_FIX/remote-summary"
 pass 'remote reads share the budget among remote reads, not among every registered mate'
 
+# A remote-registered mate (slarti's shape): its own line is old and it holds work, but its summary shows a
+# held child that wrote its status within the silence window, so it is not silent. Each mate has its own
+# poll state, so the fresh and the old child cases use different mates.
+python3 - "$HOME_FIX" <<'PY_REMOTE_KID'
+from pathlib import Path
+import json,sys,time
+home=Path(sys.argv[1])
+now=int(time.time())
+names=('kidfresh','kidold','kidnone')
+(home/'data/secondmates.md').write_text(''.join(
+    f'- {n} - test domain (host: {n}.invalid; root: /remote/code; home: /remote/{n}; scope: test; projects: alpha; added 2026-10-26)\n' for n in names))
+base=dict(schema='fm-secondmate-home-summary.v1',hold_classifier_schema='fm-captain-hold-buckets.v1',valid=True)
+def summary(name,write):
+    row=dict(id='child',kind='ship',state='working',source='pane',endpoint=dict(exists=True))
+    if write is not None:
+        row['status_write_epoch']=now-write
+    return json.dumps(dict(base,home=f'/remote/{name}',generated_epoch=now,endpoints=[row],
+        counts=dict(in_flight=1,active_children=1,decisions_open=0,holds=0)))
+for name,write in (('kidfresh',600),('kidold',3*3600),('kidnone',None)):
+    (home/f'remote-summary.{name}').write_text(summary(name,write))
+    (home/f'state/{name}.status').write_text(f'done [at={now-7200}]: old line\n')
+    (home/f'state/{name}.meta').write_text('spawn_gen=s1\n')
+PY_REMOTE_KID
+: > "$HOME_FIX/remote-summary"
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+out=$(run_alarm check)
+assert_not_contains "$out" 'silent over 60 minutes: kidfresh' 'a remote mate whose held child wrote its status within the window is not silent'
+assert_contains "$out" 'silent over 60 minutes: kidold' 'a remote mate whose held child status is old still alarms'
+assert_contains "$out" 'silent over 60 minutes: kidnone' 'an older remote summary without child status times keeps the ordinary check'
+rm -f "$HOME_FIX"/remote-summary*
+pass 'a remote mate with a recently written child status is not silent'
+
 # FLEET-288: an idle home's refresh runs detached, so a producer slower than the whole budget does not
 # take the share of the remote home read after it.
 python3 - "$HOME_FIX" <<'PY_SLOW_REFRESH'
@@ -830,6 +862,31 @@ assert_contains "$out" 'holding work silent' 'silent mate alarms'
 case "$out" in *'7d 100%'*|*'account pressure'*|*'Serving Claude accounts'*) fail "a non-quota alarm must not carry per-account quota text: $out" ;; esac
 mate 0 0 0
 quota 0.2
+
+# A child task status written within the silence window is mate activity: the mate holds work and its
+# own last line is old, but one of its children posted recently, so it is not silent.
+run_alarm check >/dev/null
+mate 1 0 3601
+python3 - "$TMP_ROOT/mate/state/home-summary.json" <<'PY_KID'
+from pathlib import Path
+import json,sys
+path=Path(sys.argv[1]); value=json.loads(path.read_text())
+value['active_children']=[dict(id='kid-fresh',kind='ship',state='working',source='pane')]
+value['ships']=[dict(id='kid-old',kind='scout')]
+path.write_text(json.dumps(value))
+PY_KID
+printf 'working: still going\n' > "$TMP_ROOT/mate/state/kid-fresh.status"
+printf 'working: old\n' > "$TMP_ROOT/mate/state/kid-old.status"
+TZ=UTC touch -t "$(date -u -r "$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S)" "$TMP_ROOT/mate/state/kid-old.status"
+printf 'working: not a held child\n' > "$TMP_ROOT/mate/state/stranger.status"
+[ -z "$(run_alarm check)" ] || fail 'a child status written within the silence window is activity, not silence'
+TZ=UTC touch -t "$(date -u -r "$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S 2>/dev/null || date -u -d "@$(( $(date +%s) - 10800 ))" +%Y%m%d%H%M.%S)" "$TMP_ROOT/mate/state/kid-fresh.status"
+assert_contains "$(run_alarm check)" 'holding work silent' 'a mate whose own line and every held child status are old still alarms (an unlisted status file does not count)'
+rm -f "$TMP_ROOT"/mate/state/kid-*.status "$TMP_ROOT/mate/state/stranger.status"
+mate 0 0 0
+quota 0.2
+run_alarm check >/dev/null
+pass 'a recent child task status counts as mate activity'
 run_alarm check >/dev/null
 pass 'idle exhausted account does not alarm while the pool has headroom'
 

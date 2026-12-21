@@ -36,7 +36,8 @@ other incomplete inventories alert with their reason, but only after the same
 inventory finding appears in persist_polls consecutive polls of a channel, so
 an item missing on one poll and back on the next raises nothing.
 Recent malformed lines in the parent channel count as activity for the silence
-check; a line without its own time counts from the poll that first saw it. An uninterrupted run of malformed lines raises one finding naming its
+check; a line without its own time counts from the poll that first saw it. So does the last write to a held
+child's task status file (child_status_ages). An uninterrupted run of malformed lines raises one finding naming its
 first line's time when known, and a well-formed line ends the run.
 The timer's needs-decision line carries a [cause=...] tag (bin/fm-classify-lib.sh
 status_line_cause owns the vocabulary): decision for quota pressure, tool for an
@@ -231,6 +232,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import stat
 import shlex
 import subprocess
 import sys
@@ -782,6 +784,37 @@ def queue_findings(name, counts, cfg):
     return findings
 
 
+def child_status_ages(summary, home, host):
+    # Seconds since each held child's task status file was last written: a child that posted lately shows
+    # the mate is working through its children. A home on this machine is read directly (state/<child>.status
+    # in the mate's home); a remote home's summary carries each endpoint row's status_write_epoch. A missing,
+    # unsafe or unreadable file, or a summary without the field, adds nothing, so unreadable data never reads
+    # as activity.
+    ages = []
+    if host:
+        rows = summary.get('endpoints', [])
+        for row in rows[:64] if isinstance(rows, list) else []:
+            epoch = row.get('status_write_epoch') if isinstance(row, dict) else None
+            if type(epoch) is int and epoch > 0:
+                ages.append(time.time() - epoch)
+        return ages
+    ids = []
+    for key in ('active_children', 'ships', 'endpoints'):
+        rows = summary.get(key, [])
+        if isinstance(rows, list):
+            ids += [row['id'] for row in rows[:64] if isinstance(row, dict) and isinstance(row.get('id'), str)]
+    for child in dict.fromkeys(ids):
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', child):
+            continue
+        try:
+            info = (Path(home) / 'state' / (child + '.status')).lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            ages.append(time.time() - info.st_mtime)
+    return ages
+
+
 def mate_findings(read, cfg, not_collected, malformed_seen, top_seen=None):
     findings = {}
     first_seen = {}
@@ -1078,6 +1111,7 @@ done < "$2"
                 match = re.match(r'^s([0-9]+)(?:\.|$)', spawn)
                 if match:
                     ages.append(time.time() - int(match[1]))
+            ages += child_status_ages(summary, home, host)
             ages = [a for a in ages if math.isfinite(a) and a >= 0]
             if not ages or min(ages) > cfg['silent_minutes'] * 60:
                 findings['silent:' + name] = f"Secondmate holding work silent over {cfg['silent_minutes']:g} minutes: {name}"
