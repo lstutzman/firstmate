@@ -231,6 +231,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import stat
 import shlex
 import subprocess
 import sys
@@ -782,6 +783,29 @@ def queue_findings(name, counts, cfg):
     return findings
 
 
+def child_status_ages(summary, home):
+    # Seconds since each held child's task status file (state/<child>.status in the mate's home) was last
+    # written: a child that posted lately shows the mate is working through its children. Only a home on
+    # this machine is read; a remote home's summary carries no child status times, so it is unchanged.
+    # A missing, unsafe or unreadable file adds nothing, so unreadable data never reads as activity.
+    ids = []
+    for key in ('active_children', 'ships', 'endpoints'):
+        rows = summary.get(key, [])
+        if isinstance(rows, list):
+            ids += [row['id'] for row in rows[:64] if isinstance(row, dict) and isinstance(row.get('id'), str)]
+    ages = []
+    for child in dict.fromkeys(ids):
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', child):
+            continue
+        try:
+            info = (Path(home) / 'state' / (child + '.status')).lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            ages.append(time.time() - info.st_mtime)
+    return ages
+
+
 def mate_findings(read, cfg, not_collected, malformed_seen, top_seen=None):
     findings = {}
     first_seen = {}
@@ -1078,6 +1102,8 @@ done < "$2"
                 match = re.match(r'^s([0-9]+)(?:\.|$)', spawn)
                 if match:
                     ages.append(time.time() - int(match[1]))
+            if not host:
+                ages += child_status_ages(summary, home)
             ages = [a for a in ages if math.isfinite(a) and a >= 0]
             if not ages or min(ages) > cfg['silent_minutes'] * 60:
                 findings['silent:' + name] = f"Secondmate holding work silent over {cfg['silent_minutes']:g} minutes: {name}"

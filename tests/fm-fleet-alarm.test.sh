@@ -830,6 +830,31 @@ assert_contains "$out" 'holding work silent' 'silent mate alarms'
 case "$out" in *'7d 100%'*|*'account pressure'*|*'Serving Claude accounts'*) fail "a non-quota alarm must not carry per-account quota text: $out" ;; esac
 mate 0 0 0
 quota 0.2
+
+# A child task status written within the silence window is mate activity: the mate holds work and its
+# own last line is old, but one of its children posted recently, so it is not silent.
+run_alarm check >/dev/null
+mate 1 0 3601
+python3 - "$TMP_ROOT/mate/state/home-summary.json" <<'PY_KID'
+from pathlib import Path
+import json,sys
+path=Path(sys.argv[1]); value=json.loads(path.read_text())
+value['active_children']=[dict(id='kid-fresh',kind='ship',state='working',source='pane')]
+value['ships']=[dict(id='kid-old',kind='scout')]
+path.write_text(json.dumps(value))
+PY_KID
+printf 'working: still going\n' > "$TMP_ROOT/mate/state/kid-fresh.status"
+printf 'working: old\n' > "$TMP_ROOT/mate/state/kid-old.status"
+touch -d '3 hours ago' "$TMP_ROOT/mate/state/kid-old.status"
+printf 'working: not a held child\n' > "$TMP_ROOT/mate/state/stranger.status"
+[ -z "$(run_alarm check)" ] || fail 'a child status written within the silence window is activity, not silence'
+touch -d '3 hours ago' "$TMP_ROOT/mate/state/kid-fresh.status"
+assert_contains "$(run_alarm check)" 'holding work silent' 'a mate whose own line and every held child status are old still alarms (an unlisted status file does not count)'
+rm -f "$TMP_ROOT"/mate/state/kid-*.status "$TMP_ROOT/mate/state/stranger.status"
+mate 0 0 0
+quota 0.2
+run_alarm check >/dev/null
+pass 'a recent child task status counts as mate activity'
 run_alarm check >/dev/null
 pass 'idle exhausted account does not alarm while the pool has headroom'
 
