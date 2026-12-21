@@ -1045,7 +1045,7 @@ def plausible_tool(name, command, bodies):
         return False
     if re.search(r"<<-?[ \t]*['\"]?%s['\"]?(?!\w)" % esc, "%s\n%s" % (command or "", bodies or "")):
         return False    # a heredoc delimiter a shell ran as a command, from a misplaced terminator
-    if "_" in name and re.search(r"(?m)^\s*(?:source|\.)\s+\S", command or ""):
+    if "_" in name and re.search(r"(?m)^\s*(?:source|\.)\s+(?![\"']?(?:~/\.|\$HOME/\.|\$\{HOME\}/\.|/etc/|\S*bin/activate[\"']?(?:\s|$)))\S", bodies or ""):
         return False    # a snake_case function a sourced file was meant to define, called where it was not
     if re.search(r"(?m)^\s*(?:function\s+%s\b|%s\s*\(\s*\))" % (esc, esc), bodies or ""):
         return False
