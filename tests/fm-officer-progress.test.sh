@@ -27,6 +27,8 @@ make_world() {
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$PROGRESS_WORLD/calls"
 printf '%s\n' "${LINEAR_JOB-}" >> "$PROGRESS_WORLD/linear-jobs"
+# Linear paused by a rate limit after this run's discovery began: triage then starts paused.
+[ ! -e "$PROGRESS_WORLD/pause-during-run" ] || cp "$PROGRESS_WORLD/pause-during-run" "$FM_HOME/data/officers/progress/linear-resume-after.json"
 case "$1 $2" in
   'issue list')
     python3 -I - "$PROGRESS_WORLD/linear" "$@" <<'PYLIST'
@@ -2065,6 +2067,61 @@ PYFIX
   pass 'fm-officer-progress: a rate-limited linked-PR read stops triage writes with a gap and keeps the Lee item held'
 }
 
+test_paused_triage_sends_no_linked_pr_read() {
+  triage_world triage-pr-paused 'writes: linear;'
+  local file="$WORLD_HOME/data/officers/progress/$DATE.json"
+  python3 -I - "$WORLD/linear" <<'PYFIX'
+import json, sys
+root = sys.argv[1]
+listing = json.load(open(root + '/list.json'))
+for issue in listing['data']['issues']:
+    if issue['identifier'] == 'PC-201':
+        issue['assignee'] = 'Lee'
+        json.dump({'ok': True, 'data': {'issue': dict(issue, parent=None)}}, open(root + '/PC-201.json', 'w'))
+json.dump(listing, open(root + '/list.json', 'w'))
+pr = [{'sourceType': 'github', 'url': 'https://github.com/lstutzman/PropertyCompass2/pull/9050'}]
+json.dump({'PC-201': pr, 'PC-202': pr}, open(root + '/pr-links.json', 'w'))
+PYFIX
+  mkdir -p "$WORLD_HOME/data/officers/progress"
+  printf '{"resume_after": %d}\n' $((NOW + 1800)) > "$WORLD/pause-during-run"
+  run_progress >/dev/null || fail 'a triage run while Linear is paused failed'
+  assert_contains "$(jq -r '.coverage[]' "$file")" 'Linear paused after a rate limit' 'triage names the pause as a gap'
+  assert_equals 0 "$(cat "$WORLD/linear/pr-link-calls" 2>/dev/null | wc -l)" 'a run that starts while Linear is paused sends no linked-PR read'
+  assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-201") | .triage.action + " " + .triage.why' "$file")" \
+    'an item assigned to Lee with a linked PR stays held while Linear is paused'
+  assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-202") | .triage.action + " " + .triage.why' "$file")" \
+    'every Lee-assigned item stays held while Linear is paused'
+  pass 'fm-officer-progress: a paused run sends no linked-PR read and keeps Lee-assigned items held'
+}
+
+test_triage_counts_only_a_github_pr_link_for_lee() {
+  triage_world triage-pr-kinds 'writes: linear;'
+  local file="$WORLD_HOME/data/officers/progress/$DATE.json"
+  python3 -I - "$WORLD/linear" <<'PYFIX'
+import json, sys
+root = sys.argv[1]
+who = {'PC-201': 'lee@propertycompass.co.uk', 'PC-206': 'Lee'}  # PC-202 stays 'lee'
+listing = json.load(open(root + '/list.json'))
+for issue in listing['data']['issues']:
+    if issue['identifier'] in who:
+        issue['assignee'] = who[issue['identifier']]
+        json.dump({'ok': True, 'data': {'issue': dict(issue, parent=None)}}, open('%s/%s.json' % (root, issue['identifier']), 'w'))
+json.dump(listing, open(root + '/list.json', 'w'))
+json.dump({'PC-201': [{'sourceType': 'github', 'url': 'https://github.com/lstutzman/PropertyCompass2/pull/9050'}],
+           'PC-206': [{'sourceType': 'github', 'url': 'https://github.com/lstutzman/PropertyCompass2/issues/12'}],
+           'PC-202': [{'sourceType': 'slack', 'url': 'https://example.slack.com/archives/C1/pull/1'}]},
+          open(root + '/pr-links.json', 'w'))
+PYFIX
+  run_progress >/dev/null || fail 'triage run failed'
+  assert_equals 'set' "$(jq -r '.start_requests[] | select(.linear_id=="PC-201") | .triage.action' "$file")" \
+    'an item assigned to Lee by email with a linked GitHub PR is triaged as unassigned'
+  assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-206") | .triage.action + " " + .triage.why' "$file")" \
+    'a GitHub issue link is not a PR link: the Lee item stays held'
+  assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-202") | .triage.action + " " + .triage.why' "$file")" \
+    'a non-GitHub attachment is not a PR link, even with /pull/ in its URL: the Lee item stays held'
+  pass 'fm-officer-progress: only a linked GitHub PR lifts a Lee assignment, whether Linear names him or his email'
+}
+
 test_officer_filed_items_are_triaged() {
   triage_world triage 'writes: linear;'
   local file="$WORLD_HOME/data/officers/progress/$DATE.json" md="$WORLD_HOME/data/officers/progress/$DATE.md" lane="$WORLD_HOME/data/officers/progress"
@@ -2683,6 +2740,8 @@ test_start_home_routes_project_less_asks_by_scope
 test_officer_filed_items_are_triaged
 test_triage_ignores_a_lee_assignment_that_a_linked_pr_made
 test_triage_holds_a_lee_item_when_the_linked_pr_read_is_rate_limited
+test_paused_triage_sends_no_linked_pr_read
+test_triage_counts_only_a_github_pr_link_for_lee
 test_triage_writes_need_linear_and_a_rubric
 test_remote_home_and_missing_home
 test_fleet_app_page_schema
