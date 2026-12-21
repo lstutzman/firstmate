@@ -166,6 +166,10 @@ def changes(request, query, body):
     return urllib.response.addinfourl(io.BytesIO(json.dumps({"data": {"issues": page}}).encode()), {}, request.full_url, 200)
 def graphql(request):
     payload = json.loads(request.data)
+    if "OfficerLinkedPr" in payload["query"]:
+        links = json.loads((root / "linear" / "pr-links.json").read_text()) if (root / "linear" / "pr-links.json").exists() else {}
+        node = {"attachments": {"nodes": links.get(payload["variables"]["id"], [])}}
+        return urllib.response.addinfourl(io.BytesIO(json.dumps({"data": {"issue": node}}).encode()), {}, request.full_url, 200)
     if "updatedAt:{gte" in payload["query"] or "hasBlockedByRelations" in payload["query"]:
         return changes(request, payload["query"], payload["variables"])
     body = payload["variables"]
@@ -2008,6 +2012,32 @@ json.dump({'ok': True, 'data': {'issues': listed}}, open(root + '/list.json', 'w
 PY
 }
 
+test_triage_ignores_a_lee_assignment_that_a_linked_pr_made() {
+  triage_world triage-pr-link 'writes: linear;'
+  local file="$WORLD_HOME/data/officers/progress/$DATE.json"
+  python3 -I - "$WORLD/linear" <<'PYFIX'
+import json, sys
+root = sys.argv[1]
+who = {'PC-201': 'Lee', 'PC-206': 'Sam'}  # PC-202 stays 'lee' with no PR link
+listing = json.load(open(root + '/list.json'))
+for issue in listing['data']['issues']:
+    if issue['identifier'] in who:
+        issue['assignee'] = who[issue['identifier']]
+        json.dump({'ok': True, 'data': {'issue': dict(issue, parent=None)}}, open('%s/%s.json' % (root, issue['identifier']), 'w'))
+json.dump(listing, open(root + '/list.json', 'w'))
+pr = [{'sourceType': 'github', 'url': 'https://github.com/lstutzman/PropertyCompass2/pull/9050'}]
+json.dump({'PC-201': pr, 'PC-206': pr}, open(root + '/pr-links.json', 'w'))
+PYFIX
+  run_progress >/dev/null || fail 'triage run failed'
+  assert_equals 'set 2 1' "$(jq -r '.start_requests[] | select(.linear_id=="PC-201") | .triage.action + " " + (.triage.priority_was|tostring) + " " + (.triage.priority|tostring)' "$file")" \
+    'an item assigned to Lee whose only link is a GitHub PR is triaged as unassigned'
+  assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-206") | .triage.action + " " + .triage.why' "$file")" \
+    'an item assigned to someone else is still held when it has a linked PR'
+  assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-202") | .triage.action + " " + .triage.why' "$file")" \
+    'an item assigned to Lee with no linked PR is still held'
+  pass 'fm-officer-progress: triage ignores a Lee assignment on an item with a linked GitHub PR and keeps every other assignment'
+}
+
 test_officer_filed_items_are_triaged() {
   triage_world triage 'writes: linear;'
   local file="$WORLD_HOME/data/officers/progress/$DATE.json" md="$WORLD_HOME/data/officers/progress/$DATE.md" lane="$WORLD_HOME/data/officers/progress"
@@ -2624,6 +2654,7 @@ test_state_schema_and_idempotence
 test_executable_start_requests
 test_start_home_routes_project_less_asks_by_scope
 test_officer_filed_items_are_triaged
+test_triage_ignores_a_lee_assignment_that_a_linked_pr_made
 test_triage_writes_need_linear_and_a_rubric
 test_remote_home_and_missing_home
 test_fleet_app_page_schema

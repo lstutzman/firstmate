@@ -379,6 +379,7 @@ class Linear:
     def __init__(self, budget=DEFAULT_MAX_LINEAR_CALLS, job=None):
         self.n, self.budget, self.job = 0, budget, job
         self.teams = {}
+        self.pr_links = {}  # item -> whether a GitHub pull request is linked to it, read once a run
 
     def reset(self, budget):
         self.n, self.budget = 0, budget
@@ -408,6 +409,21 @@ class Linear:
             raise LinearError("TEAM_SETTINGS", "could not read Linear estimation settings for team " + team)
         return settings
 
+    def linked_pr(self, ident):
+        """Whether a GitHub pull request is attached to the item. A read that fails (other than a rate limit or the
+        call budget, which raise) answers False without caching it, so the item stays held by its assignee."""
+        if ident not in self.pr_links:
+            query = "query OfficerLinkedPr($id:String!){issue(id:$id){attachments(first:50){nodes{sourceType url}}}}"
+            try:
+                data = self.read_graphql(query, {"id": ident}, "OfficerLinkedPr")
+            except LinearError as exc:
+                if exc.code in RATE_OR_BUDGET:
+                    raise
+                return False
+            nodes = dicts(((data.get("issue") or {}).get("attachments") or {}).get("nodes"))
+            self.pr_links[ident] = any(text(n.get("sourceType")).lower() == "github" and "/pull/" in text(n.get("url"), 300) for n in nodes)
+        return self.pr_links[ident]
+
     def __call__(self, args):
         self.reserve()
         job = os.environ.get("LINEAR_JOB") or self.job or "officer:linear"
@@ -427,6 +443,22 @@ class Linear:
 
 
 LOCATION_LINE = re.compile(r"^[^\S\r\n]*(?:[-*] +)?(?:\*\*)?(?:(?:code )?location(?: unknown)?|file):(?:\*\*)?[^\S\r\n]*[^\s*][^\r\n]*$", re.I | re.M)
+
+
+# Linear's GitHub link assigns the PR author to the item, and agent PRs are opened from Lee's login (FLEET-929), so an
+# assignment to Lee on an item with a linked PR says nothing about a person having it in hand. These are the strings
+# linear-axi and the GraphQL read give for him (his name, his email), compared lower-cased.
+LEE_ASSIGNEES = ("lee", "lee@propertycompass.co.uk")
+
+
+def held_by_person(issue, lin):
+    """Whether a person has the item in hand by assignment. False for no assignee, and for Lee on an item with a linked
+    GitHub pull request (lin.linked_pr, read only for that case); any other assignee holds it."""
+    who = text(issue.get("assignee")).strip().lower()
+    if not who:
+        return False
+    ident = text(issue.get("identifier"), 20)
+    return not (ident and who in LEE_ASSIGNEES and lin.linked_pr(ident))
 
 
 def has_location(body):
@@ -819,11 +851,10 @@ class Filer:
         hits = self.open_titles(title, fleet, refresh, exclude)
         return hits[0] if hits and (oldest or len(hits) == 1) else None
 
-    @staticmethod
-    def raised_priority(issue, additions=1):
+    def raised_priority(self, issue, additions=1):
         """One step up per addition, capped at Urgent; None (no priority write) for an item a person has in hand:
-        assigned or started."""
-        if issue.get("assignee") or text(issue.get("stateType")).lower() == "started":
+        assigned (held_by_person) or started."""
+        if held_by_person(issue, self.lin) or text(issue.get("stateType")).lower() == "started":
             return None
         current = int(issue.get("priority") or 0)
         return max(1, (current or 5) - additions)
@@ -1564,7 +1595,7 @@ def triage_issue(lin, ident, issue, seen, write):
     target = next((p for floor, p in TRIAGE_BANDS if score >= floor), "3")
     record = {"filed_by": marked.group(1), "found": found, "severity": severity, "score": score, "priority_was": current,
               "priority": current, "action": "kept"}
-    if issue.get("assignee"):
+    if held_by_person(dict(issue, identifier=ident), lin):
         record["why"] = "assigned to a person"
     elif "priority" in last and last["priority"] != current:
         record["why"] = "a person changed the priority"
