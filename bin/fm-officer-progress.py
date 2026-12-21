@@ -1934,8 +1934,9 @@ def triage_pass(doc, facts, args):
     except ValueError:
         seen = {}
     lin = lib.Linear(args.max_linear_calls)
-    paused = lib.paused_until(args.out, args.now) if write else None
-    if paused:
+    paused = lib.paused_until(args.out, args.now)
+    lin.rate_limited = bool(paused)
+    if paused and write:
         write = False
         gaps.append(paused + ", so no triage priority was written")
     key = "progress-holds-" + args.date

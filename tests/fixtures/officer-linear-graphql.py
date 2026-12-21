@@ -19,6 +19,10 @@ def fetch(request, *args, **kwargs):
     with (root / "linear-reads").open("a") as log:
         log.write(json.dumps(body) + "\n")
     data = {}
+    if "OfficerLinkedPr" in body["query"]:
+        path = root / "linear-pr-links.json"
+        links = json.loads(path.read_text()) if path.exists() else {}
+        data["issue"] = {"attachments": {"nodes": links.get(body["variables"]["id"], [])}}
     if "issues(" in body["query"]:
         path = root / "linear-issues.json"
         data["issues"] = {"nodes": json.loads(path.read_text()) if path.exists() else [],

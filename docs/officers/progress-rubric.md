@@ -26,6 +26,7 @@ The reserved classes below are fixed in `bin/fm-officer-linear.py`, so no line h
 - The officer only raises a priority.
   It never lowers one, and it never changes anything else about the item.
 - It never re-prioritises an item a person touched: one that is assigned, or whose priority differs from what the progress lane last left it at.
+  An assignment to Lee on an item with a linked GitHub pull request does not count, because Linear's GitHub link assigns the PR author and agent PRs open from his login; if that link cannot be read, the item stays held.
   A priority a person changed before the officer first saw the item cannot be told apart from the filing officer's own, so that one is treated as the officer's.
 - The owner office is the Quartermaster for a team FLEET item, with or without a project, and for the Fleet project; it is the Navigator for PropertyCompass2 work, including an item with no project.
   The request goes to that office's home.

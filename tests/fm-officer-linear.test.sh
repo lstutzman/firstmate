@@ -516,6 +516,19 @@ test_combine_never_reprioritises_an_item_a_person_has_in_hand() {
   pass "fm-officer-linear: combining never re-prioritises an assigned or started item, and never touches a released one"
 }
 
+test_combine_treats_a_lee_assignment_from_a_linked_pr_as_unassigned() {
+  local out held
+  for held in 'Lee 2' 'Sam 3'; do  # assignee, expected priority: Lee's only link is the PR; someone else's assignment holds
+    dedupe_world "combine-pr-link"
+    jq --arg who "${held% *}" '."PC-52".assignee = $who' "$LDIR/issues.json" > "$LDIR/i" && mv "$LDIR/i" "$LDIR/issues.json"
+    printf '{"PC-52": [{"sourceType": "github", "url": "https://github.com/lstutzman/PropertyCompass2/pull/9050"}]}\n' > "$FAKEBIN/linear-pr-links.json"
+    out=$(drive dedupe) || fail "driver must succeed"
+    assert_equals "combined PC-52" "$(jq -r '.filings.c | [.action, .issue] | join(" ")' <<<"$out")" "a strong related finding is still combined (${held% *})"
+    assert_equals "${held#* }" "$(issue PC-52 .priority)" "priority after combining an item assigned to ${held% *} with a linked PR"
+  done
+  pass "fm-officer-linear: a Lee assignment on an item with a linked PR does not hold its priority; another person's still does"
+}
+
 # Every local-jev duplicate check is a call receipt and the filer's use of it a decision receipt
 # (docs/local-jev-receipts.md), with the pick unchanged.
 test_duplicate_match_resolves_to_its_canonical_item() {
@@ -1668,6 +1681,7 @@ test_lost_state_never_reopens_a_closed_bundle
 test_recurrence_on_a_duplicate_bundle_goes_to_its_canonical_item
 test_dedupe_exact_and_near_match
 test_combine_never_reprioritises_an_item_a_person_has_in_hand
+test_combine_treats_a_lee_assignment_from_a_linked_pr_as_unassigned
 test_dedupe_writes_receipts
 test_dedupe_fallbacks_write_their_source
 test_pattern_merge_writes_receipts
