@@ -2086,7 +2086,7 @@ PYFIX
   printf '{"resume_after": %d}\n' $((NOW + 1800)) > "$WORLD/pause-during-run"
   run_progress >/dev/null || fail 'a triage run while Linear is paused failed'
   assert_contains "$(jq -r '.coverage[]' "$file")" 'Linear paused after a rate limit' 'triage names the pause as a gap'
-  assert_equals 0 "$(cat "$WORLD/linear/pr-link-calls" 2>/dev/null | wc -l)" 'a run that starts while Linear is paused sends no linked-PR read'
+  assert_equals 0 "$(wc -l 2>/dev/null < "$WORLD/linear/pr-link-calls" || echo 0)" 'a run that starts while Linear is paused sends no linked-PR read'
   assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-201") | .triage.action + " " + .triage.why' "$file")" \
     'an item assigned to Lee with a linked PR stays held while Linear is paused'
   assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-202") | .triage.action + " " + .triage.why' "$file")" \
