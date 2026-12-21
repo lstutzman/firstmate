@@ -792,8 +792,7 @@ def clean(text):
 
 # A rate limit named as a pacing rule the agent keeps ("paced one per 30s under GitHub's rate limit") is no refusal.
 PACING_RE = re.compile(
-    r"\b(?:pac(?:ed|ing)|(?:stay|staying|kept?|keeping) (?:under|within)|respect(?:s|ed|ing)?|avoid(?:s|ed|ing)?"
-    r"|(?:under|within) (?:the|a|an|\w+'s))\b[^.;\n]{0,60}?rate[- ]limit", re.I)
+    r"\b(?:pac(?:ed|ing)|(?:stay|staying|kept?|keeping) (?:under|within))\b[^.;\n]{0,60}?rate[- ]limit", re.I)
 
 
 def classify(text, rules=RULES):
@@ -1046,7 +1045,7 @@ def plausible_tool(name, command, bodies):
         return False
     if re.search(r"<<-?[ \t]*['\"]?%s['\"]?(?!\w)" % esc, "%s\n%s" % (command or "", bodies or "")):
         return False    # a heredoc delimiter a shell ran as a command, from a misplaced terminator
-    if "_" in name and re.search(r"(?m)^\s*(?:source|\.)\s+\S", bodies or ""):
+    if "_" in name and re.search(r"(?m)^\s*(?:source|\.)\s+\S", command or ""):
         return False    # a snake_case function a sourced file was meant to define, called where it was not
     if re.search(r"(?m)^\s*(?:function\s+%s\b|%s\s*\(\s*\))" % (esc, esc), bodies or ""):
         return False
