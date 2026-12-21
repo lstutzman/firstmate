@@ -50,7 +50,7 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
   A combined match (a related defect, not the same one) on a closed item is not a recurrence: the finding files as a new item or bundle line that names the closed item only as a near match, with no related link.
 - An item in the Duplicate state is never a match itself: follow its duplicate-of relation to the canonical item and treat that item as the match.
   When the canonical item cannot be read, or is a bundle, the Duplicate item is not a match and the search goes on.
-- Combine a closely related finding in the same code area or with the same code smell into the existing open item, and raise the item's priority by one step for each additional instance, up to Urgent; an item that is assigned or started keeps the priority it has.
+- Combine a closely related finding in the same code area or with the same code smell into the existing open item, and raise the item's priority by one step for each additional instance, up to Urgent; an item that is assigned or started keeps the priority it has, except that an assignment to Lee on an item with a linked GitHub pull request does not count (Linear's GitHub link assigns the PR author, and agent PRs open from his login).
   Use local-jev to judge text-search candidates and keep its confidence and the matching item in the filing record.
   Without local-jev, the digest reports the reduced coverage and the officer uses fingerprints and established bundle groups.
 - An exact duplicate updates the item's `Found: N times (first <date>, last <date>, by <officer-id>)` line and adds at most one comment per item per day.
@@ -84,7 +84,7 @@ Automated findings are filed in far fewer, larger items, so one worker fixes a b
 - The found count is a priority lever.
   The score is the severity weight (critical 8, high 4, medium 2, low 1) multiplied by log2(1 + found), and it orders what is filed and what starts.
   The digest shows each finding's found count and score.
-- The progress officer triages an officer-filed item (one carrying an `<officer-id>-fp:<sha256>` marker) before it starts it: it raises the item's Linear priority from its score (8 or more is Urgent, 4 or more High, else Medium), never lowers it, never touches an item that is assigned or whose priority a person changed, and names the owning office in the start request.
+- The progress officer triages an officer-filed item (one carrying an `<officer-id>-fp:<sha256>` marker) before it starts it: it raises the item's Linear priority from its score (8 or more is Urgent, 4 or more High, else Medium), never lowers it, never touches an item a person holds (assigned, with the linked-PR exception the rubric gives) or whose priority a person changed, and names the owning office in the start request.
   Until an item is triaged, the severity-derived priority above stands.
   [`progress-rubric.md`](progress-rubric.md) owns the rules, and `bin/fm-officer-linear.py`'s `triage_issue` is the one write.
 
