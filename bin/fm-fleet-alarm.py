@@ -36,7 +36,8 @@ other incomplete inventories alert with their reason, but only after the same
 inventory finding appears in persist_polls consecutive polls of a channel, so
 an item missing on one poll and back on the next raises nothing.
 Recent malformed lines in the parent channel count as activity for the silence
-check; a line without its own time counts from the poll that first saw it. An uninterrupted run of malformed lines raises one finding naming its
+check; a line without its own time counts from the poll that first saw it. So does the last write to a held
+child's task status file (child_status_ages). An uninterrupted run of malformed lines raises one finding naming its
 first line's time when known, and a well-formed line ends the run.
 The timer's needs-decision line carries a [cause=...] tag (bin/fm-classify-lib.sh
 status_line_cause owns the vocabulary): decision for quota pressure, tool for an

@@ -61,6 +61,8 @@
 #     state, source, detail, and raw line separately. Remote secondmate rows use
 #     an explicit unknown value because their endpoint liveness belongs to
 #     supervision rather than this snapshot path.
+#     paths.status_log.last_write_epoch is the status file's mtime (null when
+#     absent or unreadable): when the child last wrote its status.
 #     paths.status_log.last_event is historical wake-event data only, never
 #     current state. Free-text status fields are capped at 4096 characters with
 #     a truncation suffix; open-decision keys and membership are preserved.
@@ -94,7 +96,10 @@
 #     observed status file's mtime instead: freshness is how fresh this snapshot's
 #     own observation is, never when a worker emitted the event.
 #     Each structured-home record carries active_children, decisions_open, holds,
-#     queued, landed, endpoints, counts, and omitted. counts.held_in_flight is the
+#     queued, landed, endpoints, counts, and omitted. Each endpoints row carries
+#     status_write_epoch from its task's paths.status_log.last_write_epoch, so the
+#     alarm can count a remote mate's recent child status writes as activity.
+#     counts.held_in_flight is the
 #     untruncated number of in-flight items waiting on a live captain hold, and
 #     counts.dated_wait_in_flight is the number of in-flight items in a declared wait whose
 #     time is still ahead and that no other wait count holds: a non-captain hold with hold-until
