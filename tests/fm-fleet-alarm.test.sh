@@ -685,6 +685,38 @@ jq -e '(.not_collected.far // null) == null' "$HOME_FIX/state/.fleet-alarm.json"
 rm -f "$HOME_FIX/remote-delay" "$HOME_FIX/remote-summary"
 pass 'remote reads share the budget among remote reads, not among every registered mate'
 
+# A remote-registered mate (slarti's shape): its own line is old and it holds work, but its summary shows a
+# held child that wrote its status within the silence window, so it is not silent. Each mate has its own
+# poll state, so the fresh and the old child cases use different mates.
+python3 - "$HOME_FIX" <<'PY_REMOTE_KID'
+from pathlib import Path
+import json,sys,time
+home=Path(sys.argv[1])
+now=int(time.time())
+names=('kidfresh','kidold','kidnone')
+(home/'data/secondmates.md').write_text(''.join(
+    f'- {n} - test domain (host: {n}.invalid; root: /remote/code; home: /remote/{n}; scope: test; projects: alpha; added 2026-10-26)\n' for n in names))
+base=dict(schema='fm-secondmate-home-summary.v1',hold_classifier_schema='fm-captain-hold-buckets.v1',valid=True)
+def summary(name,write):
+    row=dict(id='child',kind='ship',state='working',source='pane',endpoint=dict(exists=True))
+    if write is not None:
+        row['status_write_epoch']=now-write
+    return json.dumps(dict(base,home=f'/remote/{name}',generated_epoch=now,endpoints=[row],
+        counts=dict(in_flight=1,active_children=1,decisions_open=0,holds=0)))
+for name,write in (('kidfresh',600),('kidold',3*3600),('kidnone',None)):
+    (home/f'remote-summary.{name}').write_text(summary(name,write))
+    (home/f'state/{name}.status').write_text(f'done [at={now-7200}]: old line\n')
+    (home/f'state/{name}.meta').write_text('spawn_gen=s1\n')
+PY_REMOTE_KID
+: > "$HOME_FIX/remote-summary"
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+out=$(run_alarm check)
+assert_not_contains "$out" 'silent over 60 minutes: kidfresh' 'a remote mate whose held child wrote its status within the window is not silent'
+assert_contains "$out" 'silent over 60 minutes: kidold' 'a remote mate whose held child status is old still alarms'
+assert_contains "$out" 'silent over 60 minutes: kidnone' 'an older remote summary without child status times keeps the ordinary check'
+rm -f "$HOME_FIX"/remote-summary*
+pass 'a remote mate with a recently written child status is not silent'
+
 # FLEET-288: an idle home's refresh runs detached, so a producer slower than the whole budget does not
 # take the share of the remote home read after it.
 python3 - "$HOME_FIX" <<'PY_SLOW_REFRESH'

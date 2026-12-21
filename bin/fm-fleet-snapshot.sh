@@ -447,9 +447,12 @@ crew_state_json() {  # <id> <captured-meta> <captured-status> <pinned-meta-copy>
 
 
 status_event_json() {  # <observed-status-log> [<contract-path>]
-  local log=$1 path=${2:-$1} present=0 raw='' verb='' note='' epoch=null age=null
+  local log=$1 path=${2:-$1} present=0 raw='' verb='' note='' epoch=null age=null write=null
   if [ -f "$log" ]; then
     present=1
+    # The captured copy keeps the original's write time (cp -p): when the child last wrote its status.
+    write=$(file_mtime_epoch "$log")
+    case "$write" in ''|*[!0-9]*) write=null ;; esac
     raw=$(last_nonempty_line "$log" || true)
     verb=$(status_line_verb "$raw")
     note=$(status_line_note "$raw")
@@ -467,9 +470,10 @@ status_event_json() {  # <observed-status-log> [<contract-path>]
     --arg verb "$verb" \
     --rawfile note "$SNAPSHOT_TASK_DIR/$(basename "$path").event-note" \
     --argjson age "$age" \
+    --argjson write "$write" \
     --argjson present "$(bool_json "$present")" \
     'def bounded: if length > 4096 then .[:4079] + " [text truncated]" else . end;
-     {path:$path,present:$present,kind:"event_history",last_event:{state:$verb,note:($note | bounded),raw:($raw | bounded),age_seconds:$age}}'
+     {path:$path,present:$present,kind:"event_history",last_write_epoch:$write,last_event:{state:$verb,note:($note | bounded),raw:($raw | bounded),age_seconds:$age}}'
 }
 
 first_pr_url_in_file() {  # <file>
@@ -1386,6 +1390,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
              blocked:($row != null and (($row.unresolved_blocker_ids // []) | length) > 0),
              parked:(.pr.ready_branch_waiting == true)}][:$ships_n]),
         endpoints:([$tasks[] | {id,kind,state:.current_state.state,source:.current_state.source,
+          status_write_epoch:(.paths.status_log.last_write_epoch // null),
           age_seconds:(if .current_state.state == "done" and .current_state.source == "status-log" and .paths.status_log.last_event.state == "done" then (.paths.status_log.last_event.age_seconds // null) else null end),
           endpoint:(.endpoint + {target:((.endpoint.target // null) | if . == null then null else trunc(240) end)})}][:$child_n]),
         stream:{
