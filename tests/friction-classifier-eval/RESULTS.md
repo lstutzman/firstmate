@@ -7,13 +7,14 @@ The first commit's numbers (test 44/62 = 0.710, and v3+v4 at 0.774) were measure
 ## Method
 
 Each round changed only the rules in `bin/fm-officer-friction.py`, applied to a scratch copy of the branch head.
-The train split holds 62 cases and the test split holds 61.
+The baseline and the rounds below used the earlier split of 123 cases: train held 62 cases and test held 61.
+FLEET-771 added seven cases and reran `split.py`, which redrew the split to 65 train and 65 test cases, so the CI floor below does not compare directly with those numbers.
 The grader is an exact class match, with 95% Wilson intervals and a paired two-sided sign test on the test split.
 The keep rule keeps a rules change only if held-out accuracy rises beyond noise and no test case regresses.
 
 ## Baseline
 
-With the rules unchanged, train scores 46/62 = 0.742 (95% CI 0.621-0.834) and test scores 45/61 = 0.738 (95% CI 0.616-0.832).
+On the earlier split, with the rules unchanged, train scores 46/62 = 0.742 (95% CI 0.621-0.834) and test scores 45/61 = 0.738 (95% CI 0.616-0.832).
 
 ## Rounds
 
@@ -33,4 +34,4 @@ The rules in `bin/fm-officer-friction.py` therefore stay unchanged, and only the
 
 ## CI floor
 
-`tests/fm-friction-classifier-eval.test.sh` fails when test accuracy drops below 0.737, which pins the current baseline of 45/61.
+`tests/fm-friction-classifier-eval.test.sh` fails when test accuracy drops below 0.78. That floor pins 51/65 = 0.785 on the redrawn split, after FLEET-771 added seven cases and the rule fixes that pass them.
