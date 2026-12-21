@@ -1579,7 +1579,8 @@ def triage_issue(lin, ident, issue, seen, write):
     `seen` maps an item to the priority the progress lane last left it at and the severity it fixed at first sight: a
     priority that differs now was changed by a person, so the item is kept for good. `write` False records the score and
     priority it would set and writes nothing.
-    Raises LinearError only for RATE_LIMITED or CALL_BUDGET; any other failed write is named in the record's `error`.
+    Raises LinearError only for RATE_LIMITED or CALL_BUDGET, and only when `write` is True: with `write` False, a linked-PR
+    read that fails that way leaves an assigned item held. Any other failed write is named in the record's `error`.
     """
     desc = str(issue.get("description") or "")
     marked = OFFICER_FILED.search(desc)
@@ -1595,7 +1596,13 @@ def triage_issue(lin, ident, issue, seen, write):
     target = next((p for floor, p in TRIAGE_BANDS if score >= floor), "3")
     record = {"filed_by": marked.group(1), "found": found, "severity": severity, "score": score, "priority_was": current,
               "priority": current, "action": "kept"}
-    if held_by_person(dict(issue, identifier=ident), lin):
+    try:
+        held = held_by_person(dict(issue, identifier=ident), lin)
+    except LinearError:
+        if write:
+            raise
+        held = True
+    if held:
         record["why"] = "assigned to a person"
     elif "priority" in last and last["priority"] != current:
         record["why"] = "a person changed the priority"

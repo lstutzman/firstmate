@@ -167,6 +167,8 @@ def changes(request, query, body):
 def graphql(request):
     payload = json.loads(request.data)
     if "OfficerLinkedPr" in payload["query"]:
+        if (root / "linear" / "pr-links-status").exists():
+            raise urllib.error.HTTPError(request.full_url, int((root / "linear" / "pr-links-status").read_text()), "fixture", {}, None)
         links = json.loads((root / "linear" / "pr-links.json").read_text()) if (root / "linear" / "pr-links.json").exists() else {}
         node = {"attachments": {"nodes": links.get(payload["variables"]["id"], [])}}
         return urllib.response.addinfourl(io.BytesIO(json.dumps({"data": {"issue": node}}).encode()), {}, request.full_url, 200)
@@ -2038,6 +2040,27 @@ PYFIX
   pass 'fm-officer-progress: triage ignores a Lee assignment on an item with a linked GitHub PR and keeps every other assignment'
 }
 
+test_triage_holds_a_lee_item_when_the_linked_pr_read_is_rate_limited() {
+  triage_world triage-pr-limit 'writes: linear;'
+  local file="$WORLD_HOME/data/officers/progress/$DATE.json"
+  python3 -I - "$WORLD/linear" <<'PYFIX'
+import json, sys
+root = sys.argv[1]
+listing = json.load(open(root + '/list.json'))
+for issue in listing['data']['issues']:
+    if issue['identifier'] == 'PC-201':
+        issue['assignee'] = 'Lee'
+        json.dump({'ok': True, 'data': {'issue': dict(issue, parent=None)}}, open(root + '/PC-201.json', 'w'))
+json.dump(listing, open(root + '/list.json', 'w'))
+PYFIX
+  printf '429\n' > "$WORLD/linear/pr-links-status"
+  run_progress >/dev/null || fail 'a rate-limited linked-PR read crashed the triage run'
+  assert_equals 'kept assigned to a person' "$(jq -r '.start_requests[] | select(.linear_id=="PC-201") | .triage.action + " " + .triage.why' "$file")" \
+    'an item assigned to Lee stays held when its linked-PR read is rate limited'
+  assert_contains "$(jq -r '.coverage[]' "$file")" 'triage stopped at PC-201' 'the rate-limited read is named as a gap'
+  pass 'fm-officer-progress: a rate-limited linked-PR read stops triage writes with a gap and keeps the Lee item held'
+}
+
 test_officer_filed_items_are_triaged() {
   triage_world triage 'writes: linear;'
   local file="$WORLD_HOME/data/officers/progress/$DATE.json" md="$WORLD_HOME/data/officers/progress/$DATE.md" lane="$WORLD_HOME/data/officers/progress"
@@ -2655,6 +2678,7 @@ test_executable_start_requests
 test_start_home_routes_project_less_asks_by_scope
 test_officer_filed_items_are_triaged
 test_triage_ignores_a_lee_assignment_that_a_linked_pr_made
+test_triage_holds_a_lee_item_when_the_linked_pr_read_is_rate_limited
 test_triage_writes_need_linear_and_a_rubric
 test_remote_home_and_missing_home
 test_fleet_app_page_schema
