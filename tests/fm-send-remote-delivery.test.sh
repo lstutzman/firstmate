@@ -791,6 +791,36 @@ test_remote_transport_loss_preserves_expectation() {
   pass "fm-send remote: ssh 255 fails with resend-safe guidance and preserves the expectation"
 }
 
+test_remote_dash_stdin_resend_carries_text() {
+  local dir fb ssh_log home rhome rc err pend corr expected_cmd arg quoted body
+  dir="$TMP_ROOT/remote-dash"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); ssh_log="$dir/ssh.log"; : > "$ssh_log"
+  rhome=$(setup_remote_secondmate_home remote-dash)
+  home=$(setup_remote_parent_home remote-dash "$rhome")
+  body=$'scout relay\nsecond line'
+
+  rc=0
+  printf '%s\n' "$body" | send_env "$fb" "$home" "$ssh_log" FM_FAKE_SSH_RC=255 \
+    "$SEND" rsm - >"$dir/out" 2>"$dir/err" || rc=$?
+  err=$(cat "$dir/err")
+  [ "$rc" -ne 0 ] || fail "an unknown-completion '-' send must exit nonzero"
+  pend=$(pending_record "$home")
+  [ -n "$pend" ] || fail "an unknown-completion '-' send must preserve its expectation"
+  corr=$(fm_pending_reply_get "$pend" corr_id)
+  printf -v quoted '%q' "$home"
+  expected_cmd="FM_HOME=$quoted FM_PENDING_REPLY_EXISTING_CORR=$corr"
+  for arg in "$SEND" rsm "$body"; do
+    printf -v quoted '%q' "$arg"
+    expected_cmd="$expected_cmd $quoted"
+  done
+  assert_contains "$err" "$expected_cmd" \
+    "the printed resend for a '-' body must carry the stdin text"
+  case "$(tail -1 "$dir/err")" in
+    *" -") fail "the printed resend for a '-' body still ends in a literal '-'" ;;
+  esac
+  pass "fm-send remote: the resend printed for a stdin '-' body carries the text, not '-'"
+}
+
 test_remote_send_budget_bounds_busy_lane() {
   local dir fb ssh_log home rhome rc err began elapsed count pend delivery corr ssh_before
   dir="$TMP_ROOT/remote-budget"; mkdir -p "$dir"
@@ -976,6 +1006,7 @@ test_remote_slash_rides_inbox
 test_remote_real_failure_still_fails
 test_remote_exit3_no_longer_delivered
 test_remote_transport_loss_preserves_expectation
+test_remote_dash_stdin_resend_carries_text
 test_remote_send_budget_bounds_busy_lane
 test_local_pending_reports_delivered_unconfirmed
 test_local_pending_does_not_close_resolve_key

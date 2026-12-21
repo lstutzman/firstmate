@@ -792,6 +792,7 @@ if [ $# -eq 1 ] && [ "$1" = - ]; then
   fi
   FM_SEND_STDIN_BODY=${FM_SEND_STDIN_BODY%$'\n'}
   set -- "$FM_SEND_STDIN_BODY"
+  FM_SEND_ORIGINAL_ARGS[${#FM_SEND_ORIGINAL_ARGS[@]}-1]=$FM_SEND_STDIN_BODY
 fi
 if [ "$RESOLVE_ANSWERER_SET" -eq 1 ] && [ -z "$RESOLVE_KEYS" ]; then
   echo "error: --answerer only labels a --resolve-key close; nothing was sent" >&2
