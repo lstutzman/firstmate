@@ -57,7 +57,7 @@ test_the_stamp_is_the_clock_s_epoch() {
 
 test_job_wait_corr_and_blocked_lines() {
   rm -f "$FILE"
-  run_status paused --wait-job "tests running" || fail "a job wait was refused"
+  run_status paused --wait-job --wait-log /x/job.log --wait-marker DONE "tests running" || fail "a job wait was refused"
   bash -c '. "$1"; status_is_job_wait "$(tail -n 1 "$2")"' _ "$ROOT/bin/fm-classify-lib.sh" "$FILE" \
     || fail "--wait-job did not read back as a job wait"
   run_status blocked --cause sudo --corr 0123456789abcdef "needs root" || fail "blocked with a corr token was refused"
@@ -96,12 +96,20 @@ test_wait_job_names_its_log_in_a_record_tied_to_the_line() {
   assert_equals deepthought "$(sed -n 's/^host=//p' "$rec")" "record host"
   expect_refused "wait tag typed into the text" paused "[wait=job] [at=1]: tests"
   expect_refused "stamp typed into the text" paused "  [at=1]: tests"
+  expect_refused "bare wait-job" paused --wait-job "tests running"
+  expect_refused "bare wait-job with a deadline" paused --wait-job --until 2099-01-01T00:00Z "tests running"
+  expect_refused "bare wait-job with only a host" paused --wait-job --wait-host deepthought "tests running"
   expect_refused "wait-log off wait-job" paused --wait-log /x --wait-marker m "why"
   expect_refused "wait-log without marker" paused --wait-job --wait-log /x "why"
   expect_refused "wait-marker without log" paused --wait-job --wait-marker m "why"
   expect_refused "multi-line marker" paused --wait-job --wait-log /x --wait-marker $'a\nb' "why"
   expect_refused "log with shell characters" paused --wait-job --wait-log '/x;id' --wait-marker m "why"
   expect_refused "bad host" paused --wait-job --wait-log /x --wait-marker m --wait-host '-oProxyCommand=x' "why"
+  rm -f "$FILE" "$HOME_DIR/state/t1.job-wait"
+  out=$(run_status paused --wait-job "tests running" 2>&1) || true
+  case "$out" in *"run_in_background"*"Monitor"*"--wait-log"*"--wait-marker"*) ;; *) fail "the bare wait-job refusal does not name the tracked-task route: $out" ;; esac
+  case "$out" in *'&'*) ;; *) fail "the bare wait-job refusal does not say a shell & job wakes nothing: $out" ;; esac
+  [ ! -e "$HOME_DIR/state/t1.job-wait" ] || fail "a refused bare wait-job left a job-wait record"
   pass "--wait-log, --wait-marker and --wait-host write a record tied to the status line; malformed ones are refused"
 }
 
@@ -149,7 +157,7 @@ test_unquoted_words_join_into_one_note() {
 
 test_a_custom_pause_verb_is_the_pause_state() {
   rm -f "$FILE"
-  FM_CLASSIFY_PAUSED_VERB=awaiting FM_HOME="$HOME_DIR" bash "$STATUS" t1 awaiting --wait-job "job" \
+  FM_CLASSIFY_PAUSED_VERB=awaiting FM_HOME="$HOME_DIR" bash "$STATUS" t1 awaiting --wait-job --wait-log /x/job.log --wait-marker DONE "job" \
     || fail "the configured pause verb was refused"
   FM_CLASSIFY_PAUSED_VERB=awaiting FM_HOME="$HOME_DIR" bash "$STATUS" t1 paused "job" >/dev/null 2>&1 \
     && fail "the default pause verb was accepted under an override"

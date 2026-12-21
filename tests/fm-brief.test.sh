@@ -1294,7 +1294,7 @@ SIGNALS
     epoch=$(bash -c '. "$1"; status_line_at_epoch "$(cat "$2")"' _ \
       "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
     [ "$((epoch - now))" -le 5 ] && [ "$epoch" -ge "$now" ] || fail "$kind status command did not record an event time"
-    bash -c "$cmd awaiting --wait-job 'job running'" || fail "$kind status command refused the configured pause verb"
+    bash -c "$cmd awaiting --wait-job --wait-log /tmp/job.log --wait-marker DONE 'job running'" || fail "$kind status command refused the configured pause verb"
     FM_CLASSIFY_PAUSED_VERB=awaiting bash -c ". \"\$1\"; status_is_job_wait \"\$(tail -n 1 \"\$2\")\"" _ "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status" \
       || fail "$kind configured pause verb did not read back as a job wait"
     if bash -c "$cmd paused 'default verb'" 2>/dev/null; then
@@ -1328,32 +1328,36 @@ SIGNALS
 $templates
 SIGNALS
     [ "$signals" -ge 6 ] || fail "$kind brief instructed only $signals status signals"
-    # The brief's job-wait command must be accepted as written, bare --wait-job included,
-    # with its optional log flags left out, given without --wait-host, and given in full;
-    # only a named log writes the job-wait record the watcher reads (FLEET-798).
+    # The brief's job-wait command must name its log and done marker (a bare --wait-job is
+    # refused, FLEET-934): accepted as written without --wait-host and with it, and refused
+    # once the log flags are left out. The named log writes the job-wait record the watcher
+    # reads (FLEET-798).
     # shellcheck disable=SC2016 # Match literal backticks and angle brackets in the generated brief.
-    waitform=$(grep -o '`status awaiting --wait-job \[--wait-log[^`]*`' "$brief" | head -n 1 | tr -d '`')
-    [ -n "$waitform" ] || fail "$kind brief shows no job-wait command with optional --wait-log"
-    for needle in '[--wait-log <path> --wait-marker <text> [--wait-host <host>]]' '--until <YYYY-MM-DDTHH:MMZ>'; do
+    waitform=$(grep -o '`status awaiting --wait-job --wait-log[^`]*`' "$brief" | head -n 1 | tr -d '`')
+    [ -n "$waitform" ] || fail "$kind brief shows no job-wait command naming --wait-log"
+    for needle in '--wait-log <path> --wait-marker <text> [--wait-host <host>]' '--until <YYYY-MM-DDTHH:MMZ>'; do
       case "$waitform" in *"$needle"*) ;; *) fail "$kind job-wait command lacks $needle: $waitform" ;; esac
     done
-    for form in bare log host; do
+    for form in log host bare; do
       rm -f "$home/state/$id.job-wait"
+      : >"$home/state/$id.status"
       case "$form" in
-        bare) line=$(printf '%s' "$waitform" | sed -e 's/ \[--wait-log [^]]*\]\]//') ;;
-        log) line=$(printf '%s' "$waitform" | sed -e 's/ \[--wait-host <host>\]//' -e 's/\[\(--wait-log [^]]*\)\]/\1/') ;;
-        host) line=$(printf '%s' "$waitform" | sed -e 's/\[\(--wait-host <host>\)\]\]/\1/' -e 's/\[--wait-log/--wait-log/' -e 's/<host>/deepthought/') ;;
+        log) line=$(printf '%s' "$waitform" | sed -e 's/ \[--wait-host <host>\]//') ;;
+        host) line=$(printf '%s' "$waitform" | sed -e 's/\[\(--wait-host <host>\)\]/\1/' -e 's/<host>/deepthought/') ;;
+        bare) line=$(printf '%s' "$waitform" | sed -e 's/ --wait-log <path> --wait-marker <text> \[--wait-host <host>\]//') ;;
       esac
       case "$line" in *'['* | *']'*) fail "$kind job-wait $form form kept a bracket: $line" ;; esac
       line=$(printf '%s' "$line" | sed -e 's#<path>#/tmp/job.log#' -e 's/<text>/DONE/' \
         -e 's/<YYYY-MM-DDTHH:MMZ>/2099-01-01T00:00Z/' -e 's/{[^}]*}/job running/g')
+      if [ "$form" = bare ]; then
+        bash -c "${cmd} ${line#status }" >/dev/null 2>&1 && fail "$kind bare job-wait command was accepted: $line"
+        [ ! -s "$home/state/$id.status" ] || fail "$kind refused bare job-wait command still wrote a line"
+        [ ! -e "$home/state/$id.job-wait" ] || fail "$kind refused bare job-wait command wrote a job-wait record"
+        continue
+      fi
       bash -c "${cmd} ${line#status }" || fail "$kind job-wait $form command was refused: $line"
       tail -n 1 "$home/state/$id.status" | grep -q '^awaiting \[wait=job\] .*until 2099-01-01T00:00Z' \
         || fail "$kind job-wait $form command wrote no dated [wait=job] line"
-      if [ "$form" = bare ]; then
-        [ ! -e "$home/state/$id.job-wait" ] || fail "$kind bare job-wait command wrote a job-wait record"
-        continue
-      fi
       grep -qx 'log=/tmp/job.log' "$home/state/$id.job-wait" || fail "$kind job-wait $form command wrote no job-wait log"
       grep -qx 'marker=DONE' "$home/state/$id.job-wait" || fail "$kind job-wait $form command wrote no job-wait marker"
       if [ "$form" = host ]; then
@@ -1427,7 +1431,7 @@ test_ship_and_scout_teach_validation_round_pause() {
     brief="$home/data/$id/brief.md"
     assert_grep "your own validation round, which you declare once just before its blocking hold" "$brief" \
       "$kind brief did not teach workers to declare their validation-round wait before holding it"
-    assert_grep "run rule 4's \`--wait-job\` status command once just before its first blocking command, then stay in the command" "$brief" \
+    assert_grep "run rule 4's \`--wait-job\` status command, with the log and marker the command writes, once just before its first blocking command, then stay in the command" "$brief" \
       "$kind brief's Waiting section does not declare the validation round once and then hold it"
     assert_grep "A step you can perform yourself (a merge, a marker, opening a PR) is finished in the same turn" "$brief" \
       "$kind brief does not forbid declaring a self-performable step as a paused wait"

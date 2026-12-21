@@ -3,7 +3,7 @@
 #
 # Usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>]
 #                     [--probed <result> | --probe-unsafe <why> | --approval]
-#                     [--wait-job [--wait-log <path> --wait-marker <text> [--wait-host <host>]]] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] "<one short line>"
+#                     [--wait-job --wait-log <path> --wait-marker <text> [--wait-host <host>]] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] "<one short line>"
 #
 # Appends one line to <state>/<task-id>.status, rings the opt-in fast-wake doorbell (config/watch-fast-wake),
 # then tells the opt-in fleet ledger (docs/fleet-ledger.md) when config/fleet-ledger exists, exactly as a worker's hand-written
@@ -17,7 +17,11 @@
 #   - --cause takes policy, credential, sudo, tool, decision, physical or external, on blocked,
 #     needs-decision and the pause verb only;
 #   - --dep takes <kind>/<ref> in the A-Za-z0-9._/- charset, on blocked, needs-decision and the pause verb;
-#   - --wait-job is for the pause verb only (a declared wait on the worker's own background job);
+#   - --wait-job is for the pause verb only (a declared wait on the worker's own background job), and it
+#     takes --wait-log and --wait-marker: a bare --wait-job is refused (FLEET-934), because this script runs
+#     as a plain subprocess and cannot see a harness's task list, and a job started with a shell `&` wakes
+#     nothing when it ends. The worker runs the job with run_in_background or a Monitor task, writing a log
+#     that ends with a done marker, and names both here so the watcher can wake it;
 #   - --wait-log and --wait-marker (together, with --wait-job) name the job's log and the text its last line
 #     ends with when it is done; --wait-host names the ssh host that holds the log. They write
 #     <state>/<task-id>.job-wait (at=, log=, marker=, host=), tied to this line by its at= stamp, so the watcher
@@ -46,7 +50,7 @@ FM_HOME="${FM_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 die() {
   echo "fm-status.sh: $*" >&2
-  echo "usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--probed <result> | --probe-unsafe <why> | --approval] [--wait-job [--wait-log <path> --wait-marker <text> [--wait-host <host>]]] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] \"<one short line>\"" >&2
+  echo "usage: fm-status.sh <task-id> <state> [--key <slug>] [--cause <cause>] [--dep <kind>/<ref>] [--probed <result> | --probe-unsafe <why> | --approval] [--wait-job --wait-log <path> --wait-marker <text> [--wait-host <host>]] [--until <YYYY-MM-DDTHH:MMZ>] [--corr <16-hex>] \"<one short line>\"" >&2
   exit 2
 }
 
@@ -166,6 +170,9 @@ blocked | needs-decision)
 esac
 if [ "$WAIT_JOB" -eq 1 ] && [ "$STATE_WORD" != "$PAUSED" ]; then
   die "--wait-job belongs on $PAUSED only"
+fi
+if [ "$WAIT_JOB" -eq 1 ] && [ -z "$WAIT_LOG$WAIT_MARKER" ]; then
+  die "$PAUSED --wait-job needs --wait-log <log> --wait-marker <text>: a job you start with a shell & wakes nothing when it ends, and this command cannot see a tracked task. Run the job with Bash run_in_background or a Monitor task, writing a log whose last line ends with a done marker, then declare: $PAUSED --wait-job --wait-log <log> --wait-marker <marker> --until <YYYY-MM-DDTHH:MMZ> \"<job>\""
 fi
 if [ -n "$WAIT_LOG$WAIT_MARKER$WAIT_HOST" ]; then
   [ "$WAIT_JOB" -eq 1 ] || die "--wait-log, --wait-marker and --wait-host belong with --wait-job"
