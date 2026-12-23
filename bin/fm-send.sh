@@ -199,9 +199,15 @@
 # or captain-relay only when the caller passes --answerer captain-relay (before
 # the message) because the message relays the captain's quoted words. Any other
 # value is refused, and --answerer without --resolve-key is refused. The answerer
-# labels status-log closes, and a key answered through its captain-held task
-# (below) needs an explicit --answerer: without one the send is refused (exit 4,
-# nothing sent), and fm-captain-hold.sh answers records it in its --source.
+# labels status-log closes. A key that an open captain-held task tracks (the key
+# as a task id, the legacy <task>-decision-<key> id, or a task held with
+# `hold --origin-key <key>`) is a question held for the captain, whether or not
+# the status log still holds it open: only --answerer captain-relay may answer
+# it. Without it (firstmate, or no --answerer) the send is refused (exit 4,
+# nothing sent) naming the held task and three ways on: relay the captain's
+# quoted words, steer without --resolve-key, or run fm-captain-hold.sh complete.
+# A captain-relay send closes the status key and the held task together, and
+# fm-captain-hold.sh answers records it in its --source.
 # A reserved key
 # (pending-reply-* today; bin/fm-classify-lib.sh's reserved-key guard) is
 # closed with the owning library's vocabulary note
@@ -550,6 +556,41 @@ fm_send_hold_resolved_id() { # <task-id> <decision-key>
     hold_kind=$(printf '%s\n' "$show" | sed -n 's/^  hold_kind: //p' | head -1)
     [ "$state" != "done" ] || continue
     [ "$hold_kind" = captain ] || continue
+    printf '%s\n' "$id"
+    return 0
+  done
+  return 1
+}
+
+# The open captain-held task that tracks a --resolve-key key for this task: the
+# key as a task id, the legacy `<task>-decision-<key>` id, or a task held with
+# `hold --origin-key <key>` (state/captain-hold-origin-key/<id>-<occurrence>,
+# written by bin/fm-captain-hold.sh). An origin-key hold counts only when its
+# current occurrence recorded that key and its body names no other origin than
+# this task. Prints the task id; fails when none is open.
+fm_send_tracking_hold_id() { # <task-id> <decision-key>
+  local id f show body state hold_kind origin occurrence
+  if id=$(fm_send_hold_resolved_id "$1" "$2"); then
+    printf '%s\n' "$id"
+    return 0
+  fi
+  command -v tasks-axi >/dev/null 2>&1 || return 1
+  for f in "$STATE"/captain-hold-origin-key/*-[0-9]*; do
+    [ -f "$f" ] || continue
+    [ "$(cat "$f" 2>/dev/null)" = "$2" ] || continue
+    id=${f##*/}
+    occurrence=${id##*-}
+    id=${id%-*}
+    show=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE='' "$SCRIPT_DIR/fm-tasks-axi.sh" show "$id" --full 2>/dev/null) || continue
+    state=$(printf '%s\n' "$show" | sed -n 's/^  state: //p' | head -1)
+    hold_kind=$(printf '%s\n' "$show" | sed -n 's/^  hold_kind: //p' | head -1)
+    [ "$state" != "done" ] || continue
+    [ "$hold_kind" = captain ] || continue
+    body=$(printf '%s\n' "$show" | sed -n 's/^  body: //p' | head -1)
+    # The key file of the hold's CURRENT occurrence (answered records so far, plus one).
+    [ "$occurrence" = "$(( $(printf '%s' "$body" | grep -oE 'Resolution recorded by fm-(captain|decision)-hold\.' | wc -l) + 1 ))" ] || continue
+    origin=$(printf '%s' "$body" | grep -oE 'Captain hold origin: [A-Za-z0-9._-]+' | head -1)
+    [ -z "$origin" ] || [ "${origin#Captain hold origin: }" = "$1" ] || continue
     printf '%s\n' "$id"
     return 0
   done
@@ -1072,24 +1113,32 @@ if [ -n "$RESOLVE_KEYS" ]; then
   RESOLVE_TASK_ID=$(fm_send_id_from_meta "$TARGET_META")
   RESOLVE_STATUS_FILE="$STATE/$RESOLVE_TASK_ID.status"
   resolve_open_set=$(status_open_decisions "$RESOLVE_STATUS_FILE")
-  resolve_resend_args=
   resolve_refused_keys=
   resolve_wait_keys=
   resolve_kept_keys=
+  resolve_resend_keys=
   for k in $RESOLVE_KEYS; do
+    # A key tracked by an open captain-held task is the captain's call whether
+    # or not the status log still holds it open (FLEET-829).
+    resolved_hold_id=
+    if resolved_hold_id=$(fm_send_tracking_hold_id "$RESOLVE_TASK_ID" "$k"); then
+      case " $RESOLVE_HOLD_KEYS " in
+      *" $resolved_hold_id "*) ;;
+      *) RESOLVE_HOLD_KEYS="${RESOLVE_HOLD_KEYS}${RESOLVE_HOLD_KEYS:+ }$resolved_hold_id" ;;
+      esac
+    fi
     case "$resolve_open_set" in
     "$k"$'\t'* | *$'\n'"$k"$'\t'*)
       RESOLVE_STATUS_KEYS="${RESOLVE_STATUS_KEYS}${RESOLVE_STATUS_KEYS:+ }$k"
-      resolve_resend_args="$resolve_resend_args --resolve-key $k"
+      resolve_resend_keys="$resolve_resend_keys --resolve-key $k"
       continue
       ;;
     esac
     # Not open in the status log. A decision already transferred to its durable
     # captain-held task is exactly this case, and it is answerable - just
-    # through the other ledger - so check there before refusing.
-    if resolved_hold_id=$(fm_send_hold_resolved_id "$RESOLVE_TASK_ID" "$k"); then
-      RESOLVE_HOLD_KEYS="${RESOLVE_HOLD_KEYS}${RESOLVE_HOLD_KEYS:+ }$resolved_hold_id"
-      resolve_resend_args="$resolve_resend_args --resolve-key $k"
+    # through the other ledger.
+    if [ -n "$resolved_hold_id" ]; then
+      resolve_resend_keys="$resolve_resend_keys --resolve-key $k"
       continue
     fi
     # A key that only a paused: line carries names a wait, not a decision:
@@ -1100,8 +1149,9 @@ if [ -n "$RESOLVE_KEYS" ]; then
       continue
     fi
     resolve_refused_keys="${resolve_refused_keys}${resolve_refused_keys:+ }$k"
-    resolve_resend_args="$resolve_resend_args --resolve-key '<key>'"
+    resolve_resend_keys="$resolve_resend_keys --resolve-key '<key>'"
   done
+  resolve_resend_args=$resolve_resend_keys
   # Nothing owns a refused key, so refuse rather than deliver. Sending the
   # answer anyway would leave the decision open behind an answer the operator
   # believes settled it - the orphaned decision --resolve-key exists to
@@ -1134,17 +1184,22 @@ if [ -n "$RESOLVE_KEYS" ]; then
     } >&2
     exit 4
   fi
-  # A key that a captain-held task owns is a captain call, and this send is
-  # recorded as its answer, so the sender must say who answered (FLEET-829).
-  if [ -n "$RESOLVE_HOLD_KEYS" ] && [ "$RESOLVE_ANSWERER_SET" -eq 0 ]; then
+  # A key that an open captain-held task tracks is a call only the captain may
+  # answer, and this send would be recorded as that answer: only a relay of the
+  # captain's own words may close it (FLEET-829).
+  if [ -n "$RESOLVE_HOLD_KEYS" ] && { [ "$RESOLVE_ANSWERER_SET" -eq 0 ] || [ "$RESOLVE_ANSWERER" != captain-relay ]; }; then
     {
-      echo "error: --resolve-key names captain-held task '$RESOLVE_HOLD_KEYS' on $RESOLVE_TASK_ID, and a send to it is recorded as the captain's answer. If this message relays the captain's words, resend with --answerer captain-relay. If firstmate decided under the away posture, resend with --answerer firstmate. If it only steers the worker, resend without --resolve-key. Nothing was sent."
+      echo "error: --resolve-key names captain-held task '$RESOLVE_HOLD_KEYS' on $RESOLVE_TASK_ID: a question held for the captain, which only the captain may answer, and a send to it is recorded as the captain's answer. Nothing was sent. Ways on:"
       resolve_resend_prefix="$(fm_send_resend_env)$(fm_send_resend_exe)"
       resolve_quoted_message=$(fm_send_quoted_message "$@")
-      printf '    %s %s%s --answerer captain-relay %s\n' \
-        "$resolve_resend_prefix" "$RESOLVE_TASK_ID" "$resolve_resend_args" "$resolve_quoted_message"
-      printf '    %s %s %s   # deliver without closing anything\n' \
+      printf '  1. relay the captain'"'"'s quoted words:\n    %s %s%s --answerer captain-relay %s\n' \
+        "$resolve_resend_prefix" "$RESOLVE_TASK_ID" "$resolve_resend_keys" "$resolve_quoted_message"
+      printf '  2. steer the worker without closing anything:\n    %s %s %s\n' \
         "$resolve_resend_prefix" "$RESOLVE_TASK_ID" "$resolve_quoted_message"
+      printf '  3. tell a scout its question is now registered with the captain:\n'
+      for k in $RESOLVE_HOLD_KEYS; do
+        printf '    %s%s complete %s %s\n' "$(fm_send_resend_env)" "$SCRIPT_DIR/fm-captain-hold.sh" "$RESOLVE_TASK_ID" "$k"
+      done
     } >&2
     exit 4
   fi
