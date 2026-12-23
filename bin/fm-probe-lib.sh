@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fm-probe-lib.sh - "no probe, no card": an ask that hands the captain a step to
-# perform (run, click, set, change) for cause credential or policy must carry
+# perform for cause credential or policy must carry
 # what the asker tried with an agent credential, or why no safe probe exists.
 # Sourced by fm-lee-step.sh, fm-status.sh and fm-captain-hold.sh (FLEET friction,
 # 2026-12-21: four screens of Linear clicks were carded without a probe, and a
@@ -16,16 +16,30 @@
 # reason is prose, so the guard fires only when its text reads as a step for the
 # captain to perform (fm_probe_text_asks_action); a pure approval passes untouched.
 # That text test is a heuristic: --approval declares a false positive, and an ask
-# worded to avoid every action word is not caught here (cl-keeper owns that rule).
+# that avoids every action word, or uses one an agent can do without saying that the
+# captain does it, is not caught here (cl-keeper owns that rule).
 
-# Imperative action verbs that ask the captain to act with their own hands: the verb opens the
-# text, a clause or an enumerator ("1) "), or follows "then", "please", "you" or "you|lee|captain
-# (must|needs to|has to|should|can|to)". A first-person
-# "I run it on your yes" is an approval and does not match.
+# The rule: a verb only a person can do (click, toggle, paste, press, log in, open settings) is a
+# step for the captain when it opens a clause or follows "then", "please", "and", "you" or "Lee must". A verb an
+# agent can do as well (run, set, change, enable, disable, turn or switch on/off) counts only when the
+# text names the captain as the doer ("Lee must run", "you run"), says "by hand", "yourself" or
+# "ssh -t" later in the sentence, or places it in a settings screen, console or portal (app settings
+# are configuration an agent sets, so they do not count).
+# A yes to act ("a yes from Lee to run X", "Recommend yes: run X") passes, but "Recommend yes: set X in
+# the Azure portal" is still a step.
 fm_probe_text_asks_action() {  # <text> -> 0 when it reads as a step for the captain
-  local verbs='run|click|toggle|paste|press|log ?in|sign ?in|turn (it |this |that )?(on|off)|switch (it |this )?(on|off)|set|change|enable|disable|open (the )?(settings|browser|console|dashboard|portal)'
-  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | grep -Eq \
-    "(^|[.;:,(!)]|(^|[^a-z])(then|please|and|you|(you|lee|captain) (must|needs? to|ha(ve|s) to|should|can|to)))[[:space:]]*($verbs)([^a-z]|\$)"
+  local hands='click|toggle|paste|press|log in|sign in|(login|signin) (to|at|with|on|into)|open (the )?(settings|browser|console|dashboard|portal)'
+  local agent='run|turn (it |this |that )?(on|off)|switch (it |this )?(on|off)|set|change|enable|disable'
+  local who='(you|(you|lee|captain) (must|needs? to|ha(ve|s) to|should|can|to))'
+  local lead="(^|[.;:,(!)]|(^|[^a-z])(then|please|and|${who}))[[:space:]]*"
+  local gap='[^a-z.;!?]([^.;!?]|[.;!?][^[:space:]]){0,100}'
+  local place="(in|on|at) ([a-z0-9'-]+ ){0,3}(settings|console|portal)([^a-z.-]|[.][[:space:]]|[.]?\$)"
+  local lc
+  lc=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/(yes|go|go-ahead|word|approval|ok) from (you|lee|(the )?captain) to /yes to /g; s/(^|[^a-z])app (service )?settings/\1app config/g')
+  printf '%s' "$lc" | grep -Eq "${lead}(${hands})([^a-z]|\$)" && return 0
+  printf '%s' "$lc" | grep -Eq "(^|[^a-z])(${who}[[:space:]]*(${agent})|(then|please|${who})[[:space:]]*(login|signin))([^a-z]|\$)" && return 0
+  printf '%s' "$lc" | grep -Eq "${lead}(${agent})${gap}(by hand|yourself|ssh -t|${place})"
 }
 
 # fm_probe_gate <cause> <asks-action 0|1> <probed> <probe-unsafe> <approval 0|1>
