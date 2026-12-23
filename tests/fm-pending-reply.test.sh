@@ -2120,28 +2120,45 @@ test_mechanical_helper_writes_parent_channel() {
   pass "mechanical helper writes the parent channel from verb, corr, and note"
 }
 
-test_report_warns_on_an_unmarked_commitment_and_still_writes() {
-  local home sm_home corr err line
-  home=$(setup_parent report-commitment-warning)
+test_report_refuses_an_unmarked_commitment_until_the_retry() {
+  local home state sm_home corr err line rc stub="$TMP_ROOT/failing-python"
+  home=$(setup_parent report-commitment-refusal)
+  state="$home/state"
   sm_home=$(bind_local_mate "$home" mate)
   export FM_PENDING_REPLY_NOW=11400
-  corr=$(fm_pending_reply_create "$home" "$home/state" mate "status of the audit")
-  fm_pending_reply_mark_delivered "$home/state" "$corr"
-  err=$(FM_HOME="$sm_home" "$REPORT" done "$corr" "from now on I check first" 2>&1 >/dev/null) || fail "the report was refused"
+  corr=$(fm_pending_reply_create "$home" "$state" mate "status of the audit")
+  fm_pending_reply_mark_delivered "$state" "$corr"
+  rc=0
+  err=$(FM_HOME="$sm_home" "$REPORT" "done" "$corr" "from now on I check first" 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || fail "an unmarked commitment must exit 2, got rc=$rc"
   case "$err" in
-    *'warning: '*'"from now on"'*'fm-commitment.sh add'*reword*) ;;
-    *) fail "an unmarked commitment must warn, got: $err" ;;
+    *'"from now on"'*'fm-commitment.sh add'*reword*) ;;
+    *) fail "the refusal must name the phrase and both ways out, got: $err" ;;
   esac
-  grep -q 'from now on I check first' "$home/state/mate.status" || fail "the warned report was not written"
-  for line in "from now on I check first [commitment=check-first]" 'the page said "from now on" once' "audit clean"; do
-    err=$(FM_HOME="$sm_home" "$REPORT" done "$corr" "$line" 2>&1 >/dev/null) || fail "report refused: $line"
-    [ -z "$err" ] || fail "no warning expected for: $line, got: $err"
+  rc=0
+  FM_HOME="$sm_home" "$REPORT" --doc "done" "$corr" data/x/report.md "Every time I check first" 2>/dev/null || rc=$?
+  [ "$rc" -eq 2 ] || fail "an unmarked commitment in a document report must exit 2, got rc=$rc"
+  [ ! -s "$state/mate.status" ] || fail "a refused report was written"
+  if fm_pending_reply_try_resolve "$state" "$corr"; then
+    fail "a refused report must leave the request open"
+  fi
+  err=$(FM_HOME="$sm_home" "$REPORT" "done" "$corr" "from now on I check first [commitment=check-first]" 2>&1) \
+    || fail "the marked retry was refused: $err"
+  [ -z "$err" ] || fail "the marked retry prints nothing, got: $err"
+  [ "$(wc -l < "$state/mate.status" | tr -d ' ')" = 1 ] || fail "the retry must leave exactly one line"
+  fm_pending_reply_try_resolve "$state" "$corr" || fail "the marked retry must resolve the request"
+  for line in 'the page said "from now on" once' "audit clean"; do
+    err=$(FM_HOME="$sm_home" "$REPORT" "done" "$corr" "$line" 2>&1) || fail "report refused: $line"
+    [ -z "$err" ] || fail "nothing is printed for: $line, got: $err"
   done
-  err=$(FM_COMMITMENT_PY=/nonexistent/detector.py FM_HOME="$sm_home" "$REPORT" done "$corr" "from now on I check first" 2>&1 >/dev/null) \
-    || fail "a missing detector must not refuse the report"
-  [ -z "$err" ] || fail "a missing detector says nothing, got: $err"
-  [ "$(grep -c 'I check first (via-helper' "$home/state/mate.status")" = 2 ] || fail "the report was not written with the detector missing"
-  pass "the report warns on an unmarked commitment and still writes; marked, quoted, ordinary and detector-less stay quiet"
+  mkdir -p "$stub"
+  printf '#!/bin/sh\nexit 1\n' >"$stub/python3"
+  chmod +x "$stub/python3"
+  err=$(PATH="$stub:$PATH" FM_HOME="$sm_home" "$REPORT" "done" "$corr" "from now on I check first" 2>&1) \
+    || fail "a detector that cannot run must not refuse the report"
+  [ -z "$err" ] || fail "a detector that cannot run says nothing, got: $err"
+  grep -q 'I check first (via-helper' "$state/mate.status" || fail "the report was not written without the detector"
+  pass "an unmarked commitment report is refused with the request left open, and the marked retry answers it"
 }
 
 test_helper_refusal_names_expected_corr() {
@@ -3113,7 +3130,7 @@ test_same_basename_self_home_corr_resolves_on_tick
 test_same_basename_reply_resolves_after_recovery_failure
 test_child_status_wrong_home_is_not_copied
 test_mechanical_helper_writes_parent_channel
-test_report_warns_on_an_unmarked_commitment_and_still_writes
+test_report_refuses_an_unmarked_commitment_until_the_retry
 test_helper_refusal_names_expected_corr
 test_remote_parent_replies_is_not_wrong_home
 test_local_parent_replies_is_wrong_home_evidence

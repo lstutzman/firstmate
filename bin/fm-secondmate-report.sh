@@ -36,6 +36,10 @@
 # (a local mate), the refusal names the open expected id and prints the
 # corrected command to rerun, so a retry is one step.
 #
+# A correlated report that commits ("from now on") with no [commitment=<id>] mark
+# is refused with exit 2 before anything is written
+# (bin/fm-commitment-refuse-lib.sh), so the request stays open for a retry.
+#
 # Examples:
 #   fm-secondmate-report.sh done abcdef0123456789 "audit clean"
 #   fm-secondmate-report.sh --task repack-panels done abcdef0123456789 "spinner fix verified"
@@ -49,6 +53,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+# shellcheck source=bin/fm-commitment-refuse-lib.sh
+. "$SCRIPT_DIR/fm-commitment-refuse-lib.sh"
 
 # The source is this merger's inbox, including taken and archived handoffs.
 # If there is no matching machine-delivered handoff or its owner is ambiguous,
@@ -257,11 +263,6 @@ if [ "$DEST_RC" -ne 0 ] || [ -z "$DESTINATION" ]; then
   echo "error: cannot resolve the parent channel from this home (not a seeded secondmate?)" >&2
   exit 1
 fi
-mkdir -p "$(dirname "$DESTINATION")" 2>/dev/null || true
-if [ ! -d "$(dirname "$DESTINATION")" ]; then
-  echo "error: cannot create parent directory for status file '$DESTINATION'" >&2
-  exit 1
-fi
 
 # The child's state is read last, immediately before the line is written.
 CHILD_MARKER=
@@ -288,10 +289,13 @@ else
   NOTE=$*
   printf -v line '%s [%s]: %s (via-helper%s)' "$VERB" "$token" "$NOTE" "$CHILD_MARKER"
 fi
+fm_commitment_refuse "$line" || exit 2
+mkdir -p "$(dirname "$DESTINATION")" 2>/dev/null || true
+if [ ! -d "$(dirname "$DESTINATION")" ]; then
+  echo "error: cannot create parent directory for status file '$DESTINATION'" >&2
+  exit 1
+fi
 fm_parent_channel_append "$DESTINATION" "$(status_stamp_line "$line")" || exit 1
-# shellcheck source=bin/fm-commitment-warn-lib.sh
-. "$SCRIPT_DIR/fm-commitment-warn-lib.sh"
-fm_commitment_warn "$NOTE"
 dest_state=${DESTINATION%/*}
 dest_cfg="${dest_state%/*}/config"
 # shellcheck source=bin/fm-watch-doorbell.sh

@@ -38,8 +38,7 @@
 #     agent then runs the action. bin/fm-probe-lib.sh owns the rule.
 # Home resolution: FM_HOME (default: the code root), with FM_STATE_OVERRIDE and FM_CONFIG_OVERRIDE
 # for the state and config directories, as bin/fm-brief.sh resolves them.
-# A text that commits ("from now on") with no [commitment=<id>] mark also prints one warning on stderr
-# (bin/fm-commitment-warn-lib.sh); the line is still written and stdout and the exit code are unchanged.
+# A text that commits ("from now on") with no [commitment=<id>] mark is refused (bin/fm-commitment-refuse-lib.sh).
 # Exit codes: 0 appended; 2 refused (nothing written); 1 the append itself failed.
 set -u
 
@@ -49,8 +48,8 @@ FM_HOME="${FM_HOME:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 . "$SCRIPT_DIR/fm-classify-lib.sh"
 # shellcheck source=bin/fm-probe-lib.sh
 . "$SCRIPT_DIR/fm-probe-lib.sh"
-# shellcheck source=bin/fm-commitment-warn-lib.sh
-. "$SCRIPT_DIR/fm-commitment-warn-lib.sh"
+# shellcheck source=bin/fm-commitment-refuse-lib.sh
+. "$SCRIPT_DIR/fm-commitment-refuse-lib.sh"
 
 die() {
   echo "fm-status.sh: $*" >&2
@@ -206,6 +205,7 @@ if [ -n "$UNTIL" ]; then
   esac
   TEXT="${TEXT%"${TEXT##*[![:space:]]}"}; until $UNTIL"
 fi
+fm_commitment_refuse "$TEXT" || exit 2
 
 HEAD_TAGS=$STATE_WORD
 [ -z "$KEY" ] || HEAD_TAGS="$HEAD_TAGS [key=$KEY]"
@@ -234,7 +234,6 @@ if [ "$STATE_WORD" = "$PAUSED" ]; then
   fi
 fi
 printf '%s\n' "$LINE" >>"$STATUS_FILE" || exit 1
-fm_commitment_warn "$TEXT"
 if [ -e "$CONFIG_DIR/fleet-ledger" ]; then
   "$SCRIPT_DIR/fm-fleet-ledger.sh" appended "$CONFIG_DIR" "$STATUS_FILE" >/dev/null 2>&1 || true
 fi

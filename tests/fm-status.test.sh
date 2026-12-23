@@ -175,27 +175,43 @@ test_the_fleet_ledger_hears_the_append_only_when_enabled() {
   pass "the fleet ledger is told of the append only when its flag exists"
 }
 
-test_an_unmarked_commitment_warns_and_is_still_written() {
-  local out err rc line
+test_an_unmarked_commitment_is_refused() {
+  local err rc line phrase before stub="$TMP_ROOT/failing-python"
   rm -f "$FILE"
-  err=$(run_status working "from now on I run the gate first" 2>&1 >/dev/null) || fail "a commitment line was refused"
-  case "$err" in
-    *'warning: '*'"from now on"'*'fm-commitment.sh add'*reword*) ;;
-    *) fail "an unmarked commitment must warn, got: $err" ;;
-  esac
-  [ "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" = 1 ] || fail "the warning is one line, got: $err"
-  grep -q 'from now on I run the gate first' "$FILE" || fail "the warned line was not written"
-  out=$(run_status working "from now on I run the gate first" 2>/dev/null) || rc=$?
-  assert_equals "" "$out" "stdout is unchanged by the warning"
+  while IFS='|' read -r phrase line; do
+    rc=0
+    err=$(run_status working -- "$line" 2>&1) || rc=$?
+    expect_code 2 "$rc" "an unmarked commitment: $line"
+    case "$err" in
+      *"\"$phrase\""*'fm-commitment.sh add'*reword*) ;;
+      *) fail "the refusal must name \"$phrase\" and both ways out, got: $err" ;;
+    esac
+    [ ! -e "$FILE" ] || fail "a refused line was written: $line"
+  done <<'EOF'
+from now on|from now on I run the gate first
+from now on|- from now on I run the gate first
+every time|Every time I push I run the gate
+standing|this is my standing rule
+EOF
+  run_status paused --wait-job --wait-log /tmp/job.log --wait-marker DONE "the build" || fail "the wait was refused"
+  before=$(cat "$HOME_DIR/state/t1.job-wait")
+  rc=0
+  run_status paused "from now on I wait for the build" 2>/dev/null || rc=$?
+  expect_code 2 "$rc" "an unmarked commitment on a pause"
+  assert_equals "$before" "$(cat "$HOME_DIR/state/t1.job-wait")" "a refused pause leaves the job-wait record alone"
   for line in "from now on I run the gate first [commitment=gate-first]" 'the page said "from now on" once' "tests pass, nothing else to say"; do
-    err=$(run_status working "$line" 2>&1 >/dev/null) || fail "line refused: $line"
-    assert_equals "" "$err" "no warning for: $line"
+    err=$(run_status working "$line" 2>&1) || fail "line refused: $line"
+    assert_equals "" "$err" "nothing is printed for: $line"
+    assert_equals "$line" "$(read_back status_line_note)" "the written line"
   done
-  err=$(FM_COMMITMENT_PY=/nonexistent/detector.py run_status working "from now on I run the gate first" 2>&1) \
-    || fail "a missing detector must not refuse the line"
-  assert_equals "" "$err" "a missing detector says nothing"
-  grep -c ': from now on I run the gate first$' "$FILE" | grep -qx 3 || fail "the line was not written with the detector missing"
-  pass "an unmarked commitment warns on stderr and is still written; marked, quoted, ordinary and detector-less lines stay quiet"
+  mkdir -p "$stub"
+  printf '#!/bin/sh\nexit 1\n' >"$stub/python3"
+  chmod +x "$stub/python3"
+  err=$(PATH="$stub:$PATH" run_status working "from now on I run the gate first" 2>&1) \
+    || fail "a detector that cannot run must not refuse the line"
+  assert_equals "" "$err" "a detector that cannot run says nothing"
+  assert_equals "from now on I run the gate first" "$(read_back status_line_note)" "the line written without the detector"
+  pass "an unmarked commitment is refused and not written; marked, quoted, ordinary and detector-less lines are written quietly"
 }
 
 test_a_failed_append_exits_nonzero() {
@@ -216,6 +232,6 @@ test_wait_job_names_its_log_in_a_record_tied_to_the_line
 test_unquoted_words_join_into_one_note
 test_a_custom_pause_verb_is_the_pause_state
 test_the_fleet_ledger_hears_the_append_only_when_enabled
-test_an_unmarked_commitment_warns_and_is_still_written
+test_an_unmarked_commitment_is_refused
 test_a_failed_append_exits_nonzero
 echo "all fm-status tests passed"
