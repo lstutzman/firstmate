@@ -18,25 +18,26 @@
 # That text test is a heuristic: --approval declares a false positive, and an ask
 # worded to avoid every action word is not caught here (cl-keeper owns that rule).
 
-# The rule: a step for the captain is text where an imperative verb opens the text, a clause
-# or an enumerator ("1) "), or follows "then", "and" or "you". Verbs only a person can do
-# (click, toggle, paste, press, log in, sign in, open settings) count alone. Verbs an agent can
-# do as well (run, set, change, enable, disable, turn or switch on/off) count only when the text
-# also says Lee does it himself: "you|lee|captain must|needs to|has to|should|can|to" right before
-# the verb, "by hand" or "yourself" in the same sentence after it, or an "ssh -t" command or a
-# leading "! " command. "Recommend yes: run X on staging" asks for a yes, so it passes. A first-person
-# "I run it on your yes" never matches, and a noun such as "login abuse" is not a verb.
+# The rule: a verb only a person can do (click, toggle, paste, press, log in, open settings) is a
+# step for the captain when it opens a clause or follows "then", "please", "and" or "you". A verb an
+# agent can do as well (run, set, change, enable, disable, turn or switch on/off) counts only when the
+# text names the captain as the doer ("Lee must run", "you run"), says "by hand", "yourself" or
+# "ssh -t" later in the sentence, or places it in a settings screen, console, dashboard or portal.
+# A yes to act ("Recommend yes: run X", "a yes from Lee to run X") passes.
 fm_probe_text_asks_action() {  # <text> -> 0 when it reads as a step for the captain
-  local hands='click|toggle|paste|press|log in|sign in|open (the )?(settings|browser|console|dashboard|portal)'
+  local hands='click|toggle|paste|press|log in|sign in|(login|signin) (to|at|with|on|into)|open (the )?(settings|browser|console|dashboard|portal)'
   local agent='run|turn (it |this |that )?(on|off)|switch (it |this )?(on|off)|set|change|enable|disable'
-  local lead='(^|[.;:,(!)]|(^|[^a-z])(then|please|and|you|(you|lee|captain) (must|needs? to|ha(ve|s) to|should|can|to)))[[:space:]]*'
-  local own='(^|[.;:,(!)]|(^|[^a-z])(then|and|(you|lee|captain) (must|needs? to|ha(ve|s) to|should|can|to)))[[:space:]]*'
+  local who='(you|lee|captain) (must|needs? to|ha(ve|s) to|should|can|to)'
+  local lead="(^|[.;:,(!)]|(^|[^a-z])(then|please|and|you|${who}))[[:space:]]*"
+  local you='(^|[.;:,(!)]|(^|[^a-z])(then|please|and|can|could|will|would))[[:space:]]*you'
+  local gap='[^a-z.;!?]([^.;!?]|[.;!?][^[:space:]]){0,100}'
+  local place='(in|on) ([a-z0-9-]+ ){0,3}(settings|console|dashboard|portal)([^a-z.-]|[.][[:space:]]|[.]?$)'
   local lc
-  lc=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  lc=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/(yes|go|go-ahead|word|approval|ok) from (you|lee|(the )?captain) to /yes to /g')
   printf '%s' "$lc" | grep -Eq "${lead}(${hands})([^a-z]|\$)" && return 0
-  printf '%s' "$lc" | grep -Eq "(^|[^a-z])(you|(you|lee|captain) (must|needs? to|ha(ve|s) to|should|can|to))[[:space:]]*(${agent})([^a-z]|\$)" && return 0
-  printf '%s' "$lc" | grep -Eq "${own}(${agent})([^a-z.;!?][^.;!?]{0,100})?(by hand|yourself|ssh -t)" && return 0
-  printf '%s' "$lc" | grep -Eq '(^|: )! [a-z./~]'
+  printf '%s' "$lc" | grep -Eq "((^|[^a-z])${who}|${you})[[:space:]]*(${agent}|login|signin)([^a-z]|\$)" && return 0
+  printf '%s' "$lc" | grep -Eq "${lead}(${agent})${gap}(by hand|yourself|ssh -t|${place})"
 }
 
 # fm_probe_gate <cause> <asks-action 0|1> <probed> <probe-unsafe> <approval 0|1>

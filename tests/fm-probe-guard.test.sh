@@ -39,17 +39,30 @@ test_status_refused_without_probe() {
 
 # Each line asks Lee to perform the step himself; the guard must refuse it without a probe.
 test_right_refusals_stay_refused() {
-  local ask
+  local ask err
   for ask in "Lee's call remains: 1) run production step 4 by hand: ssh -t host 'bash /x/step4.sh' - recommend yes" \
     'click Settings, then turn off On PR open on PC and FLEET' \
     'Open the settings page, paste the new key and press Save' \
     '1) Log in to the vendor console and rotate it. Recommend yes' \
-    'Next step: ! bash /x/fix.sh' \
     'you can run the backfill yourself on staging' \
     'please toggle the flag off, then sign in again' \
-    'Lee has to disable the hook in the Linear settings by hand'; do
+    'Lee has to disable the hook in the Linear settings by hand' \
+    '1) turn off On PR open in Linear settings, 2) leave it. Recommend 1' \
+    'Recommend yes: set the flag in the Azure portal.' \
+    'run bash /x/step4.sh by hand' \
+    '1) run scripts/fix.sh yourself on the MacBook' \
+    'run /x/a.sh with ssh -t host' \
+    'then run the script on v1.2 by hand' \
+    'please run the migration by hand' \
+    'please set the flag yourself in the Azure portal' \
+    'Lee must login to the Azure portal' \
+    '1) login to the vendor console and rotate it' \
+    'you must signin first' \
+    'I need Lee to run the migration on staging' \
+    'Can you run the migration on staging?'; do
     rm -f "$FILE"
-    st needs-decision --cause policy --key k "$ask" >/dev/null 2>&1 && fail "a step for Lee was accepted unprobed: $ask"
+    err=$(st needs-decision --cause policy --key k "$ask" 2>&1) && fail "a step for Lee was accepted unprobed: $ask"
+    assert_contains "$err" 'No probe, no card' "the probe rule refuses: $ask"
     [ ! -e "$FILE" ] || fail "a refused ask wrote a status line: $ask"
   done
 }
@@ -72,6 +85,11 @@ test_wrong_refusals_now_pass() {
     'Please decide: enable the feature on staging, then switch it off again? Recommend yes' \
     'After your yes I will run the migration on staging and report' \
     'Login failures rose; recommend we change the lockout and run a rescan' \
+    'I need a yes from Lee to run the migration on staging' \
+    'I need a go from Lee to enable the flag on staging' \
+    'Yes from you to run the backfill on staging? Recommend yes' \
+    'Once you change the default I rebase' \
+    'Recommend yes: run scripts/a.sh on staging. The last run was by hand.' \
     'Run the migration on staging? Recommend yes'; do
     rm -f "$FILE"
     st needs-decision --cause policy --key k "$ask" >/dev/null 2>&1 || fail "an agent-run ask was refused: $ask"
