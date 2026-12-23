@@ -237,7 +237,8 @@
 # delivers the message without closing any decision. A key that only a paused:
 # line carries is a wait, not a decision: it is not refused. fm-send prints a
 # note, delivers the message as ordinary steering and closes nothing for it.
-# Exit 4 means refused with nothing sent (a --resolve-key nothing owns); exit 1
+# Exit 4 means refused with nothing sent (a --resolve-key nothing owns, or the
+# captain-held and failed-read refusals above); exit 1
 # stays every other usage error and exit 3 an unconfirmed delivery, so a wrapper
 # can tell a refusal from a transport failure. After a delivered close it
 # also re-folds and fails loudly if the named key is still open. A closed
@@ -272,7 +273,7 @@
 # transferred from the live status log to its durable captain-held task, which
 # the status ledger alone can no longer close.
 #
-# Each named key must therefore currently be open in ONE of the two ledgers: open
+# Each named key must therefore currently be open in at least one ledger: open
 # in this home's status log per status_open_decisions (bin/fm-classify-lib.sh), or
 # a still-open captain-held task resolved as above. A key in neither is refused
 # before sending, so a mistyped key cannot deliver an answer while silently
