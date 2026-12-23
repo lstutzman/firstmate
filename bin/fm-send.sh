@@ -204,8 +204,12 @@
 # `hold --origin-key <key>`) is a question held for the captain, whether or not
 # the status log still holds it open: only --answerer captain-relay may answer
 # it. Without it (firstmate, or no --answerer) the send is refused (exit 4,
-# nothing sent) naming the held task and three ways on: relay the captain's
-# quoted words, steer without --resolve-key, or run fm-captain-hold.sh complete.
+# nothing sent) naming the held task and two ways on: relay the captain's
+# quoted words, or steer without --resolve-key. When a failed read leaves it
+# unknown whether a hold tracks the key, the same sends are refused, naming the
+# failed read. A task held with `hold --cause external` is a wait, not a question
+# for the captain, so firstmate may still answer its key.
+# `fm-captain-hold.sh tracking` owns the lookup.
 # A captain-relay send closes the status key and the held task together, and
 # fm-captain-hold.sh answers records it in its --source.
 # A reserved key
@@ -254,12 +258,14 @@
 # supervision branch is refused outright, exactly as its prompt promises. While
 # the away-posture record exists main is parked and that one refusal relocates
 # to the branch (contract: bin/fm-lease-lib.sh); which findings firstmate may
-# decide at all remains ask-user-authority's judgment for either actor.
+# decide at all remains ask-user-authority's judgment for either actor. A
+# captain-held key takes only --answerer captain-relay in either posture.
 #
 # Chat is also a channel that carries keyed captain answers, so the same flag
 # feeds bin/fm-captain-hold.sh's one keyed-answer intake for any key that names
-# a captain-held task in this home - the key as a task id itself, or through
-# the legacy `<task>-decision-<key>` identity for pre-collapse rows. fm-send
+# a captain-held task in this home - the key as a task id itself, the legacy
+# `<task>-decision-<key>` identity for pre-collapse rows, or a task held with
+# `hold --origin-key <key>`. fm-send
 # closes nothing itself; it hands the intake `<task-id>\t<answer>\t<label>`
 # exactly as every other channel does, and the intake owns what that means.
 # This is what lets an answer reach a decision that has already been
@@ -541,68 +547,13 @@ fm_send_resolve_target() { # <raw-target>
   return 1
 }
 
-# Resolve a --resolve-key key that the status log no longer owns to the
-# captain-held task that carries it: the key as a task id itself (the collapsed
-# identity - a captain call IS a task held for the captain), then the legacy
-# derived `<task>-decision-<key>` identity for pre-collapse rows. Answerable
-# means not closed and still carrying the captain-hold annotations tasks-axi
-# preserves even past a hold-until date.
-fm_send_hold_resolved_id() { # <task-id> <decision-key>
-  local show id state hold_kind
-  command -v tasks-axi >/dev/null 2>&1 || return 1
-  for id in "$2" "$1-decision-$2"; do
-    show=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE='' "$SCRIPT_DIR/fm-tasks-axi.sh" show "$id" --full 2>/dev/null) || continue
-    state=$(printf '%s\n' "$show" | sed -n 's/^  state: //p' | head -1)
-    hold_kind=$(printf '%s\n' "$show" | sed -n 's/^  hold_kind: //p' | head -1)
-    [ "$state" != "done" ] || continue
-    [ "$hold_kind" = captain ] || continue
-    printf '%s\n' "$id"
-    return 0
-  done
-  return 1
-}
-
-# The open captain-held task that tracks a --resolve-key key for this task: the
-# key as a task id, the legacy `<task>-decision-<key>` id, or a task held with
-# `hold --origin-key <key>` (state/captain-hold-origin-key/<id>-<occurrence>,
-# written by bin/fm-captain-hold.sh). An origin-key hold counts only when its
-# current occurrence recorded that key and its body names no other origin than
-# this task. Prints the task id; fails when none is open.
-fm_send_tracking_hold_id() { # <task-id> <decision-key>
-  local id f show body state hold_kind origin occurrence
-  if id=$(fm_send_hold_resolved_id "$1" "$2"); then
-    printf '%s\n' "$id"
-    return 0
-  fi
-  command -v tasks-axi >/dev/null 2>&1 || return 1
-  for f in "$STATE"/captain-hold-origin-key/*-[0-9]*; do
-    [ -f "$f" ] || continue
-    [ "$(cat "$f" 2>/dev/null)" = "$2" ] || continue
-    id=${f##*/}
-    occurrence=${id##*-}
-    id=${id%-*}
-    show=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE='' "$SCRIPT_DIR/fm-tasks-axi.sh" show "$id" --full 2>/dev/null) || continue
-    state=$(printf '%s\n' "$show" | sed -n 's/^  state: //p' | head -1)
-    hold_kind=$(printf '%s\n' "$show" | sed -n 's/^  hold_kind: //p' | head -1)
-    [ "$state" != "done" ] || continue
-    [ "$hold_kind" = captain ] || continue
-    body=$(printf '%s\n' "$show" | sed -n 's/^  body: //p' | head -1)
-    # The key file of the hold's CURRENT occurrence (answered records so far, plus one).
-    [ "$occurrence" = "$(( $(printf '%s' "$body" | grep -oE 'Resolution recorded by fm-(captain|decision)-hold\.' | wc -l) + 1 ))" ] || continue
-    origin=$(printf '%s' "$body" | grep -oE 'Captain hold origin: [A-Za-z0-9._-]+' | head -1)
-    [ -z "$origin" ] || [ "${origin#Captain hold origin: }" = "$1" ] || continue
-    printf '%s\n' "$id"
-    return 0
-  done
-  return 1
-}
-
 # --check-key <task> <key>: print open, closed, or unknown for a decision key in
 # this home's ledger, and send nothing - a probe never needs a real send.
 # open = folded open in the task's status log or held as a captain task;
-# closed = a decision line once named the key; unknown = never named.
+# closed = a decision line once named the key; unknown = never named. A failed
+# backlog read prints none of them: it exits 1 and names the read on stderr.
 fm_send_check_key() { # <task-id> <key>
-  local task=$1 k=$2 status line verb
+  local task=$1 k=$2 status line verb rc=0
   case "$task" in
   '' | *[!A-Za-z0-9._-]*)
     echo "error: --check-key task '$task' is not a valid task id" >&2
@@ -622,10 +573,18 @@ fm_send_check_key() { # <task-id> <key>
     return 0
     ;;
   esac
-  if fm_send_hold_resolved_id "$task" "$k" >/dev/null; then
+  "$SCRIPT_DIR/fm-captain-hold.sh" tracking "$task" "$k" >/dev/null || rc=$?
+  case "$rc" in
+  0 | 3)
     echo open
     return 0
-  fi
+    ;;
+  1) ;;
+  *)
+    echo "error: --check-key cannot tell whether a captain-held task tracks '$k' on $task: the read named above failed" >&2
+    return 1
+    ;;
+  esac
   if [ -f "$status" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       status_line_verb "$line" verb
@@ -994,11 +953,8 @@ fi
 # silently leaves its decision open.
 RESOLVE_STATUS_FILE=
 # Which ledger each answered key belongs to. A key still open in the status log
-# is owned by the status log: fm-captain-hold's `complete` closes that live copy
-# at the moment it transfers a decision to its durable captain-held task, so
-# "still open in status" and "already held" are the two sides of one transfer,
-# never both at once. Checking the backlog only for keys the status log no
-# longer owns also keeps the common path free of any backlog read.
+# is closed there, and one that a captain-held task tracks is also fed to that
+# task: a hold made before the worker's status line leaves both records open.
 RESOLVE_STATUS_KEYS=
 RESOLVE_HOLD_KEYS=
 RESOLVE_CLOSE_MAX=$FM_LINE_CAP_DEFAULT
@@ -1117,23 +1073,48 @@ if [ -n "$RESOLVE_KEYS" ]; then
   resolve_wait_keys=
   resolve_kept_keys=
   resolve_resend_keys=
+  resolve_captain_holds=
   for k in $RESOLVE_KEYS; do
     # A key tracked by an open captain-held task is the captain's call whether
     # or not the status log still holds it open (FLEET-829).
-    resolved_hold_id=
-    if resolved_hold_id=$(fm_send_tracking_hold_id "$RESOLVE_TASK_ID" "$k"); then
+    resolve_status_open=0
+    case "$resolve_open_set" in
+    "$k"$'\t'* | *$'\n'"$k"$'\t'*) resolve_status_open=1 ;;
+    esac
+    resolve_hold_rc=0
+    resolved_hold_id=$("$SCRIPT_DIR/fm-captain-hold.sh" tracking "$RESOLVE_TASK_ID" "$k") || resolve_hold_rc=$?
+    case "$resolve_hold_rc" in
+    0)
+      case " $resolve_captain_holds " in
+      *" $resolved_hold_id "*) ;;
+      *) resolve_captain_holds="${resolve_captain_holds}${resolve_captain_holds:+ }$resolved_hold_id" ;;
+      esac
+      ;;
+    1) ;;
+    3)
+      # An external wait: the status log's own close is enough while it holds the key.
+      [ "$resolve_status_open" -eq 0 ] || resolved_hold_id=
+      ;;
+    *)
+      if [ "$RESOLVE_ANSWERER" != captain-relay ] || [ "$resolve_status_open" -eq 0 ]; then
+        echo "error: --resolve-key '$k': cannot tell whether a captain-held task tracks it on $RESOLVE_TASK_ID, because the read named above failed. Nothing was sent. Retry once the backlog can be read, or steer the worker without --resolve-key." >&2
+        exit 4
+      fi
+      echo "warning: --resolve-key '$k': the read named above failed, so this send closes only the status key; if a captain-held task tracks it, close that task with fm-captain-hold.sh answer." >&2
+      resolved_hold_id=
+      ;;
+    esac
+    if [ -n "$resolved_hold_id" ]; then
       case " $RESOLVE_HOLD_KEYS " in
       *" $resolved_hold_id "*) ;;
       *) RESOLVE_HOLD_KEYS="${RESOLVE_HOLD_KEYS}${RESOLVE_HOLD_KEYS:+ }$resolved_hold_id" ;;
       esac
     fi
-    case "$resolve_open_set" in
-    "$k"$'\t'* | *$'\n'"$k"$'\t'*)
+    if [ "$resolve_status_open" -eq 1 ]; then
       RESOLVE_STATUS_KEYS="${RESOLVE_STATUS_KEYS}${RESOLVE_STATUS_KEYS:+ }$k"
       resolve_resend_keys="$resolve_resend_keys --resolve-key $k"
       continue
-      ;;
-    esac
+    fi
     # Not open in the status log. A decision already transferred to its durable
     # captain-held task is exactly this case, and it is answerable - just
     # through the other ledger.
@@ -1163,7 +1144,7 @@ if [ -n "$RESOLVE_KEYS" ]; then
   if [ -n "$resolve_refused_keys" ]; then
     {
       for k in $resolve_refused_keys; do
-        echo "error: --resolve-key '$k': no open decision or blocker with that key in $RESOLVE_STATUS_FILE, and no captain-held task '$k' or '$RESOLVE_TASK_ID-decision-$k' still open (already closed or mistyped); nothing was sent."
+        echo "error: --resolve-key '$k': no open decision or blocker with that key in $RESOLVE_STATUS_FILE, and no open captain-held task tracks it (already closed or mistyped); nothing was sent."
       done
       resolve_open_keys=$(fm_send_open_set_keys "$resolve_open_set")
       if [ -n "$resolve_open_keys" ]; then
@@ -1187,19 +1168,15 @@ if [ -n "$RESOLVE_KEYS" ]; then
   # A key that an open captain-held task tracks is a call only the captain may
   # answer, and this send would be recorded as that answer: only a relay of the
   # captain's own words may close it (FLEET-829).
-  if [ -n "$RESOLVE_HOLD_KEYS" ] && { [ "$RESOLVE_ANSWERER_SET" -eq 0 ] || [ "$RESOLVE_ANSWERER" != captain-relay ]; }; then
+  if [ -n "$resolve_captain_holds" ] && [ "$RESOLVE_ANSWERER" != captain-relay ]; then
     {
-      echo "error: --resolve-key names captain-held task '$RESOLVE_HOLD_KEYS' on $RESOLVE_TASK_ID: a question held for the captain, which only the captain may answer, and a send to it is recorded as the captain's answer. Nothing was sent. Ways on:"
+      echo "error: --resolve-key names captain-held task '$resolve_captain_holds' on $RESOLVE_TASK_ID: a question held for the captain, which only the captain may answer, and a send to it is recorded as the captain's answer. Nothing was sent. Ways on:"
       resolve_resend_prefix="$(fm_send_resend_env)$(fm_send_resend_exe)"
       resolve_quoted_message=$(fm_send_quoted_message "$@")
       printf '  1. relay the captain'"'"'s quoted words:\n    %s %s%s --answerer captain-relay %s\n' \
         "$resolve_resend_prefix" "$RESOLVE_TASK_ID" "$resolve_resend_keys" "$resolve_quoted_message"
       printf '  2. steer the worker without closing anything:\n    %s %s %s\n' \
         "$resolve_resend_prefix" "$RESOLVE_TASK_ID" "$resolve_quoted_message"
-      printf '  3. tell a scout its question is now registered with the captain:\n'
-      for k in $RESOLVE_HOLD_KEYS; do
-        printf '    %s%s complete %s %s\n' "$(fm_send_resend_env)" "$SCRIPT_DIR/fm-captain-hold.sh" "$RESOLVE_TASK_ID" "$k"
-      done
     } >&2
     exit 4
   fi
@@ -1219,7 +1196,9 @@ if [ -n "$RESOLVE_KEYS" ]; then
   # blocked: key is ordinary steering and takes no partition guard. Under the
   # away-posture record the guard passes the branch instead (relocation:
   # bin/fm-lease-lib.sh); which findings firstmate may decide at all stays
-  # ask-user-authority's judgment, for either actor.
+  # ask-user-authority's judgment, for either actor. A captain-held key passed
+  # the refusal above, so it reaches here only as a captain-relay answer or an
+  # external wait.
   RESOLVE_IS_DECISION=0
   [ -z "$RESOLVE_HOLD_KEYS" ] || RESOLVE_IS_DECISION=1
   for k in $RESOLVE_STATUS_KEYS; do

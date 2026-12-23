@@ -1203,7 +1203,7 @@ second line"
 # transfers a decision to a durable captain-held task and writes the
 # "captain-held [key=k]" line that the fold drops, so the status log folds to
 # nothing while `--resolve-key k` still closes through the other ledger
-# fm_send_hold_resolved_id reads. A mistype in that state must therefore not
+# fm-captain-hold.sh tracking reads. A mistype in that state must therefore not
 # claim nothing is open on the task, and must still offer the keyed resend - the
 # one command that would have worked.
 test_empty_status_open_set_still_offers_the_keyed_resend() {

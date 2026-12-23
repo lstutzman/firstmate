@@ -51,6 +51,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `cutoffs-due` | Read-only list of open calls near or past their decision cutoff. | [Decision cutoffs](#decision-cutoffs) |
 | `page` | Pages the captain's phone again for an open call with a decision cutoff. | [Decision cutoffs](#decision-cutoffs) |
 | `pr-policy`, `settle-pr` | Declare and apply opt-in forge settlement. | [PR settlement](#pr-settlement) |
+| `tracking` | Read-only lookup of the open captain-held task that tracks a decision key of a task. | [Channels that feed the intake](#channels-that-feed-the-intake) |
 | `phases-open` | Read-only check, for cleanup, of whether a released answer's recorded phases are still backlog items. | [Answering a call](#answering-a-call-answer) |
 
 ### Creating a hold (`hold`)
@@ -79,6 +80,7 @@ Repeat and edge cases:
   Without it, `hold` publishes a `needs-decision [until=<date>]` line to the parent channel, which the [open-decision reminders](configuration/backlog-and-decisions.md#open-decision-reminders-configopen-decision-reminders) re-arm on the date.
   A standing occurrence records a marker under `state/captain-hold-standing` and publishes nothing, hold or answer, so the reminder has no key; the date gate stays in the backlog.
   `--standing` is refused over an active hold that already published its decision, and a hold without it behaves as before.
+- `--cause external` records a marker for that occurrence under `state/captain-hold-external`, so `tracking` can tell a wait from a captain's question; a hold with no marker counts as the captain's.
 - `--origin` resolves the backend origin identity before writing the hold-set stamp.
   The association lives on its own `Captain hold origin:` body line; [completion inventory checks](#recording-a-reviewed-inventory-complete) own how it is verified.
   The ordering above prevents an interrupted or refused backend hold from publishing the new association, even when an old captain hold is still active or date-expired.
@@ -294,8 +296,9 @@ Two channels feed that one intake today, and both are ordinary callers rather th
 `bin/fm-send.sh --resolve-key` is the chat channel:
 
 - For a key the status log still owns, that script's header owns the status-log close.
-- A key the status log no longer owns is resolved to a still-open captain-held task and fed as one keyed line.
-  The script tries the key as a task id first, then the legacy derived identity.
+- A key that a still-open captain-held task tracks is fed as one keyed line, whether or not the status log still holds it open, and only `--answerer captain-relay` may answer it.
+  `fm-captain-hold.sh tracking` finds that task: the key as a task id first, then the legacy derived identity, then a hold made with `--origin-key <key>`.
+  A hold made with `--cause external` is a wait, so firstmate may still answer its key.
 
 `bin/fm-procevent.sh` is the captured-result channel:
 
