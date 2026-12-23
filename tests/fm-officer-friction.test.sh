@@ -1369,7 +1369,11 @@ assert label("needs-decision", "policy", "the rate-limit fix is ready, PR held b
 for stated in ("decision", "policy"):
     for text in ("keep requests under the rate limit of 30", "raise the daily allowance to 500?",
                  "the fixture used for the rate-limited read scenario is held with gap a",
-                 "Calls are paced so none reached GitHub's rate limit; the rate-limited read scenario is held with gap a"):
+                 "Calls are paced so none reached GitHub's rate limit; the rate-limited read scenario is held with gap a",
+                 # A response to design and a scenario to test: neither says that a limit was hit.
+                 "Should the endpoint return 429 when rate-limited?", "Do we return a 429 or a 503 when rate-limited?",
+                 "test the scenario where a client hit the rate limit, or skip it?",
+                 "add a test case in which the worker exceeded the rate limit?"):
         assert label("needs-decision", stated, text) != LIMIT, (stated, text)
 # One line per way of saying that a limit was hit.
 for stated in ("decision", "policy"):
@@ -1385,7 +1389,10 @@ for stated in ("decision", "policy"):
                  "GitHub API returned a rate limit error; retry in 40 min?",
                  "GitHub rate limit, HTTP 403; wait?", "GitHub gave HTTP 403, rate limit; wait?",
                  "daily pool 1000/1000 used; wait?", "daily pool 100% used; wait?",
-                 "the daily pool is used up; wait?", "we spent the daily allowance; wait?", "the daily allowance is exhausted; wait?"):
+                 "the daily pool is used up; wait?", "we spent the daily allowance; wait?", "the daily allowance is exhausted; wait?",
+                 "Linear returned 429, rate-limited; wait?", "GitHub rate limit, HTTP 429; wait?",
+                 "the live scenario hit the GitHub rate limit; wait?", "Should I wait until the GitHub rate limit resets?",
+                 "the scenario where a client retries is held, GitHub rate limit was hit"):
         assert label("needs-decision", stated, text) == LIMIT, (stated, text)
 # Real limits stay findings, whatever cause is stated, and with none.
 for stated in (None, "decision", "policy", "external"):

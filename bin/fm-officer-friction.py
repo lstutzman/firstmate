@@ -832,11 +832,18 @@ HIT_LIMIT_RE = re.compile(
        "hit": r"(?:hit|reached|exceeded|exhausted|used up|\d+%? used|spent|until|resets?|errors?|HTTP 403)"}, re.I)
 
 
+# A response still to be designed ("should it return 429") or a scenario described ("the scenario where a client hit
+# the rate limit") is a subject too: neither reports a limit that this line's agent hit.
+DESCRIBED_LIMIT_RE = re.compile(
+    r"\b(?:should|must|do|does|whether)\b[^.,;?\n]{0,40}\breturn (?:an? )?(?:HTTP )?429\b"
+    r"|\b(?:scenarios?|test cases?) (?:where|when|in which)\b[^.,;?\n]*", re.I)
+
+
 def classify_stated(text, stated):
     """classify(), except that a decision or policy line keeps a service-limit class only when it names a limit hit."""
     cause, sub, pos = classify(text)
     if (cause, sub) == ("service-limit", "rate-limit") and stated in ("decision", "policy") \
-            and not HIT_LIMIT_RE.search(without_pacing(text)):
+            and not HIT_LIMIT_RE.search(DESCRIBED_LIMIT_RE.sub(" ", without_pacing(text))):
         return classify(text, skip=("service-limit",))
     return cause, sub, pos
 
