@@ -1384,6 +1384,7 @@ for stated in ("decision", "policy"):
                  "GitHub API rate limit is exhausted; wait?", "1Password rate-limited until 04:00Z", "the rate limit on GitHub resets at 12:40Z",
                  "GitHub API returned a rate limit error; retry in 40 min?",
                  "GitHub rate limit, HTTP 403; wait?", "GitHub gave HTTP 403, rate limit; wait?",
+                 "daily pool 1000/1000 used; wait?", "daily pool 100% used; wait?",
                  "the daily pool is used up; wait?", "we spent the daily allowance; wait?", "the daily allowance is exhausted; wait?"):
         assert label("needs-decision", stated, text) == LIMIT, (stated, text)
 # Real limits stay findings, whatever cause is stated, and with none.
