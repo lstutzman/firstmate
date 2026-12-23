@@ -25,7 +25,9 @@
 #   - bin/fm-teardown.sh             the child's final ledger line, refusing to
 #                                    remove the child while it is undelivered
 #   - bin/fm-secondmate-report.sh     a marked request's correlated answer,
-#                                    with this resolver choosing its destination
+#                                    and the mate's own uncorrelated line
+#                                    (--line), with this resolver choosing the
+#                                    destination
 #   - bin/fm-inbox.sh                machine-service notices and blockers
 # The mate's own appends are reserved for judgement (bin/fm-brief.sh charter).
 # docs/secondmate-parent-channel.md records the design and its coverage.

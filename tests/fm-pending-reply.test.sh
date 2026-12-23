@@ -2161,6 +2161,64 @@ test_report_refuses_an_unmarked_commitment_until_the_retry() {
   pass "an unmarked commitment report is refused with the request left open, and the marked retry answers it"
 }
 
+test_line_mode_checks_and_stamps_an_uncorrelated_line() {
+  local home state sm_home err rc out n remote rstate
+  home=$(setup_parent line-mode)
+  state="$home/state"
+  sm_home=$(bind_local_mate "$home" mate)
+  # An unmarked promise is refused with exit 2 and nothing is written.
+  rc=0
+  err=$(FM_HOME="$sm_home" "$REPORT" --line "done: from now on I check first" 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || fail "an unmarked promise must exit 2, got rc=$rc"
+  case "$err" in *'"from now on"'*) ;; *) fail "the refusal must name the phrase, got: $err" ;; esac
+  [ ! -s "$state/mate.status" ] || fail "a refused line was written"
+  # The marked line is written, with one stamp.
+  FM_HOME="$sm_home" "$REPORT" --line "done: from now on I check first [commitment=check-first]" \
+    || fail "the marked line was refused"
+  [ "$(wc -l < "$state/mate.status" | tr -d ' ')" = 1 ] || fail "the marked line must be written once"
+  # An ordinary line is written once with exactly one stamp; a supplied stamp stays.
+  FM_HOME="$sm_home" "$REPORT" --line "blocked [key=k1] [cause=tool]: the build host is gone" \
+    || fail "an ordinary line was refused"
+  out=$(tail -1 "$state/mate.status")
+  n=$(printf '%s' "$out" | grep -o '\[at=[0-9]*\]' | wc -l | tr -d ' ')
+  [ "$n" = 1 ] || fail "an ordinary line must carry one stamp, got $n: $out"
+  [ "$(sed -E 's/ \[at=[0-9]+\]//' <<<"$out")" = "blocked [key=k1] [cause=tool]: the build host is gone" ] \
+    || fail "the stamp must be the only change: $out"
+  FM_HOME="$sm_home" "$REPORT" --line "working [at=1700000000]: kept stamp" || fail "a stamped line was refused"
+  [ "$(tail -1 "$state/mate.status")" = "working [at=1700000000]: kept stamp" ] || fail "a supplied stamp must stay"
+  # Quoted words and a marked correlation token pass as they do today.
+  FM_HOME="$sm_home" "$REPORT" --line 'done: the page said "from now on" once' || fail "a quoted phrase was refused"
+  # An unknown state word, a missing colon, an empty text and an unusable stamp are refused with exit 2.
+  n=$(wc -l < "$state/mate.status" | tr -d ' ')
+  for out in "parked: waiting" "audit clean" "done:" "" "Done: x" \
+    "needs-decision [at=<epoch>] [cause=decision] [key=q1]: which?"; do
+    rc=0
+    FM_HOME="$sm_home" "$REPORT" --line "$out" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || fail "line '$out' must exit 2, got rc=$rc"
+  done
+  [ "$(wc -l < "$state/mate.status" | tr -d ' ')" = "$n" ] || fail "a refused line was written"
+  [ ! -e "$sm_home/state/mate.status" ] || fail "--line must not write the mate home's same-basename file"
+  # No FM_HOME or a main home has no parent channel: exit 1, nothing written.
+  rc=0; env -u FM_HOME "$REPORT" --line "done: x" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "--line without FM_HOME must exit 1, got rc=$rc"
+  rc=0; FM_HOME="$home" "$REPORT" --line "done: x" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "--line from a main home must exit 1, got rc=$rc"
+  # A remote mate's line goes to its own state/parent-replies.status.
+  remote="$TMP_ROOT/line-remote-home"
+  rstate="$remote/state"
+  mkdir -p "$rstate"
+  printf '%s\n' remote-mate > "$remote/.fm-secondmate-home"
+  cat > "$remote/.fm-secondmate-parent" <<EOF
+schema=fm-secondmate-parent.v1
+route=remote
+EOF
+  FM_HOME="$remote" "$REPORT" --line "needs-decision [key=q1] [cause=decision]: which one?" \
+    || fail "a remote mate's line was refused"
+  grep -q '^needs-decision \[key=q1\] \[cause=decision\] \[at=[0-9]*\]: which one?$' "$rstate/parent-replies.status" \
+    || fail "a remote mate's line must go to state/parent-replies.status"
+  pass "--line checks the state word and the commitment mark, stamps once, and writes the parent channel"
+}
+
 test_helper_refusal_names_expected_corr() {
   local home state sm_home corr err rc
   home=$(setup_parent helper-refusal-hint)
@@ -2984,7 +3042,7 @@ test_child_results_are_off_by_default() {
     assert_no_grep 'reply_overall=' "$rec" "default creation added an overall field ($setting)"
     fm_pending_reply_mark_delivered "$state" "$corr"
     out=$(FM_HOME="$mate" "$REPORT" 2>&1) && fail "empty helper invocation should fail"
-    expected=$(printf 'Usage:\n  fm-secondmate-report.sh <verb> <corr_id> <note...>\n  fm-secondmate-report.sh --doc <verb> <corr_id> <doc-path> <note...>\n  fm-secondmate-report.sh --pr-return <GitHub PR URL> <one-line cause>\nExample (appends: done [corr=<id>]: audit clean (via-helper)):\n  fm-secondmate-report.sh done abcdef0123456789 "audit clean"')
+    expected=$(printf 'Usage:\n  fm-secondmate-report.sh <verb> <corr_id> <note...>\n  fm-secondmate-report.sh --doc <verb> <corr_id> <doc-path> <note...>\n  fm-secondmate-report.sh --pr-return <GitHub PR URL> <one-line cause>\n  fm-secondmate-report.sh --line "<state> [tags]: <text>"\nExample (appends: done [corr=<id>]: audit clean (via-helper)):\n  fm-secondmate-report.sh done abcdef0123456789 "audit clean"')
     [ "$out" = "$expected" ] || fail "default usage changed ($setting): $out"
     out=$(FM_HOME="$mate" "$REPORT" --task repack "done" "$corr" answered 2>&1) \
       && fail "--task must not be accepted without opt-in"
@@ -3131,6 +3189,7 @@ test_same_basename_reply_resolves_after_recovery_failure
 test_child_status_wrong_home_is_not_copied
 test_mechanical_helper_writes_parent_channel
 test_report_refuses_an_unmarked_commitment_until_the_retry
+test_line_mode_checks_and_stamps_an_uncorrelated_line
 test_helper_refusal_names_expected_corr
 test_remote_parent_replies_is_not_wrong_home
 test_local_parent_replies_is_wrong_home_evidence

@@ -89,18 +89,18 @@ The officers stay model-free and write only their own lane; this step belongs to
 A genuinely new call - one no standing rule or recorded answer settles - goes to the judge once one is deployed, and until then to the captain; the office never decides it itself.
 
 Only the captain decides a reserved merge class (payments or billing, legal text, a data-rewriting migration, a protected gate file edit that loosens a check, a production action), a product choice, member-facing copy, a credential, a destructive action, or a production change.
-For each such call, hold the task in this home with `bin/fm-captain-hold.sh hold` (`--cause policy` for a reserved-class call), then append one keyed `needs-decision [at=<epoch>] [cause=<policy|decision>] [key=<slug>]: ...` line to the parent channel; a reserved merge class uses `key=admit-<pr>-<class>`, and the main firstmate puts each call on the Captain's Log.
+For each such call, hold the task in this home with `bin/fm-captain-hold.sh hold` (`--cause policy` for a reserved-class call), then append one keyed line to the parent channel with `bin/fm-secondmate-report.sh --line "needs-decision [cause=<policy|decision>] [key=<slug>]: ..."`; a reserved merge class uses `key=admit-<pr>-<class>`, and the main firstmate puts each call on the Captain's Log.
 An office never answers its own reserved-class call: it records the captain's words with `bin/fm-captain-hold.sh answer` only after the main firstmate relays them with that key, and only then merges.
 
 ## Merging
 
 Merge only through `bin/fm-pr-merge.sh`; its office checks are the boundary, so a refusal is reported, never worked around.
-For a task without `yolo=on`, the captain's word binds to that pull request at its verified head: run the wrapper's printed hold command, append one keyed `needs-decision [at=<epoch>] [cause=decision] [key=merge-<pr>-<head>]: ...` line naming the PR URL and full head to the parent channel, record the captain's exact words with the printed answer command only after the main firstmate relays them with that key, and run the merge only on a yes.
+For a task without `yolo=on`, the captain's word binds to that pull request at its verified head: run the wrapper's printed hold command, append one keyed line naming the PR URL and full head to the parent channel with `bin/fm-secondmate-report.sh --line "needs-decision [cause=decision] [key=merge-<pr>-<head>]: ..."`, record the captain's exact words with the printed answer command only after the main firstmate relays them with that key, and run the merge only on a yes.
 A push after the word needs a new word: the wrapper refuses and prints a re-raised call for the new head.
 An office never merges a change to the files that define its own authority, which its admission classifier flags as `authority`.
 The merge wrapper refuses such a PR, and `bin/fm-backlog-handoff.sh` cannot move an in-flight office task to main (it moves only Queued items from main to a second mate), so the PR waits, held for the captain, until the captain defines its route; do not invent one.
 The refusal also prints the two commands the main home runs once the captain has answered: `bin/fm-pr-adopt.sh` to adopt the PR, then `bin/fm-pr-merge.sh`, which merges it through every guard and starts the post-merge home update.
-After a merge the office performed itself, append the landed outcome with the PR's full URL to the parent channel.
+After a merge the office performed itself, append the landed outcome with the PR's full URL to the parent channel with `bin/fm-secondmate-report.sh --line "done: ..."`.
 
 ## Main-home duties
 

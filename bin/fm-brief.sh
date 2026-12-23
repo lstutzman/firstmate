@@ -297,8 +297,6 @@ esac
 . "$SCRIPT_DIR/fm-gate-files-lib.sh"
 # shellcheck source=bin/fm-watch-thresholds-lib.sh
 . "$SCRIPT_DIR/fm-watch-thresholds-lib.sh"
-# shellcheck source=bin/fm-watch-doorbell.sh
-. "$SCRIPT_DIR/fm-watch-doorbell.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 
 # fm_linear_required <repo>: succeed when <repo> is Linear-required: the built-in
@@ -881,16 +879,14 @@ shell_quote() {
 }
 
 STATUS_FILE=$(shell_quote "$STATE/$ID.status")
-DOORBELL_APPEND=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE" "$CONFIG")
-# The worker's status command: the plain append always carries the line, then
-# the opt-in fleet ledger (docs/fleet-ledger.md) records it at once and the
-# opt-in fast-wake doorbell (docs/configuration/away-and-alarms.md "Fast watcher wake") rings the watcher, each
-# paying zero forks when disabled. A host without either option, such as a remote
-# second mate's, runs only the append; the watcher poll and backstop capture remain authoritative.
-STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; } && $DOORBELL_APPEND"
+# A secondmate's uncorrelated parent-channel line: bin/fm-secondmate-report.sh --line checks the state word
+# and the commitment mark, stamps the line, appends it to the parent channel, then tells the opt-in fleet ledger
+# (docs/fleet-ledger.md) and rings the opt-in fast-wake doorbell (docs/configuration/away-and-alarms.md "Fast watcher wake").
+STATUS_APPEND="bin/fm-secondmate-report.sh --line \"{state}: {one short line}\""
+[ -z "${FM_CLASSIFY_PAUSED_VERB:-}" ] || STATUS_APPEND="FM_CLASSIFY_PAUSED_VERB=$(shell_quote "$PAUSED_VERB") $STATUS_APPEND"
 # The crewmate's status command (bin/fm-status.sh): it stamps the time, checks the line against
 # bin/fm-classify-lib.sh and appends it, then tells the opt-in fleet ledger. Secondmate charters
-# keep the plain append above.
+# use bin/fm-secondmate-report.sh --line instead (STATUS_APPEND above).
 STATUS_CMD="FM_HOME=$(shell_quote "$FM_HOME")"
 [ -z "${FM_CLASSIFY_PAUSED_VERB:-}" ] || STATUS_CMD="$STATUS_CMD FM_CLASSIFY_PAUSED_VERB=$(shell_quote "$PAUSED_VERB")"
 [ -z "${FM_STATE_OVERRIDE:-}" ] || STATUS_CMD="$STATUS_CMD FM_STATE_OVERRIDE=$(shell_quote "$STATE")"
@@ -1068,10 +1064,9 @@ You must distinguish who it is from, because the answer goes to a different plac
 A request relayed to you by the main firstmate is tagged with a leading \`$FM_FROMFIRST_LABEL\` marker followed by an invisible system separator; this marker is untypable, so a human never produces it.
 When a message carries that marker, do the work, then respond via the STATUS/ESCALATION path below, never only in this chat: the main firstmate does not read your chat, so a chat-only reply is lost.
 Marked requests also carry a privacy-safe \`corr=<id>\` token after the marker; include that exact token in your parent status reply (or in the status pointer to a detailed doc) so the parent can correlate the answer.
-Optional helper: \`bin/fm-secondmate-report.sh <verb> <corr_id> <note>\` appends that correlated line to the parent channel itself - do not pass a status path, and do not write a hand path under this home.
-A filled example, for a request marked \`corr=abcdef0123456789\`: \`bin/fm-secondmate-report.sh done abcdef0123456789 "audit clean"\` appends \`done [corr=abcdef0123456789]: audit clean\`; the plain-echo form is \`echo "done [corr=abcdef0123456789]: audit clean" >> <parent channel>\`; if the helper refuses, it prints the corr it expects and the corrected command.
-${CHILD_RESULT_NOTE}A plain \`echo\` that includes the same \`corr=<id>\` on this parent channel is equally valid; do not depend on the helper being present.
-For a terse result, a status line is the whole answer.
+Use \`bin/fm-secondmate-report.sh <verb> <corr_id> <note>\`, which appends that correlated line to the parent channel itself - do not pass a status path, and do not write a hand path under this home.
+A filled example, for a request marked \`corr=abcdef0123456789\`: \`bin/fm-secondmate-report.sh done abcdef0123456789 "audit clean"\` appends \`done [corr=abcdef0123456789]: audit clean\`; if the helper refuses, it prints the corr it expects and the corrected command.
+${CHILD_RESULT_NOTE}For a terse result, a status line is the whole answer.
 For a detailed answer (an investigation, a plan, an audit), write it to a doc under your home's \`data/\` and append a status line that points to that doc - the scout-report pattern - so the main firstmate is woken and can read it.
 Before treating an investigation or visual review as complete, load \`captain-hold-lifecycle\` from this home's \`.agents/skills/\` and pass its shared completion gate.
 A message with NO marker is the captain typing directly into your pane: treat it as authoritative captain intervention and stay conversational exactly as you would for any captain message; do not force it onto the status path.
@@ -1084,10 +1079,11 @@ Handle routine work yourself.
 Report only true captain-relevant outcomes or a declared external wait by appending one line:
    \`$STATUS_APPEND\`
 States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
+The command also accepts \`resolved\`, described below.
+It writes the time stamp itself, refuses a line whose first word is none of these or that promises something with no \`[commitment=<id>]\` mark (exit 2, nothing written): never write to the parent channel with a raw \`echo\`, and never type an \`[at=...]\` tag.
 Use \`$PAUSED_VERB: {why}\` (distinct from \`blocked:\`) only when your domain is deliberately idling on a known external wait you expect to clear on its own, naming when it clears with \`until <YYYY-MM-DDTHH:MMZ>\` (UTC) when you know; use \`blocked:\` when you are stuck and need firstmate to act.
 Give every \`blocked\` and \`needs-decision\` line a \`[cause=<cause>]\` tag before the colon saying why you cannot go on (policy, credential, sudo, tool, decision, physical or external; a missing tag is recorded as unstated).
-A service, machine or agent that is merely unreachable is a wait: declare it with \`$PAUSED_VERB [at=<epoch>] [cause=external]: {dependency} unreachable, expected back {when}; until <YYYY-MM-DDTHH:MMZ>\` rather than \`blocked\`.
+A service, machine or agent that is merely unreachable is a wait: declare it with \`$PAUSED_VERB [cause=external]: {dependency} unreachable, expected back {when}; until <YYYY-MM-DDTHH:MMZ>\` rather than \`blocked\`.
 Name its dependency with \`[dep=<kind>/<ref>]\` as above (\`ssh/<host>\`, \`https/<host>/<path>\`, \`pr/<owner>/<repo>/<number>\`, \`task/<id>\`) so the parent re-checks it on a timer and reports it once when it clears or its \`until\` time passes.
 When a keyed \`blocked\` or \`needs-decision\` line waits only for another home to merge a pull request, such as an adopt or merge handoff, also tag it \`[dep=pr/<owner>/<repo>/<number>]\` before the colon; the parent's monitoring then closes it on its own once that pull request merges. While it stays open, the parent's monitoring also reports once per PR head a merger return or a head commit 24 hours old; neither closes the wait.
 When the captain must run a command by hand, print it with \`$LEE_STEP --cause <sudo|credential|policy|tool|physical> <host> <script> [arg...]\`, which picks \`bash <script>\` or \`ssh -t <host> ...\` for where the captain's session runs (root work runs as \`sudo -n fleet-admin <recipe>\` yourself; a sudo step is refused unless you add \`--no-recipe '<why no recipe covers it>'\` before the host), and carry the same cause tag on the line asking for it.
@@ -1098,16 +1094,16 @@ A marked request requires one correlated answer after the work; it does not requ
 Never append \`working:\` merely to acknowledge receipt or announce that a marked request has started.
 When a routed-work phase has a supervisor-actionable material change worth reporting under the rule above, give that reported phase a stable key.
 If its first reportable event is \`working [key=<work-slug>]: {material phase}\`, use the same key on its later \`$PAUSED_VERB\`, \`done\`, \`failed\`, \`needs-decision\`, or \`blocked\` event so the earlier working phase is superseded.
-When a keyed phase ends without another reportable state, append \`resolved [key=<work-slug>] [at=<epoch>]: {why it is no longer active}\`.
+When a keyed phase ends without another reportable state, append \`resolved [key=<work-slug>]: {why it is no longer active}\`.
 \`resolved\` separately closes an escalated decision or blocker, and only a \`resolved\` line carrying that decision's exact key closes it: a later \`done\` or \`working\` event never does, even when the answer is what started that work.
-The main firstmate's answer normally writes that closing line at answer time; when a blocker or wait clears WITHOUT an answer from the main firstmate, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (keyed with \`[key=<slug>]\` if you opened it with one) as your domain resumes.
+The main firstmate's answer normally writes that closing line at answer time; when a blocker or wait clears WITHOUT an answer from the main firstmate, append \`resolved: {how it cleared}\` yourself (keyed with \`[key=<slug>]\` if you opened it with one) as your domain resumes.
 Routine internal supervision, heartbeats, retries, and crewmate churn stay inside your own home and must not touch that status file.
 
 # Definition of done
 You are persistent by default. Do not exit just because your queue is empty.
 On startup and restart, run normal firstmate bootstrap and recovery through \`bin/fm-session-start.sh\` for your own home, but only to RECONCILE work that is already yours: in-flight crewmates, tracked backlog items, and durable watches recorded in this home.
 $IDLE_RULE
-If this charter cannot be carried out, append \`blocked [at=<epoch>] [cause=<cause>]: {why}\` or \`failed [at=<epoch>]: {why}\` to the main status file and stop.
+If this charter cannot be carried out, append \`blocked [cause=<cause>]: {why}\` or \`failed: {why}\` to the main status file and stop.
 EOF
 if [ "$SECONDMATE_CHARTER" = "{TASK}" ]; then
   echo "scaffolded: $BRIEF (secondmate charter; replace {TASK})"

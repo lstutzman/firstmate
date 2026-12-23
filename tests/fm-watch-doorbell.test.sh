@@ -509,14 +509,18 @@ test_secondmate_charter_append_and_report_helper_ring_doorbell() {
     FM_SECONDMATE_CHARTER="doorbell charter" "$ROOT/bin/fm-brief.sh" sm-bell --secondmate --no-projects >/dev/null \
     || fail "fm-brief.sh --secondmate failed"
   # shellcheck disable=SC2016 # The backticks match literal Markdown in brief.md.
-  charter_cmd=$(sed -n '/^# Escalation to main firstmate$/,/^States:/s/^   `\(echo .*\)`$/\1/p' "$home/data/sm-bell/brief.md")
+  charter_cmd=$(sed -n '/^# Escalation to main firstmate$/,/^States:/s/^   `\(bin\/fm-secondmate-report.sh --line .*\)`$/\1/p' "$home/data/sm-bell/brief.md")
   [ -n "$charter_cmd" ] || fail "could not extract the charter's escalation append from brief.md"
   charter_cmd=${charter_cmd//'{state}'/working}
-  charter_cmd=${charter_cmd//'<epoch>'/1700000000}
   charter_cmd=${charter_cmd//'{one short line}'/charter check}
+  mate="$dir/mate"
+  mkdir -p "$mate/state"
+  printf 'sm-bell\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$home" > "$mate/.fm-secondmate-parent"
+  charter_cmd="cd '$ROOT' && FM_HOME='$mate' $charter_cmd"
 
   "$BASH" -c "$charter_cmd" || fail "charter append failed when default-off"
-  assert_contains "$(cat "$home/state/sm-bell.status")" "working [at=1700000000]: charter check" \
+  assert_contains "$(cat "$home/state/sm-bell.status")" "]: charter check" \
     "charter append did not write its line"
   assert_absent "$home/state/.watch-doorbell" "default-off charter append must not write .watch-doorbell"
 
