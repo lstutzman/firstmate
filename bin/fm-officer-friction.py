@@ -832,11 +832,15 @@ HIT_LIMIT_RE = re.compile(
        "hit": r"(?:hit|reached|exceeded|exhausted|used up|\d+%? used|spent|until|resets?|errors?|HTTP 403)"}, re.I)
 
 
-# A response still to be designed ("should it return 429") or a scenario described ("the scenario where a client hit
-# the rate limit") is a subject too: neither reports a limit that this line's agent hit.
+# A response still to be designed ("should it return 429", "do we return 429") or a scenario described ("the scenario
+# where a client hit the rate limit") is a subject too: neither reports a limit that this line's agent hit. Only the
+# words up to the limit count as described, and only when the hit is the scenario clause's own verb: "the scenario where
+# we poll GitHub hit the rate limit" reports a hit.
 DESCRIBED_LIMIT_RE = re.compile(
-    r"\b(?:should|must|do|does|whether)\b[^.,;?\n]{0,40}\breturn (?:an? )?(?:HTTP )?429\b"
-    r"|\b(?:scenarios?|test cases?) (?:where|when|in which)\b[^.,;?\n]*", re.I)
+    r"(?:\b(?:should|must|whether)|(?:^|[.,;:?(])\s*(?:do|does))\b[^.,;?\n]{0,40}\breturn (?:an? )?(?:HTTP )?429\b"
+    r"|\b(?:scenarios?|test cases?) (?:where|when|in which) (?:an?|the) [\w-]+ "
+    r"(?:hits?|reach(?:es|ed)|exceed(?:s|ed)|gets?|got|returns?|returned|(?:is|was)(?= rate[- ]limit))\b"
+    r"[^.,;?\n]{0,30}?(?:rate[- ]limit(?:ed)?|\b429)\b", re.I)
 
 
 def classify_stated(text, stated):

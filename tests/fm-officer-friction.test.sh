@@ -1373,7 +1373,8 @@ for stated in ("decision", "policy"):
                  # A response to design and a scenario to test: neither says that a limit was hit.
                  "Should the endpoint return 429 when rate-limited?", "Do we return a 429 or a 503 when rate-limited?",
                  "test the scenario where a client hit the rate limit, or skip it?",
-                 "add a test case in which the worker exceeded the rate limit?"):
+                 "add a test case in which the worker exceeded the rate limit?",
+                 "cover the scenario where a client is rate-limited?"):
         assert label("needs-decision", stated, text) != LIMIT, (stated, text)
 # One line per way of saying that a limit was hit.
 for stated in ("decision", "policy"):
@@ -1392,7 +1393,12 @@ for stated in ("decision", "policy"):
                  "the daily pool is used up; wait?", "we spent the daily allowance; wait?", "the daily allowance is exhausted; wait?",
                  "Linear returned 429, rate-limited; wait?", "GitHub rate limit, HTTP 429; wait?",
                  "the live scenario hit the GitHub rate limit; wait?", "Should I wait until the GitHub rate limit resets?",
-                 "the scenario where a client retries is held, GitHub rate limit was hit"):
+                 "the scenario where a client retries is held, GitHub rate limit was hit",
+                 # A hit reported about a scenario's run, and a plain statement with "do return".
+                 "the scenario where the worker reads 1Password got 429 and is rate-limited until 04:00Z",
+                 "the scenario where the worker got 429 and is rate-limited until 04:00Z",
+                 "the live scenario where we poll GitHub hit the rate limit; wait or skip?",
+                 "GitHub calls do return 429 now, rate limit; wait?", "Linear does return 429 again, rate-limited; wait?"):
         assert label("needs-decision", stated, text) == LIMIT, (stated, text)
 # Real limits stay findings, whatever cause is stated, and with none.
 for stated in (None, "decision", "policy", "external"):
