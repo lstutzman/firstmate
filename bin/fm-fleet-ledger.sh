@@ -9,8 +9,8 @@
 # never run. It repeats that test so a direct invocation writes nothing.
 #
 # Producers:
-#   bin/fm-brief.sh              appended (in every worker's status command,
-#                                right after its unchanged plain append)
+#   bin/fm-status.sh             appended (right after a worker's status line)
+#   bin/fm-secondmate-report.sh  appended (--line only, right after the line)
 #   bin/fm-spawn.sh              dispatched (fresh spawns only), relaunched (a
 #                                relaunch of an existing task)
 #   bin/fm-watch.sh              capture, once per poll cycle

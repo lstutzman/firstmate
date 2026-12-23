@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fm-secondmate-report.sh - append a correlated parent report or a landing return.
+# fm-secondmate-report.sh - append a correlated parent report, an uncorrelated line or a landing return.
 #
 # A secondmate answering a marked from-firstmate request must report on the
 # parent status channel with the request's corr=<id> token

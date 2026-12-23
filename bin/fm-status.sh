@@ -237,8 +237,8 @@ printf '%s\n' "$LINE" >>"$STATUS_FILE" || exit 1
 if [ -e "$CONFIG_DIR/fleet-ledger" ]; then
   "$SCRIPT_DIR/fm-fleet-ledger.sh" appended "$CONFIG_DIR" "$STATUS_FILE" >/dev/null 2>&1 || true
 fi
-# The opt-in fast-wake doorbell (config/watch-fast-wake) is rung by every status writer, as the
-# hand-written append in a secondmate charter does; with it off, this writes nothing.
+# The opt-in fast-wake doorbell (config/watch-fast-wake) is rung by every status writer, as
+# bin/fm-secondmate-report.sh does for a secondmate's lines; with it off, this writes nothing.
 # shellcheck source=bin/fm-watch-doorbell.sh
 . "$SCRIPT_DIR/fm-watch-doorbell.sh"
 fm_watcher_ring_doorbell "$STATE_DIR" "$CONFIG_DIR" >/dev/null 2>&1 || true
