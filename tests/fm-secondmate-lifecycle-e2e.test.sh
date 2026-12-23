@@ -28,6 +28,7 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/secondmate-helpers.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-secondmate-lifecycle)
+fm_test_share_repo_clones || fail "could not share the repository clone source"
 export FM_BACKEND=tmux
 
 HOME_DIR="$TMP_ROOT/main home"

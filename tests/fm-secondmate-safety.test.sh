@@ -11,6 +11,10 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/secondmate-helpers.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-secondmate-safety)
+fm_test_share_repo_clones || fail "could not share the repository clone source"
+# Scripts under test stage temp (fm-spawn task roots, fm-home-seed backups) under
+# TMPDIR; keep it inside TMP_ROOT so the exit and TERM traps remove it.
+mkdir -p "$TMP_ROOT/tmp" && export TMPDIR="$TMP_ROOT/tmp"
 export FM_BACKEND=tmux
 
 file_mode() {
@@ -500,6 +504,21 @@ test_home_seed_refuses_empty_charter_fields() {
     || fail "seed did not explain empty routing scope refusal"
   [ ! -e "$subhome" ] || fail "empty routing scope seed left a generated subhome"
   pass "home seeding refuses empty normalized charter fields"
+}
+
+test_home_seed_shares_repository_objects() {
+  # A seeded home must borrow the repository's objects (alternates), never hold
+  # its own copy of every loose object: 40 full copies filled /tmp (FLEET-29).
+  local home sub loose
+  home="$TMP_ROOT/share-check-home"
+  sub="$TMP_ROOT/share-check-subhome"
+  mkdir -p "$home/projects" "$home/data" "$home/state"
+  FM_HOME="$home" FM_SECONDMATE_CHARTER='share check' FM_SECONDMATE_SCOPE='share check' \
+    "$ROOT/bin/fm-home-seed.sh" sharecheck "$sub" --no-projects >/dev/null 2>&1 \
+    || fail "seed for the object-sharing check failed"
+  loose=$(find "$sub/.git/objects" -type f -not -path '*/pack/*' -not -path '*/info/*' | wc -l)
+  [ "$loose" -lt 200 ] || fail "seeded home holds $loose loose objects; it copied the repository instead of sharing it"
+  pass "a seeded home shares the repository objects instead of copying them"
 }
 
 test_home_seed_no_projects_end_to_end() {
@@ -3420,6 +3439,7 @@ test_home_seed_rolls_back_failed_clone
 test_home_seed_refuses_missing_filled_charter
 test_home_seed_refuses_placeholder_charter
 test_home_seed_refuses_empty_charter_fields
+test_home_seed_shares_repository_objects
 test_home_seed_no_projects_end_to_end
 test_secondmate_spawn_resolves_punctuated_registry_projects
 test_secondmate_spawn_refuses_ambiguous_and_mismatched_registry_bindings
