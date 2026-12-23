@@ -849,6 +849,7 @@ QUOTED_RE = re.compile(r'"[^"]*"|`[^`]*`|\u201c[^\u201d]*\u201d|(?<!\w)\'[^\']*\
 # A list of trigger terms joined by "or" ("from now on, every time or standing") names them; it promises nothing.
 _TERM = r"(?:from now on|every time|standing)"
 LISTED_RE = re.compile(r"\b%s(?:\s*,\s*%s)*\s*,?\s+or\s+%s\b" % (_TERM, _TERM, _TERM), re.I)
+# The shell pre-filter in bin/fm-commitment-refuse-lib.sh must cover every phrase here, or the status writers let its lines through.
 PHRASES = (
     ("from now on", re.compile(r"\bfrom now on\b", re.I)),
     # A clause that opens with it, or a first-person promise before it; "fails every time" describes a result.
@@ -1200,10 +1201,18 @@ def main(argv):
     lst.add_argument("--json", action="store_true")
     seed = sub.add_parser("seed")
     seed.add_argument("--file")
+    unm = sub.add_parser("unmarked")
+    unm.add_argument("text")
     chk = sub.add_parser("check")
     chk.add_argument("--id")
     chk.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.action == "unmarked":
+        # The status writers' refusal (bin/fm-commitment-refuse-lib.sh): the phrase when the text commits with no mark, else nothing.
+        phrase = commitment_phrase(args.text)
+        if phrase and not MARK_RE.search(args.text):
+            print(phrase)
+        return 0
     if args.action == "add":
         missing = [f for f in ("id", "commitment", "lee_words", "enforcement", "verify") if getattr(args, f) is None]
         if missing:

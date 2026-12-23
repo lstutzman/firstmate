@@ -14,7 +14,8 @@
 # page-check officer (bin/fm-officer-page-check.py) evaluates every unretired row of every home it reads on each run.
 # A row: id, commitment, lee_words, owner, enforcement, verify, recorded_at (UTC), retired (null, or {at, reason}).
 # --owner defaults to this home's id (the basename of FM_HOME); a row may be recorded here on another home's behalf.
-# A status line that makes the commitment carries the mark [commitment=<id>] so the officer sees it was recorded.
+# A status line that makes the commitment carries the mark [commitment=<id>] so the officer sees it was recorded;
+# the status writers refuse one without a mark (bin/fm-commitment-refuse-lib.sh).
 # Rows are never deleted: retire marks one (the officer then skips it), and its id stays taken.
 #
 # Specs (typed and read-only: the officer never runs a shell command from a row). Both are validated at add; a malformed
