@@ -175,6 +175,29 @@ test_the_fleet_ledger_hears_the_append_only_when_enabled() {
   pass "the fleet ledger is told of the append only when its flag exists"
 }
 
+test_an_unmarked_commitment_warns_and_is_still_written() {
+  local out err rc line
+  rm -f "$FILE"
+  err=$(run_status working "from now on I run the gate first" 2>&1 >/dev/null) || fail "a commitment line was refused"
+  case "$err" in
+    *'warning: '*'"from now on"'*'fm-commitment.sh add'*reword*) ;;
+    *) fail "an unmarked commitment must warn, got: $err" ;;
+  esac
+  [ "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" = 1 ] || fail "the warning is one line, got: $err"
+  grep -q 'from now on I run the gate first' "$FILE" || fail "the warned line was not written"
+  out=$(run_status working "from now on I run the gate first" 2>/dev/null) || rc=$?
+  assert_equals "" "$out" "stdout is unchanged by the warning"
+  for line in "from now on I run the gate first [commitment=gate-first]" 'the page said "from now on" once' "tests pass, nothing else to say"; do
+    err=$(run_status working "$line" 2>&1 >/dev/null) || fail "line refused: $line"
+    assert_equals "" "$err" "no warning for: $line"
+  done
+  err=$(FM_COMMITMENT_PY=/nonexistent/detector.py run_status working "from now on I run the gate first" 2>&1) \
+    || fail "a missing detector must not refuse the line"
+  assert_equals "" "$err" "a missing detector says nothing"
+  grep -c ': from now on I run the gate first$' "$FILE" | grep -qx 3 || fail "the line was not written with the detector missing"
+  pass "an unmarked commitment warns on stderr and is still written; marked, quoted, ordinary and detector-less lines stay quiet"
+}
+
 test_a_failed_append_exits_nonzero() {
   local rc=0
   rm -rf "$FILE"
@@ -193,5 +216,6 @@ test_wait_job_names_its_log_in_a_record_tied_to_the_line
 test_unquoted_words_join_into_one_note
 test_a_custom_pause_verb_is_the_pause_state
 test_the_fleet_ledger_hears_the_append_only_when_enabled
+test_an_unmarked_commitment_warns_and_is_still_written
 test_a_failed_append_exits_nonzero
 echo "all fm-status tests passed"

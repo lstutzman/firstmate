@@ -1200,10 +1200,18 @@ def main(argv):
     lst.add_argument("--json", action="store_true")
     seed = sub.add_parser("seed")
     seed.add_argument("--file")
+    unm = sub.add_parser("unmarked")
+    unm.add_argument("text")
     chk = sub.add_parser("check")
     chk.add_argument("--id")
     chk.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.action == "unmarked":
+        # The status writers' warning (bin/fm-commitment-warn-lib.sh): the phrase when the text commits with no mark, else nothing.
+        phrase = commitment_phrase(args.text)
+        if phrase and not MARK_RE.search(args.text):
+            print(phrase)
+        return 0
     if args.action == "add":
         missing = [f for f in ("id", "commitment", "lee_words", "enforcement", "verify") if getattr(args, f) is None]
         if missing:

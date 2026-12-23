@@ -289,6 +289,9 @@ else
   printf -v line '%s [%s]: %s (via-helper%s)' "$VERB" "$token" "$NOTE" "$CHILD_MARKER"
 fi
 fm_parent_channel_append "$DESTINATION" "$(status_stamp_line "$line")" || exit 1
+# shellcheck source=bin/fm-commitment-warn-lib.sh
+. "$SCRIPT_DIR/fm-commitment-warn-lib.sh"
+fm_commitment_warn "$NOTE"
 dest_state=${DESTINATION%/*}
 dest_cfg="${dest_state%/*}/config"
 # shellcheck source=bin/fm-watch-doorbell.sh
