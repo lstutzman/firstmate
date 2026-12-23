@@ -279,6 +279,17 @@ test_turn_ended_inside_a_watched_job_wait_folds_and_every_other_case_wakes() {
   assert_equals 0 "$rc" "a turn end inside a watched, unexpired job wait is no-action"
   assert_contains "$out" "no-action - turn ended inside a watched job wait" "the fold names its reason"
 
+  # (a2) the watcher already steered this declaration: the job wait is over, so a turn end on the same line wakes
+  printf '1793999999\n' > "$state/.job-wait-steered-w4"
+  rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
+  assert_equals 0 "$rc" "a steer marker for an earlier declaration keeps the fold"
+  assert_contains "$out" "no-action - turn ended inside a watched job wait" "an earlier steer marker does not wake"
+  printf '1794000000\n' > "$state/.job-wait-steered-w4"
+  rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
+  assert_equals 1 "$rc" "a turn end after the watcher steered the same declaration needs action"
+  assert_contains "$out" "ACTION - job wait already over" "the verdict says the job wait is already over"
+  rm -f "$state/.job-wait-steered-w4"
+
   # (b) no record: the watcher owns nothing (PC-5950)
   rm -f "$state/w4.job-wait"
   rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?

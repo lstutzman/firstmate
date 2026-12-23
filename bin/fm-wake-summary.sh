@@ -39,6 +39,8 @@
 #   - signal `<task>.turn-ended`: the newest status line is a `[wait=job]` pause as above whose
 #     state/<task>.job-wait record has an at= equal to the line's, so the watcher owns the wake
 #     (FLEET-851). Without that record the turn end is ACTION (a bare job wait idled 97 minutes).
+#     It is ACTION too once state/.job-wait-steered-<task> holds that same at=: the watcher already
+#     told the worker the job wait is over, so a turn that ends on the same line leaves nothing else to wake it.
 #   - stale: bin/fm-crew-state.sh reports the task paused, its newest status line is such a
 #     pause, and the wake text is not the watcher's "declared clearing time has passed" recheck.
 #   - check `merge landed: <task> <pr-url>`: the task is already torn down (its record is gone;
@@ -243,10 +245,15 @@ classify_signal() { # <key> <payload>
     # A turn end inside an unexpired job wait whose log the watcher reads needs no supervisor: the
     # watcher steers the worker at the marker (bin/fm-watch.sh job_wait_steer_if_done, the same at=
     # match) and the stale path surfaces once --until passes. A wait with no such record still
-    # surfaces, the PC-5950 failure (FLEET-851).
+    # surfaces, the PC-5950 failure (FLEET-851). Once the watcher has steered this same declaration
+    # (state/.job-wait-steered-<task> holds its at=) the job wait is over and the worker has ended its
+    # turn on the same line, so the turn end wakes the supervisor.
     newest=$(last_status_line "$STATE/$FM_WAKE_STATUS_KEY")
     if [ -n "$newest" ] && status_is_job_wait "$newest" && pause_line_ok "$newest" >/dev/null \
       && at=$(status_line_at_epoch "$newest") && [ "$(sed -n 's/^at=//p' "$STATE/$id.job-wait" 2>/dev/null | tail -n 1)" = "$at" ]; then
+      if [ "$(cat "$STATE/.job-wait-steered-$id" 2>/dev/null || true)" = "$at" ]; then
+        verdict ACTION "job wait already over, the watcher steered the worker and its turn ended on the same line; $(short "$newest" 80)"; return
+      fi
       verdict no-action "turn ended inside a watched job wait; $(short "$newest" 80)"; return
     fi
     verdict ACTION "turn-ended row, read the task's status"; return
