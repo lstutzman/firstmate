@@ -6,6 +6,10 @@ Usage: fm-officer-progress.py run --date YYYY-MM-DD --out <lane>
          [--repos owner/repo,...] [--requested PC-1,...] [--now <epoch>]
          [--writes none|linear] [--max-linear-calls <n>] [--rubric <file>]
        fm-officer-progress.py scan --home <dir>
+       fm-officer-progress.py declines --home <dir> [--now <epoch>]
+
+The `declines` action prints {item key: [[digest, date], ...]}: every unexpired decline of an item, not only the
+latest. An older version printed {item key: [digest, date]}; a reader of a remote home accepts both shapes.
 
 Reads Top of Mind once per run with a five-second HTTPS timeout, from the
 configured captains-log origin's /api/top-of-mind endpoint, or the fleet endpoint
@@ -1613,8 +1617,25 @@ def item_digest(row):
     return key, hashlib.sha256(evidence.encode("utf-8")).hexdigest()
 
 
+def normalise_declines(value):
+    """{item key: [(digest, date), ...]} from a `declines` reading in either shape.
+
+    The newer shape lists every unexpired decline of an item: {key: [[digest, date], ...]}.
+    The older shape, from a remote home that has not updated, holds one per item: {key: [digest, date]}.
+    """
+    out = {}
+    for key, entries in value.items():
+        if isinstance(entries, list) and entries and isinstance(entries[0], str):
+            entries = [entries]
+        out[key] = [tuple(entry) for entry in entries]
+    return out
+
+
 def declined_items(home, now):
-    """{item key: (evidence digest, reply time)} of notes this home declined less than DECLINE_DAYS ago.
+    """{item key: [(evidence digest, reply date), ...]} of notes this home declined less than DECLINE_DAYS ago.
+
+    Every unexpired decline of an item counts: other officers also decline notes for the same item, with evidence of
+    another shape, and a later note must not hide an earlier one.
 
     A decline is an `fm-inbox.sh reply` whose body starts with `declined:`; any other reply is not a decline.
     A remote start-home (host:/path) is read over ssh with this program's `declines` action, as load_home reads
@@ -1622,8 +1643,8 @@ def declined_items(home, now):
     """
     if REMOTE_HOME.fullmatch(home):
         try:
-            return {key: tuple(value) for key, value in json.loads(run_remote(home, "declines", "--now", str(now))).items()}
-        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+            return normalise_declines(json.loads(run_remote(home, "declines", "--now", str(now))))
+        except (RuntimeError, ValueError, OSError, TypeError, AttributeError, subprocess.SubprocessError):
             return {}
     return scan_declines(home, now)
 
@@ -1645,7 +1666,7 @@ def scan_declines(home, now):
             continue
         if text.lstrip().startswith("declined:") and now - replied < DECLINE_DAYS * 86400 and isinstance(row, dict):
             key, digest = item_digest(row)
-            declined[key] = (digest, at[:10])
+            declined.setdefault(key, []).append((digest, at[:10]))
     return declined
 
 
@@ -1741,8 +1762,8 @@ def executable_requests(doc, home, start_homes=(), team="PC", jev=None, now=0):
         # One id per (target home, item, evidence): the inbox deduplicates on it, so an unchanged request
         # is not re-delivered every day, and changed evidence mints a new id.
         request_id = "progress-" + hashlib.sha256("\n".join((target, key, digest)).encode("utf-8")).hexdigest()[:16]
-        decline = declined[target].get(key)
-        if decline and decline[0] == digest:
+        decline = next((d for d in declined[target].get(key, ()) if d[0] == digest), None)
+        if decline:
             doc["declined"] += 1
             row.update(reason="Declined by %s on %s; evidence unchanged" % (target, decline[1]), rank=None)
             if row is doc["filler"]:
