@@ -1635,30 +1635,75 @@ def declined_items(home, now):
     return scan_declines(home, now)
 
 
+def epoch(text):
+    try:
+        return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return None
+
+
 def scan_declines(home, now):
+    """Notes whose newest record, the reply or the last outcome of its request, is a decline; see declined_items."""
     inbox = os.path.join(home, "state", "inbox")
+    handled = os.path.join(inbox, "handled")
+    requests = os.path.join(inbox, ".requests")
+    request_of = {}
+    for rid in sorted(os.listdir(requests)) if os.path.isdir(requests) else []:
+        note = request_note(inbox, rid)
+        if note:
+            request_of.setdefault(note, rid)
     declined = {}
-    for name in sorted(os.listdir(os.path.join(inbox, "handled"))) if os.path.isdir(os.path.join(inbox, "handled")) else []:
+    for name in sorted(os.listdir(handled)) if os.path.isdir(handled) else []:
         if not name.endswith(".note"):
             continue
         try:
-            reply = read(os.path.join(inbox, ".replies", name[:-5]))
-            head, text = reply.split("\n--\n", 1)
-            at = re.search(r"^at=(\S+)$", head, re.M).group(1)
-            replied = calendar.timegm(time.strptime(at, "%Y-%m-%dT%H:%M:%SZ"))
-            note = read(os.path.join(inbox, "handled", name))
-            row = json.loads(note.split(EVIDENCE_MARK, 1)[1])
-        except (OSError, AttributeError, IndexError, ValueError):
+            row = json.loads(read(os.path.join(handled, name)).split(EVIDENCE_MARK, 1)[1])
+        except (OSError, IndexError, ValueError):
             continue
-        if text.lstrip().startswith("declined:") and now - replied < DECLINE_DAYS * 86400 and isinstance(row, dict):
+        if not isinstance(row, dict):
+            continue
+        verdict = None  # (epoch, is a decline, date) of the newest record
+        try:
+            head, text = read(os.path.join(inbox, ".replies", name[:-5])).split("\n--\n", 1)
+            at = re.search(r"^at=(\S+)$", head, re.M).group(1)
+            verdict = (calendar.timegm(time.strptime(at, "%Y-%m-%dT%H:%M:%SZ")), text.lstrip().startswith("declined:"), at[:10])
+        except (OSError, AttributeError, IndexError, ValueError):
+            pass
+        rid = request_of.get(name[:-5])
+        at, outcome = latest_outcome(inbox, rid) if rid else ("", "")
+        recorded = epoch(at)
+        if recorded is not None and outcome.split(" ", 1)[0] in ("started", "deferred", "declined") \
+                and (verdict is None or recorded >= verdict[0]):
+            verdict = (recorded, outcome.startswith("declined "), at[:10])
+        if verdict and verdict[1] and now - verdict[0] < DECLINE_DAYS * 86400:
             key, digest = item_digest(row)
-            declined.setdefault(key, []).append((digest, at[:10]))
+            declined.setdefault(key, []).append((digest, verdict[2]))
     return declined
 
 
 UNANSWERED_SECS = 6 * 3600
 OUTCOME_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 NOTE_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+def request_note(inbox, rid):
+    """The note id fm-inbox.sh delivered request rid as, or "" when rid or its record is not valid."""
+    if not OUTCOME_ID.fullmatch(rid) or rid.startswith("."):
+        return ""
+    note = read(os.path.join(inbox, ".requests", rid)).split("\n")[0].strip()
+    return note if NOTE_ID.fullmatch(note) and ".." not in note else ""
+
+
+def latest_outcome(inbox, rid):
+    """(time text or "", outcome) of the last line of state/inbox/.outcomes/<rid> as fm-office.sh outcome writes it, else ("", "")."""
+    try:
+        lines = [l for l in read(os.path.join(inbox, ".outcomes", rid)).splitlines() if l.strip()]
+    except (OSError, ValueError):
+        return "", ""
+    if not lines:
+        return "", ""
+    at = re.match(r"at=(\S+) ", lines[-1].strip())
+    return (at.group(1) if at else ""), re.sub(r"^at=\S+ ", "", lines[-1].strip())
 
 
 def scan_outcomes(home, rids):
@@ -1670,10 +1715,8 @@ def scan_outcomes(home, rids):
     inbox = os.path.join(home, "state", "inbox")
     found = {}
     for rid in rids:
-        if not OUTCOME_ID.fullmatch(rid) or rid.startswith("."):
-            continue
-        note = read(os.path.join(inbox, ".requests", rid)).split("\n")[0].strip()
-        if not NOTE_ID.fullmatch(note) or ".." in note:
+        note = request_note(inbox, rid)
+        if not note:
             continue
         text = read(os.path.join(inbox, note + ".note")) or read(os.path.join(inbox, "handled", note + ".note"))
         at = re.search(r"^at=(\S+)$", text, re.M)
@@ -1681,8 +1724,7 @@ def scan_outcomes(home, rids):
             delivered = calendar.timegm(time.strptime(at.group(1), "%Y-%m-%dT%H:%M:%SZ"))
         except (AttributeError, ValueError):
             continue
-        lines = [l for l in read(os.path.join(inbox, ".outcomes", rid)).splitlines() if l.strip()]
-        outcome = re.sub(r"^at=\S+ ", "", lines[-1].strip()) if lines else ""
+        outcome = latest_outcome(inbox, rid)[1]
         if not outcome:
             reply = read(os.path.join(inbox, ".replies", note)).split("\n--\n", 1)[-1].strip()
             if reply.startswith("declined:"):

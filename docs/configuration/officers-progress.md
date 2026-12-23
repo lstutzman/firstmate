@@ -130,14 +130,18 @@ For a queued local task, its backlog identifies the home; a Linear-only item def
 When coverage is complete and no startable or in-flight work in the start classes remains, the officer rotates one extra bug sweep, code review, librarian pass, or ideation pass by run date.
 That filler request uses the same standing authority and firstmate intake as the ranked work.
 
-A home declines a start request by replying to its note with `fm-inbox.sh reply <id> 'declined: <why>'`; only a reply whose body starts with `declined:` counts, and an acceptance or any other reply does not. While the request's evidence is unchanged the officer does not re-send it to that home: it moves out of `start_requests` into `excluded` with the decline, the remaining starts are re-ranked, a declined filler becomes `null`, and the digest's Declined line and `declined` count record it. Every unexpired decline of an item counts, including declines of the same item that other officers' notes drew, which carry other evidence; the request is held back when its evidence matches any one of them. A decline lapses after 14 days, and the request is then sent again. A remote `start-home` (`host:/path`) is read over ssh with the officer's own `declines` action, as its backlog is; a remote home that cannot be read reports no declines, so its requests are still sent.
+A home declines a start request by replying to its note with `fm-inbox.sh reply <id> 'declined: <why>'`, or by recording a `declined` outcome (see Outcomes below).
+The newest record of the note decides: the reply, or the last line of its request's outcomes file.
+A newest decline counts from its own time, and a newest `started` or `deferred` outcome, an acceptance or any other reply does not count.
+A malformed or unreadable outcomes line is ignored, and the reply decides.
+While the request's evidence is unchanged the officer does not re-send it to that home: it moves out of `start_requests` into `excluded` with the decline, the remaining starts are re-ranked, a declined filler becomes `null`, and the digest's Declined line and `declined` count record it. Every unexpired decline of an item counts, including declines of the same item that other officers' notes drew, which carry other evidence; the request is held back when its evidence matches any one of them. A decline lapses 14 days after its newest decline, and the request is then sent again. A remote `start-home` (`host:/path`) is read over ssh with the officer's own `declines` action, as its backlog is; a remote home that cannot be read reports no declines, so its requests are still sent.
 
 #### Outcomes
 
 An office records what it did with each start request delivered to its inbox, keyed by the request's `request_id`.
 It runs `fm-office.sh outcome <request_id> started <task-id>`, `deferred <reason>` (for example PR drain on, or capacity) or `declined <reason>`; [`bin/fm-office.sh`](../../bin/fm-office.sh)'s header owns the command and the record at `state/inbox/.outcomes/<request_id>`.
 The latest outcome counts, and an earlier one stays on record.
-A `declined` outcome also records the `declined:` reply above, so the decline rule applies to it.
+A `declined` outcome counts as a decline by itself, whether or not the note already had a reply.
 The `office-roles` skill tells the office to record an outcome for every delivered request.
 
 A start request addressed to a `start-home` office that was delivered more than 6 hours ago (past the slowest office tick) with no outcome is unanswered.
