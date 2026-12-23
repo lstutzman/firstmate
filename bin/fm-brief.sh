@@ -883,6 +883,7 @@ STATUS_FILE=$(shell_quote "$STATE/$ID.status")
 # and the commitment mark, stamps the line, appends it to the parent channel, then tells the opt-in fleet ledger
 # (docs/fleet-ledger.md) and rings the opt-in fast-wake doorbell (docs/configuration/away-and-alarms.md "Fast watcher wake").
 STATUS_APPEND="bin/fm-secondmate-report.sh --line \"{state}: {one short line}\""
+[ -z "${FM_CLASSIFY_PAUSED_VERB:-}" ] || STATUS_APPEND="FM_CLASSIFY_PAUSED_VERB=$(shell_quote "$PAUSED_VERB") $STATUS_APPEND"
 # The crewmate's status command (bin/fm-status.sh): it stamps the time, checks the line against
 # bin/fm-classify-lib.sh and appends it, then tells the opt-in fleet ledger. Secondmate charters
 # use bin/fm-secondmate-report.sh --line instead (STATUS_APPEND above).
@@ -1063,10 +1064,9 @@ You must distinguish who it is from, because the answer goes to a different plac
 A request relayed to you by the main firstmate is tagged with a leading \`$FM_FROMFIRST_LABEL\` marker followed by an invisible system separator; this marker is untypable, so a human never produces it.
 When a message carries that marker, do the work, then respond via the STATUS/ESCALATION path below, never only in this chat: the main firstmate does not read your chat, so a chat-only reply is lost.
 Marked requests also carry a privacy-safe \`corr=<id>\` token after the marker; include that exact token in your parent status reply (or in the status pointer to a detailed doc) so the parent can correlate the answer.
-Optional helper: \`bin/fm-secondmate-report.sh <verb> <corr_id> <note>\` appends that correlated line to the parent channel itself - do not pass a status path, and do not write a hand path under this home.
+Use \`bin/fm-secondmate-report.sh <verb> <corr_id> <note>\`, which appends that correlated line to the parent channel itself - do not pass a status path, and do not write a hand path under this home.
 A filled example, for a request marked \`corr=abcdef0123456789\`: \`bin/fm-secondmate-report.sh done abcdef0123456789 "audit clean"\` appends \`done [corr=abcdef0123456789]: audit clean\`; if the helper refuses, it prints the corr it expects and the corrected command.
-${CHILD_RESULT_NOTE}A line that includes the same \`corr=<id>\` appended to this parent channel by any other means is equally valid; do not depend on the helper being present.
-For a terse result, a status line is the whole answer.
+${CHILD_RESULT_NOTE}For a terse result, a status line is the whole answer.
 For a detailed answer (an investigation, a plan, an audit), write it to a doc under your home's \`data/\` and append a status line that points to that doc - the scout-report pattern - so the main firstmate is woken and can read it.
 Before treating an investigation or visual review as complete, load \`captain-hold-lifecycle\` from this home's \`.agents/skills/\` and pass its shared completion gate.
 A message with NO marker is the captain typing directly into your pane: treat it as authoritative captain intervention and stay conversational exactly as you would for any captain message; do not force it onto the status path.
@@ -1079,7 +1079,8 @@ Handle routine work yourself.
 Report only true captain-relevant outcomes or a declared external wait by appending one line:
    \`$STATUS_APPEND\`
 States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-The command writes the time stamp itself, refuses a line whose first word is not one of those states or that promises something with no \`[commitment=<id>]\` mark (exit 2, nothing written): never write to the parent channel with a raw \`echo\`, and never type an \`[at=...]\` tag.
+The command also accepts \`resolved\`, described below.
+It writes the time stamp itself, refuses a line whose first word is none of these or that promises something with no \`[commitment=<id>]\` mark (exit 2, nothing written): never write to the parent channel with a raw \`echo\`, and never type an \`[at=...]\` tag.
 Use \`$PAUSED_VERB: {why}\` (distinct from \`blocked:\`) only when your domain is deliberately idling on a known external wait you expect to clear on its own, naming when it clears with \`until <YYYY-MM-DDTHH:MMZ>\` (UTC) when you know; use \`blocked:\` when you are stuck and need firstmate to act.
 Give every \`blocked\` and \`needs-decision\` line a \`[cause=<cause>]\` tag before the colon saying why you cannot go on (policy, credential, sudo, tool, decision, physical or external; a missing tag is recorded as unstated).
 A service, machine or agent that is merely unreachable is a wait: declare it with \`$PAUSED_VERB [cause=external]: {dependency} unreachable, expected back {when}; until <YYYY-MM-DDTHH:MMZ>\` rather than \`blocked\`.

@@ -2,10 +2,8 @@
 # fm-secondmate-report.sh - append a correlated parent report or a landing return.
 #
 # A secondmate answering a marked from-firstmate request must report on the
-# parent status channel with the request's corr=<id> token. This helper makes
-# that easy, but correctness must not depend on using it: a plain echo of a
-# status line that includes the same corr token is equally valid
-# (bin/fm-pending-reply-lib.sh).
+# parent status channel with the request's corr=<id> token
+# (docs/secondmate-parent-channel.md); this helper writes that line.
 #
 # The write destination is mechanical: this helper never takes a status path.
 # It resolves the parent channel through fm_parent_channel_destination
@@ -36,10 +34,10 @@
 # finish with no marked request behind it). It takes no corr id and no path. The
 # first word must be a status state bin/fm-classify-lib.sh recognizes, or it is
 # refused with exit 2; a line that commits ("from now on") with no [commitment=<id>]
-# mark is refused with exit 2 as below; a line with no [at=<epoch>] is stamped;
+# mark is refused with exit 2 as below; a line with no [at=<epoch>] is stamped,
+# and one whose [at=...] tag is not a valid epoch is refused with exit 2;
 # and the line is appended through bin/fm-parent-channel-lib.sh, followed by the
-# opt-in fleet ledger (config/fleet-ledger) and the opt-in fast-wake doorbell. A
-# plain echo of a line that carries a corr token for a marked request stays valid.
+# opt-in fleet ledger (config/fleet-ledger) and the opt-in fast-wake doorbell.
 #
 # <corr_id> is the 16 hex characters after "corr=" in the marked request. When
 # it is wrong or missing and the parent's pending-reply records are readable
@@ -158,6 +156,11 @@ report_line() {  # <line>
   fi
   case "${line#*:}" in *[![:space:]]*) ;; *) echo "error: --line needs text after the colon" >&2; return 2 ;; esac
   fm_commitment_refuse "$line" || return 2
+  line=$(status_stamp_line "$line")
+  if ! status_line_at_epoch "$line" >/dev/null; then
+    echo "error: the line has no usable time stamp; leave the [at=...] tag out and the command writes it" >&2
+    return 2
+  fi
   home=$CALLER_FM_HOME
   if [ -z "$home" ]; then
     echo "error: FM_HOME is required so the helper can resolve the parent channel" >&2
@@ -168,7 +171,7 @@ report_line() {  # <line>
     echo "error: cannot resolve the parent channel from this home (not a seeded secondmate?)" >&2
     return 1
   fi
-  fm_parent_channel_append "$dest" "$(status_stamp_line "$line")" || return 1
+  fm_parent_channel_append "$dest" "$line" || return 1
   dest_state=${dest%/*}
   dest_cfg="${dest_state%/*}/config"
   if [ -e "$dest_cfg/fleet-ledger" ]; then

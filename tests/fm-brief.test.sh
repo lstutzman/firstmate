@@ -1238,10 +1238,11 @@ test_pause_verb_override_renders_all_brief_scaffolds() {
     # command and carry no raw append to the parent channel, and a line written
     # through it carries exactly one stamp.
     # shellcheck disable=SC2016 # Match literal backticks in the generated interface.
-    append=$(sed -n '/`bin\/fm-secondmate-report.sh --line/s/.*`\(bin\/fm-secondmate-report.sh --line [^`]*\)`.*/\1/p' "$brief")
+    append=$(sed -n 's/^   `\([^`]*bin\/fm-secondmate-report.sh --line [^`]*\)`$/\1/p' "$brief")
     [ -n "$append" ] || fail "$kind charter carries no uncorrelated-line command"
     assert_no_grep '>> ' "$brief" "$kind charter still shows a raw append to the parent channel"
     assert_no_grep 'echo "' "$brief" "$kind charter still shows a raw echo"
+    cmd=$append
     append=${append//\{state\}/done}
     append=${append//\{one short line\}/test event}
     case "$append" in
@@ -1252,7 +1253,7 @@ test_pause_verb_override_renders_all_brief_scaffolds() {
     printf '%s\n' "$id" >"$mate/.fm-secondmate-home"
     printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$home" >"$mate/.fm-secondmate-parent"
     now=$(date +%s)
-    ( cd "$ROOT" && FM_HOME="$mate" bash -c "$append" ) || fail "generated status command failed"
+    ( cd "$ROOT" && env -u FM_CLASSIFY_PAUSED_VERB FM_HOME="$mate" bash -c "$append" ) || fail "generated status command failed"
     epoch=$(bash -c '. "$1"; status_line_at_epoch "$(cat "$2")"' _ \
       "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
     [ "$((epoch - now))" -le 5 ] && [ "$epoch" -ge "$now" ] || fail "$kind scaffold did not record the mate's event time"
@@ -1272,7 +1273,7 @@ test_pause_verb_override_renders_all_brief_scaffolds() {
       line=$(printf '%s' "$line" \
         | sed -e 's/{[^}]*}/one short line/g' -e 's/<[^>]*>/slug/g')
       now=$(date +%s)
-      ( cd "$ROOT" && FM_HOME="$mate" FM_CLASSIFY_PAUSED_VERB=awaiting bin/fm-secondmate-report.sh --line "$line" ) \
+      ( cd "$ROOT" && env -u FM_CLASSIFY_PAUSED_VERB FM_HOME="$mate" bash -c "${cmd/'{state}: {one short line}'/"$line"}" ) \
         || fail "$kind signal was refused by the --line command: $line"
       epoch=$(bash -c '. "$1"; status_line_at_epoch "$(tail -n 1 "$2")"' _ \
         "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")

@@ -2188,9 +2188,10 @@ test_line_mode_checks_and_stamps_an_uncorrelated_line() {
   [ "$(tail -1 "$state/mate.status")" = "working [at=1700000000]: kept stamp" ] || fail "a supplied stamp must stay"
   # Quoted words and a marked correlation token pass as they do today.
   FM_HOME="$sm_home" "$REPORT" --line 'done: the page said "from now on" once' || fail "a quoted phrase was refused"
-  # An unknown state word, a missing colon and an empty text are refused with exit 2.
+  # An unknown state word, a missing colon, an empty text and an unusable stamp are refused with exit 2.
   n=$(wc -l < "$state/mate.status" | tr -d ' ')
-  for out in "parked: waiting" "audit clean" "done:" "" "Done: x"; do
+  for out in "parked: waiting" "audit clean" "done:" "" "Done: x" \
+    "needs-decision [at=<epoch>] [cause=decision] [key=q1]: which?"; do
     rc=0
     FM_HOME="$sm_home" "$REPORT" --line "$out" >/dev/null 2>&1 || rc=$?
     [ "$rc" -eq 2 ] || fail "line '$out' must exit 2, got rc=$rc"
