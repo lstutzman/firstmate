@@ -45,6 +45,7 @@
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
 #   fm-captain-hold.sh open-prefix <id-prefix>
 #   fm-captain-hold.sh answered <task-id> [--title <title>]
+#   fm-captain-hold.sh tracking <task-id> <key>
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
 #   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path>
@@ -332,6 +333,18 @@
 # answer to what the call was about: the title is fixed when the task is held
 # and `hold` refuses a different one. It prints nothing and mutates nothing.
 #
+# `tracking` is the read-only lookup bin/fm-send.sh asks: which open captain-held
+# task tracks decision key <key> of task <task-id>? It tries the key as a task id,
+# then the legacy `<task-id>-decision-<key>` id, then every hold whose current
+# occurrence recorded the key through `hold --origin-key` and whose recorded
+# origin, compared by backend identity, is this task (or none). A hold set with
+# `--cause external` is a wait, not a question for the captain, so it is skipped;
+# `hold` marks one under state/captain-hold-external, and a hold with no marker
+# counts as the captain's. Exit 0 prints the held task's id; 1 means no hold
+# tracks the key; 3 means no captain's question does, but an external wait holds
+# the key's own id, which it prints; 2 or any other status means a read failed,
+# named on stderr. Only a definite "not found" counts as not held.
+#
 # `diverged` is the read-only guard over the seam between the two records of
 # one captain call. See "record divergence" beside command_diverged below.
 #
@@ -466,6 +479,10 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # `hold --standing` records this marker for the hold occurrence; the occurrence
 # then publishes nothing to the parent channel, hold or resolution.
 standing_path() { printf '%s/captain-hold-standing/%s-%s\n' "$STATE" "$1" "$2"; }
+
+# `hold --cause external` records this marker for the hold occurrence, named by
+# the backend's own task id. No marker means the hold is the captain's.
+external_path() { printf '%s/captain-hold-external/%s-%s\n' "$STATE" "$1" "$2"; }
 
 PARENT_HOLD_PUBLISHED=0
 publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [<cause>] [until-date] [origin-key]
@@ -1758,7 +1775,7 @@ transfer_origin_key() {  # <origin> <origin-key> <hold-task-id> <cause>
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local cause=decision parent_verb origin_key='' existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
-  local clear_default=0 standing=0 probed='' probe_unsafe='' approval=0 asks_action=0
+  local external_marker clear_default=0 standing=0 probed='' probe_unsafe='' approval=0 asks_action=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1921,6 +1938,13 @@ command_hold() {
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id lost its hold-set stamp while being held"
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+  external_marker=$(external_path "$(show_field_value "$show" id)" "$occurrence")
+  if [ "$cause" = external ]; then
+    { mkdir -p "$(dirname "$external_marker")" && : > "$external_marker"; } \
+      || fail "could not record the external marker for $id"
+  else
+    rm -f -- "$external_marker"
+  fi
   if [ -n "$origin_key" ]; then
     { mkdir -p "$(dirname "$(origin_key_path "$id" "$occurrence")")" \
       && printf '%s\n' "$origin_key" > "$(origin_key_path "$id" "$occurrence")"; } \
@@ -3526,6 +3550,70 @@ command_answered() {  # <task-id> [--title <title>]
   return 1
 }
 
+# Read one possible hold for command_tracking. Returns 0 for an open captain-held
+# task and 1 for a definite no; a failed read stops the command with 2.
+TRACKING_BODY=''
+TRACKING_OCCURRENCE=''
+TRACKING_EXTERNAL=0
+tracking_row() {  # <task-id>
+  local rc=0 count shown_body
+  (command_open "$1") || rc=$?
+  [ "$rc" -ne 1 ] || return 1
+  if [ "$rc" -ne 0 ] || ! task_show "$1"; then
+    printf 'fm-captain-hold: could not read task %s to tell whether it is held for the captain\n' "$1" >&2
+    exit 2
+  fi
+  shown_body=$(show_field "$TASK_SHOW_OUTPUT" body)
+  if ! TRACKING_BODY=$(decode_shown_value "$shown_body") || ! count=$(resolution_record_count "$shown_body"); then
+    printf 'fm-captain-hold: could not decode the body of captain-held task %s\n' "$1" >&2
+    exit 2
+  fi
+  TRACKING_OCCURRENCE=$((count + 1))
+  TRACKING_EXTERNAL=0
+  [ ! -e "$(external_path "$(show_field_value "$TASK_SHOW_OUTPUT" id)" "$TRACKING_OCCURRENCE")" ] || TRACKING_EXTERNAL=1
+  return 0
+}
+
+command_tracking() {  # <task-id> <key>
+  local origin=${1:-} key=${2:-} id f recorded occurrence stored origin_id='' external=''
+  [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+  (validate_slug task-id "$origin"; validate_slug key "$key") || exit 2
+  # A home with no data directory records no captain calls.
+  [ -e "$DATA" ] || [ -L "$DATA" ] || return 1
+  # Remember the verdict here, so the per-row subshells do not probe again.
+  fm_tasks_axi_compatible || true
+  for id in "$key" "$(legacy_hold_id "$origin" "$key")"; do
+    tracking_row "$id" || continue
+    if [ "$TRACKING_EXTERNAL" = 1 ]; then
+      external=${external:-$id}
+      continue
+    fi
+    printf '%s\n' "$id"
+    return 0
+  done
+  for f in "$STATE"/captain-hold-origin-key/*-[0-9]*; do
+    [ -f "$f" ] || continue
+    recorded=$(cat "$f") || { printf 'fm-captain-hold: could not read %s\n' "$f" >&2; exit 2; }
+    [ "$recorded" = "$key" ] || continue
+    id=${f##*/}
+    occurrence=${id##*-}
+    id=${id%-*}
+    tracking_row "$id" || continue
+    [ "$occurrence" = "$TRACKING_OCCURRENCE" ] && [ "$TRACKING_EXTERNAL" = 0 ] || continue
+    stored=$(body_hold_origin "$TRACKING_BODY")
+    if [ -n "$stored" ] && [ "$stored" != "$origin" ]; then
+      [ -n "$origin_id" ] || origin_id=$(task_identity "$origin") || exit 2
+      stored=$(task_identity "$stored") || exit 2
+      [ "$stored" = "$origin_id" ] || continue
+    fi
+    printf '%s\n' "$id"
+    return 0
+  done
+  [ -n "$external" ] || return 1
+  printf '%s\n' "$external"
+  return 3
+}
+
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   answer) shift; command_answer "$@" ;;
@@ -3539,6 +3627,7 @@ case "${1:-}" in
   open) shift; command_open "$@" ;;
   open-prefix) shift; command_open_prefix "$@" ;;
   answered) shift; command_answered "$@" ;;
+  tracking) shift; command_tracking "$@" ;;
   diverged) shift; command_diverged "$@" ;;
   handed-back) shift; command_handed_back "$@" ;;
   defaults-due) shift; command_defaults_due "$@" ;;

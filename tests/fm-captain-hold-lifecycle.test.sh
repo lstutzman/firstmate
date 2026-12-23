@@ -2918,11 +2918,22 @@ SH
   show=$(tasks_in "$home" show "$id-decision-chat-choice" --full)
   assert_contains "$show" "state: queued" "a refused hold answer closed the call"
 
+  # A firstmate answer to a captain-held key is refused too (FLEET-829).
+  if env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key chat-choice --answerer firstmate "go with option A" \
+    >/dev/null 2>"$home/chat-choice-fm.err"; then
+    fail "a firstmate answer to a captain-held key was accepted"
+  fi
+  show=$(tasks_in "$home" show "$id-decision-chat-choice" --full)
+  assert_contains "$show" "state: queued" "a refused firstmate answer closed the call"
+
   : > "$home/send.log"
   env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
-    "$ROOT/bin/fm-send.sh" "$id" --resolve-key chat-choice --answerer firstmate "go with option A" \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key chat-choice --answerer captain-relay "go with option A" \
     >/dev/null 2>"$home/chat-choice.err" \
     || fail "an answer to a transferred legacy decision was refused by the chat channel"
   # The answer rides fm-send's durable inbox plane: the record carries the
@@ -2954,7 +2965,7 @@ SH
   env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
-    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-reconcile --answerer firstmate reconcile >/dev/null 2>&1
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-reconcile --answerer captain-relay reconcile >/dev/null 2>&1
   set -e
   show=$(tasks_in "$home" show sample-chat-reconcile --full)
   assert_contains "$show" "state: queued" "a chat reconcile answer closed the call"
@@ -2984,7 +2995,7 @@ SH
   if env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
-    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-opt-in --answerer firstmate A \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-opt-in --answerer captain-relay A \
     > "$home/opt-in-chat.out" 2> "$home/opt-in-chat.err"; then
     fail "opt-in chat intake closed a call with a bare option"
   fi
@@ -2994,11 +3005,328 @@ SH
   env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
     FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
-    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-opt-in --answerer firstmate "A: Off until checks pass." >/dev/null 2>&1 \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-opt-in --answerer captain-relay "A: Off until checks pass." >/dev/null 2>&1 \
     || fail "opt-in chat intake refused the option words"
   show=$(tasks_in "$home" show sample-chat-opt-in --full)
   assert_contains "$show" "Selected answer: A: Off until checks pass." "chat lost the selected answer"
   pass "the chat channel feeds the same keyed-answer intake a captured review does"
+}
+
+# A key tracked by an open captain-held task is a call only the captain may
+# answer, whichever way the hold was made: under the key's own id, the legacy
+# composed id, or a different id raised with `hold --origin-key <key>`. Whether
+# or not the origin's status log still holds the key open, --answerer firstmate
+# and a missing --answerer are refused with nothing sent, and only a relay of
+# the captain's words (--answerer captain-relay) closes both records, once
+# (FLEET-829 reopened).
+send_in() {  # <home> <fakebin> <err-file> <fm-send args...>
+  local home=$1 fb=$2 err=$3
+  shift 3
+  : > "$home/send.log"
+  env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
+    "$ROOT/bin/fm-send.sh" "$@" >/dev/null 2>"$err"
+}
+
+check_key_in() {  # <home> <task-id> <key>
+  env PATH="$1/fakebin:$PATH" FM_ROOT_OVERRIDE="$1" FM_HOME="$1" \
+    FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" \
+    "$ROOT/bin/fm-send.sh" --check-key "$2" "$3"
+}
+
+status_open_keys() {  # <status-file>
+  bash -c '. "$1"; status_open_decisions "$2" | cut -f1' _ "$ROOT/bin/fm-classify-lib.sh" "$1"
+}
+
+write_send_tmux() {  # <fakebin>
+  local fb=$1
+  cat > "$fb/tmux" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  send-keys)
+    shift
+    literal=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -t) shift 2 ;;
+        -l) literal=1; shift ;;
+        *) break ;;
+      esac
+    done
+    if [ "$literal" = 1 ]; then
+      printf '%s' "${1:-}" >> "$FM_SEND_LOG"
+    fi
+    exit 0 ;;
+  display-message)
+    for a in "$@"; do case "$a" in *cursor_y*) printf '1\n'; exit 0 ;; esac; done
+    printf 'fakepane\n'; exit 0 ;;
+  capture-pane) printf '╭────╮\n│    │\n╰────╯\n'; exit 0 ;;
+  list-windows) exit 0 ;;
+esac
+exit 0
+SH
+  chmod +x "$fb/tmux"
+}
+
+test_send_refuses_a_non_captain_answer_to_a_held_key() {
+  local home fb err id hold key show answerer rc
+  home=$(make_home send-held-answerer)
+  fb="$home/fakebin"
+  err="$home/send.err"
+  write_send_tmux "$fb"
+
+  # Hold made BEFORE the scout's status line, under an id that differs from the
+  # key: the reported order of steps. The status key stays open.
+  id=held-scout-a hold=held-call-a key=held-key-a
+  write_origin_meta "$home" "$id" scout
+  run_captain "$home" hold "$hold" --title "Held call a" --reason "captain call pending" \
+    --repo sample --origin "$id" --origin-key "$key" >/dev/null 2>&1 \
+    || fail "could not hold the call with --origin-key"
+  printf 'needs-decision [key=%s]: pick A or B\n' "$key" > "$home/state/$id.status"
+  for answerer in firstmate none; do
+    rc=0
+    if [ "$answerer" = firstmate ]; then
+      send_in "$home" "$fb" "$err" "$id" --resolve-key "$key" --answerer firstmate "go with A" || rc=$?
+    else
+      send_in "$home" "$fb" "$err" "$id" --resolve-key "$key" "go with A" || rc=$?
+    fi
+    [ "$rc" = 4 ] || fail "an origin-key held answer ($answerer) was not refused with exit 4: $(cat "$err")"
+    assert_grep "$hold" "$err" "the refusal did not name the held task"
+    assert_grep "captain-relay" "$err" "the refusal did not offer --answerer captain-relay"
+    assert_grep 'go\ with\ A' "$err" "the refusal lost the message"
+    grep -q 'away posture' "$err" && fail "the refusal still offers --answerer firstmate under the away posture"
+    [ ! -s "$home/send.log" ] && [ ! -e "$home/state/$id.inbox/001.msg" ] \
+      || fail "a refused held answer ($answerer) reached the worker"
+    status_open_keys "$home/state/$id.status" | grep -Fx "$key" >/dev/null \
+      || fail "a refused held answer ($answerer) closed the status key"
+    show=$(tasks_in "$home" show "$hold" --full)
+    assert_contains "$show" "state: queued" "a refused held answer ($answerer) closed the held task"
+  done
+
+  # A plain steer without the flag still delivers and closes nothing.
+  send_in "$home" "$fb" "$err" "$id" "just keep going" || fail "a plain steer was refused: $(cat "$err")"
+  grep -qF "just keep going" "$home/state/$id.inbox/001.msg" || fail "the plain steer never reached the inbox"
+  status_open_keys "$home/state/$id.status" | grep -Fx "$key" >/dev/null || fail "a plain steer closed the key"
+
+  # The captain's relayed words close BOTH records, once.
+  send_in "$home" "$fb" "$err" "$id" --resolve-key "$key" --answerer captain-relay "Lee said: go with A" \
+    || fail "a captain-relay answer was refused: $(cat "$err")"
+  status_open_keys "$home/state/$id.status" | grep -Fx "$key" >/dev/null && fail "the relay left the status key open"
+  [ "$(grep -c "resolved \[.*key=$key\]" "$home/state/$id.status")" = 1 ] \
+    || fail "the status key was not closed exactly once: $(cat "$home/state/$id.status")"
+  show=$(tasks_in "$home" show "$hold" --full)
+  assert_contains "$show" "state: done" "the relay left the held task open"
+  assert_contains "$show" "Answer: Lee said: go with A" "the held task lost the relayed answer"
+  [ "$(printf '%s' "$show" | grep -o 'Resolution recorded by fm-captain-hold' | wc -l)" -le 1 ] \
+    || fail "the held task was closed more than once"
+
+  # An answered hold no longer blocks a later send for the same key.
+  printf 'needs-decision [key=%s]: a fresh question under the same key\n' "$key" >> "$home/state/$id.status"
+  send_in "$home" "$fb" "$err" "$id" --resolve-key "$key" --answerer firstmate "ok" \
+    || fail "an answered hold still blocked a firstmate answer: $(cat "$err")"
+
+  # Hold made AFTER the status line: the hold's own transfer closes the status
+  # key, and the held task alone remains.
+  id=held-scout-b hold=held-call-b key=held-key-b
+  write_origin_meta "$home" "$id" scout
+  printf 'needs-decision [key=%s]: pick A or B\n' "$key" > "$home/state/$id.status"
+  run_captain "$home" hold "$hold" --title "Held call b" --reason "captain call pending" \
+    --repo sample --origin "$id" --origin-key "$key" >/dev/null 2>&1 \
+    || fail "could not hold the call after the status line"
+  assert_equals open "$(check_key_in "$home" "$id" "$key")" "--check-key missed a hold that took the key over"
+  rc=0
+  send_in "$home" "$fb" "$err" "$id" --resolve-key "$key" --answerer firstmate "go with A" || rc=$?
+  [ "$rc" = 4 ] || fail "a held answer after the status line was not refused with exit 4: $(cat "$err")"
+  assert_grep "$hold" "$err" "the refusal did not name the held task"
+  [ ! -e "$home/state/$id.inbox/001.msg" ] || fail "a refused held answer reached the worker"
+  send_in "$home" "$fb" "$err" "$id" --resolve-key "$key" --answerer captain-relay "Lee said: A" \
+    || fail "the relay was refused after the status line: $(cat "$err")"
+  show=$(tasks_in "$home" show "$hold" --full)
+  assert_contains "$show" "state: done" "the relay left the held task open (hold after status)"
+  assert_equals closed "$(check_key_in "$home" "$id" "$key")" "--check-key kept an answered hold open"
+
+  # A hold under the key's own id, with the status key still open: the shape
+  # that used to take the status-log branch and skip the check.
+  id=held-scout-c key=held-key-c
+  write_origin_meta "$home" "$id" scout
+  printf 'needs-decision [key=%s]: pick A or B\n' "$key" > "$home/state/$id.status"
+  run_captain "$home" hold "$key" --title "Held call c" --reason "captain call pending" \
+    --repo sample >/dev/null 2>&1 || fail "could not hold under the key's own id"
+  rc=0
+  send_in "$home" "$fb" "$err" "$id" --resolve-key "$key" --answerer firstmate "go with A" || rc=$?
+  [ "$rc" = 4 ] || fail "a same-id held answer was not refused with exit 4: $(cat "$err")"
+  status_open_keys "$home/state/$id.status" | grep -Fx "$key" >/dev/null || fail "the refusal closed the status key"
+
+  # A key with no captain-held task keeps today's behaviour.
+  id=held-scout-d key=plain-key-d
+  write_origin_meta "$home" "$id" scout
+  printf 'needs-decision [key=%s]: pick A or B\n' "$key" > "$home/state/$id.status"
+  send_in "$home" "$fb" "$err" "$id" --resolve-key "$key" --answerer firstmate "go with A" \
+    || fail "a key with no held task was refused: $(cat "$err")"
+  status_open_keys "$home/state/$id.status" | grep -Fx "$key" >/dev/null && fail "an unheld key stayed open"
+
+  # A hold for another origin carrying the same key does not block this scout.
+  id=held-scout-e key=shared-key
+  write_origin_meta "$home" "$id" scout
+  write_origin_meta "$home" held-scout-f scout
+  printf 'needs-decision [key=%s]: pick A or B\n' "$key" > "$home/state/$id.status"
+  run_captain "$home" hold held-call-f --title "Held call f" --reason "captain call pending" \
+    --repo sample --origin held-scout-f --origin-key "$key" >/dev/null 2>&1 \
+    || fail "could not hold another origin's call"
+  send_in "$home" "$fb" "$err" "$id" --resolve-key "$key" --answerer firstmate "go with A" \
+    || fail "another origin's hold blocked this scout: $(cat "$err")"
+  pass "fm-send refuses a firstmate or missing answerer for a captain-held key and closes both records on a relay"
+}
+
+# A backend that prefixes row ids stores the origin under its own id, and a body
+# may quote the sentence a resolution record opens with. Neither hides the hold.
+test_send_finds_a_hold_by_backend_identity_and_real_records() {
+  local home fb err show rc
+  home=$(make_home send-held-alias)
+  fb="$home/fakebin"
+  err="$home/send.err"
+  write_send_tmux "$fb"
+  tasks_in "$home" add fm-o "Origin" --kind scout --repo sample >/dev/null || fail "could not create the origin"
+  cat > "$fb/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${2:-}" = o ]; then set -- "$1" fm-o "${@:3}"; fi
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$fb/tasks-axi"
+  export REAL_TASKS_AXI="$TASKS_AXI_BIN"
+  write_origin_meta "$home" o scout
+  run_captain "$home" hold alias-call --title "Alias call" --reason "captain call pending" \
+    --repo sample --origin o --origin-key alias-key >/dev/null 2>&1 || fail "could not hold for the aliased origin"
+  assert_contains "$(tasks_in "$home" show alias-call --full)" 'Captain hold origin: fm-o' \
+    "the fixture did not store the backend origin id"
+  printf 'needs-decision [key=alias-key]: pick A or B\n' > "$home/state/o.status"
+  rc=0
+  send_in "$home" "$fb" "$err" o --resolve-key alias-key --answerer firstmate "go with A" || rc=$?
+  assert_equals 4 "$rc" "a firstmate answer to an aliased origin's held key was not refused: $(cat "$err")"
+  assert_grep alias-call "$err" "the refusal did not name the aliased origin's hold"
+  send_in "$home" "$fb" "$err" o --resolve-key alias-key --answerer captain-relay "Lee said: A" \
+    || fail "the relay to an aliased origin was refused: $(cat "$err")"
+  assert_contains "$(tasks_in "$home" show alias-call --full)" "state: done" "the relay left the aliased hold open"
+
+  tasks_in "$home" add quote-call "Quote call" --kind captain --repo sample \
+    --body 'The note says: Resolution recorded by fm-captain-hold. That is only a quotation.' >/dev/null \
+    || fail "could not create the quoting task"
+  write_origin_meta "$home" quote-scout scout
+  run_captain "$home" hold quote-call --reason "captain call pending" \
+    --origin quote-scout --origin-key quote-key >/dev/null 2>&1 || fail "could not hold the quoting task"
+  printf 'needs-decision [key=quote-key]: pick A or B\n' > "$home/state/quote-scout.status"
+  rc=0
+  send_in "$home" "$fb" "$err" quote-scout --resolve-key quote-key --answerer firstmate "go with A" || rc=$?
+  assert_equals 4 "$rc" "a quoted resolution sentence hid the hold: $(cat "$err")"
+  assert_grep quote-call "$err" "the refusal did not name the quoting hold"
+  unset REAL_TASKS_AXI
+  pass "fm-send finds a held key by backend identity and counts only real resolution records"
+}
+
+# Only a definite "not found" means not held: any other failed read refuses.
+test_send_refuses_when_the_backlog_cannot_be_read() {
+  local home fb err out key rc
+  home=$(make_home send-held-unreadable)
+  fb="$home/fakebin"
+  err="$home/send.err"
+  write_send_tmux "$fb"
+  write_origin_meta "$home" ur-scout scout
+  run_captain "$home" hold ur-call --title "Unreadable call" --reason "captain call pending" \
+    --repo sample --origin ur-scout --origin-key ur-key >/dev/null 2>&1 || fail "could not hold the call"
+  printf 'needs-decision [key=%s]: pick A or B\n' ur-key own-call > "$home/state/ur-scout.status"
+  cat > "$fb/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = show ]; then
+  case "${2:-}" in
+    ur-call|own-call) printf 'error: backlog is locked\ncode: READ_FAILED\n' >&2; exit 2 ;;
+  esac
+fi
+exec "$REAL_TASKS_AXI" "$@"
+SH
+  chmod +x "$fb/tasks-axi"
+  export REAL_TASKS_AXI="$TASKS_AXI_BIN"
+  for key in ur-key own-call; do
+    rc=0
+    send_in "$home" "$fb" "$err" ur-scout --resolve-key "$key" --answerer firstmate "go with A" || rc=$?
+    assert_equals 4 "$rc" "an unreadable backlog let a firstmate answer to $key through: $(cat "$err")"
+    assert_grep 'backlog is locked' "$err" "the refusal did not name the failed read"
+    [ ! -e "$home/state/ur-scout.inbox/001.msg" ] || fail "a refused answer reached the worker"
+    status_open_keys "$home/state/ur-scout.status" | grep -Fx "$key" >/dev/null || fail "a refused answer closed $key"
+  done
+  # The captain's words still go through for a key the status log holds open, and
+  # the send says that it could not close a hold.
+  rc=0
+  send_in "$home" "$fb" "$err" ur-scout --resolve-key ur-key --answerer captain-relay "Lee said: A" || rc=$?
+  assert_equals 0 "$rc" "a relay for an open status key was refused over an unreadable backlog: $(cat "$err")"
+  grep -qF "Lee said: A" "$home/state/ur-scout.inbox/001.msg" || fail "the relay never reached the worker"
+  status_open_keys "$home/state/ur-scout.status" | grep -Fx ur-key >/dev/null && fail "the relay left the status key open"
+  assert_contains "$(tasks_in "$home" show ur-call --full)" "state: queued" "the relay closed a hold it could not read"
+  assert_grep 'closes only the status key' "$err" "the relay did not warn that a hold may still be open"
+  assert_grep 'backlog is locked' "$err" "the relay warning did not name the failed read"
+
+  # With the key closed there, nothing the send can see would close: refuse.
+  rc=0
+  send_in "$home" "$fb" "$err" ur-scout --resolve-key ur-key --answerer captain-relay "Lee said: A" || rc=$?
+  assert_equals 4 "$rc" "a relay that could close nothing was not refused: $(cat "$err")"
+  assert_grep 'backlog is locked' "$err" "the relay refusal did not name the failed read"
+  [ ! -e "$home/state/ur-scout.inbox/002.msg" ] || fail "a refused relay reached the worker"
+  if out=$(check_key_in "$home" ur-scout ur-key 2>"$err"); then
+    fail "--check-key reported '$out' over an unreadable backlog"
+  fi
+  assert_equals '' "$out" "--check-key printed a state it could not know"
+  assert_grep 'backlog is locked' "$err" "--check-key did not name the failed read"
+  unset REAL_TASKS_AXI
+  pass "with an unreadable backlog fm-send refuses firstmate, relays only for an open status key with a warning, and --check-key reports no state"
+}
+
+# An external-cause hold is a wait on another home, so firstmate may answer its
+# key. The same hold without its marker, or re-held as a decision, is the captain's.
+test_send_lets_firstmate_answer_an_external_wait() {
+  local home fb err rc
+  home=$(make_home send-held-external)
+  fb="$home/fakebin"
+  err="$home/send.err"
+  write_send_tmux "$fb"
+  write_origin_meta "$home" ext-scout scout
+  printf 'needs-decision [key=ext-key]: waiting\n' > "$home/state/ext-scout.status"
+  run_captain "$home" hold ext-call --title "External call" --reason "waits on another home" \
+    --repo sample --cause external --origin ext-scout --origin-key ext-key >/dev/null 2>&1 \
+    || fail "could not make the external hold"
+  send_in "$home" "$fb" "$err" ext-scout --resolve-key ext-key --answerer firstmate "the wait is over" \
+    || fail "an external wait refused firstmate: $(cat "$err")"
+  status_open_keys "$home/state/ext-scout.status" | grep -Fx ext-key >/dev/null && fail "the external wait's key stayed open"
+  assert_contains "$(tasks_in "$home" show ext-call --full)" "state: queued" "the status answer closed the external hold"
+
+  # Named by its own id and absent from the status log, the wait itself closes.
+  assert_equals open "$(check_key_in "$home" ext-scout ext-call)" "--check-key missed the external wait"
+  send_in "$home" "$fb" "$err" ext-scout --resolve-key ext-call --answerer firstmate "the wait is over" \
+    || fail "an external wait named by its own id refused firstmate: $(cat "$err")"
+  assert_contains "$(tasks_in "$home" show ext-call --full)" "state: done" "the external wait stayed open"
+
+  # A record from before the marker existed counts as the captain's.
+  printf 'needs-decision [key=old-key]: waiting\n' >> "$home/state/ext-scout.status"
+  run_captain "$home" hold old-call --title "Old call" --reason "waits on another home" \
+    --repo sample --cause external --origin ext-scout --origin-key old-key >/dev/null 2>&1 \
+    || fail "could not make the old hold"
+  rm -f -- "$home/state/captain-hold-external/old-call-1"
+  rc=0
+  send_in "$home" "$fb" "$err" ext-scout --resolve-key old-key --answerer firstmate "go" || rc=$?
+  assert_equals 4 "$rc" "a hold with no marker was not protected: $(cat "$err")"
+
+  # Re-holding an external wait as a decision makes it the captain's question.
+  run_captain "$home" hold moved-call --title "Moved call" --reason "waits on another home" \
+    --repo sample --cause external --origin ext-scout --origin-key moved-key >/dev/null 2>&1 \
+    || fail "could not make the hold to move"
+  run_captain "$home" hold moved-call --reason "captain call pending" >/dev/null 2>&1 \
+    || fail "could not re-hold the wait as a decision"
+  printf 'needs-decision [key=moved-key]: pick A or B\n' >> "$home/state/ext-scout.status"
+  rc=0
+  send_in "$home" "$fb" "$err" ext-scout --resolve-key moved-key --answerer firstmate "go" || rc=$?
+  assert_equals 4 "$rc" "a wait re-held as a decision was not protected: $(cat "$err")"
+  assert_grep moved-call "$err" "the refusal did not name the re-held task"
+  pass "fm-send lets firstmate answer an external wait and protects unmarked and re-held calls"
 }
 
 test_origin_slug_validation_precedes_path_construction() {
@@ -3892,6 +4220,10 @@ test_unbound_source_closes_no_hold
 test_legacy_identities_keep_working
 test_board_answer_reaches_the_keyed_answer_intake
 test_chat_channel_feeds_the_same_keyed_answer_intake
+test_send_refuses_a_non_captain_answer_to_a_held_key
+test_send_finds_a_hold_by_backend_identity_and_real_records
+test_send_refuses_when_the_backlog_cannot_be_read
+test_send_lets_firstmate_answer_an_external_wait
 test_origin_slug_validation_precedes_path_construction
 test_status_resolution_over_an_open_hold_is_signalled
 test_legitimate_holds_produce_no_divergence_signal
