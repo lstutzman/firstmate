@@ -9,7 +9,7 @@ Usage: fm-officer-progress.py run --date YYYY-MM-DD --out <lane>
        fm-officer-progress.py declines --home <dir> [--now <epoch>]
 
 The `declines` action prints {item key: [[digest, date], ...]}: every unexpired decline of an item, not only the
-latest. An older version printed {item key: [digest, date]}; a reader of a remote home accepts both shapes.
+latest.
 
 Reads Top of Mind once per run with a five-second HTTPS timeout, from the
 configured captains-log origin's /api/top-of-mind endpoint, or the fleet endpoint
@@ -1617,20 +1617,6 @@ def item_digest(row):
     return key, hashlib.sha256(evidence.encode("utf-8")).hexdigest()
 
 
-def normalise_declines(value):
-    """{item key: [(digest, date), ...]} from a `declines` reading in either shape.
-
-    The newer shape lists every unexpired decline of an item: {key: [[digest, date], ...]}.
-    The older shape, from a remote home that has not updated, holds one per item: {key: [digest, date]}.
-    """
-    out = {}
-    for key, entries in value.items():
-        if isinstance(entries, list) and entries and isinstance(entries[0], str):
-            entries = [entries]
-        out[key] = [tuple(entry) for entry in entries]
-    return out
-
-
 def declined_items(home, now):
     """{item key: [(evidence digest, reply date), ...]} of notes this home declined less than DECLINE_DAYS ago.
 
@@ -1643,8 +1629,8 @@ def declined_items(home, now):
     """
     if REMOTE_HOME.fullmatch(home):
         try:
-            return normalise_declines(json.loads(run_remote(home, "declines", "--now", str(now))))
-        except (RuntimeError, ValueError, OSError, TypeError, AttributeError, subprocess.SubprocessError):
+            return json.loads(run_remote(home, "declines", "--now", str(now)))
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
             return {}
     return scan_declines(home, now)
 

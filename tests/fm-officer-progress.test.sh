@@ -1641,20 +1641,6 @@ test_every_unexpired_decline_of_an_item_counts() {
   pass 'progress: every unexpired decline of an item counts, whatever order the notes sort in'
 }
 
-test_remote_decline_in_the_older_shape_is_read() {
-  make_world olddeclineshape
-  local out
-  cat > "$FAKEBIN/ssh" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' '{"pc-crash": ["abc123", "2026-12-22"]}'
-SH
-  chmod +x "$FAKEBIN/ssh"
-  out=$(read_declines "fixture:/nowhere") || fail 'an older-shape remote read must not raise'
-  assert_contains "$out" '"abc123"' 'a remote home on the older version, which reports one [digest, date] per item, is still read'
-  assert_contains "$out" '"2026-12-22"' 'the older shape keeps its decline date'
-  pass 'progress: a remote decline in the older one-per-item shape is accepted'
-}
-
 test_remote_decline_is_read_over_ssh() {
   make_world remotedecline
   local remote="$WORLD/remote-home" out
@@ -2719,7 +2705,6 @@ test_legacy_declined_reply_counts_as_an_outcome
 test_declined_filler_is_not_resent
 test_request_ids_are_stable_across_days
 test_every_unexpired_decline_of_an_item_counts
-test_remote_decline_in_the_older_shape_is_read
 test_remote_decline_is_read_over_ssh
 test_start_home_routes_requests_by_project
 test_non_work_and_duplicates_are_dropped_and_reported
