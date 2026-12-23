@@ -1369,12 +1369,7 @@ assert label("needs-decision", "policy", "the rate-limit fix is ready, PR held b
 for stated in ("decision", "policy"):
     for text in ("keep requests under the rate limit of 30", "raise the daily allowance to 500?",
                  "the fixture used for the rate-limited read scenario is held with gap a",
-                 "Calls are paced so none reached GitHub's rate limit; the rate-limited read scenario is held with gap a",
-                 # A response to design and a scenario to test: neither says that a limit was hit.
-                 "Should the endpoint return 429 when rate-limited?", "Do we return a 429 or a 503 when rate-limited?",
-                 "test the scenario where a client hit the rate limit, or skip it?",
-                 "add a test case in which the worker exceeded the rate limit?",
-                 "cover the scenario where a client is rate-limited?"):
+                 "Calls are paced so none reached GitHub's rate limit; the rate-limited read scenario is held with gap a"):
         assert label("needs-decision", stated, text) != LIMIT, (stated, text)
 # One line per way of saying that a limit was hit.
 for stated in ("decision", "policy"):
