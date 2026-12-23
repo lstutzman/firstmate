@@ -59,7 +59,12 @@ test_right_refusals_stay_refused() {
     '1) login to the vendor console and rotate it' \
     'you must signin first' \
     'I need Lee to run the migration on staging' \
-    'Can you run the migration on staging?'; do
+    'Can you run the migration on staging?' \
+    'Once you change the default I rebase' \
+    'Blocked until you run the migration on staging' \
+    'please login and rotate' \
+    "turn off the hook in Linear's settings" \
+    'set the flag at the Azure portal'; do
     rm -f "$FILE"
     err=$(st needs-decision --cause policy --key k "$ask" 2>&1) && fail "a step for Lee was accepted unprobed: $ask"
     assert_contains "$err" 'No probe, no card' "the probe rule refuses: $ask"
@@ -88,7 +93,9 @@ test_wrong_refusals_now_pass() {
     'I need a yes from Lee to run the migration on staging' \
     'I need a go from Lee to enable the flag on staging' \
     'Yes from you to run the backfill on staging? Recommend yes' \
-    'Once you change the default I rebase' \
+    '1) Set Email__AdminNotificationEmail in the web app settings, staging first? Recommend yes' \
+    'Recommend yes: set the flag in the App Service settings on staging' \
+    'Recommend yes: change the card order on the member dashboard' \
     'Recommend yes: run scripts/a.sh on staging. The last run was by hand.' \
     'Run the migration on staging? Recommend yes'; do
     rm -f "$FILE"

@@ -22,21 +22,21 @@
 # step for the captain when it opens a clause or follows "then", "please", "and" or "you". A verb an
 # agent can do as well (run, set, change, enable, disable, turn or switch on/off) counts only when the
 # text names the captain as the doer ("Lee must run", "you run"), says "by hand", "yourself" or
-# "ssh -t" later in the sentence, or places it in a settings screen, console, dashboard or portal.
+# "ssh -t" later in the sentence, or places it in a settings screen, console or portal (app settings
+# are configuration an agent sets, so they do not count).
 # A yes to act ("Recommend yes: run X", "a yes from Lee to run X") passes.
 fm_probe_text_asks_action() {  # <text> -> 0 when it reads as a step for the captain
   local hands='click|toggle|paste|press|log in|sign in|(login|signin) (to|at|with|on|into)|open (the )?(settings|browser|console|dashboard|portal)'
   local agent='run|turn (it |this |that )?(on|off)|switch (it |this )?(on|off)|set|change|enable|disable'
-  local who='(you|lee|captain) (must|needs? to|ha(ve|s) to|should|can|to)'
-  local lead="(^|[.;:,(!)]|(^|[^a-z])(then|please|and|you|${who}))[[:space:]]*"
-  local you='(^|[.;:,(!)]|(^|[^a-z])(then|please|and|can|could|will|would))[[:space:]]*you'
+  local who='(you|(you|lee|captain) (must|needs? to|ha(ve|s) to|should|can|to))'
+  local lead="(^|[.;:,(!)]|(^|[^a-z])(then|please|and|${who}))[[:space:]]*"
   local gap='[^a-z.;!?]([^.;!?]|[.;!?][^[:space:]]){0,100}'
-  local place='(in|on) ([a-z0-9-]+ ){0,3}(settings|console|dashboard|portal)([^a-z.-]|[.][[:space:]]|[.]?$)'
+  local place="(in|on|at) ([a-z0-9'-]+ ){0,3}(settings|console|portal)([^a-z.-]|[.][[:space:]]|[.]?\$)"
   local lc
   lc=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
-    | sed -E 's/(yes|go|go-ahead|word|approval|ok) from (you|lee|(the )?captain) to /yes to /g')
+    | sed -E 's/(yes|go|go-ahead|word|approval|ok) from (you|lee|(the )?captain) to /yes to /g; s/(^|[^a-z])app (service )?settings/\1app config/g')
   printf '%s' "$lc" | grep -Eq "${lead}(${hands})([^a-z]|\$)" && return 0
-  printf '%s' "$lc" | grep -Eq "((^|[^a-z])${who}|${you})[[:space:]]*(${agent}|login|signin)([^a-z]|\$)" && return 0
+  printf '%s' "$lc" | grep -Eq "(^|[^a-z])(${who}[[:space:]]*(${agent})|(then|please|${who})[[:space:]]*(login|signin))([^a-z]|\$)" && return 0
   printf '%s' "$lc" | grep -Eq "${lead}(${agent})${gap}(by hand|yourself|ssh -t|${place})"
 }
 
