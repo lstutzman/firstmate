@@ -77,10 +77,9 @@
 # readable. One reply per note: a second one is refused. Because a reply
 # cannot be changed, a body whose first word starts with `-` is refused unless
 # `--` precedes it; `-h` and `--help` print usage instead of replying.
-# A reply whose body starts with `declined:` declines the note: the progress
-# officer does not re-send a declined start request to this home until its
-# evidence changes or 14 days pass. Any other reply, an acceptance included,
-# is not a decline.
+# A reply whose body starts with `declined:` declines a start request, unless a
+# newer `fm-office.sh outcome` replaces it; bin/fm-officer-progress.py
+# "Declines" owns the rule.
 # `ready` is the read-only primary-readiness projection (lock, wake-consumer
 # health, away posture, observation time). It never acquires the session lock
 # and never infers liveness from a lock file, a session, or a pane.

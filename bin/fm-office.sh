@@ -235,11 +235,12 @@
 # "at=<UTC time> <state> <detail>" in state/inbox/.outcomes/<request_id>, next to the
 # .requests and .replies records of the same inbox. The latest line is the outcome; an earlier one
 # stays, so a deferred request that later starts keeps both. A repeat of the latest outcome adds
-# nothing. With no state it prints the latest line and exits 1 when there is none. It exits 1 for a
+# nothing, except that a repeated decline on a later UTC day adds a line, which renews the decline
+# from that time. With no state it prints the latest line and exits 1 when there is none. It exits 1 for a
 # request id this home was never delivered, 2 for a bad request id, state or detail (a task id is one
 # word of letters, digits, dot, dash or underscore), and writes nothing in either case. A declined outcome
-# also records the note's `declined: <reason>` reply unless the note already has one, so the
-# progress officer's existing decline rule (bin/fm-officer-progress.py "Declines") applies to it.
+# also records the note's `declined: <reason>` reply unless the note already has one. The progress
+# officer's decline rule (bin/fm-officer-progress.py "Declines") reads both records.
 # The progress officer reads these records and reports a delivered request with none as unanswered.
 #
 # Environment: FM_HOME, FM_DATA_OVERRIDE, FM_STATE_OVERRIDE as the other bin/ scripts do.
@@ -1441,7 +1442,7 @@ PY
 
 # cmd_outcome <request_id> [<state> <detail>...]: see the header. Records or prints a start request's outcome.
 cmd_outcome() {
-  local rid=${1:-} state=${2:-} detail line out note inbox="$STATE/inbox" last
+  local rid=${1:-} state=${2:-} detail line out note inbox="$STATE/inbox" last stamp
   [[ "$rid" =~ ^[A-Za-z0-9._:-]{1,128}$ && "$rid" != .* ]] || { usage >&2; return 2; }
   [ -e "$FM_HOME/.fm-office" ] || die "outcome: $FM_HOME is not an office home" 1
   out="$inbox/.outcomes/$rid"
@@ -1459,10 +1460,11 @@ cmd_outcome() {
   esac
   note=$(head -n 1 "$inbox/.requests/$rid" 2>/dev/null) && [ -n "$note" ] || die "outcome: no start request $rid was delivered to this home" 1
   line="$state $detail"
-  last=$(tail -n 1 "$out" 2>/dev/null | sed 's/^at=[^ ]* //')
-  if [ "$last" != "$line" ]; then
+  last=$(tail -n 1 "$out" 2>/dev/null)
+  stamp=$(date -u -d "@$(now_epoch)" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$(now_epoch)" +%Y-%m-%dT%H:%M:%SZ)
+  if [ "${last#at=* }" != "$line" ] || { [ "$state" = declined ] && [[ "$last" != "at=${stamp%%T*}T"* ]]; }; then
     mkdir -p "$inbox/.outcomes" || die "outcome: cannot create $inbox/.outcomes" 1
-    printf 'at=%s %s\n' "$(date -u -d "@$(now_epoch)" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$(now_epoch)" +%Y-%m-%dT%H:%M:%SZ)" "$line" >> "$out" \
+    printf 'at=%s %s\n' "$stamp" "$line" >> "$out" \
       || die "outcome: cannot write $out" 1
   fi
   if [ "$state" = declined ] && [ ! -e "$inbox/.replies/$note" ]; then

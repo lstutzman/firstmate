@@ -1641,6 +1641,78 @@ test_every_unexpired_decline_of_an_item_counts() {
   pass 'progress: every unexpired decline of an item counts, whatever order the notes sort in'
 }
 
+decline_fixture() {  # <home> <item> <reply epoch or -> <reply text> <outcome line or ->: one handled note, its request and its records
+  local home=$1 item=$2 rat=$3 rtext=$4 outline=$5 inbox="$1/state/inbox"
+  mkdir -p "$inbox/handled" "$inbox/.replies" "$inbox/.requests" "$inbox/.outcomes"
+  printf 'body\nnot a quotation from Lee:\n%s' "{\"id\":\"$item\",\"evidence\":[\"e\"],\"linear_ids\":[],\"link\":\"\"}" > "$inbox/handled/n-$item.note"
+  printf 'n-%s\n' "$item" > "$inbox/.requests/rid-$item"
+  [ "$rat" = - ] || printf 'at=%s\n--\n%s\n' "$(date -u -d "@$rat" +%Y-%m-%dT%H:%M:%SZ)" "$rtext" > "$inbox/.replies/n-$item"
+  [ "$outline" = - ] || printf '%s\n' "$outline" > "$inbox/.outcomes/rid-$item"
+}
+
+outcome_line() {  # <epoch> <state and detail>
+  printf 'at=%s %s' "$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ)" "$2"
+}
+
+test_outcome_declines_count_when_the_reply_does_not_show_them() {
+  make_world outcomedecline
+  local home="$WORLD/outcome-home" out day=86400
+  officer_home "$home"
+  # A decline that lapsed on its reply and was renewed by an outcome, and an outcome decline after a reply that was no decline.
+  decline_fixture "$home" renewed "$((NOW - 20 * day))" 'declined: not ours' "$(outcome_line "$((NOW - 20 * day))" 'declined not ours')
+$(outcome_line "$NOW" 'declined still not ours')"
+  decline_fixture "$home" afterreply "$((NOW - 5 * day))" 'accepted, will start' "$(outcome_line "$((NOW - 60))" 'declined no capacity')"
+  # A newer started or deferred outcome means the item is not declined, whatever the reply says.
+  decline_fixture "$home" restarted "$((NOW - 100))" 'declined: not ours' "$(outcome_line "$((NOW - 50))" 'started task-1')"
+  decline_fixture "$home" deferred "$((NOW - 100))" 'declined: not ours' "$(outcome_line "$((NOW - 50))" 'deferred PR drain on')"
+  # A reply written after the outcome is the newest record.
+  decline_fixture "$home" lateredecline "$((NOW - 50))" 'declined: not ours again' "$(outcome_line "$((NOW - 100))" 'started task-2')"
+  # A malformed or unreadable outcomes record falls back to the reply.
+  decline_fixture "$home" malformed "$((NOW - 100))" 'declined: not ours' 'garbage with no time or state'
+  decline_fixture "$home" unreadable "$((NOW - 100))" 'declined: not ours' -
+  mkdir "$home/state/inbox/.outcomes/rid-unreadable"
+  decline_fixture "$home" badreply "$((NOW - 100))" 'accepted' 'garbage with no time or state'
+  # A note with no outcome keeps the reply rule.
+  decline_fixture "$home" plain "$((NOW - 100))" 'declined: not ours' -
+  out=$(read_declines "$home") || fail 'the decline read must not raise'
+  assert_equals 'afterreply lateredecline malformed plain renewed unreadable' "$(printf '%s' "$out" | jq -r 'keys | join(" ")')" 'only items whose newest record is a decline count'
+  assert_equals "$(date -u -d "@$NOW" +%F)" "$(printf '%s' "$out" | jq -r '.renewed[0][1]')" 'a renewed decline counts from the outcome, not from the lapsed reply'
+  # The 14 days run from the newest decline: the reply is 20 days old and the outcome 10.
+  decline_fixture "$home" lapse "$((NOW - 20 * day))" 'declined: not ours' "$(outcome_line "$((NOW - 10 * day))" 'declined not ours')"
+  assert_contains "$(read_declines "$home")" '"lapse"' 'a decline renewed 10 days ago still counts'
+  out=$(NOW=$((NOW + 5 * day)) read_declines "$home")
+  assert_not_contains "$out" '"lapse"' 'the decline lapses 14 days after the outcome, not the reply'
+  pass 'progress: the newest of a note reply and its outcome decides whether the request is declined'
+}
+
+test_repeating_the_same_decline_on_a_later_day_renews_it() {
+  make_world redecline
+  local home="$WORLD/redecline-home" day=86400 item log later
+  officer_home "$home"
+  touch "$home/.fm-office"
+  later=$((NOW + 16 * day))
+  log="$home/state/inbox/.outcomes/rid-again"
+  outcome_at() { FM_OFFICE_NOW=$1 FM_HOME="$home" bash "$ROOT/bin/fm-office.sh" outcome "${@:2}" >/dev/null || fail "outcome ${*:2} must record"; }
+  for item in again begun waiting; do
+    decline_fixture "$home" "$item" "$NOW" 'declined: not ours' -
+  done
+  outcome_at "$NOW" rid-again declined not ours
+  outcome_at "$((NOW + 3600))" rid-again declined not ours
+  assert_equals 1 "$(wc -l < "$log" | tr -d ' ')" 'a repeat of the decline on the same day adds no line'
+  assert_not_contains "$(NOW=$later read_declines "$home")" '"again"' 'the first decline has lapsed 16 days later'
+  outcome_at "$later" rid-again declined not ours
+  assert_equals 2 "$(wc -l < "$log" | tr -d ' ')" 'the same decline on a later day adds a line'
+  assert_equals "$(date -u -d "@$later" +%F)" "$(NOW=$later read_declines "$home" | jq -r '.again[0][1]')" 'the same decline on a later day counts from that day'
+  outcome_at "$((later + 3600))" rid-again declined not ours
+  assert_equals 2 "$(wc -l < "$log" | tr -d ' ')" 'a same-day repeat of the renewed decline adds no line'
+  outcome_at "$NOW" rid-begun started task-1
+  outcome_at "$later" rid-begun started task-1
+  outcome_at "$NOW" rid-waiting deferred PR drain on
+  outcome_at "$later" rid-waiting deferred PR drain on
+  assert_equals '1 1' "$(for item in begun waiting; do wc -l < "$home/state/inbox/.outcomes/rid-$item"; done | xargs)" 'a repeated started or deferred outcome adds no line on any day'
+  pass 'progress: repeating a decline with the same reason on a later day renews it, and a same-day repeat adds nothing'
+}
+
 test_remote_decline_is_read_over_ssh() {
   make_world remotedecline
   local remote="$WORLD/remote-home" out
@@ -2705,6 +2777,8 @@ test_legacy_declined_reply_counts_as_an_outcome
 test_declined_filler_is_not_resent
 test_request_ids_are_stable_across_days
 test_every_unexpired_decline_of_an_item_counts
+test_outcome_declines_count_when_the_reply_does_not_show_them
+test_repeating_the_same_decline_on_a_later_day_renews_it
 test_remote_decline_is_read_over_ssh
 test_start_home_routes_requests_by_project
 test_non_work_and_duplicates_are_dropped_and_reported
