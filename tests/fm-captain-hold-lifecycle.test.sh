@@ -3255,14 +3255,30 @@ SH
     [ ! -e "$home/state/ur-scout.inbox/001.msg" ] || fail "a refused answer reached the worker"
     status_open_keys "$home/state/ur-scout.status" | grep -Fx "$key" >/dev/null || fail "a refused answer closed $key"
   done
-  printf 'resolved [key=ur-key]: moved\n' >> "$home/state/ur-scout.status"
+  # The captain's words still go through for a key the status log holds open, and
+  # the send says that it could not close a hold.
+  rc=0
+  send_in "$home" "$fb" "$err" ur-scout --resolve-key ur-key --answerer captain-relay "Lee said: A" || rc=$?
+  assert_equals 0 "$rc" "a relay for an open status key was refused over an unreadable backlog: $(cat "$err")"
+  grep -qF "Lee said: A" "$home/state/ur-scout.inbox/001.msg" || fail "the relay never reached the worker"
+  status_open_keys "$home/state/ur-scout.status" | grep -Fx ur-key >/dev/null && fail "the relay left the status key open"
+  assert_contains "$(tasks_in "$home" show ur-call --full)" "state: queued" "the relay closed a hold it could not read"
+  assert_grep 'closes only the status key' "$err" "the relay did not warn that a hold may still be open"
+  assert_grep 'backlog is locked' "$err" "the relay warning did not name the failed read"
+
+  # With the key closed there, nothing the send can see would close: refuse.
+  rc=0
+  send_in "$home" "$fb" "$err" ur-scout --resolve-key ur-key --answerer captain-relay "Lee said: A" || rc=$?
+  assert_equals 4 "$rc" "a relay that could close nothing was not refused: $(cat "$err")"
+  assert_grep 'backlog is locked' "$err" "the relay refusal did not name the failed read"
+  [ ! -e "$home/state/ur-scout.inbox/002.msg" ] || fail "a refused relay reached the worker"
   if out=$(check_key_in "$home" ur-scout ur-key 2>"$err"); then
     fail "--check-key reported '$out' over an unreadable backlog"
   fi
   assert_equals '' "$out" "--check-key printed a state it could not know"
   assert_grep 'backlog is locked' "$err" "--check-key did not name the failed read"
   unset REAL_TASKS_AXI
-  pass "fm-send refuses a firstmate answer and --check-key reports no state when the backlog cannot be read"
+  pass "with an unreadable backlog fm-send refuses firstmate, relays only for an open status key with a warning, and --check-key reports no state"
 }
 
 # An external-cause hold is a wait on another home, so firstmate may answer its
