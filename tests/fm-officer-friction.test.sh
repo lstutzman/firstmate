@@ -1380,7 +1380,7 @@ for stated in ("decision", "policy"):
                  "GitHub API rate limit was hit; wait?", "the check hit the Linear rate limit; wait?",
                  "Linear rate limit reached; wait?", "we reached the Linear rate limit; wait?",
                  "Linear rate limit exceeded; wait?", "we exceeded the Linear rate limit; wait?",
-                 "1Password rate-limited until 04:00Z", "the rate limit on GitHub resets at 12:40Z",
+                 "GitHub API rate limit is exhausted; wait?", "1Password rate-limited until 04:00Z", "the rate limit on GitHub resets at 12:40Z",
                  "GitHub API returned a rate limit error; retry in 40 min?",
                  "GitHub rate limit, HTTP 403; wait?", "GitHub gave HTTP 403, rate limit; wait?",
                  "the daily pool is used up; wait?", "we spent the daily allowance; wait?", "the daily allowance is exhausted; wait?"):

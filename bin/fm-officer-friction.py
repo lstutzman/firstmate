@@ -828,9 +828,8 @@ HIT_LIMIT_RE = re.compile(
     r"|(?:\b(?:is|are|was|were|got|been)|'re) rate[- ]limited\b|rate[- ]limited by\b"
     r"|\b(?:blocked|refused)\b[^.;\n]{0,30}\b(?:under|by)\b[^.;\n]{0,30}rate[- ]limit"
     r"|%(limit)s[^.;\n]{0,40}\b%(hit)s\b|\b%(hit)s\b[^.;\n]{0,40}%(limit)s"
-    r"|%(daily)s[^.;\n]{0,40}\b%(spent)s\b|\b%(spent)s\b[^.;\n]{0,40}%(daily)s"
-    % {"limit": r"rate[- ]limit", "hit": r"(?:hit|reached|exceeded|until|resets?|errors?|HTTP 403)",
-       "daily": r"daily (?:pool|allowance)", "spent": r"(?:hit|reached|exceeded|exhausted|used|spent|until|resets?)"}, re.I)
+    % {"limit": r"(?:rate[- ]limit|daily (?:pool|allowance))",
+       "hit": r"(?:hit|reached|exceeded|exhausted|used|spent|until|resets?|errors?|HTTP 403)"}, re.I)
 
 
 def classify_stated(text, stated):
