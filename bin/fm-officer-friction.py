@@ -32,7 +32,9 @@ wait for Lee to do. One day's friction events come from three sources:
                for the home's own host is ssh-to-self. Any other line whose
                text names an environment cause (a session restored in the
                wrong directory) is a report with no wait. A line's text rules
-               classify it first; a line they leave unclassified joins the group
+               classify it first, except that a line stating decision or policy
+               is a service limit only when it has limit-hit wording
+               (HIT_LIMIT_RE); a line they leave unclassified joins the group
                of its stated [cause=...] tag (policy, credential, sudo, tool,
                decision, physical, external), and each finding tallies its lines by stated
                cause, with untagged ones as unstated. A paused line joins the group of its
@@ -795,9 +797,16 @@ PACING_RE = re.compile(
     r"\b(?:pac(?:ed|ing)|(?:stay|staying|kept?|keeping) (?:under|within))\b[^.;\n]{0,60}?rate[- ]limit", re.I)
 
 
-def classify(text, rules=RULES):
-    """(cause, sub, position of the match) by the first rule that matches."""
+def without_pacing(text):
+    """Text with each pacing phrase blanked, so match positions stay the same."""
+    return PACING_RE.sub(lambda m: " " * len(m.group(0)), text or "")
+
+
+def classify(text, rules=RULES, skip=()):
+    """(cause, sub, position of the match) by the first rule that matches, except a cause listed in `skip`."""
     for cause, sub, pattern in rules:
+        if cause in skip:
+            continue
         candidate = text or ""
         if cause == "missing-tool" and rules is RULES:
             candidate = re.sub(
@@ -807,11 +816,31 @@ def classify(text, rules=RULES):
                     and not re.search(r"command not found|no such command", candidate, re.I)):
                 continue
         if sub == "rate-limit" and rules is RULES:
-            candidate = PACING_RE.sub(lambda m: " " * len(m.group(0)), candidate)
+            candidate = without_pacing(candidate)
         m = pattern.search(candidate)
         if m:
             return cause, sub, m.start()
     return "other", "other", 0
+
+
+# A line whose own stated cause is a decision or a policy call is about that call; a bare "rate limit" in it names a
+# subject (a test scenario, a limit being changed), not a stall. Only a limit actually hit still counts there.
+HIT_LIMIT_RE = re.compile(
+    r"\b429\b|too many requests|pool (?:is )?exhausted|pool to reset|whole read_write allowance|\blimit resets?\b"
+    r"|(?:\b(?:is|are|was|were|got|been)|'re) rate[- ]limited\b|rate[- ]limited by\b"
+    r"|\b(?:blocked|refused)\b[^.;\n]{0,30}\b(?:under|by)\b[^.;\n]{0,30}rate[- ]limit"
+    r"|%(limit)s[^.;\n]{0,40}\b%(hit)s\b|\b%(hit)s\b[^.;\n]{0,40}%(limit)s"
+    % {"limit": r"(?:rate[- ]limit|daily (?:pool|allowance))",
+       "hit": r"(?:hit|reached|exceeded|exhausted|used up|\d+%? used|spent|until|resets?|errors?|HTTP 403)"}, re.I)
+
+
+def classify_stated(text, stated):
+    """classify(), except that a decision or policy line keeps a service-limit class only when it names a limit hit."""
+    cause, sub, pos = classify(text)
+    if (cause, sub) == ("service-limit", "rate-limit") and stated in ("decision", "policy") \
+            and not HIT_LIMIT_RE.search(without_pacing(text)):
+        return classify(text, skip=("service-limit",))
+    return cause, sub, pos
 
 
 def service_of(text, near=0, scope=False):
@@ -1757,7 +1786,7 @@ def status_label(ev):
     if self_clearing_external(ev):
         return None
     text = clean(ev["text"])
-    cause, sub, pos = classify(text)
+    cause, sub, pos = classify_stated(text, ev.get("stated"))
     names_lee = bool(LEE_RE.search(text))
     if waits_stated(ev) and (cause, sub) == ("other", "other"):
         if ev["state"] == "paused" and ev["stated"] == "external":
