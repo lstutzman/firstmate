@@ -32,7 +32,7 @@
 #     `--` as exactly one quoted argument;
 #   - pause-verb text must not start with a typed [wait=job] or [at=<epoch>] tag: the options add them.
 #   - --probed, --probe-unsafe and --approval belong on blocked and needs-decision only. A cause credential
-#     or policy line whose text asks the captain to act (run, click, set, change) is refused without
+#     or policy line whose text reads as a step for the captain is refused without
 #     --probed "<what was tried with which agent credential and what came back>" or --probe-unsafe "<why>";
 #     the probe text is appended to the line. --approval says the captain gives only a yes/no word and an
 #     agent then runs the action. bin/fm-probe-lib.sh owns the rule.
