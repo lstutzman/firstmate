@@ -1612,6 +1612,35 @@ test_request_ids_are_stable_across_days() {
   pass 'progress: a start request keeps its id across days until its evidence changes'
 }
 
+test_every_unexpired_decline_of_an_item_counts() {
+  local order name lane file md id out inbox
+  for order in later earlier; do
+    make_world "multidecline$order"
+    lane="$WORLD_HOME/data/officers/progress"; file="$lane/$DATE.start-requests.sh"; md="$lane/$DATE.md"; inbox="$WORLD_HOME/state/inbox"
+    printf '## Queued\n\n- [ ] pc-crash - Fix a crash (kind: bug) (repo: firstmate)\n' > "$WORLD_HOME/data/backlog.md"
+    run_progress >/dev/null || fail 'first run failed'
+    FM_HOME="$WORLD_HOME" bash "$file" >/dev/null || fail 'handoff must run'
+    id=$(FM_HOME="$WORLD_HOME" bash "$ROOT/bin/fm-inbox.sh" receipts --all-pending | jq -r '.pending[0].id')
+    [ -n "$id" ] && [ "$id" != null ] || fail 'the request must be pending'
+    FM_HOME="$WORLD_HOME" bash "$ROOT/bin/fm-inbox.sh" drain --ack "$id" >/dev/null || fail 'ack failed'
+    FM_HOME="$WORLD_HOME" bash "$ROOT/bin/fm-inbox.sh" reply "$id" 'declined: not ours' >/dev/null || fail 'reply failed'
+    # Another officer's declined note for the same item carries evidence of another shape; it sorts after or before the progress note.
+    if [ "$order" = later ]; then name="zz-other"; else name="00-other"; fi
+    printf 'body\nnot a quotation from Lee:\n%s' '{"id":"pc-crash","evidence":["another officer saw this"],"linear_ids":[],"link":""}' > "$inbox/handled/$name.note"
+    printf 'at=%s\n--\ndeclined: triaged elsewhere\n' "$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ)" > "$inbox/.replies/$name"
+    run_progress >/dev/null || fail 'second run failed'; out=$(cat "$md")
+    assert_contains "$out" '1 declined requests not re-sent' "a progress decline still counts when another decline of the item sorts $order"
+    assert_not_contains "$(cat "$file")" pc-crash "the declined request is not re-sent when another decline sorts $order"
+    printf '## Queued\n\n- [ ] pc-crash - Fix a crash (kind: bug) (repo: firstmate) (pr: https://example.test/pull/9)\n' > "$WORLD_HOME/data/backlog.md"
+    run_progress >/dev/null || fail 'changed-evidence run failed'
+    assert_contains "$(cat "$file")" pc-crash "changed evidence matching neither decline is sent again ($order)"
+    printf '## Queued\n\n- [ ] pc-crash - Fix a crash (kind: bug) (repo: firstmate)\n' > "$WORLD_HOME/data/backlog.md"
+    NOW=$((NOW + 400 * 86400)) run_progress >/dev/null || fail 'expiry run failed'
+    assert_contains "$(cat "$file")" pc-crash "both declines lapse after 14 days ($order)"
+  done
+  pass 'progress: every unexpired decline of an item counts, whatever order the notes sort in'
+}
+
 test_remote_decline_is_read_over_ssh() {
   make_world remotedecline
   local remote="$WORLD/remote-home" out
@@ -2675,6 +2704,7 @@ test_remote_outcomes_are_read_over_ssh_and_an_unreadable_home_claims_nothing
 test_legacy_declined_reply_counts_as_an_outcome
 test_declined_filler_is_not_resent
 test_request_ids_are_stable_across_days
+test_every_unexpired_decline_of_an_item_counts
 test_remote_decline_is_read_over_ssh
 test_start_home_routes_requests_by_project
 test_non_work_and_duplicates_are_dropped_and_reported
