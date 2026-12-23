@@ -1127,7 +1127,7 @@ test_secondmate_directory_paths_are_absolute_and_output_is_stable() {
   )
   cmp -s "$baseline" "$brief" \
     || fail "relative FM_HOME changed charter bytes compared with the same absolute home"
-  assert_grep ">> '$home/state/relative-home.status'" "$brief" \
+  assert_grep "appended to '$home/state/relative-home.status'" "$brief" \
     "relative FM_HOME did not render an absolute secondmate status path"
 
   brief="$home/data/relative-state/brief.md"
@@ -1143,7 +1143,7 @@ test_secondmate_directory_paths_are_absolute_and_output_is_stable() {
   )
   cmp -s "$baseline" "$brief" \
     || fail "relative FM_STATE_OVERRIDE changed charter bytes compared with the same absolute state directory"
-  assert_grep ">> '$state_override/relative-state.status'" "$brief" \
+  assert_grep "appended to '$state_override/relative-state.status'" "$brief" \
     "relative FM_STATE_OVERRIDE did not render an absolute secondmate status path"
 
   brief="$data_override/relative-data/brief.md"
@@ -1159,7 +1159,7 @@ test_secondmate_directory_paths_are_absolute_and_output_is_stable() {
   )
   cmp -s "$baseline" "$brief" \
     || fail "relative FM_DATA_OVERRIDE changed charter bytes compared with the same absolute data directory"
-  assert_grep ">> '$home/state/relative-data.status'" "$brief" \
+  assert_grep "appended to '$home/state/relative-data.status'" "$brief" \
     "relative FM_DATA_OVERRIDE changed the absolute default status path"
 
   err="$root/unresolved.err"
@@ -1233,49 +1233,50 @@ test_pause_verb_override_renders_all_brief_scaffolds() {
     esac
     brief="$home/data/$id/brief.md"
     if [ "$kind" = secondmate ]; then
-    # Fill the scaffold's generated status-append command the way a worker does
-    # and run it. The stamp must be a value the worker supplies, so the command
-    # may not carry an unevaluated substitution that a file-write tool would
-    # copy through verbatim.
+    # Fill the charter's generated uncorrelated-line command the way a mate does
+    # and run it from a seeded secondmate home. The charter must name the checked
+    # command and carry no raw append to the parent channel, and a line written
+    # through it carries exactly one stamp.
     # shellcheck disable=SC2016 # Match literal backticks in the generated interface.
-    append=$(sed -n '/`echo "{state}/s/.*`\(echo .*\)`.*/\1/p' "$brief")
-    now=$(date +%s)
+    append=$(sed -n '/`bin\/fm-secondmate-report.sh --line/s/.*`\(bin\/fm-secondmate-report.sh --line [^`]*\)`.*/\1/p' "$brief")
+    [ -n "$append" ] || fail "$kind charter carries no uncorrelated-line command"
+    assert_no_grep '>> ' "$brief" "$kind charter still shows a raw append to the parent channel"
+    assert_no_grep 'echo "' "$brief" "$kind charter still shows a raw echo"
     append=${append//\{state\}/done}
     append=${append//\{one short line\}/test event}
-    append=${append//<epoch>/$now}
     case "$append" in
       *"\$("*) fail "$kind scaffold left an unevaluated command in its status-append line" ;;
     esac
-    mkdir -p "$home/state"
-    bash -c "$append" || fail "generated status command failed"
+    mate="$TMP_ROOT/pause-verb-mate"
+    mkdir -p "$home/state" "$mate/state"
+    printf '%s\n' "$id" >"$mate/.fm-secondmate-home"
+    printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$home" >"$mate/.fm-secondmate-parent"
+    now=$(date +%s)
+    ( cd "$ROOT" && FM_HOME="$mate" bash -c "$append" ) || fail "generated status command failed"
     epoch=$(bash -c '. "$1"; status_line_at_epoch "$(cat "$2")"' _ \
       "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
-    [ "$epoch" = "$now" ] || fail "$kind scaffold did not record the worker's event time"
-    # Every status signal the secondmate brief instructs it to append is a
-    # template it fills in and writes verbatim: substitute each one's named
-    # placeholders and read the stamp back. Extracting by "append" as well as by
-    # the stamp means dropping a stamp from any instruction fails here rather
-    # than shrinking the set.
-    templates=$(grep -o -e "append \`[^\`]*: [^\`]*\`" \
-      -e "\`[^\`]*\[at=<epoch>\][^\`]*\`" "$brief" \
-      | sed 's/^append //' | tr -d '`' | sort -u)
+    [ "$((epoch - now))" -le 5 ] && [ "$epoch" -ge "$now" ] || fail "$kind scaffold did not record the mate's event time"
+    # Every status line the secondmate charter tells it to append is a template
+    # the mate passes to the --line command: fill each one's placeholders, run it,
+    # and read the command's own stamp back. A raw stamp placeholder may not remain.
+    templates=$(grep -o -e "append \`[^\`]*: [^\`]*\`" -e "declare it with \`[^\`]*: [^\`]*\`" "$brief" \
+      | sed -e 's/^append //' -e 's/^declare it with //' | tr -d '`' | sort -u)
+    case "$templates" in *"[at="*) fail "$kind charter still tells the mate to type a stamp" ;; esac
     signals=0
     while IFS= read -r template; do
       [ -n "$template" ] || continue
       case "$template" in
-        'echo "'*) template=${template#echo \"}; template=${template%%\" >>*} ;;
-      esac
-      case "$template" in
         *"\$("*) fail "$kind signal embeds an unevaluated command: $template" ;;
       esac
-      now=$(date +%s)
       line=${template//\{state\}/done}
-      line=${line//<epoch>/$now}
       line=$(printf '%s' "$line" \
         | sed -e 's/{[^}]*}/one short line/g' -e 's/<[^>]*>/slug/g')
-      epoch=$(bash -c '. "$1"; status_line_at_epoch "$2"' _ \
-        "$ROOT/bin/fm-classify-lib.sh" "$line")
-      [ "$epoch" = "$now" ] || fail "$kind signal carries no worker-written stamp: $template"
+      now=$(date +%s)
+      ( cd "$ROOT" && FM_HOME="$mate" FM_CLASSIFY_PAUSED_VERB=awaiting bin/fm-secondmate-report.sh --line "$line" ) \
+        || fail "$kind signal was refused by the --line command: $line"
+      epoch=$(bash -c '. "$1"; status_line_at_epoch "$(tail -n 1 "$2")"' _ \
+        "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
+      [ "$((epoch - now))" -le 5 ] && [ "$epoch" -ge "$now" ] || fail "$kind signal recorded no command-written stamp: $template"
       signals=$((signals + 1))
     done <<SIGNALS
 $templates

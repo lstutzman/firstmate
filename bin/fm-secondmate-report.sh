@@ -30,6 +30,16 @@
 #   fm-secondmate-report.sh [--task <child>] <verb> <corr_id> <note...>
 #   fm-secondmate-report.sh [--task <child>] --doc <verb> <corr_id> <doc-path> <note...>
 #   fm-secondmate-report.sh --pr-return <GitHub PR URL> <one-line cause>
+#   fm-secondmate-report.sh --line "<state> [tags]: <text>"
+#
+# --line is the mate's own uncorrelated line (a blocker, a decision, a wait, a
+# finish with no marked request behind it). It takes no corr id and no path. The
+# first word must be a status state bin/fm-classify-lib.sh recognizes, or it is
+# refused with exit 2; a line that commits ("from now on") with no [commitment=<id>]
+# mark is refused with exit 2 as below; a line with no [at=<epoch>] is stamped;
+# and the line is appended through bin/fm-parent-channel-lib.sh, followed by the
+# opt-in fleet ledger (config/fleet-ledger) and the opt-in fast-wake doorbell. A
+# plain echo of a line that carries a corr token for a marked request stays valid.
 #
 # <corr_id> is the 16 hex characters after "corr=" in the marked request. When
 # it is wrong or missing and the parent's pending-reply records are readable
@@ -135,6 +145,40 @@ report_pr_return() {  # <url> <cause>
   fm_parent_channel_append "$dest" "$line"
 }
 
+# One uncorrelated line from the mate: the same destination, commitment refusal,
+# stamp and append as a correlated report, with no pending-reply guard behind it.
+report_line() {  # <line>
+  local line=$1 verb home state dest dest_state dest_cfg
+  case "$line" in *$'\n'* | *$'\r'*) echo "error: --line takes one line" >&2; return 2 ;; esac
+  case "$line" in *:*) ;; *) echo "error: --line needs '<state> [tags]: <text>'" >&2; return 2 ;; esac
+  status_line_verb "$line" verb
+  if ! _fm_status_verb_recognized "$verb"; then
+    echo "error: '${verb:-$line}' is not a status state; the line must start with working, needs-decision, blocked, ${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}, done, failed, resolved or note" >&2
+    return 2
+  fi
+  case "${line#*:}" in *[![:space:]]*) ;; *) echo "error: --line needs text after the colon" >&2; return 2 ;; esac
+  fm_commitment_refuse "$line" || return 2
+  home=$CALLER_FM_HOME
+  if [ -z "$home" ]; then
+    echo "error: FM_HOME is required so the helper can resolve the parent channel" >&2
+    return 1
+  fi
+  state="${FM_STATE_OVERRIDE:-$home/state}"
+  if ! dest=$(fm_parent_channel_destination "$home" "$state") || [ -z "$dest" ]; then
+    echo "error: cannot resolve the parent channel from this home (not a seeded secondmate?)" >&2
+    return 1
+  fi
+  fm_parent_channel_append "$dest" "$(status_stamp_line "$line")" || return 1
+  dest_state=${dest%/*}
+  dest_cfg="${dest_state%/*}/config"
+  if [ -e "$dest_cfg/fleet-ledger" ]; then
+    "$SCRIPT_DIR/fm-fleet-ledger.sh" appended "$dest_cfg" "$dest" >/dev/null 2>&1 || true
+  fi
+  # shellcheck source=bin/fm-watch-doorbell.sh
+  . "$SCRIPT_DIR/fm-watch-doorbell.sh"
+  fm_watcher_ring_doorbell "$dest_state" "$dest_cfg" >/dev/null 2>&1 || true
+}
+
 CHILD_RESULTS=0
 TASK_USAGE=
 if fm_pending_reply_child_result_enabled "$CALLER_FM_HOME"; then
@@ -176,11 +220,19 @@ Usage:
   fm-secondmate-report.sh ${TASK_USAGE}<verb> <corr_id> <note...>
   fm-secondmate-report.sh ${TASK_USAGE}--doc <verb> <corr_id> <doc-path> <note...>
   fm-secondmate-report.sh --pr-return <GitHub PR URL> <one-line cause>
+  fm-secondmate-report.sh --line "<state> [tags]: <text>"
 Example (appends: done [corr=<id>]: audit clean (via-helper)):
   fm-secondmate-report.sh done abcdef0123456789 "audit clean"
 EOF
   exit 2
 }
+
+if [ "${1:-}" = --line ]; then
+  [ "$#" -eq 2 ] || usage
+  rc=0
+  report_line "$2" || rc=$?
+  exit "$rc"
+fi
 
 if [ "${1:-}" = --pr-return ]; then
   [ "$#" -eq 3 ] || usage
