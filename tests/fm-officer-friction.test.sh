@@ -1348,6 +1348,35 @@ EOF
   pass "fm-officer friction: injected guidance and non-installable names are classifier noise"
 }
 
+test_a_decision_line_naming_a_rate_limit_is_not_a_service_limit() {
+  python3 -I - "$ROOT/bin/fm-officer-friction.py" <<'PY' || fail "a stated decision or policy line that only names a rate limit must not read as a service limit, and a limit actually hit must"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("fm_officer_friction", sys.argv[1])
+friction = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(friction)
+def label(state, stated, text):
+    ev = {"state": state, "stated": stated, "text": text, "key": None, "dep": None}
+    out = friction.status_label(ev)
+    return out and out[1:3]
+LIMIT = ("service-limit", "rate-limit")
+# FLEET-936: a test scenario named "rate-limited read".
+assert label("needs-decision", "decision", "1. Not skipped test-2 yet: 4 of 6 scenarios map to passing tests (Lee+PR triaged; "
+             "other/Lee-no-PR held; rate-limited read held with gap a") != LIMIT
+# Recorded decision lines: a limit being changed, a fix held for approval.
+assert label("needs-decision", "decision", "Lee asked to change the rate limit to 30 a minute; PR unchanged") != LIMIT
+assert label("needs-decision", "policy", "the rate-limit fix is ready, PR held because it widens where secret values are cached") != LIMIT
+# Real limits stay findings, whatever cause is stated, and with none.
+for stated in (None, "decision", "policy", "external"):
+    assert label("blocked", stated, "1Password refused the read with 'Too many requests. Your client has been rate-limited'") == LIMIT, stated
+    assert label("blocked", stated, "Blocked under the secondary rate limit (HTTP 403) until 12:40Z; retrying then") == LIMIT, stated
+    assert label("blocked", stated, "the live check hit the Linear API rate limit; retry after the reset") == LIMIT, stated
+    assert label("blocked", stated, "The daily pool is exhausted: read_write 1000/1000 used, resets in about 20 h") == LIMIT, stated
+# An unstated line that only names a rate limit is unchanged.
+assert label("needs-decision", None, "rate-limited read held with gap a") == LIMIT
+PY
+  pass "fm-officer friction: a decision line that names a rate limit is no service limit; a limit hit still is"
+}
+
 test_skill_functions_are_not_missing_tools() {
   local root="$TMP_ROOT/skillfns"
   mkdir -p "$root/.agents/skills/demo/scripts" "$root/bin"
@@ -2398,6 +2427,7 @@ test_ask_cursor_reads_only_changed_days
 test_print_mode_and_eval_sessions_are_not_repeat_asks
 test_injected_user_records_are_not_repeat_asks
 test_noise_is_not_a_finding
+test_a_decision_line_naming_a_rate_limit_is_not_a_service_limit
 test_skill_functions_are_not_missing_tools
 test_test_run_output_is_not_fleet_friction
 test_long_session_asks_dated_by_message

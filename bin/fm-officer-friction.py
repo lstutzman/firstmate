@@ -795,9 +795,11 @@ PACING_RE = re.compile(
     r"\b(?:pac(?:ed|ing)|(?:stay|staying|kept?|keeping) (?:under|within))\b[^.;\n]{0,60}?rate[- ]limit", re.I)
 
 
-def classify(text, rules=RULES):
-    """(cause, sub, position of the match) by the first rule that matches."""
+def classify(text, rules=RULES, skip=()):
+    """(cause, sub, position of the match) by the first rule that matches, except a cause listed in `skip`."""
     for cause, sub, pattern in rules:
+        if cause in skip:
+            continue
         candidate = text or ""
         if cause == "missing-tool" and rules is RULES:
             candidate = re.sub(
@@ -812,6 +814,23 @@ def classify(text, rules=RULES):
         if m:
             return cause, sub, m.start()
     return "other", "other", 0
+
+
+# A line whose own stated cause is a decision or a policy call is about that call; a bare "rate limit" in it names a
+# subject (a test scenario, a limit being changed), not a stall. Only a limit actually hit still counts there.
+HIT_LIMIT_RE = re.compile(
+    r"\b429\b|too many requests|pool (?:is )?exhausted|pool to reset|daily (?:pool|allowance)|whole read_write allowance"
+    r"|rate[- ]limit(?:ed|s)?\b[^.;\n]{0,30}\b(?:exceeded|until|resets?)\b|\b(?:hit|reached|under)\b[^.;\n]{0,30}rate[- ]limit"
+    r"|\blimit resets?\b|\bHTTP 403\b[^.;\n]{0,40}rate[- ]limit", re.I)
+
+
+def classify_stated(text, stated):
+    """classify(), except that a decision or policy line keeps a service-limit class only when it names a limit hit."""
+    cause, sub, pos = classify(text)
+    if (cause, sub) == ("service-limit", "rate-limit") and stated in ("decision", "policy") \
+            and not HIT_LIMIT_RE.search(text or ""):
+        return classify(text, skip=("service-limit",))
+    return cause, sub, pos
 
 
 def service_of(text, near=0, scope=False):
@@ -1757,7 +1776,7 @@ def status_label(ev):
     if self_clearing_external(ev):
         return None
     text = clean(ev["text"])
-    cause, sub, pos = classify(text)
+    cause, sub, pos = classify_stated(text, ev.get("stated"))
     names_lee = bool(LEE_RE.search(text))
     if waits_stated(ev) and (cause, sub) == ("other", "other"):
         if ev["state"] == "paused" and ev["stated"] == "external":
