@@ -32,7 +32,9 @@ wait for Lee to do. One day's friction events come from three sources:
                for the home's own host is ssh-to-self. Any other line whose
                text names an environment cause (a session restored in the
                wrong directory) is a report with no wait. A line's text rules
-               classify it first; a line they leave unclassified joins the group
+               classify it first, except that a line stating decision or policy
+               is a service limit only when it has limit-hit wording
+               (HIT_LIMIT_RE); a line they leave unclassified joins the group
                of its stated [cause=...] tag (policy, credential, sudo, tool,
                decision, physical, external), and each finding tallies its lines by stated
                cause, with untagged ones as unstated. A paused line joins the group of its
