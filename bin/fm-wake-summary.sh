@@ -40,7 +40,7 @@
 #     state/<task>.job-wait record has an at= equal to the line's, so the watcher owns the wake
 #     (FLEET-851). Without that record the turn end is ACTION (a bare job wait idled 97 minutes).
 #     It is ACTION too once state/.job-wait-steered-<task> holds that same at=: the watcher already
-#     told the worker the job wait is over, so a turn that ends on the same line leaves nobody to wake.
+#     told the worker the job wait is over, so a turn that ends on the same line leaves nothing else to wake it.
 #   - stale: bin/fm-crew-state.sh reports the task paused, its newest status line is such a
 #     pause, and the wake text is not the watcher's "declared clearing time has passed" recheck.
 #   - check `merge landed: <task> <pr-url>`: the task is already torn down (its record is gone;
