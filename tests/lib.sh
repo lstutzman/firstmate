@@ -565,6 +565,24 @@ fm_test_tmproot() {
   printf '%s\n' "$root"
 }
 
+# fm_test_share_repo_clones: make every `git clone "$ROOT" <dir>` in this test
+# (fm-home-seed.sh seeds a home that way) borrow its objects from one cheap
+# `git clone --shared` of $ROOT instead of copying every loose object into each
+# home. TMPDIR is usually on another filesystem than the repository, so a plain
+# clone copies all of them: a review-run repository with about 22,000 loose
+# objects turned 40 seeded homes into 860,000 files in /tmp. The scripts under
+# test still run from the working tree; only where `git clone` reads from changes.
+# Call once, after the cleanup traps exist; the shared clone lives in a
+# fm_test_tmproot folder, so it is reaped with the rest.
+fm_test_share_repo_clones() {
+  local src n
+  src=$(fm_test_tmproot fm-shared-src) || return 1
+  git clone --quiet --shared "$ROOT" "$src/repo" || return 1
+  n=${GIT_CONFIG_COUNT:-0}
+  export "GIT_CONFIG_KEY_$n=url.$src/repo.insteadOf" "GIT_CONFIG_VALUE_$n=$ROOT"
+  export GIT_CONFIG_COUNT=$((n + 1))
+}
+
 trap fm_test_cleanup EXIT
 trap 'fm_test_cleanup; exit 130' INT
 trap 'fm_test_cleanup; exit 143' TERM

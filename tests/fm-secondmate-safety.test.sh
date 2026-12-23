@@ -11,6 +11,11 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/secondmate-helpers.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-secondmate-safety)
+fm_test_share_repo_clones || fail "could not share the repository clone source"
+# Scripts under test stage temp (fm-spawn task roots, fm-home-seed backups) under
+# TMPDIR; keep it inside TMP_ROOT so the exit and TERM traps remove it.
+mkdir -p "$TMP_ROOT/tmp" || fail "could not create the contained TMPDIR"
+export TMPDIR="$TMP_ROOT/tmp"
 export FM_BACKEND=tmux
 
 file_mode() {
@@ -502,6 +507,22 @@ test_home_seed_refuses_empty_charter_fields() {
   pass "home seeding refuses empty normalized charter fields"
 }
 
+test_home_seed_shares_repository_objects() {
+  # A seeded home must borrow the repository's objects (alternates), never hold
+  # its own copy, loose or packed: 40 full copies filled /tmp (FLEET-29).
+  local home sub own
+  home="$TMP_ROOT/share-check-home"
+  sub="$TMP_ROOT/share-check-subhome"
+  mkdir -p "$home/projects" "$home/data" "$home/state"
+  FM_HOME="$home" FM_SECONDMATE_CHARTER='share check' FM_SECONDMATE_SCOPE='share check' \
+    "$ROOT/bin/fm-home-seed.sh" sharecheck "$sub" --no-projects >/dev/null 2>&1 \
+    || fail "seed for the object-sharing check failed"
+  [ -s "$sub/.git/objects/info/alternates" ] || fail "seeded home borrows no objects from the repository"
+  own=$(find "$sub/.git/objects" -type f -not -path '*/info/*' | wc -l)
+  [ "$own" -eq 0 ] || fail "seeded home holds $own object or pack files of its own; it copied the repository instead of sharing it"
+  pass "a seeded home shares the repository objects instead of copying them"
+}
+
 test_home_seed_no_projects_end_to_end() {
   # A domain whose subject is the firstmate repo itself needs no project clones:
   # the deliberate --no-projects signal scaffolds, seeds, registers, and spawns a
@@ -536,6 +557,7 @@ test_home_seed_no_projects_end_to_end() {
     FM_FAKE_TMUX_CAPTURE="$TMP_ROOT/no-projects-fake/pane.txt" \
     "$ROOT/bin/fm-spawn.sh" fdev "$sub" codex --secondmate >/dev/null 2>&1 \
     || fail "project-less secondmate spawn failed"
+  assert_present "$TMP_ROOT/tmp/fm-fdev" "project-less spawn staged its task root outside the test's temp folder"
   meta="$home/state/fdev.meta"
   assert_grep 'kind=secondmate' "$meta" "project-less spawn meta lost kind=secondmate"
   assert_grep "home=$sub_abs" "$meta" "project-less spawn meta lost the subhome"
@@ -566,6 +588,7 @@ test_secondmate_spawn_resolves_punctuated_registry_projects() {
     FM_FAKE_TMUX_CAPTURE="$TMP_ROOT/punctuated-spawn-fake/pane.txt" \
     "$ROOT/bin/fm-spawn.sh" punctuated codex --secondmate >/dev/null 2>&1 \
     || fail "secondmate spawn failed for punctuated registry fields"
+  assert_present "$TMP_ROOT/tmp/fm-punctuated" "punctuated spawn staged its task root outside the test's temp folder"
   meta="$home/state/punctuated.meta"
   projects=$(grep '^projects=' "$meta" | cut -d= -f2-)
   [ "$projects" = 'alpha, beta' ] \
@@ -3420,6 +3443,7 @@ test_home_seed_rolls_back_failed_clone
 test_home_seed_refuses_missing_filled_charter
 test_home_seed_refuses_placeholder_charter
 test_home_seed_refuses_empty_charter_fields
+test_home_seed_shares_repository_objects
 test_home_seed_no_projects_end_to_end
 test_secondmate_spawn_resolves_punctuated_registry_projects
 test_secondmate_spawn_refuses_ambiguous_and_mismatched_registry_bindings

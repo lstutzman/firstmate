@@ -27,6 +27,7 @@ TEARDOWN="$ROOT/bin/fm-teardown.sh"
 PROMOTE="$ROOT/bin/fm-promote.sh"
 SESSION_START="$ROOT/bin/fm-session-start.sh"
 TMP_ROOT=$(fm_test_tmproot fm-public-followup)
+fm_test_share_repo_clones || fail "could not share the repository clone source"
 PF_TEST_NOW=1787539200
 PF_TEST_CHILDREN=()
 

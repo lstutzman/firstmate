@@ -13,6 +13,7 @@ set -u
 fm_git_identity fmtest fmtest@example.invalid
 
 TMP_ROOT=$(fm_test_tmproot fm-project-hooks-tests)
+fm_test_share_repo_clones || fail "could not share the repository clone source"
 INSTALLER=scripts/install-git-hooks.sh
 
 # new_home <project-registry-annotation>: isolated FM_HOME with projects "hooked"

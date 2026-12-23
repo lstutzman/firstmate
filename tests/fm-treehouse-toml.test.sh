@@ -9,6 +9,7 @@ set -u
 
 OFFICE="$ROOT/bin/fm-office.sh"
 TMP_ROOT=$(fm_test_tmproot fm-treehouse-toml)
+fm_test_share_repo_clones || fail "could not share the repository clone source"
 
 # world <name>: an origin repo and an empty homes root; prints the world dir.
 world() {
