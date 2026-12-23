@@ -1368,6 +1368,7 @@ assert label("needs-decision", "policy", "the rate-limit fix is ready, PR held b
 # A target to keep, an allowance to raise, and a pacing rule beside a scenario name.
 for stated in ("decision", "policy"):
     for text in ("keep requests under the rate limit of 30", "raise the daily allowance to 500?",
+                 "the fixture used for the rate-limited read scenario is held with gap a",
                  "Calls are paced so none reached GitHub's rate limit; the rate-limited read scenario is held with gap a"):
         assert label("needs-decision", stated, text) != LIMIT, (stated, text)
 # One line per way of saying that a limit was hit.
