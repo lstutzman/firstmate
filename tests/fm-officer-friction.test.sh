@@ -1365,6 +1365,26 @@ assert label("needs-decision", "decision", "1. Not skipped test-2 yet: 4 of 6 sc
 # Recorded decision lines: a limit being changed, a fix held for approval.
 assert label("needs-decision", "decision", "Lee asked to change the rate limit to 30 a minute; PR unchanged") != LIMIT
 assert label("needs-decision", "policy", "the rate-limit fix is ready, PR held because it widens where secret values are cached") != LIMIT
+# A target to keep, an allowance to raise, and a pacing rule beside a scenario name.
+for stated in ("decision", "policy"):
+    for text in ("keep requests under the rate limit of 30", "raise the daily allowance to 500?",
+                 "Calls are paced so none reached GitHub's rate limit; the rate-limited read scenario is held with gap a"):
+        assert label("needs-decision", stated, text) != LIMIT, (stated, text)
+# One line per way of saying that a limit was hit.
+for stated in ("decision", "policy"):
+    for text in ("got 429 from Linear, rate-limited", "Linear says too many requests; wait?",
+                 "read_write pool exhausted; wait?", "waiting for the 1Password pool to reset",
+                 "the run took the whole read_write allowance", "Linear rate limit; retry once the limit resets",
+                 "we are rate-limited; wait?", "We're rate-limited; wait?", "calls rate-limited by Linear; wait?",
+                 "reads refused under the GitHub rate limit; wait?", "blocked by the GitHub rate limit; wait?",
+                 "GitHub API rate limit was hit; wait?", "the check hit the Linear rate limit; wait?",
+                 "Linear rate limit reached; wait?", "we reached the Linear rate limit; wait?",
+                 "Linear rate limit exceeded; wait?", "we exceeded the Linear rate limit; wait?",
+                 "1Password rate-limited until 04:00Z", "the rate limit on GitHub resets at 12:40Z",
+                 "GitHub API returned a rate limit error; retry in 40 min?",
+                 "GitHub rate limit, HTTP 403; wait?", "GitHub gave HTTP 403, rate limit; wait?",
+                 "the daily pool is used up; wait?", "we spent the daily allowance; wait?", "the daily allowance is exhausted; wait?"):
+        assert label("needs-decision", stated, text) == LIMIT, (stated, text)
 # Real limits stay findings, whatever cause is stated, and with none.
 for stated in (None, "decision", "policy", "external"):
     assert label("blocked", stated, "1Password refused the read with 'Too many requests. Your client has been rate-limited'") == LIMIT, stated
