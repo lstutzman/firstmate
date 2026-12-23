@@ -1685,6 +1685,34 @@ $(outcome_line "$NOW" 'declined still not ours')"
   pass 'progress: the newest of a note reply and its outcome decides whether the request is declined'
 }
 
+test_repeating_the_same_decline_on_a_later_day_renews_it() {
+  make_world redecline
+  local home="$WORLD/redecline-home" day=86400 item log later
+  officer_home "$home"
+  touch "$home/.fm-office"
+  later=$((NOW + 16 * day))
+  log="$home/state/inbox/.outcomes/rid-again"
+  outcome_at() { FM_OFFICE_NOW=$1 FM_HOME="$home" bash "$ROOT/bin/fm-office.sh" outcome "${@:2}" >/dev/null || fail "outcome ${*:2} must record"; }
+  for item in again begun waiting; do
+    decline_fixture "$home" "$item" "$NOW" 'declined: not ours' -
+  done
+  outcome_at "$NOW" rid-again declined not ours
+  outcome_at "$((NOW + 3600))" rid-again declined not ours
+  assert_equals 1 "$(wc -l < "$log" | tr -d ' ')" 'a repeat of the decline on the same day adds no line'
+  assert_not_contains "$(NOW=$later read_declines "$home")" '"again"' 'the first decline has lapsed 16 days later'
+  outcome_at "$later" rid-again declined not ours
+  assert_equals 2 "$(wc -l < "$log" | tr -d ' ')" 'the same decline on a later day adds a line'
+  assert_equals "$(date -u -d "@$later" +%F)" "$(NOW=$later read_declines "$home" | jq -r '.again[0][1]')" 'the same decline on a later day counts from that day'
+  outcome_at "$((later + 3600))" rid-again declined not ours
+  assert_equals 2 "$(wc -l < "$log" | tr -d ' ')" 'a same-day repeat of the renewed decline adds no line'
+  outcome_at "$NOW" rid-begun started task-1
+  outcome_at "$later" rid-begun started task-1
+  outcome_at "$NOW" rid-waiting deferred PR drain on
+  outcome_at "$later" rid-waiting deferred PR drain on
+  assert_equals '1 1' "$(for item in begun waiting; do wc -l < "$home/state/inbox/.outcomes/rid-$item"; done | xargs)" 'a repeated started or deferred outcome adds no line on any day'
+  pass 'progress: repeating a decline with the same reason on a later day renews it, and a same-day repeat adds nothing'
+}
+
 test_remote_decline_is_read_over_ssh() {
   make_world remotedecline
   local remote="$WORLD/remote-home" out
@@ -2750,6 +2778,7 @@ test_declined_filler_is_not_resent
 test_request_ids_are_stable_across_days
 test_every_unexpired_decline_of_an_item_counts
 test_outcome_declines_count_when_the_reply_does_not_show_them
+test_repeating_the_same_decline_on_a_later_day_renews_it
 test_remote_decline_is_read_over_ssh
 test_start_home_routes_requests_by_project
 test_non_work_and_duplicates_are_dropped_and_reported

@@ -142,6 +142,7 @@ An office records what it did with each start request delivered to its inbox, ke
 It runs `fm-office.sh outcome <request_id> started <task-id>`, `deferred <reason>` (for example PR drain on, or capacity) or `declined <reason>`; [`bin/fm-office.sh`](../../bin/fm-office.sh)'s header owns the command and the record at `state/inbox/.outcomes/<request_id>`.
 The latest outcome counts, and an earlier one stays on record.
 A `declined` outcome counts as a decline by itself, whether or not the note already had a reply.
+Repeating the same decline on a later UTC day records it again and renews it; a repeat on the same day adds nothing.
 The `office-roles` skill tells the office to record an outcome for every delivered request.
 
 A start request addressed to a `start-home` office that was delivered more than 6 hours ago (past the slowest office tick) with no outcome is unanswered.

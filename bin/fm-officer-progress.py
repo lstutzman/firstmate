@@ -77,11 +77,12 @@ items of its own: it finds no work, it only starts the work other officers and L
 Linear writes are the triage priority update above only; there are no other Linear writes, and no cloud model calls,
 dispatch, steering, or GitHub writes.
 Only a start request that its source and evidence do not place is labelled by local-jev, the local classifier.
-Declines. A home declines a start request by answering its note with `fm-inbox.sh reply <id> 'declined: <why>'`; only a
-reply whose body starts with `declined:` counts, and an acceptance or any other reply does not. A declined request is not
+Declines. A home declines a start request by answering its note with `fm-inbox.sh reply <id> 'declined: <why>'`, or by
+recording a `declined` outcome (Outcomes, below). The newest of the reply and the request's last outcome decides: a reply whose
+body starts with `declined:` or a `declined` outcome is a decline, and any other reply or outcome is not. A declined request is not
 re-sent to that home while its evidence is unchanged: it is listed under excluded with the decline, and the md digest counts
-it. As a deliberate safeguard so a decline is never permanent, a decline lapses after DECLINE_DAYS (14) days and the request
-is sent again.
+it. As a deliberate safeguard so a decline is never permanent, a decline lapses DECLINE_DAYS (14) days after that
+newest record and the request is sent again.
 Outcomes. An office records what it did with a delivered start request with `fm-office.sh outcome <request_id> started <task>
 | deferred <why> | declined <why>`, which appends to state/inbox/.outcomes/<request_id> in its home. A request addressed to a
 start-home office, delivered more than UNANSWERED_SECS (6 hours, past the slowest office tick) ago, with no outcome (and no
@@ -1618,12 +1619,13 @@ def item_digest(row):
 
 
 def declined_items(home, now):
-    """{item key: [(evidence digest, reply date), ...]} of notes this home declined less than DECLINE_DAYS ago.
+    """{item key: [(evidence digest, decline date), ...]} of notes this home declined less than DECLINE_DAYS ago.
 
     Every unexpired decline of an item counts: other officers also decline notes for the same item, with evidence of
     another shape, and a later note must not hide an earlier one.
 
-    A decline is an `fm-inbox.sh reply` whose body starts with `declined:`; any other reply is not a decline.
+    The newest of a note's `fm-inbox.sh reply` and its request's last `fm-office.sh outcome` decides: a reply whose body
+    starts with `declined:` or a `declined` outcome is a decline, any other is not, and the days run from that record.
     A remote start-home (host:/path) is read over ssh with this program's `declines` action, as load_home reads
     its backlog; an unreadable one reports no declines, so its requests are still sent.
     """
