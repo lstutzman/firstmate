@@ -71,12 +71,18 @@ LINE_RE='(^|\n)Fixes-regression-from: https://[^ \n]+/pull/[0-9]+'
 
 rows=()
 failed=0
+errf=$(mktemp)
+trap 'rm -f "$errf"' EXIT
 for repo in "${REPOS[@]}"; do
-  if ! raw=$(gh repo view "$repo" --json nameWithOwner 2>&1) \
-      || ! raw=$(gh pr list --repo "$repo" --state merged --search "merged:$SINCE..$UNTIL" --limit "$LIMIT" \
-      --json number,title,body 2>&1); then
+  rc=0
+  raw=$(gh repo view "$repo" --json nameWithOwner 2>"$errf") || rc=$?
+  [ "$rc" -ne 0 ] || raw=$(gh pr list --repo "$repo" --state merged --search "merged:$SINCE..$UNTIL" --limit "$LIMIT" \
+    --json number,title,body 2>"$errf") || rc=$?
+  if [ "$rc" -ne 0 ]; then
     failed=1
-    rows+=("$(jq -cn --arg repo "$repo" --arg error "$(printf '%s' "$raw" | head -1)" '{repo:$repo,error:$error}')")
+    # gh's hint block (a "hint:" line and the indented lines after it) is not the error.
+    err=$(awk '/^hint:/{h=1;next} h&&/^[ \t]/{next} {h=0} NF{print;exit}' "$errf")
+    rows+=("$(jq -cn --arg repo "$repo" --arg error "${err:-gh exited $rc}" '{repo:$repo,error:$error}')")
     continue
   fi
   rows+=("$(printf '%s' "$raw" | jq -c --arg repo "$repo" --argjson limit "$LIMIT" --arg re "$LINE_RE" '
