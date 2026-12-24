@@ -28,8 +28,8 @@
 # prior-record-kept-agent-dead; any other rollback, or an unreadable or unknown
 # phase, counts as in progress), its latest status event (ignoring merge-handoff lines) is a stamped
 # done line, its only open decision is at most its own merge-handoff wait, and
-# its steering inbox holds no unhandled message and no handled one written after
-# that done line. A parked task (bin/fm-tree-park.sh) meets this too. Its
+# its steering inbox holds no unhandled message and no handled steer after that
+# done line (fm_office_steer_after in bin/fm-office-authority-lib.sh). A parked task (bin/fm-tree-park.sh) meets this too. Its
 # recorded workspace must then pass every restored-shell ownership and topology
 # check above except absent metadata: its title must match exactly one journal
 # in this home and that journal must be the task's own, a version 2 binding must

@@ -613,7 +613,8 @@ fm_office_steer_after() {  # <msg> <epoch>
 }
 
 # 0 when task <id>'s steering inbox holds no unhandled message and no handled
-# one written after <epoch>, so no steer reached the worker since its done line.
+# steer after <epoch> (fm_office_steer_after), so no steer reached the worker
+# since its done line.
 fm_office_inbox_quiet_since() {  # <state-dir> <id> <epoch>
   local msg
   for msg in "$1/$2.inbox"/*.msg; do
@@ -636,7 +637,7 @@ fm_office_file_mtime() {  # <file>
 }
 
 # 0 when task <id>'s steering inbox holds no unhandled message, and every handled
-# one written after <epoch> was filed at least <window> seconds ago. Taking a
+# steer after <epoch> (fm_office_steer_after) was filed at least <window> seconds ago. Taking a
 # steer moves it into handled/ before the worker acts on it, and mv keeps its
 # mtime, so the mtime is when the steer was sent: a taken steer holds the lane
 # for one <window>, then it says nothing more about the PR.
