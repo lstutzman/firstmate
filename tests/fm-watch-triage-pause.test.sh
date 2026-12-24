@@ -2696,6 +2696,7 @@ test_failed_steer_count_ignores_a_corrupt_value() {
   printf '#!/usr/bin/env bash\necho "error: pane is gone" >&2\nexit 1\n' > "$dir/fake-send.sh"
   printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
   at=$(sed -n 's/^at=//p' "$state/parked.job-wait")
+  # shellcheck disable=SC2016 # The planted value must reach the file with its substitution unexpanded.
   printf 'at=%s\ntries=a[$(touch %s/pwned)]\n' "$at" "$dir" > "$state/.job-wait-steer-failed-parked"
   FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=60 job_wait_round "$dir" absorb \
     || fail "a corrupt count surfaced"
