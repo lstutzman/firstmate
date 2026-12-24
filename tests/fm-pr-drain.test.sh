@@ -567,6 +567,23 @@ test_a_stack_counts_once() {
   pass "a stack counts once at its bottom PR; staging, closed-base and unrelated PRs count as before"
 }
 
+test_a_release_promotion_pr_is_left_out() {
+  local promo="(9,'release/v1.88.0-promote','main')" six="(1,'a','main'),(2,'b','main'),(3,'c','main'),(4,'d','main'),(5,'e','main'),(6,'f','main')"
+  assert_equals "open o/r 1" "$(stack_count "[(1,'a','main'),$promo]")" "a release promotion PR into main was counted by open"
+  assert_equals "open o/r 1
+head a" "$("$DRAIN" branch-prs "$PROJECT")" "a release promotion PR into main was counted by branch-prs"
+  assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),(9,'release/v1.88.0-promote','staging')]")" "a release/*-promote head into another base stopped counting"
+  assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),(9,'release/v1.88.0','main')]")" "another release/ head into main stopped counting"
+  assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),(9,'hotfix/x','main')]")" "a hotfix into main stopped counting"
+  assert_equals "open o/r 1" "$(stack_count "[(1,'a','main'),(9,'staging','release/v1.88.0-promote')]")" "a staging head into another base was counted as work"
+  assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),$promo,(10,'b','release/v1.88.0-promote')]")" "a PR based on the release promotion branch was folded into it"
+  open_prs 8 0
+  assert_equals "on o/r 8" "$(state_r)" "8 eligible PRs did not read on"
+  stack_count "[$six,$promo]" >/dev/null
+  assert_equals "off o/r 6" "$(state_r)" "6 eligible PRs plus a release promotion PR did not lift the drain"
+  pass "a release/*-promote PR into main is left out of state, open and branch-prs; the near misses still count"
+}
+
 test_config_pr_drain_off_switches_only_the_drain_off() {
   local i args=()
   for ((i = 0; i < 96; i++)); do args+=(3); done
@@ -1079,6 +1096,7 @@ fm_test_run \
   test_a_pile_is_left_out_and_its_members_count_in_every_subcommand \
   test_a_pile_is_left_out_whatever_its_body_title_or_draft_state \
   test_a_stack_counts_once \
+  test_a_release_promotion_pr_is_left_out \
   test_config_pr_drain_off_switches_only_the_drain_off \
   test_brief_carries_the_ci_slots_gate_only_when_slots_are_declared \
   test_slots_classes_are_the_urgent_and_landing_ones \

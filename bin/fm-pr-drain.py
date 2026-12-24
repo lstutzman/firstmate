@@ -24,7 +24,7 @@ and 8). The drain applies
 only to the projects the home's config/pr-drain-projects lists (one registered project name per line, `#` comments allowed;
 same config directory and inheritance as config/ci-slots); any other project reads `off <owner/repo> <n> (not in
 config/pr-drain-projects: ...)` however many PRs it has, and so does every project when the file is absent. An eligible PR is
-a ready (non-draft) open PR that is not a promotion PR (head branch `staging`) and does not carry the label `held`. The label
+a ready (non-draft) open PR that is not a promotion PR (head branch `staging`, or base `main` with head `release/*-promote`) and does not carry the label `held`. The label
 is the one hold signal: a PR waiting for the captain's merge word, held for a release day (Wednesday) or held for another
 home's wait is left out only when its holding home labels it. No local task record or cached home summary is read, so every
 home on every machine counts the same PRs from the same GitHub list.
@@ -159,6 +159,8 @@ THRESHOLD = 8
 # accepting its recommendation (a): keep the start at 8 and lift the drain only at 6.
 LIFT = 6
 PROMOTION_HEAD = 'staging'
+# FLEET-979: a release is promoted into main from a branch such as release/v1.88.0-promote.
+RELEASE_PROMOTE = re.compile(r'release/.+-promote')
 # The drain record (FLEET-636): one repository label whose description is the side, `on` or `off`. GitHub holds it, so every
 # home on every machine reads and writes the same record.
 DRAIN_LABEL = 'fm-pr-drain'
@@ -215,12 +217,17 @@ def repo_of(project):
     return match.group(1) if match else None
 
 
+def is_promotion(head, base):
+    """A promotion PR: head `staging` into any base, or a release promotion (base `main`, head `release/<x>-promote`)."""
+    return head == PROMOTION_HEAD or (base == 'main' and bool(RELEASE_PROMOTE.match(head or '')))
+
+
 def normal(pr):
     """One PR from `gh pr list --json` as the fields every count reads."""
     return {'number': pr.get('number'), 'createdAt': pr.get('createdAt'), 'closedAt': pr.get('closedAt'),
             'isDraft': bool(pr.get('isDraft')), 'url': pr.get('url') or '', 'head': pr.get('headRefName') or '',
             'base': pr.get('baseRefName') or '',
-            'body': pr.get('body') or '', 'promotion': pr.get('headRefName') == PROMOTION_HEAD,
+            'body': pr.get('body') or '', 'promotion': is_promotion(pr.get('headRefName'), pr.get('baseRefName')),
             'labelHeld': any(label.get('name') == HELD_LABEL for label in pr.get('labels') or [])}
 
 
