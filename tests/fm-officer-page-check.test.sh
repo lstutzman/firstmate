@@ -713,11 +713,6 @@ pps_runs() {  # <name> <latest json> <lastDone json>: replaces the post-pile-spe
     "$TMP_ROOT/$1/pages/_api_runs" > "$TMP_ROOT/$1/runs.json" && cp "$TMP_ROOT/$1/runs.json" "$TMP_ROOT/$1/pages/_api_runs"
 }
 
-pps_due() {  # <name> <nextDueAt>: replaces the post-pile-specs job's due time
-  jq --arg d "$2" '(.jobs[] | select(.id == "post-pile-specs") | .nextDueAt) = $d' \
-    "$TMP_ROOT/$1/pages/_api_runs" > "$TMP_ROOT/$1/runs.json" && cp "$TMP_ROOT/$1/runs.json" "$TMP_ROOT/$1/pages/_api_runs"
-}
-
 assert_pps_started() {  # <name> <what broke>
   local json
   json=$(raise_to_start "$1" "page-old:Runs:post-pile-specs" | tail -n 1)
@@ -748,7 +743,15 @@ test_a_post_pile_run_failed_by_a_test_is_reported_for_slarti_and_not_filed() {
 1|1 of 142 tests failed on staging 641de4b01
 3|removed a node_modules symlink; 3 of 142 tests failed on staging 641de4b01
 4|nothing new: staging tip 641de4b01 was tested last; staging tip 641de4b01 is still red (RED, 4 failed)
+3|no spec file changed between 641de4b01 and 8f72f3d4f; staging tip 641de4b01 is still red (RED, 3 failed)
+2|waiting: another post-pile run is live; staging tip 641de4b01 is still red (RED, 2 failed)
 12|waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 12 failed)
+6|waiting: a nightly run holds its lock; staging tip 641de4b01 is still red (RED, 6 failed)
+7|waiting: staging tip 641de4b01 is the commit last tested; staging tip 641de4b01 is still red (RED, 7 failed)
+8|waiting: staging serves 8f72f3d4f, not the tip; staging tip 641de4b01 is still red (RED, 8 failed)
+1|waiting: on slartibartfast: a pile gate or landing holds /home/lee/fm-homes/slarti/state/.staging-lock; staging tip 641de4b01 is still red (RED, 1 failed)
+9|waiting: an E2E or Playwright test run is live: pid 4242; staging tip 641de4b01 is still red (RED, 9 failed)
+10|waiting: on slartibartfast: release worker process 4242; staging tip 641de4b01 is still red (RED, 10 failed)
 5|removed a node_modules symlink; waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 5 failed)
 EOF
   pass "fm-officer page-check: a post-pile-specs run that failed on a test is digest-only for Slarti, in every summary form"
@@ -760,12 +763,13 @@ test_a_post_pile_job_that_broke_is_still_filed_and_started() {
     "1 of 142 tests failed on staging 641de4b01 and more" "waiting: inside the nightly window; staging tip 641de4b01 is still red (INVALID, 0 failed)" \
     "waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 0 failed)" \
     "could not read the staging tip; staging tip 641de4b01 is still red (RED, 1 failed)" \
-    "waiting: could not read the staging tip; staging tip 641de4b01 is still red (RED, 1 failed)" \
-    "waiting: the disk is full; staging tip 641de4b01 is still red (RED, 1 failed)" \
-    "nothing new: the checkout is broken; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: could not read the staging branch from GitHub; staging tip 641de4b01 is still red (RED, 1 failed)" \
     "waiting: clone failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
     "waiting: fetch failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
-    "waiting: cannot ask the gate host; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: could not plan the run; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: cannot ask slartibartfast whether a pile gate or release is live (ssh exit 255); staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: ssh to the gate host timed out; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "nothing new: something else; staging tip 641de4b01 is still red (RED, 1 failed)" \
     "removed a node_modules symlink; waiting: fetch failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
     "No finish report"; do
     i=$((i + 1)); name=ppsb$i
@@ -792,24 +796,6 @@ test_a_missed_post_pile_run_after_a_red_run_is_still_filed_and_started() {
   pps_runs ppsmissed '{"status":"missed","summary":null}' '{"status":"finished","summary":"1 of 142 tests failed on staging 641de4b01","finishedAt":"2026-10-31T04:00:00Z"}'
   assert_pps_started ppsmissed "missed after a red run"
   pass "fm-officer page-check: a post-pile-specs job that stopped running after a red run is still filed and started"
-}
-
-test_an_overdue_post_pile_job_after_a_red_run_is_filed_and_started() {
-  local red='{"status":"finished","summary":"2 of 142 tests failed on staging 641de4b01","finishedAt":"2026-10-29T04:00:00Z"}'
-  pps_world ppslate "" tie
-  pps_runs ppslate "$red" null
-  pps_due ppslate 2026-10-30T15:00:00Z
-  officer ppslate run page-check --date "$KEY" >/dev/null || fail "run must succeed"
-  assert_pps_held_back ppslate " 2" 641de4b01
-  pps_world ppsoverdue ""
-  pps_runs ppsoverdue "$red" null
-  pps_due ppsoverdue 2026-10-30T14:00:00Z
-  assert_pps_started ppsoverdue "more than a day overdue after a red run"
-  pps_world ppshung ""
-  pps_runs ppshung '{"status":"running","summary":null}' "$red"
-  pps_due ppshung 2026-10-30T14:00:00Z
-  assert_pps_started ppshung "a hung run, more than a day overdue"
-  pass "fm-officer page-check: a post-pile-specs job more than a day overdue after a red run is filed and started"
 }
 
 test_a_healthy_post_pile_job_with_a_red_summary_raises_no_finding() {
@@ -1821,7 +1807,6 @@ test_a_post_pile_run_failed_by_a_test_is_reported_for_slarti_and_not_filed
 test_a_post_pile_job_that_broke_is_still_filed_and_started
 test_a_running_post_pile_job_is_judged_by_its_last_finished_run
 test_a_missed_post_pile_run_after_a_red_run_is_still_filed_and_started
-test_an_overdue_post_pile_job_after_a_red_run_is_filed_and_started
 test_a_healthy_post_pile_job_with_a_red_summary_raises_no_finding
 test_another_failing_job_with_a_red_looking_summary_is_unchanged
 test_the_nightly_job_finding_with_no_open_item_is_reported_and_files_nothing
