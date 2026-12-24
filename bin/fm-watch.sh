@@ -2904,7 +2904,7 @@ job_wait_steer_if_done() {  # <task>
   # A plain text steer: fm-send's --notice is for secondmates only and refuses a crew task.
   # stdout is dropped, stderr kept: its last line says why a refused steer failed.
   if ! err=$("${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
-    "${FM_JOB_WAIT_END_NOTICE}$log now ends with '$shown'. Read the log and carry on. Next time, start a run_in_background or Monitor wait so the end of the job wakes you." \
+    "${FM_JOB_WAIT_END_NOTICE}$log now ends with '$shown'. Read the log and carry on. If you start another job, reviewer or subagent and end your turn, first write a new paused line with --wait-job for it: this one is over, and your home is woken each time. Next time, start a run_in_background or Monitor wait so the end of the job wakes you." \
     2>&1 >/dev/null </dev/null); then
     err=$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)
     triage_log "steer to $task failed: ${err:-no error output}; its declared job log ends with the done marker, retrying at the next check"
