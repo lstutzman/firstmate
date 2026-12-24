@@ -942,12 +942,16 @@ test_a_refusal_shows_the_checks_reason_not_ghs_hint() {
   ev_limit_file hintout "$GH_HINT_CMD; echo 'deferred: PR 30 waits for the sign-off'; exit 3"
   reason=$(ev_run_limit hintout) && fail "a failing check with a hint was accepted"
   assert_contains "$reason" "refused https://github.com/o/r/pull/30 at abc123: deferred: PR 30 waits for the sign-off" \
-    "the stdout reason did not come first"
+    "the stdout reason after the hint was lost"
   assert_not_contains "$reason" "hint:" "gh's hint reached the refusal"
   ev_limit_file hinterr "$GH_HINT_CMD; echo 'deferred: reason on stderr' >&2; exit 3"
   reason=$(ev_run_limit hinterr) && fail "a failing check with a hint and a stderr reason was accepted"
   assert_contains "$reason" "abc123: deferred: reason on stderr" "the stderr reason after the hint was lost"
   assert_not_contains "$reason" "hint:" "gh's hint reached the stderr-reason refusal"
+  ev_limit_file hintchecks "${GH_HINT_CMD/this pull request to be reviewed, merged, or closed/the checks of this pull request to finish}; echo 'deferred: checks still run' >&2; exit 3"
+  reason=$(ev_run_limit hintchecks) && fail "a failing check with gh's checks hint was accepted"
+  assert_contains "$reason" "abc123: deferred: checks still run" "the reason after gh's checks hint was lost"
+  assert_not_contains "$reason" "hint:" "gh's checks hint reached the refusal"
   ev_limit_file erronly "echo 'deferred: only stderr' >&2; exit 3"
   reason=$(ev_run_limit erronly) && fail "a stderr-only failure was accepted"
   assert_contains "$reason" "abc123: deferred: only stderr" "a stderr-only reason was lost"
@@ -960,7 +964,7 @@ test_a_refusal_shows_the_checks_reason_not_ghs_hint() {
   ev_limit_file hintpass "$GH_HINT_CMD; echo 'noise'"
   reason=$(ev_run_limit hintpass) || fail "a passing check with a hint was refused"
   [ -z "$reason" ] || fail "a passing check was not silent"
-  pass "a refusal shows the check's reason (stdout first, then stderr) with gh's hint dropped"
+  pass "a refusal shows the check's reason on stdout or stderr with gh's hints dropped"
 }
 
 test_external_forge_is_direct_pr_only() {
