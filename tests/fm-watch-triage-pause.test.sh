@@ -2551,10 +2551,19 @@ test_job_wait_steer_skipped_when_status_changes_during_log_read() {
   local dir state
   dir=$(job_done_steer_case job-done-moved-on $'compiling\n== done' 0)
   state="$dir/state"
-  printf '#!/usr/bin/env bash\nprintf "done [at=%%s]: finished\\n" "$(date +%%s)" >> "%s/parked.status"\nexec /usr/bin/tail "$@"\n' "$state" > "$dir/fakebin/tail"
+  cat > "$dir/fakebin/tail" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *run4.log*)
+  printf 'done [at=%s]: finished\n' "\$(date +%s)" >> "$state/parked.status"
+  : > "$dir/log-read" ;;
+esac
+exec /usr/bin/tail "\$@"
+EOF
   chmod +x "$dir/fakebin/tail"
   printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
-  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb >/dev/null 2>&1 || true
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" exit \
+    || fail "the watcher did not surface the status line written during the log read"
+  [ -e "$dir/log-read" ] || fail "the watcher never read the job log"
   grep -q '^done ' "$state/parked.status" || fail "the fake log read never moved the status on"
   [ ! -s "$dir/send.log" ] || fail "a worker that moved on during the log read was steered: $(cat "$dir/send.log")"
   [ ! -e "$state/.job-wait-steered-parked" ] || fail "the skipped steer was recorded as sent"
