@@ -112,7 +112,7 @@ A project the PR drain lists starts no new ship while its working branches are a
 The cap is `2 x THRESHOLD` in [`bin/fm-pr-drain.py`](../../bin/fm-pr-drain.py) (`branch-cap` prints it), so it follows the PR cap and is currently 16.
 The count has three parts, summed across every home:
 
-- The repository's open PRs (`bin/fm-pr-drain.py branch-prs`): every open PR except a promotion PR (head `staging`, or base `main` with head `release/*-promote`) and a landing pile, drafts and held PRs included.
+- The repository's open PRs (`bin/fm-pr-drain.py branch-prs`): every open PR except a promotion PR (defined under [PR drain](#pr-drain-open-pr-drain-rule)) and a landing pile, drafts and held PRs included.
 - Parked branches: a task record with `ready_branch=` and no `pr=` ([`bin/fm-ready-branch.sh`](../../bin/fm-ready-branch.sh)), a pushed branch with no PR.
 - Ships in flight: a ship record with neither `pr=` nor `ready_branch=`.
 
@@ -156,8 +156,8 @@ No file means no check.
 The parked-branch flow stays in the brief, [`bin/fm-ready-branch.sh`](../../bin/fm-ready-branch.sh) and [ship landing](../../.agents/skills/ship-landing/SKILL.md): while `gate` prints `hold` or `unknown`, the worker pushes the branch, reports `done: branch <branch> pushed, no PR (CI slots)` and stops, and firstmate records it with `bin/fm-ready-branch.sh <task> <branch>` and releases it when `gate`, run with that task's id, prints `open`.
 A `--no-pr` task is never parked or released: its brief tells the worker to push the branch whatever `gate` prints and report `done: branch <branch> pushed, no PR (no-PR order)`, which is the task's finished outcome; nobody opens a pull request for it.
 `bin/fm-pr-drain.py state` and `open` count eligible PRs through one function, so they read the same PRs. A landing pile (a PR whose head branch starts `landing/pile-`, draft or ready) is a landing vehicle, not work, so it is never counted, whatever its title or body says; the member PRs it carries stay open and count on their own as ordinary PRs.
-A stack counts once: an open PR whose base branch is the head branch of another open PR folds into the bottom PR of its chain, and that bottom PR's draft and `held` state decide the whole stack; a PR based on `staging`, or on a branch whose PR is closed or merged, counts on its own, and the [branch cap](#branch-cap-configpr-drain-projects) still counts each member.
-A draft PR is left out because GitHub says so (`isDraft`), and a promotion PR because its head branch is `staging` or it is a release promotion (base `main`, head `release/*-promote`).
+A stack counts once: an open PR whose base branch is the head branch of another open PR folds into the bottom PR of its chain, and that bottom PR's draft and `held` state decide the whole stack; a PR based on `staging` or another promotion PR's head branch, or on a branch whose PR is closed or merged, counts on its own, and the [branch cap](#branch-cap-configpr-drain-projects) still counts each member.
+A draft PR is left out because GitHub says so (`isDraft`), and a promotion PR because of its branches ([PR drain](#pr-drain-open-pr-drain-rule) defines it).
 A held PR (Slarti's Wednesday pile, a PR waiting for the captain's merge word) carries the GitHub label `held` (`HELD_LABEL` in `bin/fm-pr-drain.py`, the one definition).
 The `held` label is the one hold record the drain and CI-slot counts read, and the only thing that leaves a ready PR out of them (the drain's eligible count and `open`, P).
 A home holding a PR for the captain, waiting for Lee's merge word, sets the label at hold time, and the same home removes it when the hold ends; firstmate sets and removes nothing until automatic labelling, tracked as FLEET-635, lands.
@@ -298,7 +298,7 @@ The project's merger lands each PR, and `bin/fm-pr-merge.sh --stack` merges a Gi
 GitHub retargets the child to the parent's base only when the parent's head branch is deleted on merge, so the Definition of done tells the worker to retarget a PR still based on a merged or deleted parent branch with `gh pr edit <n> --base <parent's base>` and recheck it before it reports the PR ready.
 The single-PR path of `bin/fm-pr-merge.sh` also refuses a GitHub PR whose base is a merged, closed or deleted parent branch, and prints that retarget command.
 A base counts as a dead parent only while its current tip is still the head of a merged or closed PR, so a trunk that has taken commits since a release PR from it merged is live.
-The repository's default branch and the promotion head (`PROMOTION_HEAD` in `bin/fm-pr-drain.py`, read with `bin/fm-pr-drain.py promotion-head`) are never refused, so PRs into `staging` keep merging right after a promotion PR merges.
+The repository's default branch and the `staging` promotion head (`PROMOTION_HEAD` in `bin/fm-pr-drain.py`, read with `bin/fm-pr-drain.py promotion-head`) are never refused, so PRs into `staging` keep merging right after a promotion PR merges.
 
 ## PR text selection (data/projects.md pr= token)
 

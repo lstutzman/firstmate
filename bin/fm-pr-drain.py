@@ -69,7 +69,7 @@ CI slots (config/ci-slots; bin/fm-project-capacity-lib.sh owns it), from one `gh
   unknown <owner/repo> <why>   GitHub could not be read
   none                         the clone's origin is not on github.com
 thresholds prints `start <THRESHOLD> lift <LIFT>`, the two bounds, for bin/fm-fleet-alarm.py's drain notices.
-promotion-head prints PROMOTION_HEAD, the promotion PRs' head branch, for bin/fm-pr-merge.sh's dead-base guard.
+promotion-head prints PROMOTION_HEAD (`staging`), never a release/*-promote head, for bin/fm-pr-merge.sh's dead-base guard.
 branch-cap prints the working-branch cap, 2 x the PR cap THRESHOLD (Lee, main chat, 2026-12-06T13:55:34Z: "Limit the number of
 working branches on PC2 to 2X the available PR slots - ~16"). branch-prs prints the first of the cap's three parts, from one
 `gh pr list` read: every open PR of the clone's repository that is a working branch, drafts and held PRs included, and
@@ -247,8 +247,8 @@ def open_prs(project):
 def fold_stacks(prs):
     """A stack counts once (Lee, main chat, 2026-12-13T15:24:29Z: "a"): an open PR whose base branch is the head branch of
     another open PR joins that PR's chain, and only the bottom PR of the chain stays in the list, so the bottom's draft and
-    held state decide the whole stack. A promotion PR (head `staging`) is never a chain's bottom, so a PR based on staging
-    stays its own. A base whose PR is closed or merged is not in the list, so that PR counts normally. The branch cap reads
+    held state decide the whole stack. A promotion PR (is_promotion) is never a chain's bottom, so a PR based on its
+    head branch stays its own. A base whose PR is closed or merged is not in the list, so that PR counts normally. The branch cap reads
     the unfolded list."""
     owner = {}
     for pr in prs:
