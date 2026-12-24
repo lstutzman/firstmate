@@ -418,6 +418,17 @@ printf 'schema=1\nat=1970-01-01T00:30:00Z\n' > "$FM_STATE_OVERRIDE/$ID.inbox/han
 reset_finished; mkdir -p "$FM_STATE_OVERRIDE/$ID.inbox/handled"
 printf 'schema=1\nat=1970-01-01T00:10:00Z\n' > "$FM_STATE_OVERRIDE/$ID.inbox/handled/001.msg"
 assert_finished_closed "steer handled before done" no-agent
+# The watcher's own "declared job wait is over" notice says a log ended; it never makes a done line stale.
+AUTO_STEER='Your declared job wait is over: /tmp/run.log now ends with '"'"'== done'"'"'. Read the log and carry on.'
+write_handled_msg() { # <epoch-iso> <body>
+  mkdir -p "$FM_STATE_OVERRIDE/$ID.inbox/handled"
+  printf 'schema=fm-task-inbox.v1\nat=%s\nbody-terminator=1\n--\n%s\n' "$1" "$2" > "$FM_STATE_OVERRIDE/$ID.inbox/handled/001.msg"
+}
+reset_finished; write_handled_msg 1970-01-01T00:16:40Z "$AUTO_STEER"; assert_finished_closed "automatic job-wait notice in the done second" no-agent
+reset_finished; write_handled_msg 1970-01-01T00:16:45Z "$AUTO_STEER"; assert_finished_closed "automatic job-wait notice after done" no-agent
+reset_finished; write_handled_msg 1970-01-01T00:16:40Z 'restack onto main'; assert_finished_preserved "ordinary steer in the done second"
+reset_finished; mkdir -p "$FM_STATE_OVERRIDE/$ID.inbox"
+printf 'schema=fm-task-inbox.v1\nat=1970-01-01T00:16:45Z\n--\n%s\n' "$AUTO_STEER" > "$FM_STATE_OVERRIDE/$ID.inbox/001.msg"; assert_finished_preserved "unhandled automatic notice"
 reset_finished; write_finished_meta secondmate; assert_finished_preserved "secondmate"
 reset_finished; write_finished_meta ship "$WS" "$PANE" tmux; assert_finished_preserved "non-Herdr backend"
 reset_finished; write_finished_meta ship w9 w9:p1; assert_finished_preserved "record names another workspace"

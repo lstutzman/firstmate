@@ -2868,6 +2868,7 @@ job_wait_known_end() {  # <last-line>
 job_wait_steer_if_done() {  # <task>
   local task=$1 rec check sent failed tries win reason
   local last at log marker host rest tail_out last_line err shown
+  declare -F fm_office_msg_is_job_wait_end >/dev/null || . "$SCRIPT_DIR/fm-office-authority-lib.sh"
   rec="$STATE/$task.job-wait"; check="$STATE/.job-wait-check-$task"; sent="$STATE/.job-wait-steered-$task"
   [ -f "$rec" ] || return 0
   last=$(status_wait_line "$STATE/$task.status")
@@ -2897,10 +2898,12 @@ job_wait_steer_if_done() {  # <task>
   last_line=$(printf '%s\n' "$tail_out" | grep -v '^[[:space:]]*$' | tail -n 1)
   shown=$marker
   case "$last_line" in *"$marker"*) ;; *) job_wait_known_end "$last_line" || return 0; shown=$JOB_WAIT_KNOWN_END ;; esac
+  # The log read above can take 20 s over ssh: a worker that has written a newer line is no longer waiting.
+  [ "$(status_wait_line "$STATE/$task.status")" = "$last" ] || return 0
   # A plain text steer: fm-send's --notice is for secondmates only and refuses a crew task.
   # stdout is dropped, stderr kept: its last line says why a refused steer failed.
   if ! err=$("${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
-    "Your declared job wait is over: $log now ends with '$shown'. Read the log and carry on. Next time, start a run_in_background or Monitor wait so the end of the job wakes you." \
+    "${FM_JOB_WAIT_END_NOTICE}$log now ends with '$shown'. Read the log and carry on. Next time, start a run_in_background or Monitor wait so the end of the job wakes you." \
     2>&1 >/dev/null </dev/null); then
     err=$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)
     triage_log "steer to $task failed: ${err:-no error output}; its declared job log ends with the done marker, retrying at the next check"

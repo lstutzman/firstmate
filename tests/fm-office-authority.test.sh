@@ -247,6 +247,31 @@ test_parked_ready_branch_steered_back_counts() {
   pass "a parked ready branch steered back into work counts"
 }
 
+# fm_office_inbox_quiet_since and fm_office_inbox_steer_settled, for a done line at epoch 1000.
+AUTO_STEER="Your declared job wait is over: /tmp/run.log now ends with '== done'. Read the log and carry on."
+inbox_verdicts() {  # <handled-at-epoch> <body> -> "<quiet rc> <settled rc>"
+  local s="$TMP_ROOT/inbox-verdict" q=0 t=0
+  rm -rf "$s"; mkdir -p "$s/w.inbox/handled"
+  printf 'schema=fm-task-inbox.v1\nat=%s\nbody-terminator=1\n--\n%s\n' "$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ)" "$2" > "$s/w.inbox/handled/0001.msg"
+  bash -c '. "$3"; . "$1"; fm_office_inbox_quiet_since "$2" w 1000' _ "$LIB" "$s" "$ROOT/bin/fm-classify-lib.sh" || q=$?
+  bash -c '. "$3"; . "$1"; fm_office_inbox_steer_settled "$2" w 1000 0' _ "$LIB" "$s" "$ROOT/bin/fm-classify-lib.sh" || t=$?
+  printf '%s %s\n' "$q" "$t"
+}
+
+test_automatic_job_wait_notice_is_not_a_steer_after_done() {
+  assert_equals "0 0" "$(inbox_verdicts 1000 "$AUTO_STEER")" "automatic notice in the done second"
+  assert_equals "0 0" "$(inbox_verdicts 1004 "$AUTO_STEER")" "automatic notice seconds after done"
+  assert_equals "1 0" "$(inbox_verdicts 1000 'restack onto main')" "ordinary steer in the done second"
+  assert_equals "1 0" "$(inbox_verdicts 1004 "Note: $AUTO_STEER")" "a steer that merely quotes the notice"
+  local s="$TMP_ROOT/inbox-verdict"
+  printf 'schema=fm-task-inbox.v1\nat=2999-01-01T00:00:00Z\n--\n%s\n' "$AUTO_STEER" > "$s/w.inbox/handled/0001.msg"
+  printf 'x\n' > "$s/w.inbox/0002.msg"
+  bash -c '. "$3"; . "$1"; fm_office_inbox_quiet_since "$2" w 1000' _ "$LIB" "$s" "$ROOT/bin/fm-classify-lib.sh" && fail "an unhandled automatic notice did not block"
+  rm "$s/w.inbox/0002.msg"; printf 'garbage\n' > "$s/w.inbox/handled/0001.msg"
+  bash -c '. "$3"; . "$1"; fm_office_inbox_quiet_since "$2" w 1000' _ "$LIB" "$s" "$ROOT/bin/fm-classify-lib.sh" && fail "an unreadable handled message did not count as later"
+  pass "the automatic job-wait notice never counts as a steer after the done line; real steers, unreadable ones and unhandled ones still do"
+}
+
 test_parked_ready_branch_counts_on_any_doubt() {
   local s="$TMP_ROOT/parked-doubt-state"
   parked_world "$s"
@@ -451,6 +476,7 @@ test_admission_digest_matches_a_byte_identical_office_copy
 test_live_tasks
 test_parked_ready_branches_hold_no_place
 test_parked_ready_branch_steered_back_counts
+test_automatic_job_wait_notice_is_not_a_steer_after_done
 test_parked_ready_branch_counts_on_any_doubt
 test_payload_resolves_only_the_destination
 test_payload_errors

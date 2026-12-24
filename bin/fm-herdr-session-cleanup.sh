@@ -460,7 +460,7 @@ EOF
   done
   for msg in "$STATE/$id.inbox/handled"/*.msg; do
     [ -e "$msg" ] || [ -L "$msg" ] || continue
-    ! fm_office_msg_after "$msg" "$done_at" || return 1
+    ! fm_office_steer_after "$msg" "$done_at" || return 1
   done
 }
 
