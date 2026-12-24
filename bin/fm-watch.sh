@@ -148,6 +148,9 @@
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
 #                          steering-inbox recovery; bin/fm-task-inbox-lib.sh owns
 #                          delivery-attempt, busy-deferral, and unavailable-endpoint policy
+#   stale: <window> (job wait over, steer failed 3 times: ...)
+#                          a declared job wait has ended but the worker cannot be
+#                          told; once per declaration (job_wait_steer_if_done)
 #   check: <script>: <out> authenticated check output, always actionable
 #   check: open decision overdue: <task> key=<key> age=<seconds>s
 #                          opt-in config/open-decision-reminders record-age

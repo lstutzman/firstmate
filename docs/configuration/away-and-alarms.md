@@ -329,10 +329,10 @@ This covers a worker that declared the wrong marker, or a job that ended with an
 For example, a file holding the single line `HEAVY-DONE ` (HEAVY-DONE followed by a space) ends every wait on a `dt-heavy.sh` log, whether the run ended with `HEAVY-DONE 0` or `HEAVY-DONE 75`.
 List a line only when nothing that prints it goes on to write more output: a script that prints a result line and then keeps running would wake the worker too early.
 
-The watcher also wakes the supervisor once when a steer fails for the third time in one declared wait, naming the send error and the log; `bin/fm-wake-summary.sh` marks that wake as needing action.
+The watcher also wakes the supervisor once when a steer fails for the third time in one declared wait, naming the send error and the log; `bin/fm-wake-summary.sh` marks that wake as needing action, and the away-mode daemon escalates it even though the worker's status still declares a wait.
 `fm-status.sh` refuses a `--wait-marker` that ends in a zero result, such as `NET-RC=0`, because a failed run would never print it.
 
-With the file absent, only the declared marker ends a wait, as before.
+With the file absent, only the declared marker ends a wait.
 The file is a home-local preference and is not inherited by secondmate homes.
 `bin/fm-watch.sh`'s `job_wait_known_end` owns the match and `job_wait_steer_if_done` owns the steer and the failure count.
 
