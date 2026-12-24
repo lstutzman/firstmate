@@ -696,6 +696,130 @@ test_an_unreadable_item_list_is_not_read_as_no_open_item() {
   pass "fm-officer page-check: an unreadable PC item list is reported as not read, and the next readable run recovers"
 }
 
+pps_world() {  # <name> <summary> [tie]: a failing post-pile-specs job whose latest finished run ends with <summary>; "tie" ledgers its finding to PC-4420
+  local name=$1 fp
+  linear_world "$name"
+  jq --arg s "$2" '.jobs += [{id: "post-pile-specs", label: "Post-pile specs", officer: "surgeon", state: "live", health: "failing", nextDueAt: "2026-11-01T00:00:00Z", latest: {status: "finished", summary: $s, finishedAt: "2026-10-31T04:00:00Z"}}]' \
+    "$TMP_ROOT/$name/pages/_api_runs" > "$TMP_ROOT/$name/runs.json"
+  cp "$TMP_ROOT/$name/runs.json" "$TMP_ROOT/$name/pages/_api_runs"
+  [ "${3:-}" = tie ] || return 0
+  fp=$(printf '%s\0%s\0%s' page-old Runs "page-old:Runs:post-pile-specs" | sha256sum | cut -d' ' -f1)
+  mkdir -p "$LW_HOME/data/officers/page-check"
+  jq -n --arg fp "$fp" '{($fp): "PC-4420"}' > "$LW_HOME/data/officers/page-check/filed-fingerprints.json"
+}
+
+pps_runs() {  # <name> <latest json> <lastDone json>: replaces the post-pile-specs job's latest and last finished runs
+  jq --argjson l "$2" --argjson d "$3" '(.jobs[] | select(.id == "post-pile-specs")) |= (.latest = $l | .lastDone = $d)' \
+    "$TMP_ROOT/$1/pages/_api_runs" > "$TMP_ROOT/$1/runs.json" && cp "$TMP_ROOT/$1/runs.json" "$TMP_ROOT/$1/pages/_api_runs"
+}
+
+assert_pps_started() {  # <name> <what broke>
+  local json
+  json=$(raise_to_start "$1" "page-old:Runs:post-pile-specs" | tail -n 1)
+  assert_equals "1" "$(jq '[.start_requests[] | select(.id == "page-old:Runs:post-pile-specs")] | length' "$json")" "a broken job ($2) is filed and started"
+}
+
+assert_pps_held_back() {  # <name> <expected count> <expected sha>
+  local json="$LW_HOME/data/officers/page-check/$KEY.json" f='.findings[] | select(.id == "page-old:Runs:post-pile-specs")'
+  assert_equals "1" "$(jq "[$f] | length" "$json")" "the finding is in the digest"
+  assert_equals "failed-spec" "$(jq -r "$f | .linear.action" "$json")" "it files no item"
+  assert_equals "null" "$(jq -r "$f | .linear.issue" "$json")" "and carries none"
+  assert_contains "$(jq -r "$f | .route" "$json")" "Slarti" "its route sends the failed spec to Slarti"
+  assert_contains "$(jq -r "$f | .evidence" "$json")" "$2 failed test(s) on staging $3" "its evidence carries the parsed count and commit"
+  assert_equals "0" "$(jq '[.start_requests[] | select(.id == "page-old:Runs:post-pile-specs")] | length' "$json")" "no start request is made"
+  assert_no_grep "post-pile-specs" "$FAKE_LINEAR_DIR/bodies" "no bundle line is filed"
+  assert_no_grep "PC-4420" "$FAKE_LINEAR_DIR/log" "an open bundle line is neither reopened nor bumped"
+}
+
+test_a_post_pile_run_failed_by_a_test_is_reported_for_slarti_and_not_filed() {
+  local name count summary i=0
+  while IFS='|' read -r count summary; do
+    i=$((i + 1)); name=pps$i
+    pps_world "$name" "$summary" tie
+    officer "$name" run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+    assert_pps_held_back "$name" " $count" 641de4b01
+    assert_contains "$(cat "$LW_HOME/data/officers/page-check/$KEY.md")" "Slarti" "the digest shows the Slarti route"
+  done <<'EOF'
+1|1 of 142 tests failed on staging 641de4b01
+3|removed a node_modules symlink; 3 of 142 tests failed on staging 641de4b01
+4|nothing new: staging tip 641de4b01 was tested last; staging tip 641de4b01 is still red (RED, 4 failed)
+3|no spec file changed between 641de4b01 and 8f72f3d4f; staging tip 641de4b01 is still red (RED, 3 failed)
+2|waiting: another post-pile run is live; staging tip 641de4b01 is still red (RED, 2 failed)
+12|waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 12 failed)
+6|waiting: a nightly run holds its lock; staging tip 641de4b01 is still red (RED, 6 failed)
+7|waiting: staging tip 641de4b01 is the commit last tested; staging tip 641de4b01 is still red (RED, 7 failed)
+8|waiting: staging serves 8f72f3d4f, not the tip; staging tip 641de4b01 is still red (RED, 8 failed)
+1|waiting: on slartibartfast: a pile gate or landing holds /home/lee/fm-homes/slarti/state/.staging-lock; staging tip 641de4b01 is still red (RED, 1 failed)
+9|waiting: an E2E or Playwright test run is live: pid 4242; staging tip 641de4b01 is still red (RED, 9 failed)
+10|waiting: on slartibartfast: release worker process 4242; staging tip 641de4b01 is still red (RED, 10 failed)
+5|removed a node_modules symlink; waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 5 failed)
+EOF
+  pass "fm-officer page-check: a post-pile-specs run that failed on a test is digest-only for Slarti, in every summary form"
+}
+
+test_a_post_pile_job_that_broke_is_still_filed_and_started() {
+  local name summary i=0
+  for summary in "INVALID: the Playwright report holds no tests (e2e.sh exit 1)" "" "something new nobody planned for" \
+    "1 of 142 tests failed on staging 641de4b01 and more" "waiting: inside the nightly window; staging tip 641de4b01 is still red (INVALID, 0 failed)" \
+    "waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 0 failed)" \
+    "could not read the staging tip; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: could not read the staging branch from GitHub; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: clone failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: fetch failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: could not plan the run; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: cannot ask slartibartfast whether a pile gate or release is live (ssh exit 255); staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: ssh to the gate host timed out; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "nothing new: something else; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "removed a node_modules symlink; waiting: fetch failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "No finish report"; do
+    i=$((i + 1)); name=ppsb$i
+    pps_world "$name" "$summary"
+    assert_pps_started "$name" "summary: $summary"
+  done
+  pass "fm-officer page-check: a post-pile-specs job with an INVALID, blank or unknown summary is still filed and started"
+}
+
+test_a_running_post_pile_job_is_judged_by_its_last_finished_run() {
+  local running='{"status":"running","summary":null}'
+  pps_world ppsrun "" tie
+  pps_runs ppsrun "$running" '{"status":"finished","summary":"2 of 142 tests failed on staging 641de4b01","finishedAt":"2026-10-31T04:00:00Z"}'
+  officer ppsrun run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  assert_pps_held_back ppsrun " 2" 641de4b01
+  pps_world ppsruninv ""
+  pps_runs ppsruninv "$running" '{"status":"finished","summary":"INVALID: the Playwright report holds no tests (e2e.sh exit 1)","finishedAt":"2026-10-31T04:00:00Z"}'
+  assert_pps_started ppsruninv "running after an INVALID run"
+  pass "fm-officer page-check: a running post-pile-specs job is judged by its last finished run"
+}
+
+test_a_missed_post_pile_run_after_a_red_run_is_still_filed_and_started() {
+  pps_world ppsmissed ""
+  pps_runs ppsmissed '{"status":"missed","summary":null}' '{"status":"finished","summary":"1 of 142 tests failed on staging 641de4b01","finishedAt":"2026-10-31T04:00:00Z"}'
+  assert_pps_started ppsmissed "missed after a red run"
+  pass "fm-officer page-check: a post-pile-specs job that stopped running after a red run is still filed and started"
+}
+
+test_a_healthy_post_pile_job_with_a_red_summary_raises_no_finding() {
+  local json
+  pps_world ppsok "1 of 142 tests failed on staging 641de4b01"
+  jq '(.jobs[] | select(.id == "post-pile-specs") | .health) = "working"' "$TMP_ROOT/ppsok/pages/_api_runs" > "$TMP_ROOT/ppsok/runs.json" \
+    && cp "$TMP_ROOT/ppsok/runs.json" "$TMP_ROOT/ppsok/pages/_api_runs"
+  officer ppsok run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$LW_HOME/data/officers/page-check/$KEY.json"
+  assert_equals "0" "$(jq '[.findings[] | select(.id == "page-old:Runs:post-pile-specs")] | length' "$json")" "a job whose health is not failing raises no finding"
+  pass "fm-officer page-check: a red summary on a job that is not failing raises no finding"
+}
+
+test_another_failing_job_with_a_red_looking_summary_is_unchanged() {
+  local json
+  pps_world otherjob "1 of 142 tests failed on staging 641de4b01"
+  jq '(.jobs[] | select(.id == "bad-job") | .latest) = {status: "finished", summary: "1 of 142 tests failed on staging 641de4b01", finishedAt: "2026-10-31T04:00:00Z"}' \
+    "$TMP_ROOT/otherjob/pages/_api_runs" > "$TMP_ROOT/otherjob/runs.json" && cp "$TMP_ROOT/otherjob/runs.json" "$TMP_ROOT/otherjob/pages/_api_runs"
+  officer otherjob run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$LW_HOME/data/officers/page-check/$KEY.json"
+  assert_not_contains "$(jq -r '.findings[] | select(.id == "page-old:Runs:bad-job") | .linear.issue' "$json")" "null" "another failing job is still filed"
+  pass "fm-officer page-check: only post-pile-specs gets the failed-spec treatment"
+}
+
 test_a_page_defect_pattern_is_remembered_once() {
   local home json day2
   linear_world patterns
@@ -1679,6 +1803,12 @@ test_a_closed_item_is_never_reopened
 test_a_settled_production_card_shown_again_starts_its_page_fix
 test_a_fix_in_a_reserved_class_is_held_for_lee
 test_the_nightly_job_finding_names_per_failure_items_and_files_no_umbrella
+test_a_post_pile_run_failed_by_a_test_is_reported_for_slarti_and_not_filed
+test_a_post_pile_job_that_broke_is_still_filed_and_started
+test_a_running_post_pile_job_is_judged_by_its_last_finished_run
+test_a_missed_post_pile_run_after_a_red_run_is_still_filed_and_started
+test_a_healthy_post_pile_job_with_a_red_summary_raises_no_finding
+test_another_failing_job_with_a_red_looking_summary_is_unchanged
 test_the_nightly_job_finding_with_no_open_item_is_reported_and_files_nothing
 test_an_unreadable_item_list_is_not_read_as_no_open_item
 test_a_page_defect_pattern_is_remembered_once
