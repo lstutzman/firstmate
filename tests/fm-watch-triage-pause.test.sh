@@ -2550,7 +2550,7 @@ test_finished_job_wait_steers_the_worker() {
   msg=$(cat "$dir/send.log"); msg=${msg#parked }
   msg=${msg/"$dir/run4.log"//home/lee/fm-scratch/job-wait-steer-asks-redeclare/run1.log}
   case "$msg" in *": /home/lee/fm-scratch/"*) ;; *) fail "the steer does not name the job log: $msg" ;; esac
-  (. "$ROOT/bin/fm-task-inbox-lib.sh" && fm_task_inbox_inline_eligible "$msg") \
+  bash -c '. "$1" && fm_task_inbox_inline_eligible "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$msg" \
     || fail "the steer (${#msg} characters) cannot be delivered inline: $msg"
   pass "a [wait=job] pause whose named log already ends with its marker steers the worker once"
 }
