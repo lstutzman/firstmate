@@ -17,6 +17,12 @@ DATA="$TMP_ROOT/data"
 mkdir -p "$DATA"
 cat > "$FAKEBIN/gh" <<'SH'
 #!/usr/bin/env bash
+# FAKE_GH_HINT=1 prints gh's multi-line hint on stderr first; FAKE_GH_ERR makes `pr list` fail with that line after it.
+[ -n "${FAKE_GH_HINT:-}" ] && printf '%s\n' "hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing," "  run: gh event listen --resource <url>" >&2
+if [ "$1 $2" = "pr list" ] && [ -n "${FAKE_GH_FAIL:-}" ]; then
+  [ -n "${FAKE_GH_ERR:-}" ] && echo "$FAKE_GH_ERR" >&2
+  exit 1
+fi
 if [ "$1 $2" = "repo view" ]; then
   [ -f "$FAKE_GH_DATA/$(printf '%s' "$3" | tr '/' '_')" ] && exit 0
   echo "GraphQL: could not resolve to a Repository with the name '$3'. (repository)" >&2; exit 1
@@ -163,6 +169,31 @@ test_unreadable_repo_is_reported_and_others_still_print() {
   pass "fm-fix-forward-count.sh: an unreadable repository is reported without hiding the others"
 }
 
+test_gh_stderr_hint_stays_out_of_the_count() {
+  local out rc
+  out=$(FAKE_GH_HINT=1 bash "$COUNT" --repo o/a --repo o/b); rc=$?
+  assert_equals 0 "$rc" "hint on a good read keeps exit 0"
+  assert_equals "o/a merged=5 fix_forward=2 reverts=1
+o/b merged=0 fix_forward=0 reverts=0" "$out" "hint on stderr does not change the counts"
+  out=$(FAKE_GH_HINT=1 bash "$COUNT" --json --repo o/a)
+  assert_equals 5 "$(jq -r '.repos[0].merged' <<<"$out")" "json counts with the hint"
+  pass "fm-fix-forward-count.sh: a gh hint on stderr does not break the counts"
+}
+
+test_failed_read_reports_the_error_not_the_hint() {
+  local out rc
+  out=$(FAKE_GH_HINT=1 FAKE_GH_FAIL=1 FAKE_GH_ERR="HTTP 502: bad gateway" bash "$COUNT" --repo o/a); rc=$?
+  assert_equals 1 "$rc" "exit status"
+  assert_equals "o/a unreadable: HTTP 502: bad gateway" "$out" "the error after the hint block"
+  out=$(FAKE_GH_HINT=1 FAKE_GH_FAIL=1 bash "$COUNT" --repo o/a) || true
+  assert_equals "o/a unreadable: gh exited 1" "$out" "only the hint: the exit status is reported"
+  out=$(FAKE_GH_FAIL=1 FAKE_GH_ERR="HTTP 502: bad gateway" bash "$COUNT" --repo o/a) || true
+  assert_equals "o/a unreadable: HTTP 502: bad gateway" "$out" "no hint: unchanged"
+  out=$(FAKE_GH_HINT=1 bash "$COUNT" --repo o/missing) || true
+  assert_contains "$out" "o/missing unreadable: GraphQL: could not resolve" "repo view failure after the hint"
+  pass "fm-fix-forward-count.sh: a failed read reports the real error, not the gh hint"
+}
+
 test_default_repositories() {
   local out
   : > "$DATA/.calls"
@@ -198,5 +229,7 @@ fm_test_run \
   test_truncated_marker \
   test_default_limit_reads_a_busy_week \
   test_unreadable_repo_is_reported_and_others_still_print \
+  test_gh_stderr_hint_stays_out_of_the_count \
+  test_failed_read_reports_the_error_not_the_hint \
   test_default_repositories \
   test_usage_errors
