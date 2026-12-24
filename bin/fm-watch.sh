@@ -148,6 +148,9 @@
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
 #                          steering-inbox recovery; bin/fm-task-inbox-lib.sh owns
 #                          delivery-attempt, busy-deferral, and unavailable-endpoint policy
+#   stale: <window> (job wait over, steer failed 3 times: ...)
+#                          a declared job wait has ended but the worker cannot be
+#                          told; once per declaration (job_wait_steer_if_done)
 #   check: <script>: <out> authenticated check output, always actionable
 #   check: open decision overdue: <task> key=<key> age=<seconds>s
 #                          opt-in config/open-decision-reminders record-age
@@ -589,7 +592,8 @@ PAUSE_RESURFACE_SECS=${FM_PAUSE_RESURFACE_SECS:-$FM_PAUSE_RESURFACE_SECS_DEFAULT
 JOB_WAIT_RECHECK_SECS=${FM_JOB_WAIT_RECHECK_SECS:-1800}
 # A `[wait=job]` pause that also named its log and done marker (fm-status.sh
 # --wait-log/--wait-marker, record state/<task>.job-wait) is checked this often
-# for a log that already ends with the marker; see job_wait_steer_if_done.
+# for a log that already ends with the marker or with a line of
+# config/job-wait-end-lines, and to count failed steers; see job_wait_steer_if_done.
 JOB_WAIT_CHECK_SECS=${FM_JOB_WAIT_CHECK_SECS:-120}
 # A declared wait that names WHEN it clears (`paused: ... until <UTC ISO 8601>`,
 # status_paused_until in fm-classify-lib.sh) is condition-aware: it is not
@@ -2815,6 +2819,22 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
   printf '%s' "$declaration" > "$marker"
 }
 
+# True when <last-line> starts with a non-blank line of config/job-wait-end-lines
+# (a home-local list, not inherited by secondmate homes): the home's own job
+# tools always end a run with such a line, so it ends the wait whatever marker
+# the worker declared. Sets JOB_WAIT_KNOWN_END to the matched prefix, so a steer
+# can name it and never has to repeat log text.
+job_wait_known_end() {  # <last-line>
+  local prefix
+  JOB_WAIT_KNOWN_END=''
+  [ -f "$CONFIG/job-wait-end-lines" ] || return 1
+  while IFS= read -r prefix || [ -n "$prefix" ]; do
+    [ -n "$prefix" ] || continue
+    case "$1" in "$prefix"*) JOB_WAIT_KNOWN_END=${prefix%"${prefix##*[![:space:]]}"}; return 0 ;; esac
+  done < "$CONFIG/job-wait-end-lines"
+  return 1
+}
+
 # Absorb a stale pane under a declared external-wait pause (paused:) or a
 # captain-held transfer. Non-overdue waits re-surface every
 # PAUSE_RESURFACE_SECS; an overdue pause opens a keyed blocked decision and stays
@@ -2841,10 +2861,13 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
 # the marker, steer the worker once per declaration. The record counts only when
 # its at= equals the newest wait line's at=, so an earlier declaration's log is
 # never read; an unreadable log or host counts as not finished and is retried
-# at the next check. A declaration with no named log is not covered.
+# at the next check. A declaration with no named log is not covered. A last
+# line that job_wait_known_end accepts steers like the marker. A steer that fails
+# for the third time in one declaration wakes the supervisor once, with the send
+# error (.job-wait-steer-failed-<task> counts them, tied to the declaration's at=).
 job_wait_steer_if_done() {  # <task>
-  local task=$1 rec check sent
-  local last at log marker host rest tail_out last_line err
+  local task=$1 rec check sent failed tries win reason
+  local last at log marker host rest tail_out last_line err shown
   rec="$STATE/$task.job-wait"; check="$STATE/.job-wait-check-$task"; sent="$STATE/.job-wait-steered-$task"
   [ -f "$rec" ] || return 0
   last=$(status_wait_line "$STATE/$task.status")
@@ -2872,17 +2895,32 @@ job_wait_steer_if_done() {  # <task>
     tail_out=$(tail -n 20 -- "$log" 2>/dev/null) || return 0
   fi
   last_line=$(printf '%s\n' "$tail_out" | grep -v '^[[:space:]]*$' | tail -n 1)
-  case "$last_line" in *"$marker"*) ;; *) return 0 ;; esac
+  shown=$marker
+  case "$last_line" in *"$marker"*) ;; *) job_wait_known_end "$last_line" || return 0; shown=$JOB_WAIT_KNOWN_END ;; esac
   # A plain text steer: fm-send's --notice is for secondmates only and refuses a crew task.
   # stdout is dropped, stderr kept: its last line says why a refused steer failed.
   if ! err=$("${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
-    "Your declared job wait is over: $log now ends with '$marker'. Read the log and carry on. Next time, start a run_in_background or Monitor wait so the end of the job wakes you." \
+    "Your declared job wait is over: $log now ends with '$shown'. Read the log and carry on. Next time, start a run_in_background or Monitor wait so the end of the job wakes you." \
     2>&1 >/dev/null </dev/null); then
     err=$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)
     triage_log "steer to $task failed: ${err:-no error output}; its declared job log ends with the done marker, retrying at the next check"
+    failed="$STATE/.job-wait-steer-failed-$task"
+    [ ! -L "$failed" ] || return 0
+    tries=0
+    [ "$(fm_meta_get "$failed" at 2>/dev/null || true)" != "$at" ] || tries=$(fm_meta_get "$failed" tries)
+    case "$tries" in '' | *[!0-9]* | ??????*) tries=0 ;; esac
+    tries=$(( 10#$tries + 1 ))
+    if [ "$tries" -eq 3 ]; then
+      win=$(fm_meta_get "$STATE/$task.meta" window)
+      reason="stale: ${win:-$task} (job wait over, steer failed 3 times: ${err:-no error output}; $log has ended, send the worker on by hand)"
+      fm_wake_append stale "${win:-$task}" "$reason" || exit 1
+    fi
+    printf 'at=%s\ntries=%s\n' "$at" "$tries" > "$failed"
+    [ "$tries" -ne 3 ] || wake "$reason"
     return 0
   fi
   printf '%s' "$at" > "$sent"
+  rm -f "$STATE/.job-wait-steer-failed-$task"
   triage_log "steered $task: its declared job log ends with the done marker"
 }
 

@@ -42,7 +42,8 @@
 #     It is ACTION too once state/.job-wait-steered-<task> holds that same at=: the watcher already
 #     told the worker the job wait is over, so a turn that ends on the same line leaves nothing else to wake it.
 #   - stale: bin/fm-crew-state.sh reports the task paused, its newest status line is such a
-#     pause, and the wake text is not the watcher's "declared clearing time has passed" recheck.
+#     pause, and the wake text is neither the watcher's "declared clearing time has passed" recheck
+#     nor its "job wait over, steer failed" report.
 #   - check `merge landed: <task> <pr-url>`: the task is already torn down (its record is gone;
 #     teardown removes it together with the backlog move). A task with a live record, merged or
 #     not, always wakes: that wake is what triggers cleanup and re-evaluating queued work.
@@ -287,6 +288,7 @@ classify_stale() { # <key> <payload>
   if [ -z "$task" ] || [ ! -e "$STATE/$task.meta" ]; then verdict ACTION "no task record for $key"; return; fi
   case "$payload" in
     *"declared clearing time has passed"*) verdict ACTION "the declared pause time has passed, confirm the wait cleared"; return ;;
+    *"job wait over, steer failed"*) verdict ACTION "the job ended and the watcher cannot reach the worker, steer it by hand"; return ;;
   esac
   if ! line=$(crew_state_line "$task") || [ -z "$line" ]; then verdict ACTION "crew state unreadable"; return; fi
   word=$(crew_state_word "$line")

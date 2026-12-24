@@ -25,7 +25,7 @@
 #   - --wait-log and --wait-marker (together, with --wait-job) name the job's log and the text its last line
 #     ends with when it is done; --wait-host names the ssh host that holds the log. They write
 #     <state>/<task-id>.job-wait (at=, log=, marker=, host=), tied to this line by its at= stamp, so the watcher
-#     (bin/fm-watch.sh) can steer the worker once the log ends with the marker (FLEET-798);
+#     (bin/fm-watch.sh) can steer the worker once the log ends with the marker or a line of config/job-wait-end-lines (FLEET-798); a marker that ends in a zero result is refused;
 #   - --key takes A-Za-z0-9._- only, --corr exactly 16 hex digits, --until a UTC minute that parses;
 #   - the text is one non-empty line; words that are not options are joined with single spaces, so an
 #     unquoted note works. A word starting with a dash is an option, so text that holds one goes after
@@ -181,6 +181,10 @@ if [ -n "$WAIT_LOG$WAIT_MARKER$WAIT_HOST" ]; then
   [ "$WAIT_JOB" -eq 1 ] || die "--wait-log, --wait-marker and --wait-host belong with --wait-job"
   [ -n "$WAIT_LOG" ] && [ -n "$WAIT_MARKER" ] || die "--wait-log and --wait-marker go together"
   case "$WAIT_LOG$WAIT_MARKER" in *$'\n'* | *$'\r'*) die "--wait-log and --wait-marker must be one line" ;; esac
+  # A failed run ends with another code, so a marker that names success would never be seen.
+  if [[ "$WAIT_MARKER" =~ (^|[=:[:space:]])0[[:space:]]*$ ]]; then
+    die "--wait-marker must match the last line of a failed run too, so it cannot end in a zero result ('$WAIT_MARKER'). Use text the job prints however it ends, for example HEAVY-DONE, or add your own line with 'echo JOB-ENDED >> <log>' after the job whatever its exit code"
+  fi
   case "$WAIT_LOG" in *[!A-Za-z0-9._/+~-]*) die "--wait-log may hold only A-Za-z0-9._/+~- : $WAIT_LOG" ;; esac
   case "$WAIT_HOST" in
   '') ;;

@@ -382,6 +382,8 @@ test_stale_on_a_declared_pause() {
   assert_contains "$out" "ACTION - the declared pause time has passed" "a due recheck needs action"
 
   crew_state "$state" st1 'state: working · source: pane · busy'
+  rc=0; out=$(classify "$state" "$(row 4 stale fm:fm-st1 'stale: fm:fm-st1 (job wait over, steer failed 3 times: error: pane is gone; /x/run.log has ended, send the worker on by hand)')") || rc=$?
+  assert_contains "$out" "ACTION - the job ended" "a steer the watcher cannot deliver needs action"
   rc=0; out=$(classify "$state" "$(row 4 stale fm:fm-st1 'stale: fm:fm-st1 (idle)')") || rc=$?
   assert_contains "$out" "ACTION - state: working" "a stale window on a crew that is not paused needs action"
 

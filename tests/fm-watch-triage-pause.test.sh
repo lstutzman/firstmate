@@ -2585,12 +2585,138 @@ test_failed_job_wait_steer_logs_the_send_error() {
   state="$dir/state"
   printf '#!/usr/bin/env bash\necho "noise" >&2\necho "error: pane is gone" >&2\nexit 1\n' > "$dir/fake-send.sh"
   printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
-  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
-    || fail "a failing steer surfaced"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=60 job_wait_round "$dir" absorb \
+    || fail "the first failing steer surfaced"
   grep -qF 'steer to parked failed: error: pane is gone;' "$state/.watch-triage.log" \
     || fail "the failed steer's triage line lost fm-send's error: $(grep 'steer to' "$state/.watch-triage.log" 2>/dev/null)"
   [ ! -e "$state/.job-wait-steered-parked" ] || fail "a failed steer was recorded as sent"
   pass "a failed job-wait steer logs fm-send's last error line and stays unsent"
+}
+
+# PC-7909, 2026-12-23: the declared marker was NET-RC=0 and the log ended
+# NET-RC=0 and then HEAVY-DONE 0, so the worker slept over an hour. Another run
+# ended HEAVY-DONE 75 without printing its marker at all.
+test_known_end_line_steers_whatever_the_marker() {
+  local dir state at round
+  dir=$(job_done_steer_case job-done-incident $'NET-RC=0\nHEAVY-DONE 0' 0)
+  state="$dir/state"
+  at=$(sed -n 's/^at=//p' "$state/parked.job-wait")
+  printf 'at=%s\nlog=%s\nmarker=%s\n' "$at" "$dir/run4.log" 'NET-RC=0' > "$state/parked.job-wait"
+  mkdir -p "$dir/config"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  FM_CONFIG_OVERRIDE="$dir/config" FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=0 job_wait_round "$dir" absorb \
+    || fail "a marker above an unlisted last line surfaced"
+  [ -e "$state/.job-wait-check-parked" ] || fail "the watcher never checked the declared log"
+  [ ! -s "$dir/send.log" ] || fail "a marker above an unlisted last line steered the worker: $(cat "$dir/send.log")"
+  printf 'HEAVY-DONE \n' > "$dir/config/job-wait-end-lines"
+  for round in 1 2; do
+    FM_CONFIG_OVERRIDE="$dir/config" FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=0 job_wait_round "$dir" absorb \
+      || fail "a known end line below the marker surfaced in round $round"
+  done
+  [ "$(grep -c '^parked ' "$dir/send.log" 2>/dev/null)" = 1 ] \
+    || fail "a known end line below the marker did not steer exactly once: $(cat "$dir/send.log" 2>/dev/null)"
+  dir=$(job_done_steer_case job-done-known-end $'no result: host full\nHEAVY-DONE 75' 0)
+  mkdir -p "$dir/config"; printf 'HEAVY-DONE \n' > "$dir/config/job-wait-end-lines"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  FM_CONFIG_OVERRIDE="$dir/config" FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
+    || fail "a known end line surfaced"
+  grep -qF "now ends with 'HEAVY-DONE'" "$dir/send.log" 2>/dev/null \
+    || fail "a known end line did not steer the worker: $(cat "$dir/send.log" 2>/dev/null)"
+  dir=$(job_done_steer_case job-other-end $'compiling\nstill going' 0)
+  mkdir -p "$dir/config"; printf 'HEAVY-DONE \n\n' > "$dir/config/job-wait-end-lines"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  FM_CONFIG_OVERRIDE="$dir/config" FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
+    || fail "a running job surfaced"
+  [ ! -s "$dir/send.log" ] || fail "a blank line in the list matched a running job"
+  pass "a last line the home lists as an end steers the worker whatever marker it declared"
+}
+
+# 2026-12-19 to 22: every steer failed for 65 hours and only the triage log said so.
+test_third_failed_job_wait_steer_wakes_the_supervisor_once() {
+  local dir state i
+  dir=$(job_done_steer_case job-done-send-fails-thrice $'compiling\n== done' 0)
+  state="$dir/state"
+  printf '#!/usr/bin/env bash\necho "error: pane is gone" >&2\nexit 1\n' > "$dir/fake-send.sh"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  printf 'at=%s\ntries=2\n' "$(sed -n 's/^at=//p' "$state/parked.job-wait")" > "$state/.job-wait-steer-failed-parked"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" exit \
+    || fail "the third failed steer did not wake the supervisor"
+  grep -qF 'job wait over, steer failed 3 times: error: pane is gone' "$dir/watch.out" \
+    || fail "the wake does not name the send error: $(cat "$dir/watch.out")"
+  ack_stopped_cycle "$state" || fail "the wake could not be acknowledged"
+  sleep 1
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
+    || fail "a fourth failed steer woke the supervisor again"
+  pass "the third failed steer of one job wait wakes the supervisor once, with the send error"
+}
+
+test_failed_wake_append_keeps_the_third_steer_failure_due() {
+  local dir state
+  dir=$(job_done_steer_case job-done-send-fails-append $'compiling\n== done' 0)
+  state="$dir/state"
+  printf '#!/usr/bin/env bash\necho "error: pane is gone" >&2\nexit 1\n' > "$dir/fake-send.sh"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  printf 'at=%s\ntries=2\n' "$(sed -n 's/^at=//p' "$state/parked.job-wait")" > "$state/.job-wait-steer-failed-parked"
+  rm -f "$state/.wake-queue"
+  mkdir "$state/.wake-queue"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=0 job_wait_round "$dir" exit 2>/dev/null \
+    && fail "the watcher reported success although its wake queue could not be written"
+  rmdir "$state/.wake-queue"
+  grep -qF 'steer to parked failed: error: pane is gone;' "$state/.watch-triage.log" \
+    || fail "the watcher never tried the third steer"
+  ! grep -qF 'steer failed 3 times' "$dir/watch.out" || fail "the watcher announced a wake it could not queue"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=0 job_wait_round "$dir" exit \
+    || fail "the next failed steer after a failed append did not wake the supervisor"
+  grep -qF 'steer failed 3 times: error: pane is gone' "$state/.wake-queue" \
+    || fail "the retried wake did not reach the queue: $(cat "$state/.wake-queue" 2>/dev/null)"
+  pass "a third-failure wake that could not be queued is raised by the next failed steer"
+}
+
+# The count belongs to one declaration: failures recorded under an earlier at= start again from one.
+test_failed_steer_count_restarts_with_a_new_declaration() {
+  local dir state at
+  dir=$(job_done_steer_case job-done-send-fails-new-declaration $'compiling\n== done' 0)
+  state="$dir/state"
+  printf '#!/usr/bin/env bash\necho "error: pane is gone" >&2\nexit 1\n' > "$dir/fake-send.sh"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  at=$(sed -n 's/^at=//p' "$state/parked.job-wait")
+  printf 'at=%s\ntries=2\n' "$(( at - 100 ))" > "$state/.job-wait-steer-failed-parked"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=60 job_wait_round "$dir" absorb \
+    || fail "a failed steer of a new declaration woke the supervisor on an earlier declaration's count"
+  grep -qx 'tries=1' "$state/.job-wait-steer-failed-parked" || fail "the count did not restart: $(cat "$state/.job-wait-steer-failed-parked")"
+  grep -qx "at=$at" "$state/.job-wait-steer-failed-parked" || fail "the count is not tied to the new declaration: $(cat "$state/.job-wait-steer-failed-parked")"
+  pass "the failed-steer count restarts with a new declaration"
+}
+
+# The count file is read as data: a value that is not a short number starts the count again.
+test_failed_steer_count_ignores_a_corrupt_value() {
+  local dir state at
+  dir=$(job_done_steer_case job-done-send-fails-corrupt $'compiling\n== done' 0)
+  state="$dir/state"
+  printf '#!/usr/bin/env bash\necho "error: pane is gone" >&2\nexit 1\n' > "$dir/fake-send.sh"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  at=$(sed -n 's/^at=//p' "$state/parked.job-wait")
+  # shellcheck disable=SC2016 # The planted value must reach the file with its substitution unexpanded.
+  printf 'at=%s\ntries=a[$(touch %s/pwned)]\n' "$at" "$dir" > "$state/.job-wait-steer-failed-parked"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=60 job_wait_round "$dir" absorb \
+    || fail "a corrupt count surfaced"
+  [ ! -e "$dir/pwned" ] || fail "a corrupt count value was evaluated as arithmetic"
+  grep -qx 'tries=1' "$state/.job-wait-steer-failed-parked" || fail "a corrupt count did not restart: $(cat "$state/.job-wait-steer-failed-parked")"
+  pass "a corrupt failed-steer count is read as data and restarts"
+}
+
+# A steer that works after failures still arrives, and clears the count.
+test_steer_that_works_after_failures_arrives_and_clears_the_count() {
+  local dir state
+  dir=$(job_done_steer_case job-done-send-recovers $'compiling\n== done' 0)
+  state="$dir/state"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  printf 'at=%s\ntries=2\n' "$(sed -n 's/^at=//p' "$state/parked.job-wait")" > "$state/.job-wait-steer-failed-parked"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
+    || fail "a steer that worked surfaced"
+  [ "$(grep -c '^parked ' "$dir/send.log" 2>/dev/null || echo 0)" -eq 1 ] || fail "the steer after two failures did not arrive"
+  [ ! -e "$state/.job-wait-steer-failed-parked" ] || fail "a delivered steer left the failure count behind"
+  pass "a steer that works after failures arrives and clears the failed-steer count"
 }
 
 test_running_job_wait_does_not_steer() {
@@ -3097,6 +3223,12 @@ fm_test_run_concurrent 3 \
   test_finished_dated_job_wait_steers_the_worker \
   test_finished_job_wait_steers_a_busy_pane_on_the_next_poll \
   test_failed_job_wait_steer_logs_the_send_error \
+  test_known_end_line_steers_whatever_the_marker \
+  test_third_failed_job_wait_steer_wakes_the_supervisor_once \
+  test_failed_wake_append_keeps_the_third_steer_failure_due \
+  test_failed_steer_count_restarts_with_a_new_declaration \
+  test_failed_steer_count_ignores_a_corrupt_value \
+  test_steer_that_works_after_failures_arrives_and_clears_the_count \
   test_running_job_wait_does_not_steer \
   test_stale_job_wait_record_is_not_authoritative \
   test_control_park_bound_is_off_without_the_switch \

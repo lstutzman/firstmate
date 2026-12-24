@@ -466,6 +466,27 @@ test_busy_inbox_dispatch_preserves_other_stale_reasons() {
   pass "inbox dispatch preserves ordinary stale, busy-turn, and other doorbell routing"
 }
 
+test_unsteerable_finished_job_wait_escalates_under_its_pause() {
+  local dir state win=sess:fm-jobwait reason detail
+  dir=$(make_supercase jobwait-steer-failed); state="$dir/state"
+  printf 'paused [wait=job] [at=%s]: nightly run, log ends with DONE\n' "$(date +%s)" > "$state/jobwait.status"
+  for detail in \
+    '' \
+    'paused 1900s on its own job with no declared time, rechecked every 1800s; confirm the job is still running' \
+    'idle 500s, possible wedge, escalation 2'; do
+    rm -f "$state/.subsuper-paused-jobwait"
+    FM_ESCALATE_BATCH_SECS=999999 handle_wake "stale: $win${detail:+ ($detail)}" "$state" \
+      || fail "stale handling failed under a declared job wait: $detail"
+    [ ! -s "$state/.subsuper-escalations" ] || fail "a declared job wait escalated another stale reason: $detail"
+    [ -e "$state/.subsuper-paused-jobwait" ] || fail "a declared job wait was not recorded as a pause: $detail"
+  done
+  reason="stale: $win (job wait over, steer failed 3 times: error: pane is gone (gone); /x/run.log has ended, send the worker on by hand)"
+  FM_ESCALATE_BATCH_SECS=999999 handle_wake "$reason" "$state" || fail "the failed-steer wake was not handled"
+  [ "$(cat "$state/.subsuper-escalations" 2>/dev/null)" = "${reason#stale: }" ] \
+    || fail "the failed-steer wake was absorbed as a pause: $(cat "$state/.subsuper-escalations" 2>/dev/null)"
+  pass "a finished job wait whose steer keeps failing escalates in away mode, other stale reasons stay paused"
+}
+
 test_catchall_buffer_failure_preserves_position() {
   local dir state buffer out
   dir=$(make_supercase catchall-write-failure); state="$dir/state"
@@ -4059,6 +4080,7 @@ test_busy_inbox_escalation_reaches_supervision write quiet
 test_busy_inbox_escalation_reaches_supervision reset away
 test_busy_inbox_escalation_reaches_supervision reset quiet
 test_busy_inbox_dispatch_preserves_other_stale_reasons
+test_unsteerable_finished_job_wait_escalates_under_its_pause
 test_catchall_buffer_failure_preserves_position
 test_durable_wake_failure_retains_entire_batch
 test_missing_status_stale_is_acknowledged_without_diagnostic
