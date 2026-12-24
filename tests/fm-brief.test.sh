@@ -1337,6 +1337,10 @@ SIGNALS
     # shellcheck disable=SC2016 # Match literal backticks and angle brackets in the generated brief.
     waitform=$(grep -o '`status awaiting --wait-job --wait-log[^`]*`' "$brief" | head -n 1 | tr -d '`')
     [ -n "$waitform" ] || fail "$kind brief shows no job-wait command naming --wait-log"
+    assert_grep 'never a shell `&`, `nohup` or `setsid` in any call, a tracked one included: only the tracked command itself wakes you when it ends, and one that ends in `&` ends at once.' "$brief" \
+      "$kind brief must ban a shell & in a tracked call too"
+    assert_no_grep 'inside a foreground call: only a tracked task wakes you' "$brief" \
+      "$kind brief still bans a shell & only inside a foreground call"
     for needle in '--wait-log <path> --wait-marker <text> [--wait-host <host>]' '--until <YYYY-MM-DDTHH:MMZ>'; do
       case "$waitform" in *"$needle"*) ;; *) fail "$kind job-wait command lacks $needle: $waitform" ;; esac
     done
