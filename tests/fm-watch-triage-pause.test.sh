@@ -2537,11 +2537,21 @@ job_done_round() {  # <dir> -> first sight surfaces and is acknowledged, then on
 }
 
 test_finished_job_wait_steers_the_worker() {
-  local dir
+  local dir msg
   dir=$(job_done_steer_case job-done-steer $'compiling\n== done' 0)
   job_done_round "$dir" || fail "the watcher did not reach a steady round"
   [ "$(grep -c '^parked ' "$dir/send.log" 2>/dev/null || echo 0)" -eq 1 ] \
     || fail "a finished job wait did not steer the worker exactly once: $(cat "$dir/send.log" 2>/dev/null)"
+  grep -qF "write a new paused --wait-job line; its log must end with the marker" "$dir/send.log" \
+    || fail "the steer did not tell the worker to write a new paused line: $(cat "$dir/send.log" 2>/dev/null)"
+  grep -q "^parked Your declared job wait is over: " "$dir/send.log" \
+    || fail "the steer no longer starts with the job-wait-over notice: $(cat "$dir/send.log" 2>/dev/null)"
+  [ "$(wc -l < "$dir/send.log")" -eq 1 ] || fail "the steer is not one line"
+  msg=$(cat "$dir/send.log"); msg=${msg#parked }
+  msg=${msg/"$dir/run4.log"//home/lee/fm-scratch/job-wait-steer-asks-redeclare/run1.log}
+  case "$msg" in *": /home/lee/fm-scratch/"*) ;; *) fail "the steer does not name the job log: $msg" ;; esac
+  bash -c '. "$1" && fm_task_inbox_inline_eligible "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$msg" \
+    || fail "the steer (${#msg} characters) cannot be delivered inline: $msg"
   pass "a [wait=job] pause whose named log already ends with its marker steers the worker once"
 }
 
