@@ -696,6 +696,69 @@ test_an_unreadable_item_list_is_not_read_as_no_open_item() {
   pass "fm-officer page-check: an unreadable PC item list is reported as not read, and the next readable run recovers"
 }
 
+pps_world() {  # <name> <summary> [tie]: a failing post-pile-specs job whose latest finished run ends with <summary>; "tie" ledgers its finding to PC-4420
+  local name=$1 fp
+  linear_world "$name"
+  jq --arg s "$2" '.jobs += [{id: "post-pile-specs", label: "Post-pile specs", officer: "surgeon", state: "live", health: "failing", nextDueAt: "2026-11-01T00:00:00Z", latest: {status: "finished", summary: $s, finishedAt: "2026-10-31T04:00:00Z"}}]' \
+    "$TMP_ROOT/$name/pages/_api_runs" > "$TMP_ROOT/$name/runs.json"
+  cp "$TMP_ROOT/$name/runs.json" "$TMP_ROOT/$name/pages/_api_runs"
+  [ "${3:-}" = tie ] || return 0
+  fp=$(printf '%s\0%s\0%s' page-old Runs "page-old:Runs:post-pile-specs" | sha256sum | cut -d' ' -f1)
+  mkdir -p "$LW_HOME/data/officers/page-check"
+  jq -n --arg fp "$fp" '{($fp): "PC-4420"}' > "$LW_HOME/data/officers/page-check/filed-fingerprints.json"
+}
+
+assert_pps_held_back() {  # <name> <expected count> <expected sha>
+  local json="$LW_HOME/data/officers/page-check/$KEY.json" f='.findings[] | select(.id == "page-old:Runs:post-pile-specs")'
+  assert_equals "1" "$(jq "[$f] | length" "$json")" "the finding is in the digest"
+  assert_equals "failed-spec" "$(jq -r "$f | .linear.action" "$json")" "it files no item"
+  assert_equals "null" "$(jq -r "$f | .linear.issue" "$json")" "and carries none"
+  assert_contains "$(jq -r "$f | .route" "$json")" "Slarti" "its route sends the failed spec to Slarti"
+  assert_contains "$(jq -r "$f | .evidence" "$json")" "$2 failed test(s) on staging $3" "its evidence carries the parsed count and commit"
+  assert_equals "0" "$(jq '[.start_requests[] | select(.id == "page-old:Runs:post-pile-specs")] | length' "$json")" "no start request is made"
+  assert_no_grep "post-pile-specs" "$FAKE_LINEAR_DIR/bodies" "no bundle line is filed"
+  assert_no_grep "PC-4420" "$FAKE_LINEAR_DIR/log" "an open bundle line is neither reopened nor bumped"
+}
+
+test_a_post_pile_run_failed_by_a_test_is_reported_for_slarti_and_not_filed() {
+  local name summary i=0
+  for summary in "1 of 142 tests failed on staging 641de4b01" \
+    "removed a node_modules symlink; 3 of 142 tests failed on staging 641de4b01" \
+    "nothing new: staging tip 641de4b01 was tested last; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 1 failed)"; do
+    i=$((i + 1)); name=pps$i
+    pps_world "$name" "$summary" tie
+    officer "$name" run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+    assert_pps_held_back "$name" "$(grep -o '^[0-9]*' <<<"${summary#removed a node_modules symlink; }" || echo 1)" 641de4b01
+    assert_contains "$(cat "$LW_HOME/data/officers/page-check/$KEY.md")" "Slarti" "the digest shows the Slarti route"
+  done
+  pass "fm-officer page-check: a post-pile-specs run that failed on a test is digest-only for Slarti, in all four summary forms"
+}
+
+test_a_post_pile_job_that_broke_is_still_filed_and_started() {
+  local name summary json i=0
+  for summary in "INVALID: the Playwright report holds no tests (e2e.sh exit 1)" "" "something new nobody planned for" \
+    "1 of 142 tests failed on staging 641de4b01 and more" "waiting: x; staging tip 641de4b01 is still red (INVALID, 0 failed)" \
+    "waiting: x; staging tip 641de4b01 is still red (RED, 0 failed)"; do
+    i=$((i + 1)); name=ppsb$i
+    pps_world "$name" "$summary"
+    json=$(raise_to_start "$name" "page-old:Runs:post-pile-specs" | tail -n 1)
+    assert_equals "1" "$(jq '[.start_requests[] | select(.id == "page-old:Runs:post-pile-specs")] | length' "$json")" "a broken job (summary: $summary) is started"
+  done
+  pass "fm-officer page-check: a post-pile-specs job with an INVALID, blank or unknown summary is still filed and started"
+}
+
+test_another_failing_job_with_a_red_looking_summary_is_unchanged() {
+  local json
+  pps_world otherjob "1 of 142 tests failed on staging 641de4b01"
+  jq '(.jobs[] | select(.id == "bad-job") | .latest) = {status: "finished", summary: "1 of 142 tests failed on staging 641de4b01", finishedAt: "2026-10-31T04:00:00Z"}' \
+    "$TMP_ROOT/otherjob/pages/_api_runs" > "$TMP_ROOT/otherjob/runs.json" && cp "$TMP_ROOT/otherjob/runs.json" "$TMP_ROOT/otherjob/pages/_api_runs"
+  officer otherjob run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$LW_HOME/data/officers/page-check/$KEY.json"
+  assert_not_contains "$(jq -r '.findings[] | select(.id == "page-old:Runs:bad-job") | .linear.issue' "$json")" "null" "another failing job is still filed"
+  pass "fm-officer page-check: only post-pile-specs gets the failed-spec treatment"
+}
+
 test_a_page_defect_pattern_is_remembered_once() {
   local home json day2
   linear_world patterns
@@ -1679,6 +1742,9 @@ test_a_closed_item_is_never_reopened
 test_a_settled_production_card_shown_again_starts_its_page_fix
 test_a_fix_in_a_reserved_class_is_held_for_lee
 test_the_nightly_job_finding_names_per_failure_items_and_files_no_umbrella
+test_a_post_pile_run_failed_by_a_test_is_reported_for_slarti_and_not_filed
+test_a_post_pile_job_that_broke_is_still_filed_and_started
+test_another_failing_job_with_a_red_looking_summary_is_unchanged
 test_the_nightly_job_finding_with_no_open_item_is_reported_and_files_nothing
 test_an_unreadable_item_list_is_not_read_as_no_open_item
 test_a_page_defect_pattern_is_remembered_once

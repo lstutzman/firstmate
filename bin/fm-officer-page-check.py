@@ -166,6 +166,9 @@ Linear comment giving the reason (docs/officers/page-check-rubric.md "Closing it
 closed or started (the weekly report's rule starts above are the one exception: they need --fm-home, not Linear). What the create cap, call budget or a rate limit leaves unfiled is named
 in the digest. The failing nightly-e2e job's finding is an umbrella over the surgeon's per-failure items: it is never filed,
 reopened or bumped, and its digest line names the open nightly E2E and flaky-test bundles of teams PC and FLEET (FLEET-607).
+Likewise a failing post-pile-specs job whose latest finished run says only that tests failed on staging (its summary matches
+post_pile_specs.py's RED reason or post-pile-specs.sh's still-red suffix) is digest-only for Slarti: no item, bundle line or start
+request (FLEET-969); an INVALID, blank or unrecognized summary is a broken job and is filed and started as usual.
 """
 
 import argparse
@@ -620,7 +623,12 @@ def page_findings(app, now):
                 last = job.get("lastDone") if isinstance(job.get("lastDone"), dict) else {}
             blank = last.get("status") == "finished" and not str(last.get("summary") or "").strip()
             name = job.get("label") or job.get("id")
-            if job.get("health") == "failing":
+            red = post_pile_red(job, last)
+            if red:
+                out.append(finding("page-old", "Runs", str(job.get("id")), "%s is failing" % name,
+                                   "officer %s: health failing, next due %s; latest run: %s failed test(s) on staging %s" % (
+                                       job.get("officer"), job.get("nextDueAt"), red[0], red[1]), POST_PILE_ROUTE))
+            elif job.get("health") == "failing":
                 note = "; its latest finished run (%s) also has no summary" % last.get("finishedAt") if blank else ""
                 out.append(finding("page-old", "Runs", str(job.get("id")), "%s is failing" % name,
                                    "officer %s: health failing, next due %s%s" % (job.get("officer"), job.get("nextDueAt"), note),
@@ -642,6 +650,39 @@ def officer(lib):
     """The page-check officer as the contract (docs/officers/contract.md) knows it: Fleet work, two kinds may start."""
     return lib.Officer("page-check", "Page-check officer", "Page check", RUBRIC_FILE, START_SOURCES,
                        severities=("high", "medium"), pattern_sources=START_SOURCES, project=lib.FLEET_PROJECT)
+
+
+POST_PILE_JOB = "post-pile-specs"
+POST_PILE_ROUTE = "Slarti: find the cause of the failed spec"
+# fleet-app deploy/nightly-e2e/post_pile_specs.py (RED reason) and post-pile-specs.sh (tick's still-red suffix); anything else is not a failed spec.
+POST_PILE_RED_RES = (
+    re.compile(r"(?:removed a node_modules symlink; )?(\d{1,6}) of \d{1,6} tests failed on staging ([0-9a-f]{9})"),
+    re.compile(r"[^\n]*; staging tip ([0-9a-f]{9}) is still red \(RED, (\d{1,6}) failed\)"),
+)
+
+
+def post_pile_red(job, last):
+    """(failed count, staging commit) when the post-pile-specs job's latest finished run says only that tests failed, else None;
+    a missing, blank, INVALID or unrecognized summary is a broken job and keeps the usual finding."""
+    if job.get("id") != POST_PILE_JOB or last.get("status") != "finished":
+        return None
+    summary = str(last.get("summary") or "")
+    m = POST_PILE_RED_RES[0].fullmatch(summary)
+    n, sha = (m.group(1), m.group(2)) if m else (None, None)
+    m = POST_PILE_RED_RES[1].fullmatch(summary)
+    n, sha = (m.group(2), m.group(1)) if m else (n, sha)
+    return (n, sha) if n and int(n) > 0 else None
+
+
+def is_post_pile_red(lf):
+    return lf["raw"]["id"] == "page-old:Runs:" + POST_PILE_JOB and lf["raw"]["route"] == POST_PILE_ROUTE
+
+
+def hold_post_pile_red(lib, held):
+    """The failed-spec finding stays in the digest for Slarti; nothing is filed, reopened, bumped or started and Linear is not read."""
+    lib.apply_found(held, {}, {})
+    for f in held:
+        f["filing"] = {"action": "failed-spec", "reason": "a spec failed on staging; Slarti finds the cause, no item opened"}
 
 
 def fix_target(lf):
@@ -954,7 +995,8 @@ def linear_pass(raw, args, key, docs, unread_kinds, unread_rows):
     ledger = lib.read_json(os.path.join(out, lib.LEDGER_FILE), {})
     every = lib_findings(lib, raw)
     nightly = [f for f in every if is_nightly_health(f)]
-    findings = [f for f in every if not is_nightly_health(f)]
+    post_pile = [f for f in every if is_post_pile_red(f)]
+    findings = [f for f in every if not is_nightly_health(f) and not is_post_pile_red(f)]
     rubric = lib.load_rubric(args.rubric, off)
     jev = lib.Jev(args.jev)
     lib.apply_found(findings, found, ledger)
@@ -962,6 +1004,7 @@ def linear_pass(raw, args, key, docs, unread_kinds, unread_rows):
     lib.apply_found(findings, found, ledger)
     if linear:
         name_per_failure_items(lib, off, lin, args, key, nightly)
+        hold_post_pile_red(lib, post_pile)
     closes, close_notes = [], []
     if linear:
         absent = state.setdefault("autoclose", {}).setdefault("absent", {})
