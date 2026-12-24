@@ -1429,7 +1429,7 @@ fm_dod_ready_evidence_binding() {  # <project>
 # 1 with a one-line reason otherwise. fm_dod_ready_evidence_register calls it,
 # and so does bin/fm-pr-merge.sh before it prints a merger handoff.
 fm_dod_ready_evidence_run() {  # <name> <project> <url> <head>
-  local name=$1 project=$2 url=$3 head=$4 file out rc secs=${FM_READY_EVIDENCE_TIMEOUT:-} lib_dir
+  local name=$1 project=$2 url=$3 head=$4 file out err errf rc secs=${FM_READY_EVIDENCE_TIMEOUT:-} lib_dir
   lib_dir=$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)
   file="${FM_CONFIG_OVERRIDE:-${FM_HOME:-${FM_ROOT_OVERRIDE:-$lib_dir/..}}/config}/ready-evidence/$name"
   if [ ! -f "$file" ]; then
@@ -1444,8 +1444,13 @@ fm_dod_ready_evidence_run() {  # <name> <project> <url> <head>
     printf '%s\n' "ready evidence $name cannot run: the project clone ${project:-(none)} is missing"
     return 1
   fi
-  out=$(cd "$project" && fm_run_timed "$secs" env FM_BIN="$lib_dir" bash -e -o pipefail "$file" "$url" "$head" 2>&1 </dev/null) && return 0
+  errf=$(mktemp) || return 1
+  out=$(cd "$project" && fm_run_timed "$secs" env FM_BIN="$lib_dir" bash -e -o pipefail "$file" "$url" "$head" 2>"$errf" </dev/null) && { rm -f "$errf"; return 0; }
   rc=$?
+  # The check's stdout comes first, then its stderr without gh's multi-line "hint: if you need to wait for this pull request" block, so 500 characters reach the reason.
+  err=$(awk '/^hint: if you need to wait for this pull request/{skip=1;next} skip&&/^[ \t]/{next} {skip=0;print}' "$errf")
+  out="$out${out:+${err:+ }}$err"
+  rm -f "$errf"
   fm_timed_out "$rc" && out="timed out after ${secs}s"
   out=$(printf '%s' "$out" | tr '\r\n\t' '   ' | cut -c1-500)
   printf '%s\n' "ready evidence $name refused ${url:-(no URL)} at ${head:-(no head)}: ${out:-exit $rc}"
