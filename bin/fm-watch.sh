@@ -2868,6 +2868,7 @@ job_wait_known_end() {  # <last-line>
 job_wait_steer_if_done() {  # <task>
   local task=$1 rec check sent failed tries win reason
   local last at log marker host rest tail_out last_line err shown
+  # shellcheck source=/dev/null # Analyzed separately as a canonical lint root.
   declare -F fm_office_msg_is_job_wait_end >/dev/null || . "$SCRIPT_DIR/fm-office-authority-lib.sh"
   rec="$STATE/$task.job-wait"; check="$STATE/.job-wait-check-$task"; sent="$STATE/.job-wait-steered-$task"
   [ -f "$rec" ] || return 0
