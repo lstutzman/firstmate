@@ -708,6 +708,17 @@ pps_world() {  # <name> <summary> [tie]: a failing post-pile-specs job whose lat
   jq -n --arg fp "$fp" '{($fp): "PC-4420"}' > "$LW_HOME/data/officers/page-check/filed-fingerprints.json"
 }
 
+pps_runs() {  # <name> <latest json> <lastDone json>: replaces the post-pile-specs job's latest and last finished runs
+  jq --argjson l "$2" --argjson d "$3" '(.jobs[] | select(.id == "post-pile-specs")) |= (.latest = $l | .lastDone = $d)' \
+    "$TMP_ROOT/$1/pages/_api_runs" > "$TMP_ROOT/$1/runs.json" && cp "$TMP_ROOT/$1/runs.json" "$TMP_ROOT/$1/pages/_api_runs"
+}
+
+assert_pps_started() {  # <name> <what broke>
+  local json
+  json=$(raise_to_start "$1" "page-old:Runs:post-pile-specs" | tail -n 1)
+  assert_equals "1" "$(jq '[.start_requests[] | select(.id == "page-old:Runs:post-pile-specs")] | length' "$json")" "a broken job ($2) is filed and started"
+}
+
 assert_pps_held_back() {  # <name> <expected count> <expected sha>
   local json="$LW_HOME/data/officers/page-check/$KEY.json" f='.findings[] | select(.id == "page-old:Runs:post-pile-specs")'
   assert_equals "1" "$(jq "[$f] | length" "$json")" "the finding is in the digest"
@@ -721,31 +732,59 @@ assert_pps_held_back() {  # <name> <expected count> <expected sha>
 }
 
 test_a_post_pile_run_failed_by_a_test_is_reported_for_slarti_and_not_filed() {
-  local name summary i=0
-  for summary in "1 of 142 tests failed on staging 641de4b01" \
-    "removed a node_modules symlink; 3 of 142 tests failed on staging 641de4b01" \
-    "nothing new: staging tip 641de4b01 was tested last; staging tip 641de4b01 is still red (RED, 1 failed)" \
-    "waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 1 failed)"; do
+  local name count summary i=0
+  while IFS='|' read -r count summary; do
     i=$((i + 1)); name=pps$i
     pps_world "$name" "$summary" tie
     officer "$name" run page-check --date "$KEY" >/dev/null || fail "run must succeed"
-    assert_pps_held_back "$name" "$(grep -o '^[0-9]*' <<<"${summary#removed a node_modules symlink; }" || echo 1)" 641de4b01
+    assert_pps_held_back "$name" " $count" 641de4b01
     assert_contains "$(cat "$LW_HOME/data/officers/page-check/$KEY.md")" "Slarti" "the digest shows the Slarti route"
-  done
-  pass "fm-officer page-check: a post-pile-specs run that failed on a test is digest-only for Slarti, in all four summary forms"
+  done <<'EOF'
+1|1 of 142 tests failed on staging 641de4b01
+3|removed a node_modules symlink; 3 of 142 tests failed on staging 641de4b01
+4|nothing new: staging tip 641de4b01 was tested last; staging tip 641de4b01 is still red (RED, 4 failed)
+12|waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 12 failed)
+5|removed a node_modules symlink; waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 5 failed)
+EOF
+  pass "fm-officer page-check: a post-pile-specs run that failed on a test is digest-only for Slarti, in every summary form"
 }
 
 test_a_post_pile_job_that_broke_is_still_filed_and_started() {
-  local name summary json i=0
+  local name summary i=0
   for summary in "INVALID: the Playwright report holds no tests (e2e.sh exit 1)" "" "something new nobody planned for" \
     "1 of 142 tests failed on staging 641de4b01 and more" "waiting: x; staging tip 641de4b01 is still red (INVALID, 0 failed)" \
-    "waiting: x; staging tip 641de4b01 is still red (RED, 0 failed)"; do
+    "waiting: x; staging tip 641de4b01 is still red (RED, 0 failed)" \
+    "could not read the staging tip; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: could not read the staging tip; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: clone failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: fetch failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: cannot ask the gate host; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "removed a node_modules symlink; waiting: fetch failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "No finish report"; do
     i=$((i + 1)); name=ppsb$i
     pps_world "$name" "$summary"
-    json=$(raise_to_start "$name" "page-old:Runs:post-pile-specs" | tail -n 1)
-    assert_equals "1" "$(jq '[.start_requests[] | select(.id == "page-old:Runs:post-pile-specs")] | length' "$json")" "a broken job (summary: $summary) is started"
+    assert_pps_started "$name" "summary: $summary"
   done
   pass "fm-officer page-check: a post-pile-specs job with an INVALID, blank or unknown summary is still filed and started"
+}
+
+test_a_running_post_pile_job_is_judged_by_its_last_finished_run() {
+  local running='{"status":"running","summary":null}'
+  pps_world ppsrun "" tie
+  pps_runs ppsrun "$running" '{"status":"finished","summary":"2 of 142 tests failed on staging 641de4b01","finishedAt":"2026-10-31T04:00:00Z"}'
+  officer ppsrun run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  assert_pps_held_back ppsrun " 2" 641de4b01
+  pps_world ppsruninv ""
+  pps_runs ppsruninv "$running" '{"status":"finished","summary":"INVALID: the Playwright report holds no tests (e2e.sh exit 1)","finishedAt":"2026-10-31T04:00:00Z"}'
+  assert_pps_started ppsruninv "running after an INVALID run"
+  pass "fm-officer page-check: a running post-pile-specs job is judged by its last finished run"
+}
+
+test_a_missed_post_pile_run_after_a_red_run_is_still_filed_and_started() {
+  pps_world ppsmissed ""
+  pps_runs ppsmissed '{"status":"missed","summary":null}' '{"status":"finished","summary":"1 of 142 tests failed on staging 641de4b01","finishedAt":"2026-10-31T04:00:00Z"}'
+  assert_pps_started ppsmissed "missed after a red run"
+  pass "fm-officer page-check: a post-pile-specs job that stopped running after a red run is still filed and started"
 }
 
 test_a_healthy_post_pile_job_with_a_red_summary_raises_no_finding() {
@@ -1755,6 +1794,8 @@ test_a_fix_in_a_reserved_class_is_held_for_lee
 test_the_nightly_job_finding_names_per_failure_items_and_files_no_umbrella
 test_a_post_pile_run_failed_by_a_test_is_reported_for_slarti_and_not_filed
 test_a_post_pile_job_that_broke_is_still_filed_and_started
+test_a_running_post_pile_job_is_judged_by_its_last_finished_run
+test_a_missed_post_pile_run_after_a_red_run_is_still_filed_and_started
 test_a_healthy_post_pile_job_with_a_red_summary_raises_no_finding
 test_another_failing_job_with_a_red_looking_summary_is_unchanged
 test_the_nightly_job_finding_with_no_open_item_is_reported_and_files_nothing

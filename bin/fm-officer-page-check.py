@@ -167,7 +167,7 @@ closed or started (the weekly report's rule starts above are the one exception: 
 in the digest. The failing nightly-e2e job's finding is an umbrella over the surgeon's per-failure items: it is never filed,
 reopened or bumped, and its digest line names the open nightly E2E and flaky-test bundles of teams PC and FLEET (FLEET-607).
 Likewise a failing post-pile-specs job whose latest finished run says only that tests failed on staging (its summary matches
-post_pile_specs.py's RED reason or post-pile-specs.sh's still-red suffix) is digest-only for Slarti: no item, bundle line or start
+post_pile_specs.py's RED reason or post-pile-specs.sh's still-red suffix after a harmless tick reason) is digest-only for Slarti: no item, bundle line or start
 request (FLEET-969); an INVALID, blank or unrecognized summary is a broken job and is filed and started as usual.
 """
 
@@ -657,7 +657,8 @@ POST_PILE_ROUTE = "Slarti: find the cause of the failed spec"
 # fleet-app deploy/nightly-e2e/post_pile_specs.py (RED reason) and post-pile-specs.sh (tick's still-red suffix); anything else is not a failed spec.
 POST_PILE_RED_RES = (
     re.compile(r"(?:removed a node_modules symlink; )?(\d{1,6}) of \d{1,6} tests failed on staging ([0-9a-f]{9})"),
-    re.compile(r"[^\n]*; staging tip ([0-9a-f]{9}) is still red \(RED, (\d{1,6}) failed\)"),
+    re.compile(r"(?:removed a node_modules symlink; )?(?:nothing new: |waiting: (?!could not |clone failed|fetch failed|cannot ask ))"
+               r"[^\n]*; staging tip ([0-9a-f]{9}) is still red \(RED, (\d{1,6}) failed\)"),
 )
 
 
