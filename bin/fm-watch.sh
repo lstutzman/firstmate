@@ -2907,13 +2907,13 @@ job_wait_steer_if_done() {  # <task>
     [ "$(fm_meta_get "$failed" at 2>/dev/null || true)" != "$at" ] || tries=$(fm_meta_get "$failed" tries)
     case "$tries" in '' | *[!0-9]* | ??????*) tries=0 ;; esac
     tries=$(( 10#$tries + 1 ))
-    printf 'at=%s\ntries=%s\n' "$at" "$tries" > "$failed"
     if [ "$tries" -eq 3 ]; then
       win=$(fm_meta_get "$STATE/$task.meta" window)
       reason="stale: ${win:-$task} (job wait over, steer failed 3 times: ${err:-no error output}; $log has ended, send the worker on by hand)"
       fm_wake_append stale "${win:-$task}" "$reason" || exit 1
-      wake "$reason"
     fi
+    printf 'at=%s\ntries=%s\n' "$at" "$tries" > "$failed"
+    [ "$tries" -ne 3 ] || wake "$reason"
     return 0
   fi
   printf '%s' "$at" > "$sent"

@@ -2593,10 +2593,28 @@ test_failed_job_wait_steer_logs_the_send_error() {
   pass "a failed job-wait steer logs fm-send's last error line and stays unsent"
 }
 
-# PC-7909, 2026-12-23: the log ended HEAVY-DONE 75 and then HEAVY-DONE 0, the
-# declared markers were VT-RC=0 and NET-RC=0, and the worker slept over an hour twice.
+# PC-7909, 2026-12-23: the declared marker was NET-RC=0 and the log ended
+# NET-RC=0 and then HEAVY-DONE 0, so the worker slept over an hour. Another run
+# ended HEAVY-DONE 75 without printing its marker at all.
 test_known_end_line_steers_whatever_the_marker() {
-  local dir
+  local dir state at round
+  dir=$(job_done_steer_case job-done-incident $'NET-RC=0\nHEAVY-DONE 0' 0)
+  state="$dir/state"
+  at=$(sed -n 's/^at=//p' "$state/parked.job-wait")
+  printf 'at=%s\nlog=%s\nmarker=%s\n' "$at" "$dir/run4.log" 'NET-RC=0' > "$state/parked.job-wait"
+  mkdir -p "$dir/config"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  FM_CONFIG_OVERRIDE="$dir/config" FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=0 job_wait_round "$dir" absorb \
+    || fail "a marker above an unlisted last line surfaced"
+  [ -e "$state/.job-wait-check-parked" ] || fail "the watcher never checked the declared log"
+  [ ! -s "$dir/send.log" ] || fail "a marker above an unlisted last line steered the worker: $(cat "$dir/send.log")"
+  printf 'HEAVY-DONE \n' > "$dir/config/job-wait-end-lines"
+  for round in 1 2; do
+    FM_CONFIG_OVERRIDE="$dir/config" FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=0 job_wait_round "$dir" absorb \
+      || fail "a known end line below the marker surfaced in round $round"
+  done
+  [ "$(grep -c '^parked ' "$dir/send.log" 2>/dev/null)" = 1 ] \
+    || fail "a known end line below the marker did not steer exactly once: $(cat "$dir/send.log" 2>/dev/null)"
   dir=$(job_done_steer_case job-done-known-end $'no result: host full\nHEAVY-DONE 75' 0)
   mkdir -p "$dir/config"; printf 'HEAVY-DONE \n' > "$dir/config/job-wait-end-lines"
   printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
@@ -2630,6 +2648,28 @@ test_third_failed_job_wait_steer_wakes_the_supervisor_once() {
   FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
     || fail "a fourth failed steer woke the supervisor again"
   pass "the third failed steer of one job wait wakes the supervisor once, with the send error"
+}
+
+test_failed_wake_append_keeps_the_third_steer_failure_due() {
+  local dir state
+  dir=$(job_done_steer_case job-done-send-fails-append $'compiling\n== done' 0)
+  state="$dir/state"
+  printf '#!/usr/bin/env bash\necho "error: pane is gone" >&2\nexit 1\n' > "$dir/fake-send.sh"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  printf 'at=%s\ntries=2\n' "$(sed -n 's/^at=//p' "$state/parked.job-wait")" > "$state/.job-wait-steer-failed-parked"
+  rm -f "$state/.wake-queue"
+  mkdir "$state/.wake-queue"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=0 job_wait_round "$dir" exit 2>/dev/null \
+    && fail "the watcher reported success although its wake queue could not be written"
+  rmdir "$state/.wake-queue"
+  grep -qF 'steer to parked failed: error: pane is gone;' "$state/.watch-triage.log" \
+    || fail "the watcher never tried the third steer"
+  ! grep -qF 'steer failed 3 times' "$dir/watch.out" || fail "the watcher announced a wake it could not queue"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=0 job_wait_round "$dir" exit \
+    || fail "the next failed steer after a failed append did not wake the supervisor"
+  grep -qF 'steer failed 3 times: error: pane is gone' "$state/.wake-queue" \
+    || fail "the retried wake did not reach the queue: $(cat "$state/.wake-queue" 2>/dev/null)"
+  pass "a third-failure wake that could not be queued is raised by the next failed steer"
 }
 
 # The count belongs to one declaration: failures recorded under an earlier at= start again from one.
@@ -3184,6 +3224,7 @@ fm_test_run_concurrent 3 \
   test_failed_job_wait_steer_logs_the_send_error \
   test_known_end_line_steers_whatever_the_marker \
   test_third_failed_job_wait_steer_wakes_the_supervisor_once \
+  test_failed_wake_append_keeps_the_third_steer_failure_due \
   test_failed_steer_count_restarts_with_a_new_declaration \
   test_failed_steer_count_ignores_a_corrupt_value \
   test_steer_that_works_after_failures_arrives_and_clears_the_count \
