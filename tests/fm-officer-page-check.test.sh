@@ -713,6 +713,11 @@ pps_runs() {  # <name> <latest json> <lastDone json>: replaces the post-pile-spe
     "$TMP_ROOT/$1/pages/_api_runs" > "$TMP_ROOT/$1/runs.json" && cp "$TMP_ROOT/$1/runs.json" "$TMP_ROOT/$1/pages/_api_runs"
 }
 
+pps_due() {  # <name> <nextDueAt>: replaces the post-pile-specs job's due time
+  jq --arg d "$2" '(.jobs[] | select(.id == "post-pile-specs") | .nextDueAt) = $d' \
+    "$TMP_ROOT/$1/pages/_api_runs" > "$TMP_ROOT/$1/runs.json" && cp "$TMP_ROOT/$1/runs.json" "$TMP_ROOT/$1/pages/_api_runs"
+}
+
 assert_pps_started() {  # <name> <what broke>
   local json
   json=$(raise_to_start "$1" "page-old:Runs:post-pile-specs" | tail -n 1)
@@ -752,10 +757,12 @@ EOF
 test_a_post_pile_job_that_broke_is_still_filed_and_started() {
   local name summary i=0
   for summary in "INVALID: the Playwright report holds no tests (e2e.sh exit 1)" "" "something new nobody planned for" \
-    "1 of 142 tests failed on staging 641de4b01 and more" "waiting: x; staging tip 641de4b01 is still red (INVALID, 0 failed)" \
-    "waiting: x; staging tip 641de4b01 is still red (RED, 0 failed)" \
+    "1 of 142 tests failed on staging 641de4b01 and more" "waiting: inside the nightly window; staging tip 641de4b01 is still red (INVALID, 0 failed)" \
+    "waiting: inside the nightly window; staging tip 641de4b01 is still red (RED, 0 failed)" \
     "could not read the staging tip; staging tip 641de4b01 is still red (RED, 1 failed)" \
     "waiting: could not read the staging tip; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "waiting: the disk is full; staging tip 641de4b01 is still red (RED, 1 failed)" \
+    "nothing new: the checkout is broken; staging tip 641de4b01 is still red (RED, 1 failed)" \
     "waiting: clone failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
     "waiting: fetch failed; staging tip 641de4b01 is still red (RED, 1 failed)" \
     "waiting: cannot ask the gate host; staging tip 641de4b01 is still red (RED, 1 failed)" \
@@ -785,6 +792,24 @@ test_a_missed_post_pile_run_after_a_red_run_is_still_filed_and_started() {
   pps_runs ppsmissed '{"status":"missed","summary":null}' '{"status":"finished","summary":"1 of 142 tests failed on staging 641de4b01","finishedAt":"2026-10-31T04:00:00Z"}'
   assert_pps_started ppsmissed "missed after a red run"
   pass "fm-officer page-check: a post-pile-specs job that stopped running after a red run is still filed and started"
+}
+
+test_an_overdue_post_pile_job_after_a_red_run_is_filed_and_started() {
+  local red='{"status":"finished","summary":"2 of 142 tests failed on staging 641de4b01","finishedAt":"2026-10-29T04:00:00Z"}'
+  pps_world ppslate "" tie
+  pps_runs ppslate "$red" null
+  pps_due ppslate 2026-10-30T15:00:00Z
+  officer ppslate run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  assert_pps_held_back ppslate " 2" 641de4b01
+  pps_world ppsoverdue ""
+  pps_runs ppsoverdue "$red" null
+  pps_due ppsoverdue 2026-10-30T14:00:00Z
+  assert_pps_started ppsoverdue "more than a day overdue after a red run"
+  pps_world ppshung ""
+  pps_runs ppshung '{"status":"running","summary":null}' "$red"
+  pps_due ppshung 2026-10-30T14:00:00Z
+  assert_pps_started ppshung "a hung run, more than a day overdue"
+  pass "fm-officer page-check: a post-pile-specs job more than a day overdue after a red run is filed and started"
 }
 
 test_a_healthy_post_pile_job_with_a_red_summary_raises_no_finding() {
@@ -1796,6 +1821,7 @@ test_a_post_pile_run_failed_by_a_test_is_reported_for_slarti_and_not_filed
 test_a_post_pile_job_that_broke_is_still_filed_and_started
 test_a_running_post_pile_job_is_judged_by_its_last_finished_run
 test_a_missed_post_pile_run_after_a_red_run_is_still_filed_and_started
+test_an_overdue_post_pile_job_after_a_red_run_is_filed_and_started
 test_a_healthy_post_pile_job_with_a_red_summary_raises_no_finding
 test_another_failing_job_with_a_red_looking_summary_is_unchanged
 test_the_nightly_job_finding_with_no_open_item_is_reported_and_files_nothing

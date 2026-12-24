@@ -167,8 +167,8 @@ closed or started (the weekly report's rule starts above are the one exception: 
 in the digest. The failing nightly-e2e job's finding is an umbrella over the surgeon's per-failure items: it is never filed,
 reopened or bumped, and its digest line names the open nightly E2E and flaky-test bundles of teams PC and FLEET (FLEET-607).
 Likewise a failing post-pile-specs job whose latest finished run says only that tests failed on staging (its summary matches
-post_pile_specs.py's RED reason or post-pile-specs.sh's still-red suffix after a harmless tick reason) is digest-only for Slarti: no item, bundle line or start
-request (FLEET-969); an INVALID, blank or unrecognized summary is a broken job and is filed and started as usual.
+post_pile_specs.py's RED reason or post-pile-specs.sh's still-red suffix after a listed harmless tick reason) is digest-only for Slarti: no item, bundle line or start
+request (FLEET-969); an INVALID, blank or unrecognized summary, or a job more than a day overdue, is a broken job and is filed and started as usual.
 """
 
 import argparse
@@ -623,7 +623,7 @@ def page_findings(app, now):
                 last = job.get("lastDone") if isinstance(job.get("lastDone"), dict) else {}
             blank = last.get("status") == "finished" and not str(last.get("summary") or "").strip()
             name = job.get("label") or job.get("id")
-            red = post_pile_red(job, last) if job.get("health") == "failing" else None
+            red = post_pile_red(job, last, now) if job.get("health") == "failing" else None
             if red:
                 out.append(finding("page-old", "Runs", str(job.get("id")), "%s is failing" % name,
                                    "officer %s: health failing, next due %s; latest run: %s failed test(s) on staging %s" % (
@@ -657,15 +657,20 @@ POST_PILE_ROUTE = "Slarti: find the cause of the failed spec"
 # fleet-app deploy/nightly-e2e/post_pile_specs.py (RED reason) and post-pile-specs.sh (tick's still-red suffix); anything else is not a failed spec.
 POST_PILE_RED_RES = (
     re.compile(r"(?:removed a node_modules symlink; )?(\d{1,6}) of \d{1,6} tests failed on staging ([0-9a-f]{9})"),
-    re.compile(r"(?:removed a node_modules symlink; )?(?:nothing new: |waiting: (?!could not |clone failed|fetch failed|cannot ask ))"
-               r"[^\n]*; staging tip ([0-9a-f]{9}) is still red \(RED, (\d{1,6}) failed\)"),
+    re.compile(r"(?:removed a node_modules symlink; )?(?:nothing new: staging tip [0-9a-f]{9} was tested last|waiting: inside the nightly window)"
+               r"; staging tip ([0-9a-f]{9}) is still red \(RED, (\d{1,6}) failed\)"),
 )
+POST_PILE_LATE = 24 * 3600  # chosen allowance: one daily page check past nextDueAt; later than that the job itself has stopped
 
 
-def post_pile_red(job, last):
+def post_pile_red(job, last, now):
     """(failed count, staging commit) when the post-pile-specs job's latest finished run says only that tests failed, else None;
-    a missing, blank, INVALID or unrecognized summary is a broken job and keeps the usual finding."""
+    a missing, blank, INVALID or unrecognized summary, or a job overdue by more than POST_PILE_LATE, is a broken job and keeps
+    the usual finding."""
     if job.get("id") != POST_PILE_JOB or last.get("status") != "finished":
+        return None
+    due = friction.epoch_of(job.get("nextDueAt"))
+    if due is not None and now - due > POST_PILE_LATE:
         return None
     summary = str(last.get("summary") or "")
     m = POST_PILE_RED_RES[0].fullmatch(summary)
