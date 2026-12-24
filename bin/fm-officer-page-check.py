@@ -623,7 +623,7 @@ def page_findings(app, now):
                 last = job.get("lastDone") if isinstance(job.get("lastDone"), dict) else {}
             blank = last.get("status") == "finished" and not str(last.get("summary") or "").strip()
             name = job.get("label") or job.get("id")
-            red = post_pile_red(job, last)
+            red = post_pile_red(job, last) if job.get("health") == "failing" else None
             if red:
                 out.append(finding("page-old", "Runs", str(job.get("id")), "%s is failing" % name,
                                    "officer %s: health failing, next due %s; latest run: %s failed test(s) on staging %s" % (

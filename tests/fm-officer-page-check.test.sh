@@ -748,6 +748,17 @@ test_a_post_pile_job_that_broke_is_still_filed_and_started() {
   pass "fm-officer page-check: a post-pile-specs job with an INVALID, blank or unknown summary is still filed and started"
 }
 
+test_a_healthy_post_pile_job_with_a_red_summary_raises_no_finding() {
+  local json
+  pps_world ppsok "1 of 142 tests failed on staging 641de4b01"
+  jq '(.jobs[] | select(.id == "post-pile-specs") | .health) = "working"' "$TMP_ROOT/ppsok/pages/_api_runs" > "$TMP_ROOT/ppsok/runs.json" \
+    && cp "$TMP_ROOT/ppsok/runs.json" "$TMP_ROOT/ppsok/pages/_api_runs"
+  officer ppsok run page-check --date "$KEY" >/dev/null || fail "run must succeed"
+  json="$LW_HOME/data/officers/page-check/$KEY.json"
+  assert_equals "0" "$(jq '[.findings[] | select(.id == "page-old:Runs:post-pile-specs")] | length' "$json")" "a job whose health is not failing raises no finding"
+  pass "fm-officer page-check: a red summary on a job that is not failing raises no finding"
+}
+
 test_another_failing_job_with_a_red_looking_summary_is_unchanged() {
   local json
   pps_world otherjob "1 of 142 tests failed on staging 641de4b01"
@@ -1744,6 +1755,7 @@ test_a_fix_in_a_reserved_class_is_held_for_lee
 test_the_nightly_job_finding_names_per_failure_items_and_files_no_umbrella
 test_a_post_pile_run_failed_by_a_test_is_reported_for_slarti_and_not_filed
 test_a_post_pile_job_that_broke_is_still_filed_and_started
+test_a_healthy_post_pile_job_with_a_red_summary_raises_no_finding
 test_another_failing_job_with_a_red_looking_summary_is_unchanged
 test_the_nightly_job_finding_with_no_open_item_is_reported_and_files_nothing
 test_an_unreadable_item_list_is_not_read_as_no_open_item
