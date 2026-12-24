@@ -2545,6 +2545,32 @@ test_finished_job_wait_steers_the_worker() {
   pass "a [wait=job] pause whose named log already ends with its marker steers the worker once"
 }
 
+# The log read can take seconds over ssh; a worker that wrote a new status line
+# meanwhile is no longer waiting, so nothing is sent and nothing is marked or counted.
+test_job_wait_steer_skipped_when_status_changes_during_log_read() {
+  local dir state
+  dir=$(job_done_steer_case job-done-moved-on $'compiling\n== done' 0)
+  state="$dir/state"
+  cat > "$dir/fakebin/tail" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *run4.log*)
+  printf 'done [at=%s]: finished\n' "\$(date +%s)" >> "$state/parked.status"
+  : > "$dir/log-read" ;;
+esac
+exec /usr/bin/tail "\$@"
+EOF
+  chmod +x "$dir/fakebin/tail"
+  printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
+  FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" exit \
+    || fail "the watcher did not surface the status line written during the log read"
+  [ -e "$dir/log-read" ] || fail "the watcher never read the job log"
+  grep -q '^done ' "$state/parked.status" || fail "the fake log read never moved the status on"
+  [ ! -s "$dir/send.log" ] || fail "a worker that moved on during the log read was steered: $(cat "$dir/send.log")"
+  [ ! -e "$state/.job-wait-steered-parked" ] || fail "the skipped steer was recorded as sent"
+  [ ! -e "$state/.job-wait-steer-failed-parked" ] || fail "the skipped steer was counted as a failure"
+  pass "a job-wait steer is dropped, unmarked and uncounted, when the status line changes during the log read"
+}
+
 # The brief's form carries until (start plus the job's timeout); a finished job
 # must still steer before that time, not sleep until it.
 test_finished_dated_job_wait_steers_the_worker() {
@@ -3220,6 +3246,7 @@ fm_test_run_concurrent 3 \
   test_dated_job_wait_keeps_its_declared_time \
   test_plain_pause_keeps_the_long_cadence \
   test_finished_job_wait_steers_the_worker \
+  test_job_wait_steer_skipped_when_status_changes_during_log_read \
   test_finished_dated_job_wait_steers_the_worker \
   test_finished_job_wait_steers_a_busy_pane_on_the_next_poll \
   test_failed_job_wait_steer_logs_the_send_error \

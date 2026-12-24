@@ -501,6 +501,7 @@ Any of these preserves the candidate and lets session startup continue with at m
 A finished task whose agent has stopped keeps its record but not its workspace.
 The watcher's check pass, and session start after the restored-shell pass, run `bin/fm-herdr-session-cleanup.sh`'s finished-task pass over this home's own task records.
 A task qualifies only when its latest status event is a done line with nothing open but its own merge-handoff wait and no steer since, which a parked task also meets.
+The watcher's automatic "Your declared job wait is over" message, once the worker has taken it, does not count as a steer here or for parking (`fm_office_steer_after` in [`bin/fm-office-authority-lib.sh`](../bin/fm-office-authority-lib.sh)).
 Its recorded workspace must pass the same ownership, topology, focus, and process proofs as the startup cleanup above, its agent must already be gone, and the task's spawn, control, record, and presentation locks must all be free.
 A completed relaunch, or a failed one whose rollback kept the prior record (`prior-record-kept` or `prior-record-kept-agent-dead`), does not block the pass; any other rollback still does. A task with no presentation journal is proven by its record's exact binding and a workspace title equal to the label the spawner derives from its task id, instead of a journal.
 The pass closes only the recorded pane, which lets Herdr remove the emptied workspace, and preserves the task record, its local copy, and its journal.

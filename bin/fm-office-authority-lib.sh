@@ -593,8 +593,28 @@ fm_office_msg_after() {  # <msg> <epoch>
   [ "$epoch" -ge "$2" ]
 }
 
+# The fixed first words of the watcher's own "declared job wait is over" notice
+# (job_wait_steer_if_done in bin/fm-watch.sh sends it). It only says a log ended,
+# so a handled one never makes a done line out of date.
+FM_JOB_WAIT_END_NOTICE='Your declared job wait is over: '
+
+# 0 when the handled steering message <msg> is that notice: its first body line,
+# after the "--" line, starts with the fixed words.
+fm_office_msg_is_job_wait_end() {  # <msg>
+  local body
+  body=$(sed -n '/^--$/{n;p;q;}' "$1" 2>/dev/null) || return 1
+  case "$body" in "$FM_JOB_WAIT_END_NOTICE"*) return 0 ;; *) return 1 ;; esac
+}
+
+# 0 when the handled steering message <msg> is a steer written after <epoch>:
+# fm_office_msg_after, except the automatic notice above.
+fm_office_steer_after() {  # <msg> <epoch>
+  fm_office_msg_after "$1" "$2" && ! fm_office_msg_is_job_wait_end "$1"
+}
+
 # 0 when task <id>'s steering inbox holds no unhandled message and no handled
-# one written after <epoch>, so no steer reached the worker since its done line.
+# steer after <epoch> (fm_office_steer_after), so no steer reached the worker
+# since its done line.
 fm_office_inbox_quiet_since() {  # <state-dir> <id> <epoch>
   local msg
   for msg in "$1/$2.inbox"/*.msg; do
@@ -602,7 +622,7 @@ fm_office_inbox_quiet_since() {  # <state-dir> <id> <epoch>
   done
   for msg in "$1/$2.inbox/handled"/*.msg; do
     [ -f "$msg" ] || continue
-    ! fm_office_msg_after "$msg" "$3" || return 1
+    ! fm_office_steer_after "$msg" "$3" || return 1
   done
 }
 
@@ -617,7 +637,7 @@ fm_office_file_mtime() {  # <file>
 }
 
 # 0 when task <id>'s steering inbox holds no unhandled message, and every handled
-# one written after <epoch> was filed at least <window> seconds ago. Taking a
+# steer after <epoch> (fm_office_steer_after) was filed at least <window> seconds ago. Taking a
 # steer moves it into handled/ before the worker acts on it, and mv keeps its
 # mtime, so the mtime is when the steer was sent: a taken steer holds the lane
 # for one <window>, then it says nothing more about the PR.
@@ -629,7 +649,7 @@ fm_office_inbox_steer_settled() {  # <state-dir> <id> <epoch> <window>
   now=$(date +%s)
   for msg in "$1/$2.inbox/handled"/*.msg; do
     [ -f "$msg" ] || continue
-    fm_office_msg_after "$msg" "$3" || continue
+    fm_office_steer_after "$msg" "$3" || continue
     mtime=$(fm_office_file_mtime "$msg") || return 1
     case "$mtime" in ''|*[!0-9]*) return 1 ;; esac
     [ "$((now - mtime))" -ge "$4" ] || return 1
