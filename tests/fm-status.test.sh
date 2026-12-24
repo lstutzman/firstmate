@@ -29,10 +29,10 @@ test_a_wait_reads_back_like_a_hand_written_line() {
   local hand now
   rm -f "$FILE"
   now=$(date +%s)
-  run_status paused --key wait-pr --cause external --dep pr/o/r/9 --until 2026-12-10T10:00Z "waits on the merge" \
+  run_status paused --key wait-pr --cause external --dep pr/o/r/9 --until 2099-12-10T10:00Z "waits on the merge" \
     || fail "a well-formed wait was refused"
   [ "$(wc -l < "$FILE" | tr -d ' ')" = 1 ] || fail "expected exactly one appended line"
-  hand="paused [key=wait-pr] [cause=external] [dep=pr/o/r/9] [at=$now]: waits on the merge; until 2026-12-10T10:00Z"
+  hand="paused [key=wait-pr] [cause=external] [dep=pr/o/r/9] [at=$now]: waits on the merge; until 2099-12-10T10:00Z"
   for fn in status_line_verb status_line_cause status_line_dep status_line_note status_paused_until; do
     assert_equals "$(bash -c '. "$1"; "$2" "$3"' _ "$ROOT/bin/fm-classify-lib.sh" "$fn" "$hand")" \
       "$(read_back "$fn")" "$fn differs between the helper's line and the hand-written one"
@@ -142,6 +142,33 @@ test_malformed_input_is_refused_before_anything_is_written() {
   pass "bad states, tags, times and texts are refused with exit 2 and nothing written"
 }
 
+test_an_until_that_is_not_in_the_future_is_refused() {
+  local past now_min next_min rec out rc
+  rec="$HOME_DIR/state/t1.job-wait"
+  past=$(date -u -d '5 minutes ago' +%Y-%m-%dT%H:%MZ)
+  now_min=$(date -u +%Y-%m-%dT%H:%MZ)
+  next_min=$(date -u -d '2 minutes' +%Y-%m-%dT%H:%MZ)
+  printf 'working: before\n' > "$FILE"
+  printf 'at=1\nlog=/old\nmarker=OLD\nhost=\n' > "$rec"
+  for t in "$past" "$now_min"; do
+    for st in paused blocked needs-decision; do
+      rc=0
+      out=$(run_status "$st" --cause tool --until "$t" "why" 2>&1) || rc=$?
+      [ "$rc" -eq 2 ] || fail "$st --until $t: expected exit 2, got $rc ($out)"
+    done
+    rc=0
+    out=$(run_status paused --wait-job --wait-log /x --wait-marker M --until "$t" "why" 2>&1) || rc=$?
+    [ "$rc" -eq 2 ] || fail "paused --wait-job --until $t: expected exit 2, got $rc ($out)"
+    case "$out" in *"$t"*"now "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]Z*) ;; *) fail "the refusal does not name $t and the current UTC time: $out" ;; esac
+  done
+  assert_equals 'working: before' "$(cat "$FILE")" "a refused past until changed the status file"
+  assert_equals 'at=1 log=/old marker=OLD host=' "$(tr '\n' ' ' < "$rec" | sed 's/ $//')" "a refused past until changed the job-wait record"
+  run_status paused --wait-job --wait-log /x --wait-marker M --until "$next_min" "why" || fail "a future minute was refused"
+  run_status paused --cause external --dep pr/o/r/9 --until 2099-01-01T00:00Z "why" || fail "a far-future minute was refused"
+  rm -f "$FILE" "$rec"
+  pass "--until at or before the current minute is refused with exit 2 and nothing written; a later minute is accepted"
+}
+
 test_unquoted_words_join_into_one_note() {
   rm -f "$FILE"
   run_status working two words here || fail "an unquoted multi-word note was refused"
@@ -233,6 +260,7 @@ test_the_stamp_is_the_clock_s_epoch
 test_job_wait_corr_and_blocked_lines
 test_malformed_input_is_refused_before_anything_is_written
 test_wait_job_names_its_log_in_a_record_tied_to_the_line
+test_an_until_that_is_not_in_the_future_is_refused
 test_unquoted_words_join_into_one_note
 test_a_custom_pause_verb_is_the_pause_state
 test_the_fleet_ledger_hears_the_append_only_when_enabled

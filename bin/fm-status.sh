@@ -26,7 +26,7 @@
 #     ends with when it is done; --wait-host names the ssh host that holds the log. They write
 #     <state>/<task-id>.job-wait (at=, log=, marker=, host=), tied to this line by its at= stamp, so the watcher
 #     (bin/fm-watch.sh) can steer the worker once the log ends with the marker or a line of config/job-wait-end-lines (FLEET-798); a marker that ends in a zero result is refused;
-#   - --key takes A-Za-z0-9._- only, --corr exactly 16 hex digits, --until a UTC minute that parses;
+#   - --key takes A-Za-z0-9._- only, --corr exactly 16 hex digits, --until a UTC minute that parses and is later than now;
 #   - the text is one non-empty line; words that are not options are joined with single spaces, so an
 #     unquoted note works. A word starting with a dash is an option, so text that holds one goes after
 #     `--` as exactly one quoted argument;
@@ -202,7 +202,10 @@ if [ -n "$UNTIL" ]; then
   [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]Z) ;;
   *) die "--until must be a UTC minute, YYYY-MM-DDTHH:MMZ: $UNTIL" ;;
   esac
-  fm_utc_iso_to_epoch "$UNTIL" >/dev/null 2>&1 || die "--until is not a real time: $UNTIL"
+  UNTIL_EPOCH=$(fm_utc_iso_to_epoch "$UNTIL" 2>/dev/null) || die "--until is not a real time: $UNTIL"
+  NOW_EPOCH=$(date +%s)
+  [ "$UNTIL_EPOCH" -gt "$NOW_EPOCH" ] \
+    || die "--until $UNTIL is not in the future (now $(date -u -d "@$NOW_EPOCH" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$NOW_EPOCH" +%Y-%m-%dT%H:%MZ)); give a later UTC minute"
   case "$STATE_WORD" in
   "$PAUSED" | blocked | needs-decision) ;;
   *) die "--until belongs on blocked, needs-decision or $PAUSED, not $STATE_WORD" ;;
