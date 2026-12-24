@@ -1789,20 +1789,44 @@ test_home_summary_stream_rows_skip_checked() {
   pass "home-summary stream rows skip rows checked off in place and keep an open top row startable"
 }
 
-# Past 400 stream rows the surface keeps the first 400 and says it is truncated, so the alarm never reads a cut list as whole.
+# Backlog of N queued rows with long ids and a band line each, built in one awk pass.
+write_stream_backlog() {  # <home> <rows> <id-pad> <band-pad>
+  awk -v n="$2" -v idpad="$3" -v bandpad="$4" 'BEGIN {
+    pad_id = sprintf("%" idpad "s", ""); gsub(/ /, "x", pad_id)
+    pad_band = sprintf("%" bandpad "s", ""); gsub(/ /, "y", pad_band)
+    print "## In flight\n\n## Queued"
+    for (i = 1; i <= n; i++) printf "- [ ] row-%d-%s - Row (repo: alpha) (kind: ship) (since 2026-12-02)\n  band: %s %d\n", i, pad_id, pad_band, i
+    print "\n## Done"
+  }' > "$1/data/backlog.md"
+}
+
+# Up to 1000 stream rows fit whole; past that the surface keeps the first 1000 and says it is truncated,
+# so the alarm never reads a cut list as whole. A backlog of 401 rows (the Navigator, FLEET-974) is whole.
 test_home_summary_stream_rows_truncate() {
-  local home fakebin out i
+  local home fakebin out
   home=$(make_home summary-stream-truncate)
   fakebin=$(make_fakebin "$home")
-  {
-    printf '## In flight\n\n## Queued\n'
-    for i in $(seq 1 401); do printf -- '- [ ] row-%s - Row (repo: alpha) (kind: ship) (since 2026-12-02)\n' "$i"; done
-    printf '\n## Done\n'
-  } > "$home/data/backlog.md"
+  write_stream_backlog "$home" 401 4 4
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
-  printf '%s' "$out" | jq -e '.stream.total == 401 and .stream.truncated == true and (.stream.rows | length) == 400' >/dev/null \
-    || fail "a stream past 400 rows must be cut at 400 and marked truncated: $(printf '%s' "$out" | jq -c .stream.total)"
-  pass "home-summary stream rows truncate at 400 and say so"
+  printf '%s' "$out" | jq -e '.stream.total == 401 and .stream.truncated == false and (.stream.rows | length) == 401' >/dev/null \
+    || fail "a stream of 401 rows must be whole: $(printf '%s' "$out" | jq -c '[.stream.total,.stream.truncated]')"
+  write_stream_backlog "$home" 1001 4 4
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '.stream.total == 1001 and .stream.truncated == true and (.stream.rows | length) == 1000' >/dev/null \
+    || fail "a stream past 1000 rows must be cut at 1000 and marked truncated: $(printf '%s' "$out" | jq -c '[.stream.total,.stream.truncated]')"
+  pass "home-summary stream rows hold 401 whole and truncate past 1000 saying so"
+}
+
+# A full stream of rows with long ids and band lines must leave the whole summary well under the 262144-byte cap
+# every reader enforces (an oversized summary makes the whole home unreadable), at the 1000-row limit.
+test_home_summary_full_stream_fits_size_cap() {
+  local home fakebin bytes
+  home=$(make_home summary-stream-size)
+  fakebin=$(make_fakebin "$home")
+  write_stream_backlog "$home" 1000 28 60
+  bytes=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary | wc -c)
+  [ "$bytes" -le 235929 ] || fail "1000 long stream rows must leave a 10% margin under 262144 bytes: $bytes"
+  pass "home-summary with a full 1000-row stream stays under the size cap with margin ($bytes bytes)"
 }
 
 # A no-mistakes done: written while the daemon still reports the branch's run
@@ -2111,6 +2135,7 @@ fm_test_run \
   test_home_summary_stream_rows \
   test_home_summary_stream_rows_skip_checked \
   test_home_summary_stream_rows_truncate \
+  test_home_summary_full_stream_fits_size_cap \
   test_home_summary_pipeline_handoff_done_is_live_work \
   test_home_summary_active_run_makes_done_or_failed_not_terminal \
   test_home_summary_ready_for_no_mistakes_done_is_not_terminal \
