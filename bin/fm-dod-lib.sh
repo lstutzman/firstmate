@@ -1446,6 +1446,8 @@ fm_dod_ready_evidence_run() {  # <name> <project> <url> <head>
   fi
   out=$(cd "$project" && fm_run_timed "$secs" env FM_BIN="$lib_dir" bash -e -o pipefail "$file" "$url" "$head" 2>&1 </dev/null) && return 0
   rc=$?
+  # gh's multi-line "hint: if you need to wait for ..." blocks are dropped, up to their "See" line, so 500 characters reach the reason.
+  out=$(printf '%s\n' "$out" | awk '/^hint: if you need to wait for .*use this instead of polling:$/{skip=1;next} skip&&/^  - See `gh event listen --help`/{skip=0;next} skip&&/^(    gh event listen |  - )/{next} {skip=0;print}')
   fm_timed_out "$rc" && out="timed out after ${secs}s"
   out=$(printf '%s' "$out" | tr '\r\n\t' '   ' | cut -c1-500)
   printf '%s\n' "ready evidence $name refused ${url:-(no URL)} at ${head:-(no head)}: ${out:-exit $rc}"

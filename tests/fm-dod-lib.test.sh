@@ -934,6 +934,47 @@ test_a_directive_on_the_evidence_file_sets_its_own_limit() {
   pass "a directive on the first five lines sets the limit; the env var wins; 30 is the default"
 }
 
+# gh prints this block on stderr on some calls; it must never hide the check's reason.
+GH_HINT_CMD="printf '%s\\n' 'hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:' '    gh event listen --resource https://github.com/o/r/pull/30 --event x' '  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.' '  - See \`gh event listen --help\` for other event types.' >&2"
+
+test_a_refusal_shows_the_checks_reason_not_ghs_hint() {
+  local reason
+  ev_limit_file hintout "$GH_HINT_CMD; echo 'deferred: PR 30 waits for the sign-off'; exit 3"
+  reason=$(ev_run_limit hintout) && fail "a failing check with a hint was accepted"
+  assert_contains "$reason" "refused https://github.com/o/r/pull/30 at abc123: deferred: PR 30 waits for the sign-off" \
+    "the stdout reason after the hint was lost"
+  assert_not_contains "$reason" "hint:" "gh's hint reached the refusal"
+  ev_limit_file hinterr "$GH_HINT_CMD; echo 'deferred: reason on stderr' >&2; exit 3"
+  reason=$(ev_run_limit hinterr) && fail "a failing check with a hint and a stderr reason was accepted"
+  assert_contains "$reason" "abc123: deferred: reason on stderr" "the stderr reason after the hint was lost"
+  assert_not_contains "$reason" "hint:" "gh's hint reached the stderr-reason refusal"
+  ev_limit_file hintchecks "${GH_HINT_CMD/this pull request to be reviewed, merged, or closed/the checks of this pull request to finish}; echo 'deferred: checks still run' >&2; exit 3"
+  reason=$(ev_run_limit hintchecks) && fail "a failing check with gh's checks hint was accepted"
+  assert_contains "$reason" "abc123: deferred: checks still run" "the reason after gh's checks hint was lost"
+  assert_not_contains "$reason" "hint:" "gh's checks hint reached the refusal"
+  ev_limit_file erronly "echo 'deferred: only stderr' >&2; exit 3"
+  reason=$(ev_run_limit erronly) && fail "a stderr-only failure was accepted"
+  assert_contains "$reason" "abc123: deferred: only stderr" "a stderr-only reason was lost"
+  ev_limit_file hintindent "$GH_HINT_CMD; echo '  deferred: indented reason'; exit 3"
+  reason=$(ev_run_limit hintindent) && fail "a failing check with a hint and an indented reason was accepted"
+  assert_contains "$reason" "deferred: indented reason" "an indented reason after the hint was lost"
+  assert_not_contains "$reason" "gh event listen" "gh's hint reached the indented-reason refusal"
+  ev_limit_file hintbullet "$GH_HINT_CMD; echo '  - deferred: bulleted reason'; exit 3"
+  reason=$(ev_run_limit hintbullet) && fail "a failing check with a hint and a bulleted reason was accepted"
+  assert_contains "$reason" "deferred: bulleted reason" "a bulleted reason after the hint was lost"
+  assert_not_contains "$reason" "gh event listen" "gh's hint reached the bulleted-reason refusal"
+  ev_limit_file hintonly "$GH_HINT_CMD; exit 5"
+  reason=$(ev_run_limit hintonly) && fail "a hint-only failure was accepted"
+  assert_contains "$reason" "abc123: exit 5" "a hint-only failure did not fall back to the exit status"
+  ev_limit_file hangs "$GH_HINT_CMD; sleep 5" '# fm-ready-evidence-timeout: 1'
+  reason=$(ev_run_limit hangs) && fail "a timed-out check was accepted"
+  assert_contains "$reason" "abc123: timed out after 1s" "the timeout text changed"
+  ev_limit_file hintpass "$GH_HINT_CMD; echo 'noise'"
+  reason=$(ev_run_limit hintpass) || fail "a passing check with a hint was refused"
+  [ -z "$reason" ] || fail "a passing check was not silent"
+  pass "a refusal shows the check's reason on stdout or stderr with gh's hints dropped"
+}
+
 test_external_forge_is_direct_pr_only() {
   local out
   fm_forge_valid_for_mode external direct-PR test 2>/dev/null || fail "forge=external direct-PR was refused"
@@ -1215,6 +1256,7 @@ test_evidence_uses_the_forge_recorded_head
 test_evidence_that_cannot_run_is_a_fail
 test_no_binding_records_nothing_and_keeps_todays_gate
 test_a_directive_on_the_evidence_file_sets_its_own_limit
+test_a_refusal_shows_the_checks_reason_not_ghs_hint
 
 test_external_forge_is_direct_pr_only
 test_external_rule_one_forbids_every_task_push
