@@ -575,6 +575,7 @@ head a" "$("$DRAIN" branch-prs "$PROJECT")" "a release promotion PR into main wa
   assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),(9,'release/v1.88.0-promote','staging')]")" "a release/*-promote head into another base stopped counting"
   assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),(9,'release/v1.88.0','main')]")" "another release/ head into main stopped counting"
   assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),(9,'hotfix/x','main')]")" "a hotfix into main stopped counting"
+  assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),(9,'release/v1.88.0-promote-fix','main')]")" "a release/*-promote-fix head into main was left out"
   assert_equals "open o/r 1" "$(stack_count "[(1,'a','main'),(9,'staging','release/v1.88.0-promote')]")" "a staging head into another base was counted as work"
   assert_equals "open o/r 2" "$(stack_count "[(1,'a','main'),$promo,(10,'b','release/v1.88.0-promote')]")" "a PR based on the release promotion branch was folded into it"
   open_prs 8 0

@@ -219,7 +219,7 @@ def repo_of(project):
 
 def is_promotion(head, base):
     """A promotion PR: head `staging` into any base, or a release promotion (base `main`, head `release/<x>-promote`)."""
-    return head == PROMOTION_HEAD or (base == 'main' and bool(RELEASE_PROMOTE.match(head or '')))
+    return head == PROMOTION_HEAD or (base == 'main' and bool(RELEASE_PROMOTE.fullmatch(head or '')))
 
 
 def normal(pr):
