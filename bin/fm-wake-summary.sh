@@ -287,6 +287,7 @@ classify_stale() { # <key> <payload>
   if [ -z "$task" ] || [ ! -e "$STATE/$task.meta" ]; then verdict ACTION "no task record for $key"; return; fi
   case "$payload" in
     *"declared clearing time has passed"*) verdict ACTION "the declared pause time has passed, confirm the wait cleared"; return ;;
+    *"job wait over, steer failed"*) verdict ACTION "the job ended and the watcher cannot reach the worker, steer it by hand"; return ;;
   esac
   if ! line=$(crew_state_line "$task") || [ -z "$line" ]; then verdict ACTION "crew state unreadable"; return; fi
   word=$(crew_state_word "$line")

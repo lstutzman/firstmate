@@ -320,6 +320,22 @@ With the flag absent the watcher spends no current-state read for it and keeps t
 The flag is a home-local supervision-noise preference and is not inherited by secondmate homes.
 [`architecture.md`](../architecture.md) owns the declared-wait contract and `bin/fm-watch.sh`'s `paused_wait_superseded` owns the exact derivation, reasons, and throttle.
 
+## Job-wait end lines (config/job-wait-end-lines)
+
+The optional local, gitignored `config/job-wait-end-lines` file lists last lines that always mean a job has ended, one prefix per line.
+A blank line is ignored.
+With it present, the watcher treats a declared job wait as over when the last non-empty line of the declared log starts with any listed prefix, whatever `--wait-marker` the worker declared, and steers the worker once as it does for the marker.
+This covers a worker that declared the wrong marker, or a job that ended with an unexpected result code, when the home's own job tools always write the same closing line.
+For example, a file holding the single line `HEAVY-DONE ` (HEAVY-DONE followed by a space) ends every wait on a `dt-heavy.sh` log, whether the run ended with `HEAVY-DONE 0` or `HEAVY-DONE 75`.
+List a line only when nothing that prints it goes on to write more output: a script that prints a result line and then keeps running would wake the worker too early.
+
+The watcher also wakes the supervisor once when a steer fails for the third time in one declared wait, naming the send error and the log; `bin/fm-wake-summary.sh` marks that wake as needing action.
+`fm-status.sh` refuses a `--wait-marker` that ends in a zero result, such as `NET-RC=0`, because a failed run would never print it.
+
+With the file absent, only the declared marker ends a wait, as before.
+The file is a home-local preference and is not inherited by secondmate homes.
+`bin/fm-watch.sh`'s `job_wait_known_end` owns the match and `job_wait_steer_if_done` owns the steer and the failure count.
+
 ## Silent paused rechecks (config/paused-recheck-silent)
 
 The optional local, gitignored `config/paused-recheck-silent` presence flag opts this home into a default-off quiet form of the declared-wait recheck.
