@@ -112,7 +112,7 @@
 #     counts.queued_unheld is the untruncated number of queued rows with no hold, and
 #     counts.queued_oldest_since the earliest `since` date among them (null when none is
 #     dated); the queued array is capped and newest-first, so neither can be read from it.
-#     stream: {total,truncated,rows[]} lists every in-flight or queued backlog row (up to 400,
+#     stream: {total,truncated,rows[]} lists every in-flight or queued backlog row (up to FM_SNAPSHOT_STREAM_ROWS_MAX, 1000,
 #     truncated says more existed) as {id,state,kind,drain_class,band,startable,live} so a parent can follow one
 #     priority stream (fm-fleet-alarm.py top_stream): kind is the row's task kind (null when unknown),
 #     drain_class the PR-drain class its brief declares (null when none), band is the row's `band:` body line (null
@@ -198,6 +198,9 @@ FM_SNAPSHOT_LOCAL_READ_CONCURRENCY=${FM_SNAPSHOT_LOCAL_READ_CONCURRENCY:-8}
 FM_SNAPSHOT_BUDGET=${FM_SNAPSHOT_BUDGET:-5}
 FM_SNAPSHOT_CACHE_DIR=${FM_SNAPSHOT_CACHE_DIR:-$STATE/secondmate-summary-cache}
 FM_SNAPSHOT_SECONDMATE_MAX_BYTES=${FM_SNAPSHOT_SECONDMATE_MAX_BYTES:-262144}
+# Stream rows listed per home summary. The summary is written compact (secondmate_home_summary_json), about 140 bytes a row
+# on the Navigator, so 1000 rows add about 140 kB to a 44 kB base and stay under FM_SNAPSHOT_SECONDMATE_MAX_BYTES.
+FM_SNAPSHOT_STREAM_ROWS_MAX=1000
 FM_SNAPSHOT_SECONDMATE_CHILDREN=${FM_SNAPSHOT_SECONDMATE_CHILDREN:-20}
 FM_SNAPSHOT_SECONDMATE_SHIPS=${FM_SNAPSHOT_SECONDMATE_SHIPS:-50}
 case "$FM_SNAPSHOT_SECONDMATE_SHIPS" in ''|*[!0-9]*) FM_SNAPSHOT_SECONDMATE_SHIPS=50 ;; esac
@@ -1164,7 +1167,8 @@ main_inventory_json() {  # <backlog-json-file> <tasks-json-file>
 # This mode never reads parent events or terminal text and never aggregates
 # nested secondmates.
 secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
-  jq -n \
+  jq -nc \
+    --argjson stream_n "$FM_SNAPSHOT_STREAM_ROWS_MAX" \
     --arg generated "$SNAPSHOT_NOW" \
     --arg today "$SNAPSHOT_TODAY" \
     --argjson generated_epoch "$SNAPSHOT_EPOCH" \
@@ -1400,8 +1404,8 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           endpoint:(.endpoint + {target:((.endpoint.target // null) | if . == null then null else trunc(240) end)})}][:$child_n]),
         stream:{
           total:($stream_all | length),
-          truncated:(($stream_all | length) > 400),
-          rows:[ $stream_all[:400][] | . as $row
+          truncated:(($stream_all | length) > $stream_n),
+          rows:[ $stream_all[:$stream_n][] | . as $row
             | {id:(.id | trunc(100)),
                state,
                kind:(.kind // ([$tasks[] | select(.id == $row.id) | .kind][0])),
