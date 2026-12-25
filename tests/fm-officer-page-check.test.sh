@@ -1770,14 +1770,17 @@ test_daily_linear_sample_reports_only_incomplete_new_items() {
   {"identifier":"PC-9","createdAt":"2026-10-31T12:00:00Z","priority":3,"description":"Sweep finding.\n\nFiles to read first:\n\n* `src/PropertyCompass.Core/Constants/FeatureFlagKeys.cs`\n* `docs/features-inventory.md`","estimate":0,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
   {"identifier":"PC-10","createdAt":"2026-10-31T12:00:00Z","priority":3,"description":"Sweep finding.\n\nFiles to read first:\n\nThen the rest.","estimate":0,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
   {"identifier":"PC-11","createdAt":"2026-10-31T12:00:00Z","priority":3,"description":"Sweep finding.\n\nFiles to read first:\n\n* the flag constants and the inventory","estimate":0,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
+  {"identifier":"PC-12","createdAt":"2026-10-31T12:00:00Z","priority":3,"description":"Sweep finding.\n\nFiles to read first:\n\n* the flag constants\n\n* `src/FeatureFlagKeys.cs:42`, then its callers","estimate":0,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
+  {"identifier":"PC-13","createdAt":"2026-10-31T12:00:00Z","priority":3,"description":"Sweep finding.\n\nFiles to read first:\n\n* the flag constants, e.g. the .NET 8.0 settings\n* see example.com\n\nThen the rest.\n\n* `src/Later.cs`","estimate":0,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
   {"identifier":"PC-4","createdAt":"2026-10-29T12:00:00Z","priority":0,"description":"","estimate":null,"team":{"key":"PC","issueEstimationType":"fibonacci"}},
   {"identifier":"OTHER-5","createdAt":"2026-10-31T12:00:00Z","priority":0,"description":"","estimate":null,"team":{"key":"OTHER","issueEstimationType":"fibonacci"}}
 ]
 JSON
   officer linearsample run page-check --date "$KEY" >/dev/null || fail "run must succeed"
   json="$home/data/officers/page-check/$KEY.json"
-  assert_equals 'linear-new-item-incomplete:Linear:FLEET-1 linear-new-item-incomplete:Linear:PC-10 linear-new-item-incomplete:Linear:PC-11 linear-new-item-incomplete:Linear:PC-2 linear-new-item-incomplete:Linear:PC-7 linear-new-item-incomplete:Linear:PC-8' "$(ids "$json" linear-new-item-incomplete)" "only incomplete recent FLEET and PC items are reported"
+  assert_equals 'linear-new-item-incomplete:Linear:FLEET-1 linear-new-item-incomplete:Linear:PC-10 linear-new-item-incomplete:Linear:PC-11 linear-new-item-incomplete:Linear:PC-13 linear-new-item-incomplete:Linear:PC-2 linear-new-item-incomplete:Linear:PC-7 linear-new-item-incomplete:Linear:PC-8' "$(ids "$json" linear-new-item-incomplete)" "only incomplete recent FLEET and PC items are reported"
   assert_equals 'Missing priority
+Missing code location
 Missing code location
 Missing code location
 Missing code location, estimate

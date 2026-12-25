@@ -391,17 +391,32 @@ def asks_about_pr(card):
 
 
 # The bug sweeper names its files under "Files to read first:" as bullets, not on a "Location:" line. shortcut: a bullet counts
-# when it holds a word with a file extension, so a bare "Makefile" bullet is missed; widen if the sweeper writes one.
+# when it holds a path with a file extension, so a bare "Makefile" bullet is missed; widen if the sweeper writes one.
+FILE_PATH_RE = re.compile(r"([\w./-]+)\.([A-Za-z]\w*)(?::\d[\d:-]*)?")
+DOMAIN_ENDINGS = ("com", "org", "net", "io")
+
+
+def names_file(word):
+    """Whether a word is a path ending in a file extension. Without a slash, "e.g.", "8.0.x", "ASP.NET" and "example.com" are not."""
+    m = FILE_PATH_RE.fullmatch(word.strip("*\"'").rstrip(".,:;!?"))
+    if not m:
+        return False
+    stem, extension = m.groups()
+    return "/" in stem or (len(stem) > 1 and bool(re.search(r"[A-Za-z]", stem)) and extension.lower() not in DOMAIN_ENDINGS)
+
+
 def names_files_to_read(body):
-    """Whether a "Files to read first:" line is followed, past blank lines, by a bullet that holds a word with a file extension.
+    """Whether any bullet in the list directly under a "Files to read first:" line names a file; blank lines do not end the list.
     Line by line with a capped bullet, so a long body cannot make a regex backtrack."""
-    rows = (body or "").splitlines()
-    for i, row in enumerate(rows):
-        if row.strip().lower() != "files to read first:":
-            continue
-        rest = [r for r in rows[i + 1:] if r.strip()]
-        bullet = rest[0].strip()[:500] if rest else ""
-        return bullet[:2] in ("- ", "* ") and any(re.search(r"\w\.\w", word) for word in bullet[2:].split())
+    listed = False
+    for row in (body or "").splitlines():
+        row = row.strip()
+        if row.lower() == "files to read first:":
+            listed = True
+        elif row and row[:2] not in ("- ", "* "):
+            listed = False
+        elif listed and any(names_file(word) for word in re.split(r"[\s`()\[\]<>]+", row[2:500])):
+            return True
     return False
 
 
