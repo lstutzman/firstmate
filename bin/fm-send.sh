@@ -19,6 +19,8 @@
 # or remote, or submit-confirmed on the typed plane) ends on one stderr line,
 # "fm-send: delivered to <target>...; do not resend", printed after any guard
 # warning or doorbell note, so a supervision warning is never read as a refusal.
+# A delivered send that then exits nonzero (a failed decision close, or a failed
+# typed-plane pending-reply commit) ends on that error instead of this line.
 # The text must be nonempty: an empty or whitespace-only message is refused
 # before anything is marked, recorded, or submitted, because an empty marked
 # secondmate request delivers only marker and correlation bytes and leaves the
