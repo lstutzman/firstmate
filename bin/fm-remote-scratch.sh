@@ -34,13 +34,15 @@
 #         kept whole, but the rebuildable output inside its git copies is
 #         removed first: a directory named exactly bin, obj or node_modules
 #         that `git ls-files --others --ignored --exclude-standard --directory`
-#         lists as wholly ignored. It never selects by name alone (tracked bin
-#         folders exist), never uses `git clean`, and skips a copy whose git
-#         reads fail, a symlink, a directory that resolves outside the folder,
-#         one holding a tracked file or a nested git repository, and every
-#         folder that holds files owned by another user. Logs, TestResults,
-#         .env and every other ignored file stay. The kept line carries the
-#         same reason plus "freed N MiB of rebuildable output".
+#         lists as wholly ignored and `git check-ignore` confirms is itself
+#         ignored, not only the files in it. It never selects by name alone
+#         (tracked bin folders exist), never uses `git clean`, and skips a
+#         copy whose git reads fail, a symlink, a directory that resolves
+#         outside the folder, one holding a tracked file or a nested git
+#         repository, and every folder that holds files owned by another user.
+#         Logs, TestResults, .env and every other ignored file stay. The kept line carries the
+#         same reason plus "freed N MiB of rebuildable output", and "some
+#         output could not be read or removed" when a read or removal failed.
 # sweep   Lists, and deletes nothing, the folders under ~/fm-scratch on one
 #         host (default deepthought), each with its size and verdict: this
 #         home's closed tasks (marker names this home, no state/<name>.meta)
@@ -121,15 +123,18 @@ holds_work() {  # <work-tree>; any git failure counts as work
 
 # strip_outputs <dry>: the rebuildable output in the git copies listed in
 # gitcopies (FLEET-1001). Sets stripped_kb to the KiB found (dry=1) or freed
-# (dry=0). Each copy is skipped whole when a git read on it fails.
+# (dry=0), and strip_note when a read or a removal failed. A copy whose listing
+# fails is skipped whole.
 strip_outputs() {
-  local dry=$1 wt rwt rel cand tmp tracked nested b a
+  local dry=$1 wt rwt rel cand tmp dir rc tracked nested b a
+  local failed='; some output could not be read or removed'
   stripped_kb=0
-  tmp=$(mktemp 2>/dev/null) || return 0
+  strip_note=
+  tmp=$(mktemp 2>/dev/null) || { strip_note=$failed; return 0; }
   for wt in "${gitcopies[@]}"; do
-    rwt=$(cd -P -- "$wt" 2>/dev/null && pwd -P) || continue
+    rwt=$(cd -P -- "$wt" 2>/dev/null && pwd -P) || { strip_note=$failed; continue; }
     case $rwt in "$real"|"$real"/*) ;; *) continue ;; esac
-    GIT_LITERAL_PATHSPECS=1 git -c core.fsmonitor=false -C "$rwt" ls-files --others --ignored --exclude-standard --directory -z >"$tmp" 2>/dev/null || continue
+    GIT_LITERAL_PATHSPECS=1 git -c core.fsmonitor=false -C "$rwt" ls-files --others --ignored --exclude-standard --directory -z >"$tmp" 2>/dev/null || { strip_note=$failed; continue; }
     while IFS= read -r -d '' rel; do
       case $rel in
         bin/|obj/|node_modules/|*/bin/|*/obj/|*/node_modules/) rel=${rel%/} ;;
@@ -137,15 +142,20 @@ strip_outputs() {
       esac
       cand=$rwt/$rel
       [ -d "$cand" ] && [ ! -L "$cand" ] || continue
-      [ "$(cd -P -- "$cand" 2>/dev/null && pwd -P)" = "$cand" ] || continue
-      tracked=$(GIT_LITERAL_PATHSPECS=1 git -c core.fsmonitor=false -C "$rwt" ls-files --cached -- "$rel" 2>/dev/null) || continue
+      dir=$(cd -P -- "$cand" 2>/dev/null && pwd -P) || { strip_note=$failed; continue; }
+      [ "$dir" = "$cand" ] || continue
+      rc=0
+      GIT_LITERAL_PATHSPECS=0 git -c core.fsmonitor=false -C "$rwt" check-ignore -q -- "./$rel" 2>/dev/null || rc=$?
+      [ "$rc" -le 1 ] || strip_note=$failed
+      [ "$rc" -eq 0 ] || continue
+      tracked=$(GIT_LITERAL_PATHSPECS=1 git -c core.fsmonitor=false -C "$rwt" ls-files --cached -- "$rel" 2>/dev/null) || { strip_note=$failed; continue; }
       [ -z "$tracked" ] || continue
-      nested=$(find "$cand" -name .git -prune -print 2>/dev/null) || continue
+      nested=$(find "$cand" -name .git -prune -print 2>/dev/null) || { strip_note=$failed; continue; }
       [ -z "$nested" ] || continue
       b=$(du -sk -- "$cand" 2>/dev/null | cut -f1)
-      case "$b" in ''|*[!0-9]*) continue ;; esac
+      case "$b" in ''|*[!0-9]*) strip_note=$failed; continue ;; esac
       if [ "$dry" = 1 ]; then stripped_kb=$((stripped_kb + b)); continue; fi
-      rm -rf -- "$cand" 2>/dev/null
+      rm -rf -- "$cand" 2>/dev/null || strip_note=$failed
       a=0
       if [ -e "$cand" ]; then a=$(du -sk -- "$cand" 2>/dev/null | cut -f1); fi
       case "$a" in ''|*[!0-9]*) a=$b ;; esac
@@ -230,10 +240,10 @@ if [ -n "$workrepo" ]; then
   if [ -n "$foreign" ]; then emit kept "$reason" "$size"; exit 0; fi
   if [ "$mode" = clear ]; then
     strip_outputs 0
-    emit kept "$reason; freed $(mib "$stripped_kb") MiB of rebuildable output (bin, obj, node_modules)" "$size"
+    emit kept "$reason; freed $(mib "$stripped_kb") MiB of rebuildable output (bin, obj, node_modules)$strip_note" "$size"
   else
     strip_outputs 1
-    emit kept "$reason; $(mib "$stripped_kb") MiB of it is rebuildable output that clear frees" "$size"
+    emit kept "$reason; $(mib "$stripped_kb") MiB of it is rebuildable output that clear frees$strip_note" "$size"
   fi
   exit 0
 fi

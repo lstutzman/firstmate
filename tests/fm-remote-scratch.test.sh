@@ -20,6 +20,8 @@
 #   clear  kept for work, ignored build output -> bin, obj, node_modules removed (FLEET-1001); every
 #          untracked, changed, unpushed and stashed work survives, the freed size is reported
 #   clear  tracked bin, .env, logs, TestResults, nested repos, symlinked node_modules -> survive
+#   clear  bin with no ignore rule, only ignored files in it -> survives, not counted as output
+#   clear  output that cannot be listed or fully removed -> said in the kept line, exit 0
 #   clear  unreadable repo / unmarked / other-owner / foreign-user folder -> output untouched
 #   clear  clean folder with build output    -> still cleared whole
 #   clear  unreadable folder                 -> kept, reported
@@ -63,6 +65,7 @@ if [ "$host" = down ]; then
   exit 255
 fi
 shift # the word bash
+[ -z "${FAKE_REMOTE_TMPDIR:-}" ] || export TMPDIR="$FAKE_REMOTE_TMPDIR"
 HOME="$FAKE_REMOTE_HOME" exec /bin/bash "$@"
 FAKE
   chmod +x "$w/fakebin/fakessh"
@@ -466,6 +469,55 @@ test_an_unignored_bin_and_a_repository_with_no_commit_yet() {
   pass "a repository with no commit yet is handled, and an unignored directory is never removed"
 }
 
+test_a_bin_that_only_holds_ignored_files_but_is_not_ignored_itself_survives() {
+  local w repo
+  w=$(make_world strip-not-itself)
+  mark "$w" task-a
+  repo="$w/remote/fm-scratch/task-a/repo"
+  git init -q "$repo"
+  printf '*.log\n.env\n' > "$repo/.gitignore"
+  mkdir -p "$repo/bin/sub"
+  head -c 3145728 /dev/zero > "$repo/bin/run.log"
+  printf 'SECRET=1\n' > "$repo/bin/sub/.env"
+  run_script "$w" sweep --host box
+  assert_grep "; 0 MiB of it is rebuildable output" "$w/stdout" "sweep must not call those files rebuildable"
+  run_script "$w" clear task-a --host box
+  assert_equals 0 "$(rc_of "$w")" "clear must exit 0"
+  assert_present "$repo/bin/run.log" "a log in a bin that no rule ignores must stay"
+  assert_present "$repo/bin/sub/.env" "an .env in a bin that no rule ignores must stay"
+  assert_grep "freed 0 MiB" "$w/stderr" "nothing may be reported freed"
+  assert_no_grep "could not be read or removed" "$w/stderr" "a directory that is not output is no failure"
+  pass "a bin that no rule ignores stays, even when every file in it is ignored"
+}
+
+test_output_that_cannot_be_listed_or_removed_is_reported() {
+  local w repo
+  w=$(make_world strip-failure)
+  make_origin "$w"; seed_ignore_rules "$w"
+  mark "$w" task-a
+  repo="$w/remote/fm-scratch/task-a/repo"
+  clone_into "$w" "$repo"
+  build_output "$repo"
+  printf 'x\n' > "$repo/probe.txt"
+  FAKE_REMOTE_TMPDIR="$w/no-such-dir" run_script "$w" sweep --host box
+  assert_grep "some output could not be read or removed" "$w/stdout" "sweep must report output it could not list"
+  FAKE_REMOTE_TMPDIR="$w/no-such-dir" run_script "$w" clear task-a --host box
+  assert_equals 0 "$(rc_of "$w")" "a failed listing must not fail the clear"
+  assert_present "$repo/bin/Debug/app.dll" "output that was never listed must stay"
+  assert_grep "some output could not be read or removed" "$w/stderr" "clear must report output it could not list"
+  chmod 555 "$repo/node_modules/pkg"
+  run_script "$w" clear task-a --host box
+  chmod 755 "$repo/node_modules/pkg"
+  assert_equals 0 "$(rc_of "$w")" "a failed strip must not fail the clear"
+  assert_present "$repo/node_modules/pkg/index.js" "a file that cannot be removed must remain"
+  assert_absent "$repo/bin" "the other output must still go"
+  assert_grep "some output could not be read or removed" "$w/stderr" "the failed removal must be reported"
+  run_script "$w" clear task-a --host box
+  assert_absent "$repo/node_modules" "a later clear must remove the rest"
+  assert_no_grep "could not be read or removed" "$w/stderr" "a complete strip reports no failure"
+  pass "output that cannot be listed or removed is reported and never fails the clear"
+}
+
 test_a_symlinked_node_modules_and_its_target_survive() {
   local w repo
   w=$(make_world strip-symlink)
@@ -512,6 +564,7 @@ test_an_unreadable_repository_is_left_alone_but_a_sound_one_is_stripped() {
   assert_present "$bad/bin/Debug/app.dll" "a copy git cannot read must not be touched"
   assert_present "$bad/node_modules/pkg/index.js" "a copy git cannot read must not be touched"
   assert_present "$bad/.git" "the unreadable copy must stay"
+  assert_grep "some output could not be read or removed" "$w/stderr" "the skipped copy must be reported"
   assert_grep "kept: git repository" "$w/stderr" "the folder must be kept"
   pass "a copy whose git reads fail is skipped whole while a sound sibling is stripped"
 }
@@ -599,6 +652,8 @@ fm_test_run \
   test_a_kept_folder_loses_its_rebuildable_output_and_keeps_all_work \
   test_only_ignored_whole_directories_named_exactly_are_removed \
   test_an_unignored_bin_and_a_repository_with_no_commit_yet \
+  test_a_bin_that_only_holds_ignored_files_but_is_not_ignored_itself_survives \
+  test_output_that_cannot_be_listed_or_removed_is_reported \
   test_a_symlinked_node_modules_and_its_target_survive \
   test_an_unreadable_repository_is_left_alone_but_a_sound_one_is_stripped \
   test_unmarked_other_owner_and_foreign_user_folders_keep_their_output \
