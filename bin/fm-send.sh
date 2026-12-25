@@ -15,6 +15,10 @@
 # fresh copy and a relaunched worker, and a refused unpark sends nothing; a --key
 # to a parked task is refused. A task whose waiting agent the idle stop stopped
 # (state/<id>.idle-stop) is handled the same way, relaunched in its own copy.
+# A text steer that is confirmed delivered (recorded on the inbox plane, local
+# or remote, or submit-confirmed on the typed plane) ends on one stderr line,
+# "fm-send: delivered to <target>...; do not resend", printed after any guard
+# warning or doorbell note, so a supervision warning is never read as a refusal.
 # The text must be nonempty: an empty or whitespace-only message is refused
 # before anything is marked, recorded, or submitted, because an empty marked
 # secondmate request delivers only marker and correlation bytes and leaves the
@@ -1556,6 +1560,8 @@ else
       fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
       fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
     fi
+    # Last line, after any guard warning: the record is durable, so say so.
+    echo "fm-send: delivered to remote secondmate $TARGET_REMOTE_ID; do not resend" >&2
     exit 0
   fi
   if [ "$INBOX_PLANE" = 1 ]; then
@@ -1705,6 +1711,9 @@ else
     2) echo "fm-send: doorbell did not reach $T${ring_why}; the steer is durably recorded at $INBOX_RECORD and $ring_retry" >&2 ;;
     3) echo "fm-send: doorbell not typed because the agent in $T has exited; the steer is durably recorded at $INBOX_RECORD for recovery (stuck-crewmate-recovery), and the watcher will not re-ring a dead pane" >&2 ;;
     esac
+    # Last line, after any guard warning or doorbell note: the record is
+    # durable whatever the ring did, so a caller must not read silence as refusal.
+    echo "fm-send: delivered to $INBOX_TASK_ID as message $(fm_task_inbox_seq_of "${INBOX_RECORD##*/}" || echo '?'); do not resend" >&2
     exit 0
   fi
   # Slash commands open a completion popup in some TUIs (verified on codex);
@@ -1830,4 +1839,6 @@ else
   # crewmate actually working instead of the stale idle pane. FM_SEND_SETTLE=0
   # disables it. Scoped to this path only, never the shared submit core.
   [ "${FM_SEND_SETTLE:-1}" = 0 ] || sleep "${FM_SEND_SETTLE:-1}"
+  # Last line, after any guard warning: delivery was confirmed above.
+  echo "fm-send: delivered to $T; do not resend" >&2
 fi
