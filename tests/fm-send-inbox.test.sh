@@ -646,14 +646,19 @@ SH
   chmod +x "$dir/fakebin/sleep"
   run_send "$dir" "$err" FM_TASK_INBOX_LOCK_WAIT_SECS=10 FM_TEST_DELIVERY_LOCK_WAITING="$waiting" -- t1 "$(ptr "arrived during parking")" &
   sender=$!
-  while [ ! -e "$waiting" ] && [ "$i" -lt 200 ]; do
+  # Wait on the real condition: the marker appears, or the sender exits first.
+  # The 30 s ceiling is only a hang guard; fm-send startup (fm-guard included)
+  # can take seconds on a busy machine.
+  while [ ! -e "$waiting" ] && kill -0 "$sender" 2>/dev/null && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
   [ -e "$waiting" ] || {
+    local why="still running after the 30 s ceiling"
+    kill -0 "$sender" 2>/dev/null || why="exited before reaching the wait"
     fm_lock_release "$lock"
     wait "$sender" 2>/dev/null || true
-    fail "fm-send did not reach the held delivery-lock wait"
+    fail "fm-send did not reach the held delivery-lock wait ($why): $(cat "$err" 2>/dev/null)"
   }
   kill -0 "$sender" 2>/dev/null || fail "fm-send exited while the delivery lock was held"
   [ ! -e "$dir/home/state/t1.inbox/001.msg" ] || {
