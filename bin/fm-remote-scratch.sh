@@ -30,25 +30,25 @@
 #         does nothing. bin/fm-teardown.sh runs it after its own local scratch
 #         step. It always exits 0: an unreachable host, a kept folder or a
 #         failed removal is reported on stderr, never a failure. A folder kept
-#         only because a git repository in it holds work (FLEET-1001) is still
-#         kept whole, but the rebuildable output inside its git copies is
-#         removed first: a directory named exactly bin, obj or node_modules
-#         that `git ls-files --others --ignored --exclude-standard --directory`
-#         lists as wholly ignored and `git check-ignore` confirms is itself
-#         ignored, not only the files in it. It never selects by name alone
-#         (tracked bin folders exist), never uses `git clean`, and skips a
-#         copy whose git reads fail, a symlink, a directory that resolves
-#         outside the folder, one holding a tracked file or a nested git
-#         repository, and every folder that holds files owned by another user.
-#         Logs, TestResults, .env and every other ignored file stay. The kept line carries the
-#         same reason plus "freed N MiB of rebuildable output", and "some
-#         output could not be read or removed" when a read or removal failed.
+#         only because a git repository in it holds work (FLEET-1001) loses
+#         just the rebuildable output inside its git copies: a directory named
+#         exactly bin, obj or node_modules that `git ls-files --others
+#         --ignored --exclude-standard --directory` lists as wholly ignored
+#         and `git check-ignore` confirms is itself ignored, not only the
+#         files in it. It never selects by name alone (tracked bin folders
+#         exist), never uses `git clean`, and skips a copy whose git reads
+#         fail, a symlink, a directory that resolves outside the folder, one
+#         holding a tracked file or a nested git repository, and every folder
+#         that holds files owned by another user. Logs, TestResults, .env and
+#         every other ignored file stay. The kept line carries the same reason
+#         plus "freed N MiB of rebuildable output", and "some output could not
+#         be read or removed" when a read or removal failed.
 # sweep   Lists, and deletes nothing, the folders under ~/fm-scratch on one
 #         host (default deepthought), each with its size and verdict: this
 #         home's closed tasks (marker names this home, no state/<name>.meta)
 #         as clearable or kept, and every unmarked or other-owner folder with
 #         the reason it is never deleted. This home's open tasks are skipped.
-#         A kept row says how much of the folder is such rebuildable output.
+#         A row kept only for git work says how much is such rebuildable output.
 #         Its owner clears a "clearable" row with:
 #         fm-remote-scratch.sh clear <name> --host <host>
 #
