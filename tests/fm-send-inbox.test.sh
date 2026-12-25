@@ -646,14 +646,19 @@ SH
   chmod +x "$dir/fakebin/sleep"
   run_send "$dir" "$err" FM_TASK_INBOX_LOCK_WAIT_SECS=10 FM_TEST_DELIVERY_LOCK_WAITING="$waiting" -- t1 "$(ptr "arrived during parking")" &
   sender=$!
-  while [ ! -e "$waiting" ] && [ "$i" -lt 200 ]; do
+  # Wait on the real condition: the marker appears, or the sender exits first.
+  # The 30 s ceiling is only a hang guard; fm-send startup (fm-guard included)
+  # can take seconds on a busy machine.
+  while [ ! -e "$waiting" ] && kill -0 "$sender" 2>/dev/null && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
   [ -e "$waiting" ] || {
+    local why="still running after the 30 s ceiling"
+    kill -0 "$sender" 2>/dev/null || why="exited before reaching the wait"
     fm_lock_release "$lock"
     wait "$sender" 2>/dev/null || true
-    fail "fm-send did not reach the held delivery-lock wait"
+    fail "fm-send did not reach the held delivery-lock wait ($why): $(cat "$err" 2>/dev/null)"
   }
   kill -0 "$sender" 2>/dev/null || fail "fm-send exited while the delivery lock was held"
   [ ! -e "$dir/home/state/t1.inbox/001.msg" ] || {
@@ -831,6 +836,85 @@ test_empty_message_refused() {
   pass "fm-send: an empty or whitespace-only text steer refuses before marking, recording, or typing"
 }
 
+# A supervision warning from fm-guard prints before delivery and used to be
+# the last thing fm-send said, so a caller read a delivered steer as refused
+# and sent it again. A confirmed delivery now ends on a plain "delivered" line.
+queue_wake() { # <case-dir>
+  printf '%s\n' "1700000000	1	signal	task	signal: crewmate needs a decision" >"$1/home/state/.wake-queue"
+}
+
+combined_send() { # <case-dir> [env...] -- <fm-send args...>; sets combined_rc and combined_out
+  local dir=$1
+  shift
+  local envs=()
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+    envs+=("$1")
+    shift
+  done
+  shift
+  : >"$dir/send.log"
+  combined_rc=0
+  env PATH="$dir/fakebin:$PATH" \
+    FM_ROOT_OVERRIDE="$dir/home" FM_HOME="$dir/home" FM_SEND_LOG="$dir/send.log" \
+    FM_SEND_SETTLE=0 ${envs[@]+"${envs[@]}"} \
+    "$SEND" "$@" >"$dir/combined.out" 2>&1 || combined_rc=$?
+  combined_out=$(cat "$dir/combined.out")
+}
+
+test_delivered_line_ends_inbox_send_after_guard_warning() {
+  local dir out last
+  dir=$(setup_case delivered-inbox)
+  queue_wake "$dir"
+  combined_send "$dir" -- t1 "$(ptr "please rebase")"
+  out=$combined_out
+  expect_code 0 "$combined_rc" "the inbox steer should exit 0"
+  assert_contains "$out" "queued wakes pending" "the guard warning should still print"
+  last=$(printf '%s\n' "$out" | tail -n 1)
+  [ "$last" = "fm-send: delivered to t1 as message 1; do not resend" ] ||
+    fail "the last line should state the delivery, got: $last"
+  pass "fm-send inbox: a guard warning is followed by a final delivered line"
+}
+
+test_delivered_line_survives_a_failed_ring() {
+  local dir out last
+  dir=$(setup_case delivered-ring-failed)
+  combined_send "$dir" FM_FAKE_TMUX_SEND_FAIL=1 -- t1 "$(ptr "please rebase")"
+  out=$combined_out
+  expect_code 0 "$combined_rc" "a failed doorbell is still a sent steer"
+  assert_contains "$out" "durably recorded" "the ring failure should still be reported"
+  last=$(printf '%s\n' "$out" | tail -n 1)
+  [ "$last" = "fm-send: delivered to t1 as message 1; do not resend" ] ||
+    fail "the last line should state the delivery, got: $last"
+  pass "fm-send inbox: a failed doorbell still ends on the delivered line"
+}
+
+test_delivered_line_ends_typed_send_after_guard_warning() {
+  local dir out last
+  dir=$(setup_case delivered-typed)
+  queue_wake "$dir"
+  combined_send "$dir" -- t1 "/status now"
+  out=$combined_out
+  expect_code 0 "$combined_rc" "the typed steer should exit 0"
+  assert_contains "$out" "queued wakes pending" "the guard warning should still print"
+  last=$(printf '%s\n' "$out" | tail -n 1)
+  case "$last" in
+  "fm-send: delivered to "*"; do not resend") ;;
+  *) fail "the last line should state the delivery, got: $last" ;;
+  esac
+  pass "fm-send typed: a guard warning is followed by a final delivered line"
+}
+
+test_failed_send_prints_no_delivered_line() {
+  local dir out
+  dir=$(setup_case delivered-failed)
+  queue_wake "$dir"
+  combined_send "$dir" FM_FAKE_TMUX_SEND_FAIL=1 -- t1 "/status now"
+  out=$combined_out
+  [ "$combined_rc" -ne 0 ] || fail "a failed typed send should exit nonzero"
+  assert_not_contains "$out" "delivered to" "a failed send must not claim delivery"
+  pass "fm-send: a failed send prints no delivered line"
+}
+
 test_text_steer_rides_inbox
 test_deep_home_doorbell_stays_short
 test_inline_steer_is_recorded_taken_and_rung_with_its_body
@@ -854,3 +938,7 @@ test_delivery_lock_serializes_enqueue
 test_unwritable_inbox_fails_loudly
 test_empty_message_refused
 test_lone_dash_body_reads_stdin
+test_delivered_line_ends_inbox_send_after_guard_warning
+test_delivered_line_survives_a_failed_ring
+test_delivered_line_ends_typed_send_after_guard_warning
+test_failed_send_prints_no_delivered_line
