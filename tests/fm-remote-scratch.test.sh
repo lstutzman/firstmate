@@ -17,6 +17,11 @@
 #   clear  no marker / another owner's marker-> kept with the reason, never deleted
 #   clear  landed repo                       -> cleared, siblings untouched
 #   clear  uncommitted / unpushed / stashed  -> kept with the reason, not removed
+#   clear  kept for work, ignored build output -> bin, obj, node_modules removed (FLEET-1001); every
+#          untracked, changed, unpushed and stashed work survives, the freed size is reported
+#   clear  tracked bin, .env, logs, TestResults, nested repos, symlinked node_modules -> survive
+#   clear  unreadable repo / unmarked / other-owner / foreign-user folder -> output untouched
+#   clear  clean folder with build output    -> still cleared whole
 #   clear  unreadable folder                 -> kept, reported
 #   clear  files that cannot be removed      -> kept, reported, exit 0
 #   clear  files owned by another user       -> kept, reported, nothing removed
@@ -26,6 +31,7 @@
 #   clear  no hosts configured               -> no ssh call at all
 #   sweep  closed tasks of this home         -> listed with size and verdict, deletes nothing
 #   sweep  unmarked / other-owner folders    -> listed with why they are never deleted
+#   sweep  kept folder with build output     -> says how much is rebuildable, deletes nothing
 #   sweep  unreachable host                  -> error exit, never an empty list
 set -u
 
@@ -338,6 +344,246 @@ test_sweep_on_an_unreachable_host_is_an_error_not_an_empty_list() {
   pass "sweep treats an unanswered host as an error, never as an empty list"
 }
 
+# A clone whose .gitignore names the rebuildable output and other ignored
+# files, with a tracked file under tracked/bin that the ignore rule also
+# matches. The clone has one local commit on top of the pushed one only when
+# the test makes it, so a plain clone holds no work.
+seed_ignore_rules() {  # <world>
+  printf 'bin/\nobj/\nnode_modules/\n.env\n*.log\nTestResults/\n' > "$1/seed/.gitignore"
+  mkdir -p "$1/seed/tracked/bin"
+  printf 'tool\n' > "$1/seed/tracked/bin/tool.js"
+  printf 'readme\n' > "$1/seed/README"
+  git -C "$1/seed" add .gitignore README
+  git -C "$1/seed" add -f tracked/bin/tool.js
+  git -C "$1/seed" -c user.email=t@t -c user.name=t commit -q -m rules
+  git -C "$1/seed" push -q origin HEAD:refs/heads/main 2>/dev/null
+}
+
+# build_output <repo> [<mib>]: ignored output a build leaves, plus other ignored files.
+build_output() {
+  local repo=$1 mib=${2:-0}
+  mkdir -p "$repo/bin/Debug" "$repo/obj" "$repo/node_modules/pkg" "$repo/src/obj" "$repo/TestResults"
+  printf 'x\n' > "$repo/bin/Debug/app.dll"
+  printf 'x\n' > "$repo/obj/project.assets.json"
+  printf 'x\n' > "$repo/node_modules/pkg/index.js"
+  printf 'x\n' > "$repo/src/obj/o.txt"
+  printf 'x\n' > "$repo/TestResults/r.trx"
+  printf 'SECRET=1\n' > "$repo/.env"
+  printf 'log\n' > "$repo/build.log"
+  [ "$mib" -eq 0 ] || head -c $((mib * 1048576)) /dev/zero > "$repo/bin/Debug/big.bin"
+}
+
+test_a_kept_folder_loses_its_rebuildable_output_and_keeps_all_work() {
+  local w kind repo
+  for kind in untracked changed unpushed stashed; do
+    w=$(make_world "strip-$kind")
+    make_origin "$w"; seed_ignore_rules "$w"
+    mark "$w" task-a
+    repo="$w/remote/fm-scratch/task-a/repo"
+    clone_into "$w" "$repo"
+    build_output "$repo" 5
+    case $kind in
+      untracked) printf 'x\n' > "$repo/probe.txt" ;;
+      changed) printf 'edit\n' >> "$repo/README" ;;
+      unpushed) git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m local ;;
+      stashed)
+        printf 'edit\n' >> "$repo/README"
+        git -C "$repo" -c user.email=t@t -c user.name=t stash push -q -m s
+        ;;
+    esac
+    run_script "$w" clear task-a --host box
+    assert_equals 0 "$(rc_of "$w")" "$kind: clear must exit 0"
+    assert_absent "$repo/bin" "$kind: an ignored bin must go"
+    assert_absent "$repo/obj" "$kind: an ignored obj must go"
+    assert_absent "$repo/node_modules" "$kind: an ignored node_modules must go"
+    assert_absent "$repo/src/obj" "$kind: an ignored obj below the top must go"
+    assert_present "$repo/.git" "$kind: the git copy must stay"
+    assert_present "$w/remote/fm-scratch/task-a/.fm-scratch-owner" "$kind: the folder and its marker must stay"
+    assert_grep "kept: git repository" "$w/stderr" "$kind: the folder must still be reported as kept for the same reason"
+    grep -E 'freed [5-9] MiB of rebuildable output' "$w/stderr" >/dev/null || fail "$kind: the freed size must be reported: $(cat "$w/stderr")"
+    assert_present "$repo/.env" "$kind: an ignored .env must stay"
+    assert_present "$repo/build.log" "$kind: a log must stay"
+    assert_present "$repo/TestResults/r.trx" "$kind: TestResults must stay"
+    assert_present "$repo/tracked/bin/tool.js" "$kind: a tracked bin file must stay"
+    case $kind in
+      untracked) assert_present "$repo/probe.txt" "$kind: the untracked file must stay" ;;
+      changed) assert_grep edit "$repo/README" "$kind: the changed file must stay" ;;
+      unpushed) [ "$(git -C "$repo" log --oneline origin/main..HEAD | wc -l)" -eq 1 ] || fail "$kind: the unpushed commit must stay" ;;
+      stashed) [ "$(git -C "$repo" stash list | wc -l)" -eq 1 ] || fail "$kind: the stash must stay" ;;
+    esac
+  done
+  pass "a kept folder loses ignored bin, obj and node_modules only; every kind of work and the freed size survive"
+}
+
+test_only_ignored_whole_directories_named_exactly_are_removed() {
+  local w repo
+  w=$(make_world strip-select)
+  make_origin "$w"; seed_ignore_rules "$w"
+  mark "$w" task-a
+  repo="$w/remote/fm-scratch/task-a/repo"
+  clone_into "$w" "$repo"
+  printf 'x\n' > "$repo/probe.txt"
+  mkdir -p "$repo/node_modules/inner" "$repo/binx" "$repo/mybin" "$repo/other/bin"
+  printf 'x\n' > "$repo/node_modules/inner/f"
+  printf 'x\n' > "$repo/binx/f"
+  printf 'x\n' > "$repo/mybin/f"
+  printf 'x\n' > "$repo/other/bin/f"
+  # a nested repository inside an ignored directory is not output
+  mkdir -p "$repo/obj/vendored"
+  git init -q "$repo/obj/vendored"
+  printf 'x\n' > "$repo/obj/vendored/f"
+  # an unrelated ignored directory, and a bin that is not ignored here
+  printf 'cache/\n' >> "$repo/.git/info/exclude"
+  mkdir -p "$repo/cache"
+  printf 'x\n' > "$repo/cache/f"
+  run_script "$w" clear task-a --host box
+  assert_equals 0 "$(rc_of "$w")" "clear must exit 0"
+  assert_absent "$repo/node_modules" "a whole ignored node_modules must go"
+  assert_absent "$repo/other/bin" "an ignored bin below the top must go"
+  assert_present "$repo/binx/f" "a name that only starts with bin must stay"
+  assert_present "$repo/mybin/f" "a name that only ends with bin must stay"
+  assert_present "$repo/cache/f" "another ignored directory must stay"
+  assert_present "$repo/obj/vendored/f" "a nested git repository must keep its ignored directory"
+  assert_present "$repo/tracked/bin/tool.js" "a directory holding a tracked file must stay"
+  pass "only wholly ignored directories named exactly bin, obj or node_modules go; nested repos and tracked files stay"
+}
+
+test_an_unignored_bin_and_a_repository_with_no_commit_yet() {
+  local w repo
+  w=$(make_world strip-nocommit)
+  mark "$w" task-a
+  repo="$w/remote/fm-scratch/task-a/repo"
+  git init -q "$repo"
+  printf 'bin/\n' > "$repo/.gitignore"
+  mkdir -p "$repo/bin" "$repo/obj"
+  printf 'x\n' > "$repo/bin/f"
+  printf 'x\n' > "$repo/obj/f"
+  run_script "$w" clear task-a --host box
+  assert_absent "$repo/bin" "an ignored bin in a repository with no commit must go"
+  assert_present "$repo/obj/f" "an obj that is not ignored (untracked work) must stay"
+  assert_present "$repo/.gitignore" "the untracked .gitignore must stay"
+  assert_grep "kept: git repository" "$w/stderr" "the folder must be kept"
+  pass "a repository with no commit yet is handled, and an unignored directory is never removed"
+}
+
+test_a_symlinked_node_modules_and_its_target_survive() {
+  local w repo
+  w=$(make_world strip-symlink)
+  make_origin "$w"; seed_ignore_rules "$w"
+  printf 'node_modules\nbin\n' >> "$w/seed/.gitignore"
+  git -C "$w/seed" -c user.email=t@t -c user.name=t commit -q -am ignore-links
+  git -C "$w/seed" push -q origin HEAD:refs/heads/main 2>/dev/null
+  mark "$w" task-a
+  repo="$w/remote/fm-scratch/task-a/repo"
+  clone_into "$w" "$repo"
+  printf 'x\n' > "$repo/probe.txt"
+  mkdir -p "$w/outside/target" "$w/remote/fm-scratch/task-a/shared"
+  printf 'keep\n' > "$w/outside/target/f"
+  printf 'keep\n' > "$w/remote/fm-scratch/task-a/shared/f"
+  ln -s "$w/outside/target" "$repo/node_modules"
+  ln -s "$w/remote/fm-scratch/task-a/shared" "$repo/bin"
+  mkdir -p "$repo/obj"
+  ln -s "$w/outside/target" "$repo/obj/link"
+  run_script "$w" clear task-a --host box
+  assert_equals 0 "$(rc_of "$w")" "clear must exit 0"
+  [ -L "$repo/node_modules" ] || fail "a symlinked node_modules must stay"
+  [ -L "$repo/bin" ] || fail "a symlinked bin must stay"
+  assert_present "$w/outside/target/f" "the target outside the folder must stay"
+  assert_present "$w/remote/fm-scratch/task-a/shared/f" "the target inside the folder must stay"
+  assert_absent "$repo/obj" "a real ignored obj goes, and the link inside it is removed without following it"
+  assert_present "$w/outside/target/f" "a symlink inside a removed directory must not be followed"
+  pass "a symlinked node_modules or bin and its target survive, and links are never followed"
+}
+
+test_an_unreadable_repository_is_left_alone_but_a_sound_one_is_stripped() {
+  local w good bad
+  w=$(make_world strip-unreadable)
+  make_origin "$w"; seed_ignore_rules "$w"
+  mark "$w" task-a
+  good="$w/remote/fm-scratch/task-a/good"
+  bad="$w/remote/fm-scratch/task-a/bad"
+  clone_into "$w" "$good"; clone_into "$w" "$bad"
+  build_output "$good"; build_output "$bad"
+  printf 'x\n' > "$good/probe.txt"
+  printf 'garbage\n' > "$bad/.git/HEAD"
+  run_script "$w" clear task-a --host box
+  assert_equals 0 "$(rc_of "$w")" "clear must exit 0"
+  assert_absent "$good/bin" "the sound copy must be stripped"
+  assert_present "$bad/bin/Debug/app.dll" "a copy git cannot read must not be touched"
+  assert_present "$bad/node_modules/pkg/index.js" "a copy git cannot read must not be touched"
+  assert_present "$bad/.git" "the unreadable copy must stay"
+  assert_grep "kept: git repository" "$w/stderr" "the folder must be kept"
+  pass "a copy whose git reads fail is skipped whole while a sound sibling is stripped"
+}
+
+test_unmarked_other_owner_and_foreign_user_folders_keep_their_output() {
+  local w repo
+  w=$(make_world strip-guards)
+  make_origin "$w"; seed_ignore_rules "$w"
+  for name in task-a task-b; do
+    mkdir -p "$w/remote/fm-scratch/$name"
+    clone_into "$w" "$w/remote/fm-scratch/$name/repo"
+    build_output "$w/remote/fm-scratch/$name/repo"
+    printf 'x\n' > "$w/remote/fm-scratch/$name/repo/probe.txt"
+  done
+  # task-a has no marker; task-b carries another home's marker.
+  foreign_marker "$w" task-b
+  run_script "$w" clear task-a --host box
+  run_script "$w" clear task-b --host box
+  for name in task-a task-b; do
+    repo="$w/remote/fm-scratch/$name/repo"
+    assert_present "$repo/bin/Debug/app.dll" "$name: output of an unmarked or other-owner folder must stay"
+    assert_present "$repo/node_modules/pkg/index.js" "$name: output of an unmarked or other-owner folder must stay"
+  done
+  w=$(make_world strip-foreign)
+  make_origin "$w"; seed_ignore_rules "$w"
+  mark "$w" task-a
+  repo="$w/remote/fm-scratch/task-a/repo"
+  clone_into "$w" "$repo"
+  build_output "$repo"
+  printf 'x\n' > "$repo/probe.txt"
+  FM_TEST_REMOTE_SCRATCH_UID=$(( $(id -u) + 1 )) run_script "$w" clear task-a --host box
+  assert_equals 0 "$(rc_of "$w")" "clear must exit 0"
+  assert_present "$repo/bin/Debug/app.dll" "a folder holding another user's files must keep its output"
+  assert_present "$repo/node_modules/pkg/index.js" "a folder holding another user's files must keep its output"
+  assert_grep "kept: git repository" "$w/stderr" "the folder must still be reported as kept"
+  assert_no_grep "freed" "$w/stderr" "nothing may be reported freed"
+  pass "an unmarked, other-owner or foreign-user folder keeps all its output"
+}
+
+test_a_clean_folder_with_build_output_is_still_cleared_whole() {
+  local w repo
+  w=$(make_world strip-clean)
+  make_origin "$w"; seed_ignore_rules "$w"
+  mark "$w" task-a
+  repo="$w/remote/fm-scratch/task-a/repo"
+  clone_into "$w" "$repo"
+  build_output "$repo"
+  run_script "$w" clear task-a --host box
+  assert_equals 0 "$(rc_of "$w")" "clear must exit 0"
+  assert_absent "$w/remote/fm-scratch/task-a" "a folder with no work must still be cleared whole"
+  assert_grep "remote scratch cleared: box:" "$w/stdout" "the clear must be reported"
+  assert_no_grep "freed" "$w/stderr" "a whole clear reports no partial strip"
+  pass "a clean folder with ignored build output is still cleared whole"
+}
+
+test_sweep_reports_rebuildable_output_of_a_kept_folder_and_deletes_nothing() {
+  local w repo
+  w=$(make_world strip-sweep)
+  make_origin "$w"; seed_ignore_rules "$w"
+  mark "$w" closed-dirty
+  repo="$w/remote/fm-scratch/closed-dirty/repo"
+  clone_into "$w" "$repo"
+  build_output "$repo" 5
+  printf 'x\n' > "$repo/probe.txt"
+  run_script "$w" sweep --host box
+  assert_equals 0 "$(rc_of "$w")" "sweep must exit 0"
+  grep -E $'^closed-dirty\t[0-9]+\tkept\t.*[5-9] MiB of it is rebuildable output' "$w/stdout" >/dev/null || fail "sweep must say how much is rebuildable: $(cat "$w/stdout")"
+  assert_present "$repo/bin/Debug/big.bin" "sweep must delete nothing"
+  assert_present "$repo/node_modules/pkg/index.js" "sweep must delete nothing"
+  pass "sweep shows the rebuildable share of a kept folder and deletes nothing"
+}
+
 fm_test_run \
   test_clears_a_landed_folder_and_only_that_folder \
   test_keeps_a_folder_with_uncommitted_unpushed_or_stashed_work \
@@ -350,5 +596,13 @@ fm_test_run \
   test_unmarked_and_other_owner_folders_are_never_deleted \
   test_a_second_home_cannot_mark_a_folder_this_home_marked \
   test_keeps_a_folder_holding_files_of_another_user \
+  test_a_kept_folder_loses_its_rebuildable_output_and_keeps_all_work \
+  test_only_ignored_whole_directories_named_exactly_are_removed \
+  test_an_unignored_bin_and_a_repository_with_no_commit_yet \
+  test_a_symlinked_node_modules_and_its_target_survive \
+  test_an_unreadable_repository_is_left_alone_but_a_sound_one_is_stripped \
+  test_unmarked_other_owner_and_foreign_user_folders_keep_their_output \
+  test_a_clean_folder_with_build_output_is_still_cleared_whole \
+  test_sweep_reports_rebuildable_output_of_a_kept_folder_and_deletes_nothing \
   test_sweep_lists_closed_unmarked_and_other_owner_folders_and_deletes_nothing \
   test_sweep_on_an_unreachable_host_is_an_error_not_an_empty_list
