@@ -66,12 +66,12 @@ wait for Lee to do. One day's friction events come from three sources:
                whose cwd is outside the worktree its task record names started
                in the wrong directory. Not reported: a cwd in another numbered
                slot of the same pool and project (a parked task starts again in a
-               new copy and the record keeps only the newest), and a cwd in
-               any task pool slot joined to a kind=secondmate record. A worker
-               in another task's slot of the same pool is therefore no longer
-               reported here; the brief asks the worker to run
-               bin/fm-worktree-assert.sh after a restart, and nothing enforces
-               it.
+               new copy and the record keeps only the newest) unless another
+               task's record on the same host names that slot, and a cwd in
+               any task pool slot joined to a kind=secondmate record. Records
+               keep no slot history, so an earlier slot since leased to another
+               task is still reported, and another task's slot that no record
+               names any more is not.
   captain's log with --captains-log, the cards fleet-app serves at GET
                <fleet-app>/api/captains-log (src/captains-log.ts), read with
                curl and never written: a card asked that day whose id is no
@@ -1983,9 +1983,8 @@ def card_events(cards, homes, date):
 def same_pool_slot(cwd, worktree):
     """True when cwd is in a numbered slot of worktree's pool and project, possibly deeper.
 
-    Both must read <pool>/<number>/<project>. shortcut: a worker in another task's slot of the same pool
-    is not told apart from one in its own task's earlier slot. The brief asks the worker to run
-    bin/fm-worktree-assert.sh after a restart, and nothing enforces it.
+    Both must read <pool>/<number>/<project>. The path alone does not tell the task's own earlier slot
+    from another task's; wrong_cwd_events checks the task records for that.
     """
     want = re.fullmatch(r"(.+)/[0-9]+/([^/]+)", worktree)
     if not want:
@@ -1996,6 +1995,12 @@ def same_pool_slot(cwd, worktree):
 
 
 TASK_POOL_SLOT = re.compile(r"/\.treehouse/[^/]+/[0-9]+/[^/]+")
+
+
+def recorded_slot(cwd, homes, host):
+    """True when a task record of a home on host names cwd, or a directory above it, as its worktree."""
+    trees = ((m.get("worktree") or "").rstrip("/") for h in homes if h.host == host for m in h.metas.values())
+    return any(t and (cwd == t or cwd.startswith(t + "/")) for t in trees)
 
 
 def wrong_cwd_events(scanned, homes):
@@ -2014,7 +2019,7 @@ def wrong_cwd_events(scanned, homes):
         if meta.get("kind") == "secondmate" and TASK_POOL_SLOT.search(cwd):
             continue
         if worktree and cwd and cwd != worktree and not cwd.startswith(worktree + "/") \
-                and not same_pool_slot(cwd, worktree):
+                and (not same_pool_slot(cwd, worktree) or recorded_slot(cwd, homes, home.host)):
             out.append({"kind": "session-cwd", "at": None, "cause": "environment", "sub": "wrong-cwd",
                         "lee": False, "service": None, "tool": None,
                         "signature": "worker started outside its task worktree"})

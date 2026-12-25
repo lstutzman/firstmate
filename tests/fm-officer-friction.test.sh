@@ -619,12 +619,15 @@ test_wrong_cwd_ignores_pool_slots_of_the_same_pool_or_a_secondmate_record() {
   home=$(cd "$home" && pwd -P)
   write_status "$home"
   # Every task's record names slot 2 of one pool; the sessions ran elsewhere.
-  for t in t-early t-deep t-pool t-proj t-main t-name; do
+  for t in t-early t-deep t-pool t-proj t-main t-name t-taken; do
     printf 'kind=ship\nworktree=%s/2/PropertyCompass2\n' "$pool" > "$home/state/$t.meta"
   done
   for t in t-mate-pool t-mate-else; do
     printf 'kind=secondmate\nworktree=/mate/home\n' > "$home/state/$t.meta"
   done
+  # Slots other tasks' records name: t-taken's session ran in the first, t-mate-pool's in the second.
+  printf 'kind=ship\nworktree=%s/7/PropertyCompass2\n' "$pool" > "$home/state/t-owner.meta"
+  printf 'kind=ship\nworktree=/home/x/.treehouse/fm-abc/6/PropertyCompass2\n' > "$home/state/t-mate-owner.meta"
   python3 -I - "$TMP_ROOT/cwdslots/spec.json" "$home" "$pool" <<'CWDPY'
 import json, sys
 path, home, pool = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -632,6 +635,7 @@ brief = lambda task: "FIRSTMATE_OP: v1 launch-brief: # Current worker role contr
 cwds = {"t-early": pool + "/6/PropertyCompass2", "t-deep": pool + "/121/PropertyCompass2/client/src",
         "t-pool": "/other-pool/6/PropertyCompass2", "t-proj": pool + "/6/Other",
         "t-main": "/home/primary/PropertyCompass2", "t-name": pool + "/main/PropertyCompass2",
+        "t-taken": pool + "/7/PropertyCompass2/client",
         "t-mate-pool": "/home/x/.treehouse/fm-abc/6/PropertyCompass2/client", "t-mate-else": "/somewhere/else"}
 msg = {"file_path": home + "/state/operational-inbox/1.msg"}
 sessions = [{"machine": "alpha", "id": "s-" + task, "first_prompt": ": Firstmate operational input waiting: read 'w'",
@@ -642,10 +646,10 @@ CWDPY
   friction_registry "$home" "$archive"
   run_officer "$home" >/dev/null || fail "friction run must succeed"
   json="$home/data/officers/friction/$DATE.json"
-  assert_equals "t-main t-mate-else t-name t-pool t-proj" \
+  assert_equals "t-main t-mate-else t-name t-pool t-proj t-taken" \
     "$(jq -r '[.events[] | select(.kind == "session-cwd") | .task] | sort | join(" ")' "$json")" \
-    "a main checkout, a non-numeric slot, another pool, another project and a second mate outside its home are reported; an earlier slot (also from a subdirectory) and a pool slot on a secondmate record are not"
-  pass "fm-officer friction: a session in another slot of its task's pool, or in a pool slot on a secondmate record, is not a wrong directory"
+    "a main checkout, a non-numeric slot, another pool, another project, a slot another task's record names and a second mate outside its home are reported; an earlier slot (also from a subdirectory) and a pool slot on a secondmate record are not"
+  pass "fm-officer friction: a session in an unclaimed slot of its task's pool, or in a pool slot on a secondmate record, is not a wrong directory"
 }
 
 test_lee_steps_are_counted_by_cause() {
