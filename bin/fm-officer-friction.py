@@ -64,7 +64,12 @@ wait for Lee to do. One day's friction events come from three sources:
                Both are dropped at run time on the reading side, so a remote
                scan still reports them. A worker session
                whose cwd is outside the worktree its task record names started
-               in the wrong directory.
+               in the wrong directory. Not reported: a cwd in another numbered
+               slot of the same pool and project (a parked task starts again in a
+               new copy and the record keeps only the newest), and a
+               kind=secondmate record. A worker in another task's slot of the
+               same pool is therefore no longer reported here;
+               bin/fm-worktree-assert.sh refuses it at resume.
   captain's log with --captains-log, the cards fleet-app serves at GET
                <fleet-app>/api/captains-log (src/captains-log.ts), read with
                curl and never written: a card asked that day whose id is no
@@ -1973,6 +1978,20 @@ def card_events(cards, homes, date):
     return out
 
 
+def same_pool_slot(cwd, worktree):
+    """True when cwd is in a numbered slot of worktree's pool and project, possibly deeper.
+
+    Both must read <pool>/<number>/<project>. shortcut: a worker in another task's slot of the same pool
+    is not told apart from one in its own task's earlier slot; bin/fm-worktree-assert.sh refuses it at resume.
+    """
+    want = re.fullmatch(r"(.+)/[0-9]+/([^/]+)", worktree)
+    if not want:
+        return False
+    pool, project = want.groups()
+    parts = cwd[len(pool) + 1:].split("/") if cwd.startswith(pool + "/") else []
+    return len(parts) >= 2 and parts[0].isdigit() and parts[1] == project
+
+
 def wrong_cwd_events(scanned, homes):
     by_path = {h.path: h for h in homes}
     out = []
@@ -1982,9 +2001,12 @@ def wrong_cwd_events(scanned, homes):
             continue
         home = by_path.get((join.get("home") or "").rstrip("/"))
         meta = (home.metas.get(join.get("task")) or {}) if home else {}
+        if meta.get("kind") == "secondmate":
+            continue
         worktree = (meta.get("worktree") or "").rstrip("/")
         cwd = (s.get("cwd") or "").rstrip("/")
-        if worktree and cwd and cwd != worktree and not cwd.startswith(worktree + "/"):
+        if worktree and cwd and cwd != worktree and not cwd.startswith(worktree + "/") \
+                and not same_pool_slot(cwd, worktree):
             out.append({"kind": "session-cwd", "at": None, "cause": "environment", "sub": "wrong-cwd",
                         "lee": False, "service": None, "tool": None,
                         "signature": "worker started outside its task worktree"})
