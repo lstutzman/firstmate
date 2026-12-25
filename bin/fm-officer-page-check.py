@@ -390,6 +390,36 @@ def asks_about_pr(card):
     return not action and bool(REVIEW_RE.search(head[1]))
 
 
+# The bug sweeper names its files under "Files to read first:" as bullets, not on a "Location:" line. shortcut: a bullet counts
+# when it holds a path with a file extension, so a bare "Makefile" bullet is missed; widen if the sweeper writes one.
+FILE_PATH_RE = re.compile(r"([\w./-]+)\.([A-Za-z]\w*)(?::\d[\d:-]*)?")
+DOMAIN_ENDINGS = ("com", "org", "net", "io")
+
+
+def names_file(word):
+    """Whether a word is a path ending in a file extension. Without a slash, "e.g.", "8.0.x", "ASP.NET" and "example.com" are not."""
+    m = FILE_PATH_RE.fullmatch(word.strip("*\"'").rstrip(".,:;!?"))
+    if not m:
+        return False
+    stem, extension = m.groups()
+    return "/" in stem or (len(stem) > 1 and bool(re.search(r"[A-Za-z]", stem)) and extension.lower() not in DOMAIN_ENDINGS)
+
+
+def names_files_to_read(body):
+    """Whether any bullet in the list directly under a "Files to read first:" line names a file; blank lines do not end the list.
+    Line by line with a capped bullet, so a long body cannot make a regex backtrack."""
+    listed = False
+    for row in (body or "").splitlines():
+        row = row.strip()
+        if row.lower() == "files to read first:":
+            listed = True
+        elif row and row[:2] not in ("- ", "* "):
+            listed = False
+        elif listed and any(names_file(word) for word in re.split(r"[\s`()\[\]<>]+", row[2:500])):
+            return True
+    return False
+
+
 def finding(kind, page, ref, title, evidence, route, severity="medium"):
     return {"id": "%s:%s:%s" % (kind, page, ref), "kind": kind, "page": page, "title": friction.scrub(title, 110),
             "evidence": evidence, "route": route, "severity": severity}
@@ -964,7 +994,7 @@ def sample_new_items(lib, lin, args):
             missing = []
             if not item.get("priority"):
                 missing.append("priority")
-            if not lib.has_location(item.get("description")):
+            if not (lib.has_location(item.get("description")) or names_files_to_read(item.get("description"))):
                 missing.append("code location")
             if team["issueEstimationType"] != "notUsed" and item.get("estimate") is None:
                 missing.append("estimate")

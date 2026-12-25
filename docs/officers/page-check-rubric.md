@@ -23,6 +23,8 @@ The reserved classes below are fixed in the code, so no line here can admit one.
   A second mate's line copied into its parent's `state/<mate>.status` counts once, in the mate's own home.
   Its finding names the home, task and time, never the line's words.
 - `linear-new-item-incomplete`: a Linear item in team FLEET or PC created in the previous 24 hours that is missing a priority, a code location, or an estimate when its team enables estimates.
+  A code location is a filled-in `Location:`, `Location unknown:` or `File:` line in the description, or a bullet that names a file in the list directly under a `Files to read first:` line, the form the bug sweeper writes.
+  A file named there needs an extension, so a bare `Makefile` does not count.
   One list call within the existing Linear budget samples up to 100 items daily, including completed and canceled items.
   The digest names each sampled item's missing fields and reports if the sample is limited or unavailable.
   This finding is report-only and never files, updates, or starts a Linear item.
