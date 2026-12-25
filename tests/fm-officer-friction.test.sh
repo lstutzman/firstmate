@@ -611,6 +611,47 @@ EOF
   pass "fm-officer friction: cards and paused lines are kept out of the blocked-steps-without-a-cause finding"
 }
 
+test_wrong_cwd_ignores_pool_slots_of_the_same_pool_or_a_secondmate_record() {
+  local home archive json pool=/pool/fm-abc t
+  home="$TMP_ROOT/cwdslots/fixturehost"
+  archive="$TMP_ROOT/cwdslots/archive"
+  officer_home "$home"
+  home=$(cd "$home" && pwd -P)
+  write_status "$home"
+  # Every task's record names slot 2 of one pool; the sessions ran elsewhere.
+  for t in t-early t-deep t-pool t-proj t-main t-name t-taken; do
+    printf 'kind=ship\nworktree=%s/2/PropertyCompass2\n' "$pool" > "$home/state/$t.meta"
+  done
+  for t in t-mate-pool t-mate-else; do
+    printf 'kind=secondmate\nworktree=/mate/home\n' > "$home/state/$t.meta"
+  done
+  # Slots other tasks' records name: t-taken's session ran in the first, t-mate-pool's in the second.
+  printf 'kind=ship\nworktree=%s/7/PropertyCompass2\n' "$pool" > "$home/state/t-owner.meta"
+  printf 'kind=ship\nworktree=/home/x/.treehouse/fm-abc/6/PropertyCompass2\n' > "$home/state/t-mate-owner.meta"
+  python3 -I - "$TMP_ROOT/cwdslots/spec.json" "$home" "$pool" <<'CWDPY'
+import json, sys
+path, home, pool = sys.argv[1], sys.argv[2], sys.argv[3]
+brief = lambda task: "FIRSTMATE_OP: v1 launch-brief: # Current worker role contract\nYour steering inbox is `%s/state/%s.inbox`; read it.\n" % (home, task)
+cwds = {"t-early": pool + "/6/PropertyCompass2", "t-deep": pool + "/121/PropertyCompass2/client/src",
+        "t-pool": "/other-pool/6/PropertyCompass2", "t-proj": pool + "/6/Other",
+        "t-main": "/home/primary/PropertyCompass2", "t-name": pool + "/main/PropertyCompass2",
+        "t-taken": pool + "/7/PropertyCompass2/client",
+        "t-mate-pool": "/home/x/.treehouse/fm-abc/6/PropertyCompass2/client", "t-mate-else": "/somewhere/else"}
+msg = {"file_path": home + "/state/operational-inbox/1.msg"}
+sessions = [{"machine": "alpha", "id": "s-" + task, "first_prompt": ": Firstmate operational input waiting: read 'w'",
+             "calls": [["Read", msg, brief(task), False]], "cwd": cwd} for task, cwd in cwds.items()]
+json.dump({"sessions": sessions}, open(path, "w"))
+CWDPY
+  officer_archive "$archive" "$DATE" "$TMP_ROOT/cwdslots/spec.json"
+  friction_registry "$home" "$archive"
+  run_officer "$home" >/dev/null || fail "friction run must succeed"
+  json="$home/data/officers/friction/$DATE.json"
+  assert_equals "t-main t-mate-else t-name t-pool t-proj t-taken" \
+    "$(jq -r '[.events[] | select(.kind == "session-cwd") | .task] | sort | join(" ")' "$json")" \
+    "a main checkout, a non-numeric slot, another pool, another project, a slot another task's record names and a second mate outside its home are reported; an earlier slot (also from a subdirectory) and a pool slot on a secondmate record are not"
+  pass "fm-officer friction: a session in an unclaimed slot of its task's pool, or in a pool slot on a secondmate record, is not a wrong directory"
+}
+
 test_lee_steps_are_counted_by_cause() {
   local home out json unstated
   home=$(make_world bycause)
@@ -2439,6 +2480,7 @@ test_status_waits_and_root_causes
 test_stated_causes_group_blocked_lines
 test_reserved_asks_are_not_friction
 test_cards_and_paused_lines_are_not_blocked_steps_without_a_cause
+test_wrong_cwd_ignores_pool_slots_of_the_same_pool_or_a_secondmate_record
 test_lee_steps_are_counted_by_cause
 test_self_clearing_external_waits_are_not_friction
 test_transcript_lee_steps_and_refusals
