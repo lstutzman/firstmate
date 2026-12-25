@@ -29,12 +29,26 @@
 #         alias per line, blank lines and # comments ignored. With none, it
 #         does nothing. bin/fm-teardown.sh runs it after its own local scratch
 #         step. It always exits 0: an unreachable host, a kept folder or a
-#         failed removal is reported on stderr, never a failure.
+#         failed removal is reported on stderr, never a failure. A folder kept
+#         only because a git repository in it holds work (FLEET-1001) loses
+#         just the rebuildable output inside its git copies: a directory named
+#         exactly bin, obj or node_modules that `git ls-files --others
+#         --ignored --exclude-standard --directory` lists as wholly ignored
+#         and `git check-ignore` confirms is itself ignored, not only the
+#         files in it. It never selects by name alone (tracked bin folders
+#         exist), never uses `git clean`, and skips a copy whose git reads
+#         fail, a symlink, a directory that resolves outside the folder, one
+#         holding a tracked file or a nested git repository, and every folder
+#         that holds files owned by another user. Logs, TestResults, .env and
+#         every other ignored file stay. The kept line carries the same reason
+#         plus "freed N MiB of rebuildable output", and "some output could not
+#         be read or removed" when a read or removal failed.
 # sweep   Lists, and deletes nothing, the folders under ~/fm-scratch on one
 #         host (default deepthought), each with its size and verdict: this
 #         home's closed tasks (marker names this home, no state/<name>.meta)
 #         as clearable or kept, and every unmarked or other-owner folder with
 #         the reason it is never deleted. This home's open tasks are skipped.
+#         A row kept only for git work says how much is such rebuildable output.
 #         Its owner clears a "clearable" row with:
 #         fm-remote-scratch.sh clear <name> --host <host>
 #
@@ -107,6 +121,54 @@ holds_work() {  # <work-tree>; any git failure counts as work
   [ -n "$out" ]
 }
 
+# strip_outputs <dry>: the rebuildable output in the git copies listed in
+# gitcopies (FLEET-1001). Sets stripped_kb to the KiB found (dry=1) or freed
+# (dry=0), and strip_note when a read or a removal failed. A copy whose listing
+# fails is skipped whole.
+strip_outputs() {
+  local dry=$1 wt rwt rel cand tmp dir rc tracked nested b a
+  local failed='; some output could not be read or removed'
+  stripped_kb=0
+  strip_note=
+  tmp=$(mktemp 2>/dev/null) || { strip_note=$failed; return 0; }
+  for wt in "${gitcopies[@]}"; do
+    rwt=$(cd -P -- "$wt" 2>/dev/null && pwd -P) || { strip_note=$failed; continue; }
+    case $rwt in "$real"|"$real"/*) ;; *) continue ;; esac
+    GIT_LITERAL_PATHSPECS=1 git -c core.fsmonitor=false -C "$rwt" ls-files --others --ignored --exclude-standard --directory -z >"$tmp" 2>/dev/null || { strip_note=$failed; continue; }
+    while IFS= read -r -d '' rel; do
+      case $rel in
+        bin/|obj/|node_modules/|*/bin/|*/obj/|*/node_modules/) rel=${rel%/} ;;
+        *) continue ;;
+      esac
+      cand=$rwt/$rel
+      [ -d "$cand" ] && [ ! -L "$cand" ] || continue
+      dir=$(cd -P -- "$cand" 2>/dev/null && pwd -P) || { strip_note=$failed; continue; }
+      [ "$dir" = "$cand" ] || continue
+      rc=0
+      GIT_LITERAL_PATHSPECS=0 git -c core.fsmonitor=false -C "$rwt" check-ignore -q -- "./$rel" 2>/dev/null || rc=$?
+      [ "$rc" -le 1 ] || strip_note=$failed
+      [ "$rc" -eq 0 ] || continue
+      tracked=$(GIT_LITERAL_PATHSPECS=1 git -c core.fsmonitor=false -C "$rwt" ls-files --cached -- "$rel" 2>/dev/null) || { strip_note=$failed; continue; }
+      [ -z "$tracked" ] || continue
+      nested=$(find "$cand" -name .git -prune -print 2>/dev/null) || { strip_note=$failed; continue; }
+      [ -z "$nested" ] || continue
+      b=$(du -sk -- "$cand" 2>/dev/null | cut -f1)
+      case "$b" in ''|*[!0-9]*) strip_note=$failed; continue ;; esac
+      if [ "$dry" = 1 ]; then stripped_kb=$((stripped_kb + b)); continue; fi
+      rm -rf -- "$cand" 2>/dev/null || strip_note=$failed
+      a=0
+      if [ -e "$cand" ]; then a=$(du -sk -- "$cand" 2>/dev/null | cut -f1); fi
+      case "$a" in ''|*[!0-9]*) a=$b ;; esac
+      stripped_kb=$((stripped_kb + b - a))
+    done <"$tmp"
+  done
+  rm -f -- "$tmp"
+}
+
+mib() {  # <kib>: whole MiB, rounded up
+  printf '%s' $(( ($1 + 1023) / 1024 ))
+}
+
 emit() {  # <status> <detail> [<size-kib>]
   printf '%s\t%s\t%s\n' "$1" "$(printf '%s' "$2" | tr '\t\n' '  ')" "${3:-}"
 }
@@ -163,16 +225,28 @@ if [ -z "$got" ]; then emit unmarked "no owner marker, so never deleted" "$size"
 if [ "$got" != "$want" ]; then emit other-owner "marked by another home or task ($got), so never deleted" "$size"; exit 0; fi
 gits=$(find "$real" -name .git -prune -print 2>/dev/null); rc=$?
 if [ "$rc" -ne 0 ]; then emit kept "unreadable: find failed" "$size"; exit 0; fi
+workrepo=
+gitcopies=()
 while IFS= read -r g; do
   [ -n "$g" ] || continue
-  if holds_work "${g%/.git}"; then
-    emit kept "git repository ${g%/.git} holds uncommitted, unpushed, or stashed work (or git cannot read it)" "$size"
-    exit 0
-  fi
+  gitcopies+=("${g%/.git}")
+  if [ -z "$workrepo" ] && holds_work "${g%/.git}"; then workrepo=${g%/.git}; fi
 done <<EOF
 $gits
 EOF
 foreign=$(find "$real" ! -user "${uid:-$(id -u)}" -print 2>/dev/null | head -n 1)
+if [ -n "$workrepo" ]; then
+  reason="git repository $workrepo holds uncommitted, unpushed, or stashed work (or git cannot read it)"
+  if [ -n "$foreign" ]; then emit kept "$reason" "$size"; exit 0; fi
+  if [ "$mode" = clear ]; then
+    strip_outputs 0
+    emit kept "$reason; freed $(mib "$stripped_kb") MiB of rebuildable output (bin, obj, node_modules)$strip_note" "$size"
+  else
+    strip_outputs 1
+    emit kept "$reason; $(mib "$stripped_kb") MiB of it is rebuildable output that clear frees$strip_note" "$size"
+  fi
+  exit 0
+fi
 if [ -n "$foreign" ]; then emit kept "holds files owned by another user (for example $foreign)" "$size"; exit 0; fi
 if [ "$mode" = check ]; then emit clearable "" "$size"; exit 0; fi
 if rm -rf -- "$real"; then

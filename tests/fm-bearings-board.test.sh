@@ -733,16 +733,20 @@ test_build_fails_when_reconcile_cannot_establish_a_listener() {
   write_valid_payload "$data"
   run_board "$home" build "$data" >/dev/null || fail "could not establish the listener fixture"
   sid=$(run_lavish_source_id "$home" "$home/.lavish/bearings-board.html")
-  cat > "$home/fakebin/ps" <<'SH'
+  # Only the second build may see the failing ps. The first build's listener has
+  # $home/fakebin on its PATH and its owner guard can still be starting, so a
+  # failing ps there would end that listener and leave no owner to be uncertain of.
+  mkdir "$home/blindbin"
+  cat > "$home/blindbin/ps" <<'SH'
 #!/usr/bin/env bash
 exit 1
 SH
-  chmod +x "$home/fakebin/ps"
+  chmod +x "$home/blindbin/ps"
   set +e
-  out=$(FM_PROC_ROOT_OVERRIDE="$home/no-proc" run_board "$home" build "$data" 2>&1)
+  out=$(PATH="$home/blindbin:$PATH" FM_PROC_ROOT_OVERRIDE="$home/no-proc" \
+    run_board "$home" build "$data" 2>&1)
   rc=$?
   set -e
-  rm -f "$home/fakebin/ps"
   [ "$rc" -ne 0 ] || fail "a build with an uncertain listener reported success: $out"
   assert_contains "$out" "source $sid is not listening after reconcile" \
     "the refusal did not name the source: $out"
