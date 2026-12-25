@@ -392,11 +392,17 @@ def asks_about_pr(card):
 
 # The bug sweeper names its files under "Files to read first:" as bullets, not on a "Location:" line. shortcut: a bullet counts
 # when it holds a word with a file extension, so a bare "Makefile" bullet is missed; widen if the sweeper writes one.
-FILES_TO_READ = re.compile(r"^[^\S\r\n]*Files to read first:[^\S\r\n]*\n(?:[^\S\r\n]*\n)*[^\S\r\n]*[-*] +[^\r\n]*\b[\w./-]+\.\w+\b", re.I | re.M)
-
-
 def names_files_to_read(body):
-    return bool(FILES_TO_READ.search(body or ""))
+    """Whether a "Files to read first:" line is followed, past blank lines, by a bullet that holds a word with a file extension.
+    Line by line with a capped bullet, so a long body cannot make a regex backtrack."""
+    rows = (body or "").splitlines()
+    for i, row in enumerate(rows):
+        if row.strip().lower() != "files to read first:":
+            continue
+        rest = [r for r in rows[i + 1:] if r.strip()]
+        bullet = rest[0].strip()[:500] if rest else ""
+        return bullet[:2] in ("- ", "* ") and any(re.search(r"\w\.\w", word) for word in bullet[2:].split())
+    return False
 
 
 def finding(kind, page, ref, title, evidence, route, severity="medium"):
