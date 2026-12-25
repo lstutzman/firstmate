@@ -96,18 +96,20 @@ assert_contains "$(<"$TMP_ROOT/growth2.out")" 'status=delta' 'the shimmed run lo
 pass 'the capture and hashing path runs exactly once a real change lands'
 
 # A shrunk file reports the truncation with the hash of what actually remains.
+# Shrink it in one step: a `>` rewrite empties the file before it writes, and the
+# live reader can sample that empty moment and correctly report to_offset=0.
 printf 'alpha\nbeta\n' > "$DELTA_HOME/$DELTA_LOG_REL"
 PREFIX_SHA=$(sha 'alpha\nbeta\n')
 run_reader 11 "$PREFIX_SHA" 4 > "$TMP_ROOT/truncated.out" &
 READER_PID=$!
 sleep 0.3
-printf 'a\n' > "$DELTA_HOME/$DELTA_LOG_REL"
+perl -e 'truncate $ARGV[0], 2 or die $!' "$DELTA_HOME/$DELTA_LOG_REL" || fail 'could not shrink the log'
 wait "$READER_PID" || fail 'the truncated read did not exit 0'
 OUT=$(<"$TMP_ROOT/truncated.out")
 assert_contains "$OUT" 'status=continuity-broken' 'truncation did not produce a break'
 assert_contains "$OUT" 'reason=truncated' 'truncation was not named'
 assert_contains "$OUT" 'to_offset=2' 'the break did not report the shrunk size'
-assert_contains "$OUT" "to_prefix_sha256=$(sha 'a\n')" 'the break did not hash the remaining prefix'
+assert_contains "$OUT" "to_prefix_sha256=$(sha 'al')" 'the break did not hash the remaining prefix'
 pass 'a shrunk log breaks continuity as truncated with the remaining hash'
 
 # Model same-size rewrites at the stat executable boundary. Rewrite the real
