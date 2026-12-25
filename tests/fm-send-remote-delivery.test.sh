@@ -257,6 +257,7 @@ test_remote_steer_lands_in_remote_inbox() {
   fb=$(make_stubs "$dir"); ssh_log="$dir/ssh.log"; : > "$ssh_log"
   rhome=$(setup_remote_secondmate_home remote-inbox)
   home=$(setup_remote_parent_home remote-inbox "$rhome")
+  printf '1700000000\t1\tsignal\ttask\tsignal: crewmate needs a decision\n' >"$home/state/.wake-queue"
 
   rc=0
   send_env "$fb" "$home" "$ssh_log" \
@@ -285,6 +286,9 @@ test_remote_steer_lands_in_remote_inbox() {
   assert_contains "$err" "[step=" \
     "the doorbell notice must name the step that did not land, not only that it failed"
   assert_not_contains "$err" "error:" "a durably recorded steer must not carry an error report"
+  assert_contains "$err" "queued wakes pending" "the guard warning should still print"
+  [ "$(tail -n 1 "$dir/err")" = "fm-send: delivered to remote secondmate rsm; do not resend" ] \
+    || fail "the last line should state the remote delivery: $err"
   pend=$(pending_record "$home")
   [ -n "$pend" ] || fail "the marked remote steer must keep its pending-reply expectation"
   [ -n "$(grep '^delivered_epoch=' "$pend" | cut -d= -f2-)" ] \
