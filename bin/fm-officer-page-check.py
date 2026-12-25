@@ -390,6 +390,15 @@ def asks_about_pr(card):
     return not action and bool(REVIEW_RE.search(head[1]))
 
 
+# The bug sweeper names its files under "Files to read first:" as bullets, not on a "Location:" line. shortcut: a bullet counts
+# when it holds a word with a file extension, so a bare "Makefile" bullet is missed; widen if the sweeper writes one.
+FILES_TO_READ = re.compile(r"^[^\S\r\n]*Files to read first:[^\S\r\n]*\n(?:[^\S\r\n]*\n)*[^\S\r\n]*[-*] +[^\r\n]*\b[\w./-]+\.\w+\b", re.I | re.M)
+
+
+def names_files_to_read(body):
+    return bool(FILES_TO_READ.search(body or ""))
+
+
 def finding(kind, page, ref, title, evidence, route, severity="medium"):
     return {"id": "%s:%s:%s" % (kind, page, ref), "kind": kind, "page": page, "title": friction.scrub(title, 110),
             "evidence": evidence, "route": route, "severity": severity}
@@ -964,7 +973,7 @@ def sample_new_items(lib, lin, args):
             missing = []
             if not item.get("priority"):
                 missing.append("priority")
-            if not lib.has_location(item.get("description")):
+            if not (lib.has_location(item.get("description")) or names_files_to_read(item.get("description"))):
                 missing.append("code location")
             if team["issueEstimationType"] != "notUsed" and item.get("estimate") is None:
                 missing.append("estimate")
