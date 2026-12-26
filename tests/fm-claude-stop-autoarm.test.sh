@@ -243,6 +243,28 @@ printf 'signal: %s/state/tfmut-116.turn-ended\n' "$FM_HOME"
 exit 0
 SH
       ;;
+    taken-then-wait)
+      # The first cycle closes on a wake that a doorbell turn has already taken
+      # (marker acked), optionally also superseding the claim (state/supersede)
+      # or handing the session lock to another live pid (state/foreign-pid).
+      # Every later foreground cycle parks until state/arm-release, then closes
+      # on a fresh wake with the marker pending again.
+      cat >> "$dir/bin/fm-watch-arm.sh" <<'SH'
+if [ "$(wc -l < "$FM_HOME/state/arm-ran" | tr -d ' ')" -le 1 ]; then
+  printf 'acked:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
+  touch "$FM_HOME/state/.last-watcher-beat"
+  [ ! -e "$FM_HOME/state/supersede" ] || printf 'epoch=999 owner_pid=1 outcome=arming updated_at=%s\nfixture-superseder-identity\n' "$(date +%s)" > "$FM_HOME/state/.claude-autoarm-epoch"
+  [ ! -e "$FM_HOME/state/foreign-pid" ] || cp "$FM_HOME/state/foreign-pid" "$FM_HOME/state/.lock"
+  printf 'watcher: started pid=%s (beacon fresh)\nstale: first wake\n' "$$"
+  exit 0
+fi
+while [ ! -e "$FM_HOME/state/arm-release" ]; do sleep 0.02; done
+printf 'pending:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
+touch "$FM_HOME/state/.last-watcher-beat"
+printf 'watcher: started pid=%s (beacon fresh)\nstale: second wake\n' "$$"
+exit 0
+SH
+      ;;
     *)
       echo "unknown arm fixture: $kind" >&2
       return 2
@@ -2186,7 +2208,13 @@ exit 1
 SH
         ;;
       benign-refusal)
+        # The first park hands back a wake a doorbell turn already took (marker
+        # acked); the second finds supervision handed on and stands down.
         cat <<'SH'
+if [ "$(wc -l < "$FM_HOME/state/host-ran" | tr -d ' ')" -ge 2 ]; then
+  printf 'supervision-host stood down: fixture\n'
+  exit 0
+fi
 printf 'acked:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
 printf 'signal: fixture.status\n'
 printf 'supervision-host: branch-outcome: fixture\n'
@@ -2568,10 +2596,12 @@ test_host_benign_rewake_refusal_opens_no_failure_episode() {
   write_host_fixture "$dir" benign-refusal
   out=$(run_autoarm "$dir" 2>/dev/null); status=$?
   expect_code 0 "$status" "a refused rewake on an acknowledged marker must stay silent"
+  [ "$(wc -l < "$dir/state/host-ran" | tr -d ' ')" -eq 2 ] \
+    || fail "the owner must park the host again after a refused rewake, saw $(wc -l < "$dir/state/host-ran" | tr -d ' ') parks"
   assert_not_contains "$out" "auto-arm FAILED" "a benign refusal must not deliver a failure notice"
   assert_absent "$dir/state/.claude-autoarm-failure-notified" "a benign refusal opened a failure episode"
   [ "$(epoch_outcome "$dir")" != failed ] || fail "a benign refusal must not record outcome=failed"
-  pass "auto-arm: a host rewake refused on an acknowledged marker opens no failure episode"
+  pass "auto-arm: a host rewake refused on an acknowledged marker parks again and opens no failure episode"
 }
 
 # The host handed a wake back but left the marker in handling (pending or
@@ -2623,6 +2653,76 @@ test_host_crash_is_retried_then_reported() {
   assert_contains "$out" "The supervision host (docs/supervision-host.md) ran these cycles; its last one exited 137 without a wake." \
     "the failure notice must name the host and its exit"
   pass "auto-arm: a host that died without a close is retried, then reported as a failure"
+}
+
+# The 2026-12-26 supervision outage: the watcher closes on a wake, a doorbell
+# turn takes it (marker acked) while the owner starts its handling successor,
+# and that turn's own Stop defers to the still-open claim. The owner's rewake is
+# then refused, but it holds the claim every other Stop defers to, so it must
+# keep waiting and deliver the successor's next actionable close.
+test_taken_wake_keeps_the_claim_and_waits_for_the_next_close() {
+  local dir
+  dir=$(make_primary_dir "$TMP_ROOT/taken-wake-waits")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" taken-then-wait
+  FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    fire() { printf "%s\n" "{\"session_id\":\"s\",\"stop_hook_active\":false}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/$1.out" 2>&1; echo $? > "$FM_HOME/state/$1.rc"; }
+    fire a &
+    a_pid=$!
+    i=0
+    while [ "$(cat "$FM_HOME/state/arm-ran" 2>/dev/null | wc -l | tr -d " ")" != 2 ]; do
+      [ "$i" -lt 200 ] || { echo "owner never went back to waiting after the refused rewake" > "$FM_HOME/state/scenario-fail"; touch "$FM_HOME/state/arm-release"; wait "$a_pid"; exit 1; }
+      sleep 0.05; i=$((i + 1))
+    done
+    fire b
+    kill -0 "$a_pid" 2>/dev/null || { echo "owner exited before the deferred Stop" > "$FM_HOME/state/scenario-fail"; exit 1; }
+    touch "$FM_HOME/state/arm-release"
+    wait "$a_pid"
+  '
+  [ ! -e "$dir/state/scenario-fail" ] || fail "$(cat "$dir/state/scenario-fail")"
+  expect_code 0 "$(cat "$dir/state/b.rc")" "the Stop that fired while the owner waited must defer"
+  [ ! -s "$dir/state/b.out" ] || fail "the deferred Stop produced output: $(cat "$dir/state/b.out")"
+  expect_code 2 "$(cat "$dir/state/a.rc")" "the owner must deliver the successor's next actionable close"
+  assert_contains "$(cat "$dir/state/a.out")" "firstmate watcher wake" "the delayed rewake must carry the wake banner"
+  assert_contains "$(cat "$dir/state/a.out")" "stale: second wake" "the delayed rewake must carry the next close's reason"
+  assert_not_contains "$(cat "$dir/state/a.out")" "stale: first wake" "the refused close must not be delivered a second time"
+  [ "$(grep -c '^firstmate watcher wake' "$dir/state/a.out")" -eq 1 ] || fail "the rewake banner must appear exactly once"
+  [ "$(epoch_outcome "$dir")" = rewake ] || fail "epoch must end at outcome=rewake, got: $(epoch_outcome "$dir")"
+  [ "$(wc -l < "$dir/state/successor-ran" | tr -d ' ')" -eq 2 ] || fail "each actionable close must start its own handling successor"
+  pass "auto-arm: a wake taken by a doorbell turn keeps the claim and waits for the next close"
+}
+
+# The same refusal ends silently when the owner no longer holds the claim, or
+# the session lock is no longer this session's: no waiter is needed or wanted.
+test_taken_wake_after_supersession_stays_silent() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/taken-wake-superseded")
+  : > "$dir/state/task.meta"
+  : > "$dir/state/supersede"
+  write_arm_fixture "$dir" taken-then-wait
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 0 "$status" "a superseded owner must exit 0"
+  [ -z "$out" ] || fail "a superseded owner produced output: $out"
+  [ "$(wc -l < "$dir/state/arm-ran" | tr -d ' ')" -eq 1 ] || fail "a superseded owner went back to waiting"
+  pass "auto-arm: a taken wake after supersession exits silently"
+}
+
+test_taken_wake_with_a_foreign_session_lock_stays_silent() {
+  local dir out status foreign
+  dir=$(make_primary_dir "$TMP_ROOT/taken-wake-foreign")
+  : > "$dir/state/task.meta"
+  "$FAKE_CLAUDE" -c 'sleep 60; true' &
+  foreign=$!
+  printf '%s\n' "$foreign" > "$dir/state/foreign-pid"
+  write_arm_fixture "$dir" taken-then-wait
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  kill "$foreign" 2>/dev/null || true
+  wait "$foreign" 2>/dev/null || true
+  expect_code 0 "$status" "an owner whose session lock moved must exit 0"
+  [ -z "$out" ] || fail "an owner with a foreign session lock produced output: $out"
+  [ "$(wc -l < "$dir/state/arm-ran" | tr -d ' ')" -eq 1 ] || fail "an owner with a foreign session lock went back to waiting"
+  pass "auto-arm: a taken wake with a foreign session lock exits silently"
 }
 
 # A model running the hook by hand mid-turn (for example to read its help) is a
@@ -2758,6 +2858,9 @@ test_host_benign_rewake_refusal_opens_no_failure_episode
 test_host_lost_handback_notifies_once_per_episode
 test_host_lost_announced_handback_notifies_once_per_episode
 test_host_crash_is_retried_then_reported
+test_taken_wake_keeps_the_claim_and_waits_for_the_next_close
+test_taken_wake_after_supersession_stays_silent
+test_taken_wake_with_a_foreign_session_lock_stays_silent
 test_arguments_never_arm
 test_fm_lock_status_still_works_with_shared_lib
 test_stands_down_only_on_pi_code_transcript_path

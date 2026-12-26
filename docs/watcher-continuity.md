@@ -211,6 +211,8 @@ This is the shape `bin/fm-startup-network.sh` uses, and [`verification/supervisi
 The next eligible auto-arm firing's foreground arm attaches to that live cycle.
 A successor that confirms no live watcher adds one line to the rewake banner and never withholds the wake.
 The next eligible firing then re-arms as before.
+When a doorbell turn already took the wake while the successor started, the rewake is refused and that turn's own Stop defers to the hook's open claim.
+The hook then keeps the claim and waits on the live successor, so that watcher's next actionable close still reaches the session.
 
 ### Durable queue and turn-end backstop
 
