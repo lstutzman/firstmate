@@ -54,7 +54,7 @@
 #     docs/verification/supervision.md), so a park that outlives that timeout
 #     records the failure durably without waking an idle primary. A home that
 #     runs no supervision host therefore bounds the whole process's park (the
-#     first arm and every quiet-ack re-arm) by FM_CLAUDE_AUTOARM_PARK_SECONDS
+#     first arm and every later re-arm) by FM_CLAUDE_AUTOARM_PARK_SECONDS
 #     (default: the Stop timeout in .claude/settings.json minus 1800 s, 27000 today): at the deadline it TERMs
 #     the arm, records clean and exits 2 with a renewal line, a routine
 #     renewal that raises no failure alarm. The model drains and ends its turn,
@@ -109,7 +109,13 @@
 #     the harness delivers the collected stderr only on exit 2, so an owned
 #     terminal commit decides the exit. Markerless outcomes commit with the
 #     ledger write; the failure notice additionally requires its marker write.
-#     A refused generation exits 0 silently even after printing. A close that
+#     A refused generation exits 0 silently even after printing. On a home
+#     without the supervision host, a rewake refused only because a doorbell
+#     turn already acknowledged the wake does not end the owner: it still
+#     holds the claim other Stops defer to, so it goes back to waiting and
+#     delivers the successor's next actionable close, bounded by the park
+#     deadline. A superseded generation, a session lock that is no longer
+#     this session's, and AFK still exit 0 silently. A close that
 #     reports no actionable reason is benign when a live identity-matched
 #     watcher still has a fresh beacon.
 #   - Failure handling: a typed failure is rechecked against the same live,
@@ -360,7 +366,9 @@ MY_GEN=$FM_AUTOARM_MY_GEN
 # this generation. Success means this generation's translation WINS and the
 # caller exits 2 unconditionally. Markerless outcomes commit with the owned
 # ledger write; a notice wins only when its following marker write succeeds in
-# the same hold. Failure means refused or unverifiable: the caller goes silent
+# the same hold. A rewake refused only because its wake was already
+# acknowledged returns 3, on which a host-off caller goes back to waiting. Any
+# other failure means refused or unverifiable: the caller goes silent
 # (cleanup, exit 0) - the harness discards the collected stderr on exit 0, so
 # even an already-printed banner is never delivered by a losing generation.
 autoarm_commit() {  # <outcome> [marker-file] [interrupted-session-identity]
@@ -372,6 +380,7 @@ autoarm_commit() {  # <outcome> [marker-file] [interrupted-session-identity]
     fm_recovery_marker_snapshot "$STATE/.watcher-down" || return 2
     case "$FM_RECOVERY_MARKER_TOKEN" in
       pending:downtime:*|announced:downtime:*) recovery=${FM_RECOVERY_MARKER_TOKEN##*:} ;;
+      acked:*) return 3 ;;
       *) return 2 ;;
     esac
     fm_autoarm_write_owned "$STATE" "$MY_GEN" "$outcome" "$marker" "$session_pid" "$recovery" || return
@@ -652,7 +661,7 @@ warm_compact_tick() {
   case "$verdict" in sent | failed) WARM_COMPACT_DONE=1 ;; esac
 }
 run_arm() {  # <output file, or empty for none>
-  # The deadline spans every arm this process starts, so a quiet-ack re-arm
+  # The deadline spans every arm this process starts, so a later re-arm
   # after it starts no arm at all.
   if [ "$(date +%s)" -ge "$PARK_DEADLINE" ]; then
     PARK_EXPIRED=1
@@ -734,182 +743,211 @@ if fm_supervision_host_enabled "$CONFIG" claude; then
   HOST_MODE=1
   ACTIONABLE_RE='^(signal:|stale:|check:|heartbeat($|:)|supervision-host:)'
 fi
-attempt=0
-while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
-  # A superseded owner must not start or attach another watcher or mutate any
-  # watcher/wake state: re-verify generation ownership before every arm
-  # invocation, first attempt and retries alike.
-  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
-    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-    exit 0
-  fi
-  attempt=$((attempt + 1))
-  OUT=$(mktemp "$STATE/.claude-autoarm-output.XXXXXX") || OUT=
-  if [ "$HOST_MODE" -eq 1 ]; then
-    HOST_RC=0
-    FM_SUPERVISION_HOST_AUTOARM_GEN=$MY_GEN FM_SUPERVISION_HOST_OWNER_PID=$$ \
-      FM_SUPERVISION_HOST_PRIMARY=claude FM_GUARD_GRACE="$GRACE" \
-      FM_WARM_COMPACT_TRANSCRIPT=$(printf '%s' "$PAYLOAD" | jq -r '.transcript_path // empty' 2>/dev/null) \
-      "$SCRIPT_DIR/fm-supervision-host.sh" park >"${OUT:-/dev/null}" 2>&1 || HOST_RC=$?
-  else
-    run_arm "$OUT"
-  fi
+while :; do
+  attempt=0
+  while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
+    # A superseded owner must not start or attach another watcher or mutate any
+    # watcher/wake state: re-verify generation ownership before every arm
+    # invocation, first attempt and retries alike.
+    if ! fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+      [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+      exit 0
+    fi
+    attempt=$((attempt + 1))
+    OUT=$(mktemp "$STATE/.claude-autoarm-output.XXXXXX") || OUT=
+    if [ "$HOST_MODE" -eq 1 ]; then
+      HOST_RC=0
+      FM_SUPERVISION_HOST_AUTOARM_GEN=$MY_GEN FM_SUPERVISION_HOST_OWNER_PID=$$ \
+        FM_SUPERVISION_HOST_PRIMARY=claude FM_GUARD_GRACE="$GRACE" \
+        FM_WARM_COMPACT_TRANSCRIPT=$(printf '%s' "$PAYLOAD" | jq -r '.transcript_path // empty' 2>/dev/null) \
+        "$SCRIPT_DIR/fm-supervision-host.sh" park >"${OUT:-/dev/null}" 2>&1 || HOST_RC=$?
+    else
+      run_arm "$OUT"
+    fi
 
-  # AFK may have appeared mid-cycle: the daemon owns triage now, so suppress
-  # every subsequent classification and handoff.
-  if [ -e "$STATE/.afk" ]; then
-    autoarm_record afk
-    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-    exit 0
-  fi
+    # AFK may have appeared mid-cycle: the daemon owns triage now, so suppress
+    # every subsequent classification and handoff.
+    if [ -e "$STATE/.afk" ]; then
+      autoarm_record afk
+      [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+      exit 0
+    fi
 
-  ACTIONABLE=0
-  if [ -n "$OUT" ]; then
-    grep -Eq "$ACTIONABLE_RE" "$OUT" 2>/dev/null && ACTIONABLE=1
-  fi
-  if [ "$ACTIONABLE" -eq 1 ] && [ "$HOST_MODE" -eq 0 ] && [ "$QUIET_ACKS" -lt "$QUIET_ACK_MAX" ] \
-    && [ -e "$CONFIG/wake-auto-ack" ]; then
-    # No-wake path: where the next step would wake the model, first ask the drain
-    # whether every queued wake is classified no-action. Exit 0 means it already
-    # acknowledged them (and left its one-line record for the next real drain), so
-    # re-arm in this same hook instead of spending a model turn; any other status
-    # (10: a wake needs judgement) falls through to the wake below, unchanged.
-    # config/wake-auto-ack gates it, and the supervision host keeps its own hand-back.
-    QUIET_RC=0
-    FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-wake-drain.sh" --quiet-ack >/dev/null 2>&1 || QUIET_RC=$?
-    if [ "$QUIET_RC" -eq 0 ]; then
-      QUIET_ACKS=$((QUIET_ACKS + 1))
+    ACTIONABLE=0
+    if [ -n "$OUT" ]; then
+      grep -Eq "$ACTIONABLE_RE" "$OUT" 2>/dev/null && ACTIONABLE=1
+    fi
+    if [ "$ACTIONABLE" -eq 1 ] && [ "$HOST_MODE" -eq 0 ] && [ "$QUIET_ACKS" -lt "$QUIET_ACK_MAX" ] \
+      && [ -e "$CONFIG/wake-auto-ack" ]; then
+      # No-wake path: where the next step would wake the model, first ask the drain
+      # whether every queued wake is classified no-action. Exit 0 means it already
+      # acknowledged them (and left its one-line record for the next real drain), so
+      # re-arm in this same hook instead of spending a model turn; any other status
+      # (10: a wake needs judgement) falls through to the wake below, unchanged.
+      # config/wake-auto-ack gates it, and the supervision host keeps its own hand-back.
+      QUIET_RC=0
+      FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-wake-drain.sh" --quiet-ack >/dev/null 2>&1 || QUIET_RC=$?
+      if [ "$QUIET_RC" -eq 0 ]; then
+        QUIET_ACKS=$((QUIET_ACKS + 1))
+        [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+        OUT=
+        attempt=$((attempt - 1))
+        continue
+      fi
+    fi
+    if [ "$PARK_EXPIRED" -eq 1 ] && [ "$ACTIONABLE" -eq 0 ]; then
+      # Routine renewal, not a failure: end the turn-less park before Claude's
+      # timeout kill (whose exit 2 it drops) so this exit 2 is delivered.
       [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
       OUT=
-      attempt=$((attempt - 1))
-      continue
-    fi
-  fi
-  if [ "$PARK_EXPIRED" -eq 1 ] && [ "$ACTIONABLE" -eq 0 ]; then
-    # Routine renewal, not a failure: end the turn-less park before Claude's
-    # timeout kill (whose exit 2 it drops) so this exit 2 is delivered.
-    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-    OUT=
-    if ! need_supervision; then
-      autoarm_record clean
+      if ! need_supervision; then
+        autoarm_record clean
+        exit 0
+      fi
+      printf 'firstmate watcher park renewal - the Stop-owned park reached its %ss limit, under the Stop hook timeout. Run bin/fm-wake-drain.sh --summary, handle anything it reports, then end the turn: the next Stop arms the next cycle automatically - do NOT run bin/fm-watch-arm.sh.\n' "$PARK_SECONDS" >&2
+      autoarm_commit clean && exit 2
       exit 0
     fi
-    printf 'firstmate watcher park renewal - the Stop-owned park reached its %ss limit, under the Stop hook timeout. Run bin/fm-wake-drain.sh --summary, handle anything it reports, then end the turn: the next Stop arms the next cycle automatically - do NOT run bin/fm-watch-arm.sh.\n' "$PARK_SECONDS" >&2
-    autoarm_commit clean && exit 2
-    exit 0
-  fi
-  [ "$ACTIONABLE" -eq 1 ] && break
-  if [ "$HOST_MODE" -eq 1 ]; then
-    # The host stood down because this session or generation no longer owns
-    # supervision: whoever does owns continuity now.
-    if [ -n "$OUT" ] && grep -q '^supervision-host stood down:' "$OUT" 2>/dev/null; then
-      autoarm_record clean
-      rm -f "$OUT" 2>/dev/null || true
-      exit 0
+    [ "$ACTIONABLE" -eq 1 ] && break
+    if [ "$HOST_MODE" -eq 1 ]; then
+      # The host stood down because this session or generation no longer owns
+      # supervision: whoever does owns continuity now.
+      if [ -n "$OUT" ] && grep -q '^supervision-host stood down:' "$OUT" 2>/dev/null; then
+        autoarm_record clean
+        rm -f "$OUT" 2>/dev/null || true
+        exit 0
+      fi
+      # A failed hand-back can leave empty output: honor its explicit failure
+      # before retrying, or the replacement host parks on the undelivered close.
+      if [ "$HOST_RC" -ne 0 ] && [ "$HOST_RC" -le 128 ]; then
+        break
+      fi
+      # A host that died without a close may have left its cycle running with
+      # no owner to deliver the close; retrying lets the next host stop what it
+      # left and own a fresh cycle, which the healthy-watcher predicate cannot.
+      if [ "$HOST_RC" -gt 128 ] || [ -z "$OUT" ] || [ ! -s "$OUT" ]; then
+        [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ] || break
+        [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+        OUT=
+        continue
+      fi
     fi
-    # A failed hand-back can leave empty output: honor its explicit failure
-    # before retrying, or the replacement host parks on the undelivered close.
-    if [ "$HOST_RC" -ne 0 ] && [ "$HOST_RC" -le 128 ]; then
+
+    # A non-actionable close is benign when another verified watcher already owns
+    # this home and is still beating within the shared grace window.
+    if fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME"; then
+      HEALTHY=1
       break
     fi
-    # A host that died without a close may have left its cycle running with
-    # no owner to deliver the close; retrying lets the next host stop what it
-    # left and own a fresh cycle, which the healthy-watcher predicate cannot.
-    if [ "$HOST_RC" -gt 128 ] || [ -z "$OUT" ] || [ ! -s "$OUT" ]; then
-      [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ] || break
-      [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-      OUT=
-      continue
-    fi
-  fi
+    [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ] || break
+    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+    OUT=
+  done
 
-  # A non-actionable close is benign when another verified watcher already owns
-  # this home and is still beating within the shared grace window.
-  if fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME"; then
-    HEALTHY=1
-    break
-  fi
-  [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ] || break
-  [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-  OUT=
-done
-
-# The need may have vanished mid-cycle (fleet torn down, X opted out): nothing
-# left to supervise, so close quietly instead of waking the model.
-if ! need_main; then
-  autoarm_record clean
-  [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-  exit 0
-fi
-
-if [ "$HEALTHY" -eq 1 ]; then
-  fm_autoarm_reset_owned "$STATE" "$MY_GEN"
-  RESET_RC=$?
-  if [ "$RESET_RC" -eq 0 ]; then
+  # The need may have vanished mid-cycle (fleet torn down, X opted out): nothing
+  # left to supervise, so close quietly instead of waking the model.
+  if ! need_main; then
     autoarm_record clean
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 0
   fi
-  if [ "$RESET_RC" -eq 2 ]; then
-    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-    exit 0
-  fi
-  autoarm_exit_suppressed 'firstmate watcher auto-arm could not clear the resolved failure episode - a verified healthy watcher is running, but the episode reset was refused'
-fi
 
-# After either alarm writer has consumed the episode's attended fail-open,
-# do not create another exit-2 continuation that could defeat it.
-if [ -e "$FAILURE_ALARM" ]; then
-  printf 'firstmate watcher auto-arm suppressed - the attended failure alarm is already committed for this episode, so this suppressed continuation emits no further rewake.\n' >&2
-  autoarm_record failed-suppressed
-  [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-  exit 0
-fi
-
-if [ "$ACTIONABLE" -eq 1 ]; then
-  # Cheap early-out before composing the banner; the real commit decision is
-  # the owned terminal write below.
-  if ! fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
-    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-    exit 0
-  fi
-  # The host owns its own successors and stops its cycle before handing back.
-  if [ "$HOST_MODE" -eq 0 ]; then
-    start_handling_successor "$CLOSED_ARM_PID" || true
-  fi
-  {
-    printf 'firstmate watcher wake - one supervision event needs a handling turn now.\n'
-    if [ "$HOST_MODE" -eq 1 ]; then
-      [ -n "$OUT" ] && awk '/^supervision-host:/ { print; next } /^(signal:|stale:|check:|heartbeat)/ && shown++ < 8' "$OUT" 2>/dev/null
-    else
-      [ -n "$OUT" ] && grep -E '^(signal:|stale:|check:|heartbeat)' "$OUT" 2>/dev/null | head -8
-    fi
-    if [ "$HOST_MODE" -eq 1 ] && [ -e "$STATE/.afk-contract" ] \
-      && [ "$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" != quiet ]; then
-      printf 'This wake comes from automatic supervision under the away-posture record, not from the captain: it is not a return, so handle it under the away posture.\n'
-    fi
-    [ -z "$SUCCESSOR_FAILURE" ] || printf '%s\n' "$SUCCESSOR_FAILURE"
-    printf 'Run bin/fm-wake-drain.sh --summary first, handle the wake (a batch the drain acknowledged itself needs nothing), then run its exact WAKE_ACK_REQUIRED --ack-through command if it printed one. Until that post-handling acknowledgement, interruption leaves the wake durable for idempotent re-handling. This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle arms automatically - do NOT run bin/fm-watch-arm.sh after an ordinary wake.\n'
-  } >&2
-  if autoarm_commit rewake; then
-    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-    exit 2
-  fi
-  if [ "$HOST_MODE" -eq 1 ] && fm_autoarm_still_owner "$STATE" "$MY_GEN" \
-    && fm_recovery_marker_snapshot "$STATE/.watcher-down" \
-    && [[ "$FM_RECOVERY_MARKER_TOKEN" == pending:handling:* || "$FM_RECOVERY_MARKER_TOKEN" == announced:handling:* ]] \
-    && ! fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME"; then
-    [ ! -e "$FAILURE_NOTICE" ] \
-      || autoarm_exit_suppressed 'firstmate watcher auto-arm hand-back still uncommitted - the supervision host returned an actionable wake, but its rewake could not be committed, and the failure episode notice was already consumed'
-    printf 'firstmate watcher auto-arm FAILED - the supervision host returned an actionable wake, but its rewake could not be committed.\n' >&2
-    if autoarm_commit failed "$FAILURE_NOTICE"; then
+  if [ "$HEALTHY" -eq 1 ]; then
+    fm_autoarm_reset_owned "$STATE" "$MY_GEN"
+    RESET_RC=$?
+    if [ "$RESET_RC" -eq 0 ]; then
+      autoarm_record clean
       [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+      exit 0
+    fi
+    if [ "$RESET_RC" -eq 2 ]; then
+      [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+      exit 0
+    fi
+    autoarm_exit_suppressed 'firstmate watcher auto-arm could not clear the resolved failure episode - a verified healthy watcher is running, but the episode reset was refused'
+  fi
+
+  # After either alarm writer has consumed the episode's attended fail-open,
+  # do not create another exit-2 continuation that could defeat it.
+  if [ -e "$FAILURE_ALARM" ]; then
+    printf 'firstmate watcher auto-arm suppressed - the attended failure alarm is already committed for this episode, so this suppressed continuation emits no further rewake.\n' >&2
+    autoarm_record failed-suppressed
+    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+    exit 0
+  fi
+
+  if [ "$ACTIONABLE" -eq 1 ]; then
+    # Cheap early-out before composing the banner; the real commit decision is
+    # the owned terminal write below.
+    if ! fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+      [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+      exit 0
+    fi
+    # The host owns its own successors and stops its cycle before handing back.
+    if [ "$HOST_MODE" -eq 0 ]; then
+      start_handling_successor "$CLOSED_ARM_PID" || true
+    fi
+    BANNER=$({
+      printf 'firstmate watcher wake - one supervision event needs a handling turn now.\n'
+      if [ "$HOST_MODE" -eq 1 ]; then
+        [ -n "$OUT" ] && awk '/^supervision-host:/ { print; next } /^(signal:|stale:|check:|heartbeat)/ && shown++ < 8' "$OUT" 2>/dev/null
+      else
+        [ -n "$OUT" ] && grep -E '^(signal:|stale:|check:|heartbeat)' "$OUT" 2>/dev/null | head -8
+      fi
+      if [ "$HOST_MODE" -eq 1 ] && [ -e "$STATE/.afk-contract" ] \
+        && [ "$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" != quiet ]; then
+        printf 'This wake comes from automatic supervision under the away-posture record, not from the captain: it is not a return, so handle it under the away posture.\n'
+      fi
+      [ -z "$SUCCESSOR_FAILURE" ] || printf '%s\n' "$SUCCESSOR_FAILURE"
+      printf 'Run bin/fm-wake-drain.sh --summary first, handle the wake (a batch the drain acknowledged itself needs nothing), then run its exact WAKE_ACK_REQUIRED --ack-through command if it printed one. Until that post-handling acknowledgement, interruption leaves the wake durable for idempotent re-handling. This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle arms automatically - do NOT run bin/fm-watch-arm.sh after an ordinary wake.\n'
+    })
+    [ "$HOST_MODE" -eq 0 ] || printf '%s\n' "$BANNER" >&2
+    COMMIT_RC=0
+    autoarm_commit rewake || COMMIT_RC=$?
+    if [ "$COMMIT_RC" -eq 0 ]; then
+      [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+      [ "$HOST_MODE" -eq 1 ] || printf '%s\n' "$BANNER" >&2
       exit 2
     fi
+    # A doorbell turn already acknowledged the wake (autoarm_commit returns 3).
+    # This generation still holds the claim every other Stop defers to, so
+    # exiting would leave nobody to deliver the successor's next close: go back
+    # to waiting. The park deadline bounds the wait (past it no arm starts and
+    # the renewal above delivers); the pause keeps an arm that returns at once
+    # from spinning.
+    if [ "$COMMIT_RC" -eq 3 ] && [ "$HOST_MODE" -eq 0 ] \
+      && fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+      [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+      OUT=
+      if [ -e "$STATE/.afk" ]; then
+        autoarm_record afk
+        exit 0
+      fi
+      if ! need_supervision; then
+        autoarm_record clean
+        exit 0
+      fi
+      SUCCESSOR_FAILURE=
+      sleep 1
+      continue
+    fi
+    if [ "$HOST_MODE" -eq 1 ] && fm_autoarm_still_owner "$STATE" "$MY_GEN" \
+      && fm_recovery_marker_snapshot "$STATE/.watcher-down" \
+      && [[ "$FM_RECOVERY_MARKER_TOKEN" == pending:handling:* || "$FM_RECOVERY_MARKER_TOKEN" == announced:handling:* ]] \
+      && ! fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME"; then
+      [ ! -e "$FAILURE_NOTICE" ] \
+        || autoarm_exit_suppressed 'firstmate watcher auto-arm hand-back still uncommitted - the supervision host returned an actionable wake, but its rewake could not be committed, and the failure episode notice was already consumed'
+      printf 'firstmate watcher auto-arm FAILED - the supervision host returned an actionable wake, but its rewake could not be committed.\n' >&2
+      if autoarm_commit failed "$FAILURE_NOTICE"; then
+        [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+        exit 2
+      fi
+    fi
+    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+    exit 0
   fi
-  [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-  exit 0
-fi
+  break
+done
 
 # The notice marker commits in the same owned critical section as the winning
 # failed write, so a losing generation can neither consume nor deliver it.
