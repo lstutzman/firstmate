@@ -2609,11 +2609,15 @@ assert_host_lost_handback_notifies_once_per_episode() {
   out=$(run_autoarm "$dir" 2>/dev/null); status=$?
   expect_code 2 "$status" "a lost hand-back must reach main"
   assert_contains "$out" "auto-arm FAILED - the supervision host returned an actionable wake" "a lost hand-back must deliver the failure notice"
+  assert_contains "$out" "signal: fixture.status" "a lost hand-back must deliver the wake reason"
+  assert_contains "$out" "supervision-host: branch-outcome: fixture" "a lost hand-back must deliver the host outcome line"
   assert_present "$dir/state/.claude-autoarm-failure-notified" "a lost hand-back did not record its failure episode"
   [ "$(epoch_outcome "$dir")" = failed ] || fail "a lost hand-back must record outcome=failed, got: $(epoch_outcome "$dir")"
   out=$(run_autoarm "$dir" 2>/dev/null); status=$?
   expect_code 2 "$status" "a repeated lost hand-back must still reach main"
   assert_not_contains "$out" "auto-arm FAILED" "a repeated lost hand-back must not repeat the failure notice"
+  assert_contains "$out" "signal: fixture.status" "a repeated lost hand-back must deliver the wake reason"
+  assert_contains "$out" "supervision-host: branch-outcome: fixture" "a repeated lost hand-back must deliver the host outcome line"
   [ "$(epoch_outcome "$dir")" = failed-suppressed ] \
     || fail "a repeated lost hand-back must record outcome=failed-suppressed, got: $(epoch_outcome "$dir")"
 }

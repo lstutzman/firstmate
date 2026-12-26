@@ -900,11 +900,12 @@ while :; do
       [ -z "$SUCCESSOR_FAILURE" ] || printf '%s\n' "$SUCCESSOR_FAILURE"
       printf 'Run bin/fm-wake-drain.sh --summary first, handle the wake (a batch the drain acknowledged itself needs nothing), then run its exact WAKE_ACK_REQUIRED --ack-through command if it printed one. Until that post-handling acknowledgement, interruption leaves the wake durable for idempotent re-handling. This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle arms automatically - do NOT run bin/fm-watch-arm.sh after an ordinary wake.\n'
     })
+    [ "$HOST_MODE" -eq 0 ] || printf '%s\n' "$BANNER" >&2
     COMMIT_RC=0
     autoarm_commit rewake || COMMIT_RC=$?
     if [ "$COMMIT_RC" -eq 0 ]; then
       [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
-      printf '%s\n' "$BANNER" >&2
+      [ "$HOST_MODE" -eq 1 ] || printf '%s\n' "$BANNER" >&2
       exit 2
     fi
     # A doorbell turn already acknowledged the wake (autoarm_commit returns 3).
