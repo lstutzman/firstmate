@@ -109,14 +109,13 @@
 #     the harness delivers the collected stderr only on exit 2, so an owned
 #     terminal commit decides the exit. Markerless outcomes commit with the
 #     ledger write; the failure notice additionally requires its marker write.
-#     A refused generation exits 0 silently even after printing. A rewake
-#     refused only because the wake was already taken (a doorbell turn
-#     acknowledged it, or a turn is handling it) does not end the owner: it
-#     still holds the claim other Stops defer to, so it goes back to waiting
-#     and delivers the successor's next actionable close, bounded by the park
-#     deadline and FM_CLAUDE_QUIET_ACK_MAX. With the supervision host only an
-#     acknowledged marker is retaken. A superseded generation, a session lock
-#     that is no longer this session's, and AFK still exit 0 silently. A close that
+#     A refused generation exits 0 silently even after printing. On a home
+#     without the supervision host, a rewake refused only because a doorbell
+#     turn already acknowledged the wake does not end the owner: it still
+#     holds the claim other Stops defer to, so it goes back to waiting and
+#     delivers the successor's next actionable close, bounded by the park
+#     deadline. A superseded generation, a session lock that is no longer
+#     this session's, and AFK still exit 0 silently. A close that
 #     reports no actionable reason is benign when a live identity-matched
 #     watcher still has a fresh beacon.
 #   - Failure handling: a typed failure is rechecked against the same live,
@@ -364,8 +363,8 @@ MY_GEN=$FM_AUTOARM_MY_GEN
 [ -n "$MY_GEN" ] || exit 0
 
 # Commit <outcome> (optionally with the once-per-episode notice marker) for
-# this generation. A rewake refused only because its wake was already taken
-# returns 3 (see the case below); every other refusal returns 1 or 2. Success means this generation's translation WINS and the
+# this generation. A rewake refused only because its wake was already
+# acknowledged returns 3; every other refusal returns 1 or 2. Success means this generation's translation WINS and the
 # caller exits 2 unconditionally. Markerless outcomes commit with the owned
 # ledger write; a notice wins only when its following marker write succeeds in
 # the same hold. Failure means refused or unverifiable: the caller goes silent
@@ -380,9 +379,7 @@ autoarm_commit() {  # <outcome> [marker-file] [interrupted-session-identity]
     fm_recovery_marker_snapshot "$STATE/.watcher-down" || return 2
     case "$FM_RECOVERY_MARKER_TOKEN" in
       pending:downtime:*|announced:downtime:*) recovery=${FM_RECOVERY_MARKER_TOKEN##*:} ;;
-      # The wake was already taken: a doorbell turn acknowledged it, or a turn
-      # is handling it. The owner still holds the claim, so the caller may wait on.
-      acked:*|pending:handling:*|announced:handling:*) return 3 ;;
+      acked:*) return 3 ;;
       *) return 2 ;;
     esac
     fm_autoarm_write_owned "$STATE" "$MY_GEN" "$outcome" "$marker" "$session_pid" "$recovery" || return
@@ -745,7 +742,6 @@ if fm_supervision_host_enabled "$CONFIG" claude; then
   HOST_MODE=1
   ACTIONABLE_RE='^(signal:|stale:|check:|heartbeat($|:)|supervision-host:)'
 fi
-RETAKES=0
 while :; do
   attempt=0
   while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
@@ -911,15 +907,13 @@ while :; do
       printf '%s\n' "$BANNER" >&2
       exit 2
     fi
-    # The wake was already taken (autoarm_commit returns 3: a doorbell turn
-    # acknowledged it, or a turn is handling it). This generation still holds
-    # the claim every other Stop defers to, so exiting would leave nobody to
-    # deliver the successor's next close: go back to waiting. The host path
-    # retakes only an acknowledged marker; a handling marker with no live
-    # watcher is the lost hand-back below. The bounds are the park deadline
-    # (past it the arm starts no more and the renewal above delivers) and
-    # QUIET_ACK_MAX, with a pause so an arm that returns at once cannot spin.
-    if [ "$COMMIT_RC" -eq 3 ] && { [ "$HOST_MODE" -eq 0 ] || [[ "$FM_RECOVERY_MARKER_TOKEN" == acked:* ]]; } \
+    # A doorbell turn already acknowledged the wake (autoarm_commit returns 3).
+    # This generation still holds the claim every other Stop defers to, so
+    # exiting would leave nobody to deliver the successor's next close: go back
+    # to waiting. The park deadline bounds the wait (past it no arm starts and
+    # the renewal above delivers); the pause keeps an arm that returns at once
+    # from spinning.
+    if [ "$COMMIT_RC" -eq 3 ] && [ "$HOST_MODE" -eq 0 ] \
       && fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
       [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
       OUT=
@@ -931,13 +925,9 @@ while :; do
         autoarm_record clean
         exit 0
       fi
-      if [ "$RETAKES" -lt "$QUIET_ACK_MAX" ]; then
-        RETAKES=$((RETAKES + 1))
-        SUCCESSOR_FAILURE=
-        sleep 1
-        continue
-      fi
-      exit 0
+      SUCCESSOR_FAILURE=
+      sleep 1
+      continue
     fi
     if [ "$HOST_MODE" -eq 1 ] && fm_autoarm_still_owner "$STATE" "$MY_GEN" \
       && fm_recovery_marker_snapshot "$STATE/.watcher-down" \

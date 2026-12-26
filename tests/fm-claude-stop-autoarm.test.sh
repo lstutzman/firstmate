@@ -2208,13 +2208,7 @@ exit 1
 SH
         ;;
       benign-refusal)
-        # The first park hands back a wake a doorbell turn already took (marker
-        # acked); the second finds supervision handed on and stands down.
         cat <<'SH'
-if [ "$(wc -l < "$FM_HOME/state/host-ran" | tr -d ' ')" -ge 2 ]; then
-  printf 'supervision-host stood down: fixture\n'
-  exit 0
-fi
 printf 'acked:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
 printf 'signal: fixture.status\n'
 printf 'supervision-host: branch-outcome: fixture\n'
@@ -2596,12 +2590,10 @@ test_host_benign_rewake_refusal_opens_no_failure_episode() {
   write_host_fixture "$dir" benign-refusal
   out=$(run_autoarm "$dir" 2>/dev/null); status=$?
   expect_code 0 "$status" "a refused rewake on an acknowledged marker must stay silent"
-  [ "$(wc -l < "$dir/state/host-ran" | tr -d ' ')" -eq 2 ] \
-    || fail "the owner must park the host again after a refused rewake, saw $(wc -l < "$dir/state/host-ran" | tr -d ' ') parks"
   assert_not_contains "$out" "auto-arm FAILED" "a benign refusal must not deliver a failure notice"
   assert_absent "$dir/state/.claude-autoarm-failure-notified" "a benign refusal opened a failure episode"
   [ "$(epoch_outcome "$dir")" != failed ] || fail "a benign refusal must not record outcome=failed"
-  pass "auto-arm: a host rewake refused on an acknowledged marker parks again and opens no failure episode"
+  pass "auto-arm: a host rewake refused on an acknowledged marker opens no failure episode"
 }
 
 # The host handed a wake back but left the marker in handling (pending or
@@ -2691,6 +2683,20 @@ test_taken_wake_keeps_the_claim_and_waits_for_the_next_close() {
   [ "$(epoch_outcome "$dir")" = rewake ] || fail "epoch must end at outcome=rewake, got: $(epoch_outcome "$dir")"
   [ "$(wc -l < "$dir/state/successor-ran" | tr -d ' ')" -eq 2 ] || fail "each actionable close must start its own handling successor"
   pass "auto-arm: a wake taken by a doorbell turn keeps the claim and waits for the next close"
+}
+
+test_taken_wake_retake_still_renews_at_the_park_deadline() {
+  local dir out status
+  dir=$(make_primary_dir "$TMP_ROOT/taken-wake-renewal")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" taken-then-wait
+  out=$(FM_CLAUDE_AUTOARM_PARK_SECONDS=5 run_autoarm "$dir" 2>&1); status=$?
+  expect_code 2 "$status" "a retaken park that reaches its deadline must exit 2: $out"
+  assert_contains "$out" "park renewal" "the retaken park must end in the renewal rewake"
+  assert_not_contains "$out" "stale: first wake" "the refused close must not be delivered"
+  [ "$(wc -l < "$dir/state/arm-ran" | tr -d ' ')" -eq 2 ] || fail "the deadline must end the retaken arm, not the first one"
+  [ "$(epoch_outcome "$dir")" = clean ] || fail "renewal outcome is not clean: $(epoch_outcome "$dir")"
+  pass "auto-arm: a park retaken after a taken wake still renews at the park deadline"
 }
 
 # The same refusal ends silently when the owner no longer holds the claim, or
@@ -2859,6 +2865,7 @@ test_host_lost_handback_notifies_once_per_episode
 test_host_lost_announced_handback_notifies_once_per_episode
 test_host_crash_is_retried_then_reported
 test_taken_wake_keeps_the_claim_and_waits_for_the_next_close
+test_taken_wake_retake_still_renews_at_the_park_deadline
 test_taken_wake_after_supersession_stays_silent
 test_taken_wake_with_a_foreign_session_lock_stays_silent
 test_arguments_never_arm
