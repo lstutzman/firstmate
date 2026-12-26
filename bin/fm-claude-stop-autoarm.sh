@@ -54,7 +54,7 @@
 #     docs/verification/supervision.md), so a park that outlives that timeout
 #     records the failure durably without waking an idle primary. A home that
 #     runs no supervision host therefore bounds the whole process's park (the
-#     first arm and every quiet-ack re-arm) by FM_CLAUDE_AUTOARM_PARK_SECONDS
+#     first arm and every later re-arm) by FM_CLAUDE_AUTOARM_PARK_SECONDS
 #     (default: the Stop timeout in .claude/settings.json minus 1800 s, 27000 today): at the deadline it TERMs
 #     the arm, records clean and exits 2 with a renewal line, a routine
 #     renewal that raises no failure alarm. The model drains and ends its turn,
@@ -363,11 +363,12 @@ MY_GEN=$FM_AUTOARM_MY_GEN
 [ -n "$MY_GEN" ] || exit 0
 
 # Commit <outcome> (optionally with the once-per-episode notice marker) for
-# this generation. A rewake refused only because its wake was already
-# acknowledged returns 3; every other refusal returns 1 or 2. Success means this generation's translation WINS and the
+# this generation. Success means this generation's translation WINS and the
 # caller exits 2 unconditionally. Markerless outcomes commit with the owned
 # ledger write; a notice wins only when its following marker write succeeds in
-# the same hold. Failure means refused or unverifiable: the caller goes silent
+# the same hold. A rewake refused only because its wake was already
+# acknowledged returns 3, on which a host-off caller goes back to waiting. Any
+# other failure means refused or unverifiable: the caller goes silent
 # (cleanup, exit 0) - the harness discards the collected stderr on exit 0, so
 # even an already-printed banner is never delivered by a losing generation.
 autoarm_commit() {  # <outcome> [marker-file] [interrupted-session-identity]
@@ -660,7 +661,7 @@ warm_compact_tick() {
   case "$verdict" in sent | failed) WARM_COMPACT_DONE=1 ;; esac
 }
 run_arm() {  # <output file, or empty for none>
-  # The deadline spans every arm this process starts, so a quiet-ack re-arm
+  # The deadline spans every arm this process starts, so a later re-arm
   # after it starts no arm at all.
   if [ "$(date +%s)" -ge "$PARK_DEADLINE" ]; then
     PARK_EXPIRED=1

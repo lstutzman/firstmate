@@ -211,8 +211,8 @@ This is the shape `bin/fm-startup-network.sh` uses, and [`verification/supervisi
 The next eligible auto-arm firing's foreground arm attaches to that live cycle.
 A successor that confirms no live watcher adds one line to the rewake banner and never withholds the wake.
 The next eligible firing then re-arms as before.
-When a doorbell turn already took the wake while the successor started, the rewake is refused and that turn's own Stop defers to the hook's open claim.
-The hook then keeps the claim and waits on the live successor, so that watcher's next actionable close still reaches the session.
+When a doorbell turn already acknowledged the wake while the successor started, the rewake is refused and that turn's own Stop defers to the hook's open claim.
+The hook then keeps the claim and waits on the live successor, so that watcher's next actionable close still reaches the session, within the same [park bound](turnend-guard.md#failure-progression-and-block-budget).
 
 ### Durable queue and turn-end backstop
 
@@ -581,6 +581,7 @@ It checks that a newly appended keyed decision is classified without rereading e
 - Exit-2 translation.
 - The handling successor an ended attached cycle starts with the closed arm as its predecessor and that outlives the rewake.
 - An unconfirmed successor reported in the banner without withholding the wake.
+- A wake a doorbell turn already acknowledged, which keeps the owner waiting for the next close up to the park bound, unless its claim or session lock was lost.
 - The [session-bound HUP/TERM/INT failure handoff](turnend-guard.md#failure-progression-and-block-budget) and replacement-session notice isolation.
 
 It also covers generation-claim single-flight, stuck-claim and earlier-session supersession, superseded-owner silence, notice-marker refusal and retry, ownership-atomic episode reset, and the legacy upgrade shim.
