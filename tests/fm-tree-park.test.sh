@@ -1413,6 +1413,21 @@ test_held_lane_refuses_each_near_miss() {
   pass "a held lane stays put with no hold, a later decision or blocker, a steer, missing or stale evidence, its own merger, a dirty copy or a live run"
 }
 
+test_sweep_does_not_retry_a_held_lane_under_a_live_run() {
+  local dir i
+  dir=$(make_held_lab held-live-sweep)
+  FM_TEST_NM_STATUS=running lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep >/dev/null 2>&1 || fail "held-live-sweep: the sweep failed"
+  i=0
+  until grep -q 'not parked' "$dir/home/state/$ID.park-log" 2>/dev/null || [ "$i" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
+  grep -q 'still active' "$dir/home/state/$ID.park-log" || fail "held-live-sweep: the park did not refuse on the live run: $(cat "$dir/home/state/$ID.park-log" 2>/dev/null)"
+  [ -s "$dir/home/state/$ID.park-attempt" ] || fail "held-live-sweep: the refusal freed the attempt, so every sweep retries it"
+  FM_TEST_NM_STATUS=running lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep >/dev/null 2>&1 || fail "held-live-sweep: a second sweep failed"
+  sleep 1
+  [ "$(grep -c 'not parked' "$dir/home/state/$ID.park-log")" = 1 ] || fail "held-live-sweep: a later sweep started the park again: $(cat "$dir/home/state/$ID.park-log")"
+  assert_not_parked "$dir" held-live-sweep
+  pass "a held lane under a live run is attempted once, not on every sweep"
+}
+
 test_sweep_parks_a_held_lane_once_and_a_steer_unparks_it() {
   local dir head out new i
   dir=$(make_held_lab held-sweep)
@@ -1439,6 +1454,7 @@ fm_test_run \
   test_parks_a_captain_held_finished_lane_without_a_handoff \
   test_held_lane_refuses_each_near_miss \
   test_sweep_parks_a_held_lane_once_and_a_steer_unparks_it \
+  test_sweep_does_not_retry_a_held_lane_under_a_live_run \
   test_routed_handoff_record_releases_and_parks \
   test_sweep_parks_once_per_handoff \
   test_sweep_reports_a_failure_after_the_agent_stopped_once \

@@ -39,7 +39,9 @@
 # done line (no decision or blocker open), and no steer arrived since. The
 # slot goes back and nothing else changes: no handoff is written or sent, the
 # hold stays, and a steer through bin/fm-send.sh unparks the lane as for any
-# parked task. The attempt key is "held <url> <head> <done-at>".
+# parked task. The attempt key is "held <url> <head> <done-at>". Nothing
+# releases a held lane's no-mistakes run, so a live run keeps that attempt spent
+# until the lane is steered and finishes again.
 # Each handoff record (PR URL and head) is attempted once: the sweep writes it to
 # state/<id>.park-attempt and starts `park` in its own session, so the watcher's
 # check bound cannot cut it off half way. Its log is state/<id>.park-log. A
@@ -206,8 +208,8 @@ park_record_line() {  # <file>: the one line of a single-line record, or fail
 # The captain-held half of park_candidate (header). Sets PARK_HANDOFF to the
 # attempt key for this finished lane: the PR URL, its ready head and the done
 # line's epoch, so a lane that is steered and finishes again parks again.
-# Returns 1 with PARK_WHY unset when the lane is not held at all, so the caller
-# keeps its "not handed" reason, and with PARK_WHY set for any other near miss.
+# Returns 1 with PARK_WHY unset for any near miss, so the caller keeps its
+# "not handed" reason.
 park_held_candidate() {  # <self-home-id>
   local self=$1 status="$STATE/$ID.status" last verb done_at evidence verdict rhead rurl merger rc=0
   [ -f "$status" ] && [ ! -L "$status" ] && [ -r "$status" ] || return 1
@@ -338,8 +340,9 @@ park_agent_idle() {
 
 park_no_live_run() {
   local out
+  PARK_TRANSIENT=0
   [ "$PARK_MODE" = no-mistakes ] || return 0
-  out=$(cd "$PARK_WT" && fm_run_timed 30 no-mistakes axi status 2>/dev/null) || { PARK_WHY="its no-mistakes run cannot be read"; return 1; }
+  out=$(cd "$PARK_WT" && fm_run_timed 30 no-mistakes axi status 2>/dev/null) || { PARK_WHY="its no-mistakes run cannot be read"; PARK_TRANSIENT=1; return 1; }
   if [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" current_branch)")" = "$PARK_BRANCH" ] \
     && [ "$(fm_nm_strip_quotes "$(fm_nm_field "$out" runs_on_current_branch)")" = 0 ]; then
     return 0
@@ -528,7 +531,10 @@ cmd_park() {
     [ "$PARK_TRANSIENT" = 1 ] && retry_later "$ID: $PARK_WHY"
     refuse "$ID: $PARK_WHY"
   fi
-  park_no_live_run || retry_later "$ID: $PARK_WHY"
+  if ! park_no_live_run; then
+    case "$PARK_HANDOFF" in held\ *) [ "$PARK_TRANSIENT" = 1 ] || refuse "$ID: $PARK_WHY" ;; esac
+    retry_later "$ID: $PARK_WHY"
+  fi
   # The task's lifecycle lock comes before the stop and is held until the park
   # ends, so no other action can start between the stop and the return (the
   # control plane runs its stop and any relaunch under it, FM_CONTROL_LOCK_HELD_BY).
