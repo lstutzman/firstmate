@@ -1,0 +1,8 @@
+# Vendored copy of the pinned shared no-mistakes verifier (FLEET-1015).
+# verify.py must stay byte-identical to the upstream file at this ref, so the
+# pin lives here and not in a header inside it. tests/fm-no-mistakes-required.test.sh
+# checks both values; on a pin bump, refetch verify.py from
+# https://raw.githubusercontent.com/kunchenguid/no-mistakes/<ref>/.github/actions/require-no-mistakes/verify.py
+# and update both lines.
+ref=32d396ac0f29135daf7fcb9964aba9d5f4e796d6
+sha256=cd27df75b702ba34240b681b13dbaef51e84948cd4a61a6e654894fcec1a08d2
