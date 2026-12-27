@@ -2901,10 +2901,13 @@ job_wait_steer_if_done() {  # <task>
   case "$last_line" in *"$marker"*) ;; *) job_wait_known_end "$last_line" || return 0; shown=$JOB_WAIT_KNOWN_END ;; esac
   # The log read above can take 20 s over ssh: a worker that has written a newer line is no longer waiting.
   [ "$(status_wait_line "$STATE/$task.status")" = "$last" ] || return 0
+  # One short line (the notice stays under fm-send's 300-character inline limit for any plain log path),
+  # so it rides inline and is recorded taken: a longer one became an inbox record plus a doorbell the
+  # watcher re-rang, and the worker got the same wait end twice.
   # A plain text steer: fm-send's --notice is for secondmates only and refuses a crew task.
   # stdout is dropped, stderr kept: its last line says why a refused steer failed.
   if ! err=$("${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
-    "${FM_JOB_WAIT_END_NOTICE}$log now ends with '$shown'. Read it and carry on. Before you end a turn with a new job or subagent running, write a new paused --wait-job line; its log must end with the marker." \
+    "${FM_JOB_WAIT_END_NOTICE}$log ends with '$shown'. Carry on; for a new job, write a new paused --wait-job line." \
     2>&1 >/dev/null </dev/null); then
     err=$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)
     triage_log "steer to $task failed: ${err:-no error output}; its declared job log ends with the done marker, retrying at the next check"
