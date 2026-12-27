@@ -20,7 +20,13 @@ use_vendored_verifier() {
   pin_ref=$(sed -n 's/^ref=//p' "$fixture_dir/PIN")
   pin_sha=$(sed -n 's/^sha256=//p' "$fixture_dir/PIN")
   [ "$pin_ref" = "$ACTION_REF" ] || fail "fixture PIN ref $pin_ref differs from ACTION_REF $ACTION_REF; refresh the vendored verifier"
-  actual_sha=$(sha256sum "$VERIFY" | cut -d' ' -f1)
+  if command -v shasum >/dev/null 2>&1; then
+    actual_sha=$(shasum -a 256 "$VERIFY" | awk '{print $1}')
+  elif command -v sha256sum >/dev/null 2>&1; then
+    actual_sha=$(sha256sum "$VERIFY" | awk '{print $1}')
+  else
+    fail "shasum or sha256sum is required to check the vendored verifier"
+  fi
   [ "$actual_sha" = "$pin_sha" ] || fail "vendored verify.py sha256 $actual_sha differs from PIN $pin_sha"
 }
 
