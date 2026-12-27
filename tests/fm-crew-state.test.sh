@@ -3486,6 +3486,11 @@ test_captain_held_line_reads_the_workers_own_state() {
   assert_contains "$out" "wiring the parser" "a working worker under a hold reads its own working line"
   assert_not_contains "$out" "state: parked" "a question the hold took over does not park the lane"
   assert_contains "$out" "k-held" "the held key stays in the detail of a working lane"
+  printf 'working: wiring the parser\nneeds-decision [key=k-a]: which parser?\nneeds-decision [key=k-held]: which release?\nresolved [key=k-a]: use the new parser\ncaptain-held [key=k-held]: tracked by captain-task\n' > "$d/state/feat-held.status"
+  out=$(run_crew_state "$d" feat-held)
+  assert_contains "$out" "wiring the parser" "a question a resolve answered is not the worker's state under a hold"
+  assert_not_contains "$out" "state: parked" "an answered question does not park a held lane"
+  assert_not_contains "$out" "which parser?" "the answered question is not the detail"
   pass "a captain-held line reads the worker's own latest state and keeps the held key"
 }
 

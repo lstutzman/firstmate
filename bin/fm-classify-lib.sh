@@ -202,7 +202,8 @@ last_crew_status_line() {  # <status-file>
 # The crew's own lines in the last FM_CLASSIFY_EVENT_WINDOW_LINES of
 # <status-file>, oldest first: past the resolved and captain-held annotations,
 # and past every needs-decision or blocked line whose decision key a later
-# captain-held line names, because the hold took that question over.
+# captain-held or resolved line names, because the hold took that question over
+# or the resolve answered it.
 status_crew_unheld_lines() {  # <status-file>
   local f=$1 i line verb key held=' ' kept='' resolve captain
   local -a lines=()
@@ -215,11 +216,10 @@ status_crew_unheld_lines() {  # <status-file>
     line=${lines[i]}
     case "$line" in *:*) status_line_verb "$line" verb ;; *) verb='' ;; esac
     case "$verb" in
-      "$captain")
+      "$captain"|"$resolve")
         key=$(status_line_decision_key "$line") && held="$held$key "
         continue
         ;;
-      "$resolve") continue ;;
       needs-decision|blocked)
         if [ "$held" != ' ' ] && key=$(status_line_decision_key "$line"); then
           case "$held" in *" $key "*) continue ;; esac
