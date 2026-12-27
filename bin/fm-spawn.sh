@@ -346,7 +346,7 @@
 #   reservation adds no place. A relaunch, a scout, a secondmate, a production hotfix and a ship resuming an
 #   already counted branch are never held by it, nor is a security or cve ship whose Linear item qualified
 #   (high or critical, as for its drain exemption) or a production-outage ship: each prints one
-#   `branch-cap: task <id> passes the stream reservation (<why>)` line and still meets the total cap. A branch whose stream mark cannot be read (an unreadable brief, a
+#   `branch-cap: task <id> passes the stream reservation (<why>)` line (production-outage still meets the total cap). A branch whose stream mark cannot be read (an unreadable brief, a
 #   remote home's ship) counts as non-stream but never holds a ship alone: the spawn is held only when the other
 #   non-stream branches already reach the limit, else it warns by name and launches; an unreadable declaration
 #   warns by name and launches.
