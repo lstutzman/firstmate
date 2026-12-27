@@ -823,7 +823,7 @@ fm_stream_probe() {  # <brief-file>
 # a dependabot or landing branch and a task with no brief or no line count as non-stream; a branch whose brief cannot
 # be read (a brief that exists but is unreadable, or a ship on a remote home, whose brief this machine cannot read)
 # counts as non-stream too but is also unknown. An open PR's head maps to a task through a task record's branch= (or
-# ready_branch=), else the branch name after its prefix; a parked or in-flight branch is its row's task
+# ready_branch=), else a remote home's ship with that branch (unknown), else the branch name after its prefix; a parked or in-flight branch is its row's task
 # (FM_BRANCH_ROWS labels: `<id>`, `<id> in <home>`, `<id> on <mate>`). It reads the records and homes
 # fm_project_records already walked. <first-state> and <first-data> are the spawning home's own state and data
 # directories; every other local home's data is <home>/data.
@@ -834,7 +834,7 @@ fm_stream_probe() {  # <brief-file>
 # reads as zero and never lets the count be held up by itself: a caller holds a ship only when
 # FM_BRANCH_NONSTREAM less FM_BRANCH_STREAM_UNKNOWN already reaches the limit. Always returns 0.
 fm_project_branch_streams() {  # <first-state> <first-data>
-  local first=$1 first_data=$2 i=0 state meta label id head part branch rest data dir remote=
+  local first=$1 first_data=$2 i=0 state meta label id head part branch rest data dir row rbranch remote=
   local -a rec_id rec_branch rec_ready rec_data data_dirs
   FM_BRANCH_STREAM=0
   FM_BRANCH_NONSTREAM=0
@@ -876,6 +876,19 @@ fm_project_branch_streams() {  # <first-state> <first-data>
       i=$((i + 1))
     done
     if [ -z "$id" ]; then
+      for row in ${FM_REMOTE_SHIP_ROWS[@]+"${FM_REMOTE_SHIP_ROWS[@]}"}; do
+        IFS=$'\037' read -r label _ _ _ _ _ _ _ rbranch <<EOF
+$row
+EOF
+        [ "$rbranch" = "$head" ] || continue
+        id=$label
+        break
+      done
+      if [ -n "$id" ]; then
+        FM_BRANCH_STREAM_UNKNOWN=$((FM_BRANCH_STREAM_UNKNOWN + 1))
+        remote="${remote:+$remote, }$id"
+        continue
+      fi
       id=${head#*/}
       case "$id" in '' | .* | *[!A-Za-z0-9._-]*) continue ;; esac
       for dir in "${data_dirs[@]}"; do

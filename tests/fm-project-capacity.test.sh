@@ -2499,6 +2499,26 @@ test_stream_reserve_counts_a_remote_homes_ship_as_unknown_not_as_stream() {
   pass "a remote home's ship counts as non-stream but unknown: it never holds a ship alone, and is named when it decides"
 }
 
+test_stream_reserve_counts_a_remote_homes_open_pr_as_unknown_not_as_non_stream() {
+  local case_dir home out rc=0
+  case_dir=$(make_case stream-remote-pr task-n)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9 fm/far-pr
+  reserve "$case_dir" 4
+  branch_ships "$home" "$case_dir/project" live 3 "branch=fm/{id}"
+  remote_mate_with_summary "$case_dir" \
+    '[{"id":"far-pr","kind":"ship","project":"project","yolo":"on","pr":"https://github.com/o/r/pull/9","branch":"fm/far-pr"}]' 60
+  # 11 readable non-stream branches and one open PR from a remote ship: its mark is unknown, so it never holds a ship alone.
+  out=$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project" 2>&1)
+  assert_equals "branches o/r 12/16 open=9 parked=0 in_flight=3 stream=0+ nonstream=12 reserve=4" "$out" \
+    "a remote home's open PR was not marked as an unknown stream count"
+  out=$(spawn_ship "$case_dir" task-n) || rc=$?
+  expect_code 0 "$rc" "a remote home's open PR with an unknown mark held a non-stream ship: $out"
+  assert_contains "$out" "(far-pr on far); 12 non-stream working branches counted, 1 of them with an unknown stream mark; launching task task-n anyway" \
+    "the remote ship's open PR was not named in the warning"
+  pass "a remote home's ship with an open PR counts as non-stream but unknown, as it does in flight"
+}
+
 test_branch_cap_cli_shows_the_stream_split_only_with_a_reservation() {
   local case_dir home out
   case_dir=$(make_case stream-cli)
@@ -2595,4 +2615,5 @@ test_stream_reserve_holds_exempt_classes_but_never_a_scout_or_a_hotfix
 test_stream_reserve_never_holds_a_ship_resuming_a_counted_branch
 test_stream_reserve_warns_and_launches_when_a_source_is_unreadable
 test_stream_reserve_counts_a_remote_homes_ship_as_unknown_not_as_stream
+test_stream_reserve_counts_a_remote_homes_open_pr_as_unknown_not_as_non_stream
 test_branch_cap_cli_shows_the_stream_split_only_with_a_reservation
