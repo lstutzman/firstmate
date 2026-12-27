@@ -2715,20 +2715,20 @@ JSON
     'only the real open ask and the unrelated Bug start'
   local reasons
   reasons="$(jq -r '.excluded[] | .id + "=" + .reason' "$file")"
-  assert_contains "$reasons" 'keep=Not a work item: a reply to a Captain' 'a Captain'"'"'s Log reply is not an ask'
-  assert_contains "$reasons" 'cost=Not a work item: a reply to a Captain' 'a Captain'"'"'s Log statement is not an ask'
-  assert_contains "$reasons" 'agency=Not a work item: a reply to a Captain' 'a routed Captain'"'"'s Log reply is not an ask'
+  assert_not_contains "$(jq -r '[.excluded[].id, .start_requests[].id, .asks_for_lee[].id] | join(" ")' "$file")" 'keep' 'a Captain'"'"'s Log reply is in no row list'
+  assert_equals '0' "$(jq -r '[.top_of_mind[] | select(startswith("keep:") or startswith("cost:") or startswith("agency:"))] | length' "$file")" 'a Captain'"'"'s Log reply is not in Top of Mind'
   assert_contains "$reasons" 'drain=Already under way' 'an under-way ask never starts'
   assert_contains "$(jq -r '.asks_for_lee[] | .id + "=" + .reason' "$file")" 'ta-rescrub-call=Lee'"'"'s call' \
     'a call row is listed for Lee, not started'
   assert_contains "$(jq -r '.asks_for_lee[] | .id + "=" + .reason' "$file")" 'archive-rescrub=Outside automatic-start authority: re-scrub' \
     'a re-scrub is reserved for Lee, not started'
-  local replies
-  replies="$(sed -n '/^## Captain'"'"'s Log replies, not started automatically: judge each$/,/^## /p' "$WORLD_HOME/data/officers/progress/$DATE.md")"
-  assert_contains "$replies" '- agency: I only said no personal details. I did not say to not keep agency details. Start keeping agency details' \
-    'a Captain'"'"'s Log reply that may be a directive is listed for judgement'
-  assert_contains "$replies" '- keep: (1) Keep it as it is' 'every Captain'"'"'s Log reply is listed'
-  assert_not_contains "$replies" 'fresh' 'a chat ask is not listed as a Captain'"'"'s Log reply'
+  local digest
+  digest="$(cat "$WORLD_HOME/data/officers/progress/$DATE.md")"
+  assert_not_contains "$digest" '(1) Keep it as it is' 'a Captain'"'"'s Log reply is in no digest section'
+  assert_not_contains "$digest" 'not a sustainable cost' 'a Captain'"'"'s Log statement is in no digest section'
+  assert_not_contains "$digest" 'Start keeping agency details' 'a routed Captain'"'"'s Log reply is in no digest section'
+  assert_not_contains "$digest" 'a reply to a Captain' 'no row carries the card-reply reason'
+  assert_contains "$digest" 'Add a retry to the export job' 'a real ask is still in the digest'
   pass 'progress: Top of Mind answers, under-way asks and Lee calls are never starts'
 }
 
