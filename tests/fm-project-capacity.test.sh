@@ -2420,7 +2420,10 @@ test_stream_reserve_exempts_qualified_security_and_production_outage_only() {
   drain_gh "$case_dir" 9
   reserve "$case_dir" 4
   reader="$case_dir/linear-reader"
-  printf '#!/usr/bin/env bash\nprintf %%s "$FAKE_LINEAR_JSON"\n' > "$reader"
+  cat > "$reader" <<'STUB'
+#!/usr/bin/env bash
+printf %s "$FAKE_LINEAR_JSON"
+STUB
   chmod +x "$reader"
   export FM_PR_DRAIN_LINEAR_READER="$reader"
   branch_ships "$home" "$case_dir/project" live 3 "branch=fm/{id}"
