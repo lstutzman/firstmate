@@ -13,7 +13,7 @@
 # an unreadable source means; bin/fm-pr-drain.py branch-cap owns the cap (2 x the PR cap).
 # Only a project the PR drain lists (config/pr-drain-projects) has a branch cap. Read-only.
 # A project with a reservation in config/branch-stream-reserve (places kept for stream work within the cap) adds
-# ` stream=<n> nonstream=<n> reserve=<n>` after in_flight (`stream=<n>+` when a brief could not be read, so the count
+# ` stream=<n> nonstream=<n> reserve=<n>` after in_flight (`stream=<n>+` when a brief could not be read or a remote ship's brief is out of reach, so the count
 # is a lower bound): a counted branch is stream work only when its task's brief carries `Stream: <name>` other than
 # none (bin/fm-project-capacity-lib.sh fm_project_branch_streams owns the rule). No reservation, no such words.
 # --rows follows the `branches` line with one `row <parked|inflight> <branch> <label>` line for each counted
@@ -69,7 +69,7 @@ SPLIT=
 if fm_branch_reserve_lookup "$CONFIG" "$NAME"; then
   if [ -n "$FM_BRANCH_RESERVE" ]; then
     fm_project_branch_streams "$STATE" "$DATA"
-    SPLIT=" stream=$FM_BRANCH_STREAM${FM_BRANCH_STREAM_UNREAD:++} nonstream=$FM_BRANCH_NONSTREAM reserve=$FM_BRANCH_RESERVE"
+    SPLIT=" stream=$FM_BRANCH_STREAM$([ "$FM_BRANCH_STREAM_UNKNOWN" -eq 0 ] || echo +) nonstream=$FM_BRANCH_NONSTREAM reserve=$FM_BRANCH_RESERVE"
   fi
 else
   echo "warning: branch-stream reserve for project $NAME is unknown: $FM_BRANCH_RESERVE_ERROR" >&2
