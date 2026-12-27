@@ -412,6 +412,31 @@ test_watcher_exports_on_its_cadence_without_overlap() {
   pass "the watcher exports on its cadence, never overlaps, and 0 turns it off"
 }
 
+test_wait_line_without_colon_keeps_whole_note_and_progress() {
+  local h w fb
+  h=$(make_home nocolon)
+  # A live tmux pane %5 and a secondmate kind let the real crew-state read the status log.
+  fb="$h/fakebin"
+  mkdir -p "$fb" "$h/wt"
+  # shellcheck disable=SC2016 # literal $1 for the fake tmux script
+  printf '#!/usr/bin/env bash\n[ "$1" = list-panes ] && echo %%5\nexit 0\n' > "$fb/tmux"
+  chmod +x "$fb/tmux"
+  add_task "$h" wait-z kind=secondmate backend=tmux window=%5 "worktree=$h/wt" spawn_gen=s1796600000.1.1
+  # No ': ' after the tag block, and a colon later in the text (FLEET-1030).
+  printf 'paused [at=1796699000] [wait=job] Full E2E on the served tip (started 14:33:13Z, head 4cd01d7880)\n' > "$h/state/wait-z.status"
+  PATH="$fb:$PATH" FM_HOME="$h" FM_FLEET_WORK_CREW_STATE='' bash "$EXPORT" export || fail "export with the real crew-state"
+  w=$(jq -c '.workers[] | select(.task == "wait-z")' "$h/state/fleet-work.json")
+  [ "$(jq -r .state <<<"$w")" = paused ] || fail "the real crew-state reads the wait line as paused: $(jq -r .state <<<"$w")"
+  [ "$(jq -r .state_note <<<"$w")" = "Full E2E on the served tip (started 14:33:13Z, head 4cd01d7880)" ] \
+    || fail "note must be the whole text after the tags: $(jq -r .state_note <<<"$w")"
+  [ "$(jq -r .last_progress_at <<<"$w")" = "$(date -u -d @1796699000 +%Y-%m-%dT%H:%M:%SZ)" ] \
+    || fail "a lone paused wait line is the newest progress: $(jq -r .last_progress_at <<<"$w")"
+  printf 'paused [at=1796699100] [wait=job]: kept: whole\n' > "$h/state/wait-z.status"
+  PATH="$fb:$PATH" FM_HOME="$h" FM_FLEET_WORK_CREW_STATE='' bash "$EXPORT" export || fail "export with the real crew-state"
+  [ "$(jq_get "$h" '.workers[] | select(.task == "wait-z") | .state_note')" = "kept: whole" ] || fail "colon form keeps text after later colons"
+  pass "a wait line with no colon after its tags keeps its whole note and counts as progress"
+}
+
 fm_test_run \
   test_empty_home_writes_valid_empty_feed \
   test_secondmate_home_names_its_id \
@@ -430,4 +455,5 @@ fm_test_run \
   test_error_marker_follows_failure_and_clears_on_success \
   test_real_crew_state_reads_a_task_whose_worktree_is_gone \
   test_declared_wait_survives_gone_endpoint_until_resolved \
-  test_watcher_exports_on_its_cadence_without_overlap
+  test_watcher_exports_on_its_cadence_without_overlap \
+  test_wait_line_without_colon_keeps_whole_note_and_progress
