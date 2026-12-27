@@ -2710,7 +2710,9 @@ test_top_of_mind_false_starts() {
 {"id":"fresh","words":"Add a retry to the export job","status":"not-started","kind":"ask","work":[],"links":[],
  "said":[{"words":"x","at":"2026-12-16T09:00:00.000Z","place":"chat","home":"main"}]},
 {"id":"log-appr","words":"Approved PC-72","status":"not-started","kind":"ask","work":[],"links":[],
- "said":[{"words":"Approved PC-72","at":"2026-12-16T10:00:00.000Z","place":"Captain's Log","home":"main"}]}]}
+ "said":[{"words":"Approved PC-72","at":"2026-12-16T10:00:00.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"log-stmt","words":"PC-72 crashes the export for every member","status":"not-started","kind":"statement","work":[],"links":[],
+ "said":[{"words":"PC-72 crashes the export for every member","at":"2026-12-16T11:00:00.000Z","place":"Captain's Log","home":"main"}]}]}
 JSON
   run_progress >/dev/null || fail 'false-start run failed'
   assert_equals 'PC-72 fresh' "$(jq -r '[.start_requests[].id] | sort | join(" ")' "$file")" \
@@ -2735,6 +2737,8 @@ JSON
   assert_contains "$digest" "- Captain's Log card replies dropped: 3" 'the digest Coverage names the dropped-reply count'
   assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: log-appr - Approved PC-72' \
     'a Captain'"'"'s Log approval still joins its work as evidence'
+  assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: log-stmt - PC-72 crashes the export for every member' \
+    'a Captain'"'"'s Log statement still joins its work as evidence and is not dropped'
   pass 'progress: Top of Mind answers, under-way asks and Lee calls are never starts'
 }
 
