@@ -3087,6 +3087,21 @@ tail -n 1 "$HOME_FIX/state/fleet-alarm.status" | grep -q '^resolved \[at=[0-9]*\
   || fail 'the timer must resolve the branch-cap key with one clear line'
 pass 'check and timer announce the branch cap reached and clear once each, and an unreadable or partial count keeps the state'
 
+# A project with a stream reservation: the line adds the stream split, and the report shows it beside the count.
+# Change-only behaviour is unchanged: the split alone never announces.
+branch_state 'branches o/r 15/16 open=9 parked=3 in_flight=3 stream=3 nonstream=12 reserve=4'
+out=$(run_alarm timer)
+printf '%s\n' "${out##*RUN-RESULT }" | jq -e '.summary | test("; branch cap o/r 15/16, 3 stream, 12 non-stream \\(open=9 parked=3 in_flight=3\\)$")' >/dev/null \
+  || fail "the run result must show the stream split beside the count: $out"
+branch_state 'branches o/r 16/16 open=9 parked=3 in_flight=4 stream=4 nonstream=12 reserve=4'
+assert_contains "$(run_alarm check)" 'Branch cap reached: o/r has 16 working branches against a cap of 16 (2 x the PR cap; open=9 parked=3 in_flight=4; 4 stream, 12 non-stream)' 'the cap reached must announce the stream split'
+branch_state 'branches o/r 16/16 open=9 parked=3 in_flight=4 stream=1 nonstream=15 reserve=4'
+[ -z "$(run_alarm check)" ] || fail 'a changed split at the same side must stay quiet'
+branch_state 'branches o/r 15/16 open=9 parked=3 in_flight=3 stream=3+ nonstream=12 reserve=4'
+assert_contains "$(run_alarm check)" 'Branch cap clear: o/r has 15 working branches against a cap of 16 (open=9 parked=3 in_flight=3; 3+ stream, 12 non-stream)' 'a lower-bound stream count must say so'
+branch_state 'branches o/r 15/16 open=9 parked=3 in_flight=3'
+pass 'a reserved project shows its stream and non-stream split in the run result and the announcements, and the split alone never announces'
+
 # Stuck branches (FLEET-547): the timer runs against branch-cap, PR drain and Navigator fixtures.
 cat > "$BIN_FIX/fm-send.sh" <<'SH'
 #!/usr/bin/env bash

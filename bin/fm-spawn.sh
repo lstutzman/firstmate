@@ -336,6 +336,18 @@
 #   `branch-cap: exempt (<class>) at <n> of <cap>` line on stderr, `?` where unread, no count
 #   for an unlisted project), and an unreadable source warns
 #   by name and launches.
+#   Stream reservation: a project with a line in config/branch-stream-reserve (`<project> <places>`, the spawning home's
+#   own config/; absent means no reservation) keeps that many of its branch-cap places for stream work. A brief's
+#   `Stream: <name>` line (none in any case, or no line, is no stream; `One Ring` reads as `Deal Modeller`) marks a
+#   stream ship. While the cap less the reserved places or more of the counted branches are non-stream
+#   (bin/fm-project-capacity-lib.sh fm_project_branch_streams owns which are), a fresh non-stream ship, a PR-drain
+#   exempt class included, is deferred with the same `deferred:` line shape and exit 75, naming the stream and
+#   non-stream counts and the reservation. A stream ship starts whenever the total is under the cap: the
+#   reservation adds no place. A relaunch, a scout, a secondmate, a production hotfix and a ship resuming an
+#   already counted branch are never held by it. A branch whose stream mark cannot be read (an unreadable brief, a
+#   remote home's ship) counts as non-stream but never holds a ship alone: the spawn is held only when the other
+#   non-stream branches already reach the limit, else it warns by name and launches; an unreadable declaration
+#   warns by name and launches.
 #   PR drain (bin/fm-pr-drain.py owns the state and the accepted classes), CI
 #   slots (config/ci-slots) never hold a ship start, and no cap on open PRs
 #   exists: the worker's pre-PR check (bin/fm-pr-drain.py gate) holds for a
@@ -5097,6 +5109,42 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" = ship ] && [ "$LANDING_EXEMPT" -eq 0 ]; t
     fi
   fi
 fi
+# Stream reservation (config/branch-stream-reserve; the header's Stream reservation): after
+# fm_project_branch_records, under the project lock. Defers a non-stream ship while the cap less the reserved places
+# or more of the counted branches are non-stream, and never holds a stream ship, one resuming a counted branch, or
+# any ship whose hold would rest on a declaration or brief that cannot be read (it warns by name and launches, like
+# the cap's own unreadable sources: the branches whose mark is unknown are left out of the non-stream count that holds).
+spawn_stream_reserve_admit() {
+  local name stream limit rc=0
+  name=$(basename "$PROJ_ABS")
+  fm_branch_reserve_lookup "$CONFIG" "$name" || {
+    echo "warning: branch-stream reserve for project $name is unknown: $FM_BRANCH_RESERVE_ERROR; launching task $ID anyway" >&2
+    return 0
+  }
+  [ -n "$FM_BRANCH_RESERVE" ] || return 0
+  stream=$(fm_brief_stream "$BRIEF") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "warning: branch-stream reserve for project $name is unknown: brief $BRIEF cannot be read; launching task $ID anyway" >&2
+    return 0
+  fi
+  if [ -n "$stream" ]; then
+    echo "branch-cap: task $ID is stream work ($stream) at $FM_BRANCH_TOTAL of $FM_BRANCH_CAP" >&2
+    return 0
+  fi
+  fm_branch_is_counted "$BRANCH" && return 0
+  fm_project_branch_streams "$STATE" "$DATA"
+  limit=$((FM_BRANCH_CAP - FM_BRANCH_RESERVE))
+  [ "$limit" -ge 0 ] || limit=0
+  if [ $((FM_BRANCH_NONSTREAM - FM_BRANCH_STREAM_UNKNOWN)) -ge "$limit" ]; then
+    echo "deferred: project $name has $FM_BRANCH_NONSTREAM non-stream working branches ($FM_BRANCH_STREAM stream; $FM_BRANCH_TOTAL of $FM_BRANCH_CAP counted), at or above its non-stream limit of $limit (cap $FM_BRANCH_CAP less $FM_BRANCH_RESERVE places reserved for stream work in $FM_DECLARED_FILE): task $ID is not stream work and was not launched and its backlog item stays queued${FM_BRANCH_UNREAD:+; not read: $FM_BRANCH_UNREAD}${FM_BRANCH_STREAM_UNREAD:+; stream marks not read: $FM_BRANCH_STREAM_UNREAD} - dispatch it again once a PR lands or a non-stream branch is cleaned up, or add a 'Stream: <name>' line to its brief if it is stream work" >&2
+    note_brief_deferred
+    exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+  fi
+  if [ "$FM_BRANCH_NONSTREAM" -ge "$limit" ]; then
+    # Only branches whose stream mark could not be read keep the non-stream count under its limit: name them and launch.
+    echo "warning: branch-stream reserve for project $name is unknown: $FM_BRANCH_STREAM_UNREAD; $FM_BRANCH_NONSTREAM non-stream working branches counted, $FM_BRANCH_STREAM_UNKNOWN of them with an unknown stream mark; launching task $ID anyway" >&2
+  fi
+}
 # Branch-cap admission (bin/fm-project-capacity-lib.sh owns the count and why an
 # unreadable source launches): a fresh ship for a project the PR drain lists
 # (config/pr-drain-projects) is deferred, at the same point and with the same
@@ -5115,6 +5163,8 @@ if [ -n "$SPAWN_BRANCH_EXEMPT" ]; then
     if [ -n "$SPAWN_BRANCH_LOCK" ] && fm_project_branch_records "$SPAWN_BRANCH_LOCK" "$PROJ_ABS" "$STATE" "$ID" && [ -z "$FM_BRANCH_UNREAD" ]; then
       SPAWN_EXEMPT_N=$FM_BRANCH_TOTAL
     fi
+    # An exempt class is still a non-stream ship while a reservation holds the non-stream places.
+    [ -z "$SPAWN_BRANCH_LOCK" ] || spawn_stream_reserve_admit
   fi
   SPAWN_EXEMPT_AT=
   [ "$SPAWN_BRANCH_EXEMPT_LISTED" -eq 1 ] && SPAWN_EXEMPT_AT=" at $SPAWN_EXEMPT_N of $SPAWN_EXEMPT_CAP"
@@ -5140,6 +5190,7 @@ elif [ "$SPAWN_BRANCH_CAP_READ" -eq 1 ]; then
     elif [ -n "$FM_BRANCH_UNREAD" ]; then
       echo "warning: branch cap for project $(basename "$PROJ_ABS") is unknown: $FM_BRANCH_UNREAD; $FM_BRANCH_TOTAL of $FM_BRANCH_CAP working branches counted; launching task $ID anyway" >&2
     fi
+    spawn_stream_reserve_admit
   fi
 fi
 # Lane capacity admission (opt-in; bin/fm-capacity.sh owns the verdict and

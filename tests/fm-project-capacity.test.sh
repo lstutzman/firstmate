@@ -2289,6 +2289,254 @@ test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read() {
   pass "the branch-cap command says not-applicable off the drain list, names an unreadable source, and reports an unreadable list"
 }
 
+# --- stream reservation (config/branch-stream-reserve) --------------------------
+
+# A brief's `Stream: <name>` line marks stream work; a record's own branch is fm/<id>.
+stream_brief() {  # <home> <id> <value>
+  write_brief "$1" "$2"
+  printf 'Stream: %s\n' "$3" >> "$1/data/$2/brief.md"
+}
+stream_ship() {  # <home> <project-dir> <id> <stream-value>
+  stream_brief "$1" "$3" "$4"
+  write_live "$1" "$3" "$2" "branch=fm/$3"
+}
+reserve() {  # <case-dir> <reserved-places>
+  printf '%s %s\n' "$(basename "$1/project")" "$2" > "$1/home/config/branch-stream-reserve"
+}
+
+test_stream_reserve_holds_a_non_stream_ship_but_admits_a_stream_ship_under_the_cap() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case stream-reserve task-n task-r task-s task-t)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  reserve "$case_dir" 4
+  stream_brief "$home" task-s "One Ring"
+  stream_brief "$home" task-t "Wolverine"
+  branch_ships "$home" "$case_dir/project" live 2 "branch=fm/{id}"
+  stream_ship "$home" "$case_dir/project" st1 FSM
+  # 12 working branches, 11 of them non-stream: the 12th non-stream place is the last one.
+  out=$(spawn_ship "$case_dir" task-n) || rc=$?
+  expect_code 0 "$rc" "a non-stream ship at 11 non-stream of 12 was refused: $out"
+  assert_contains "$out" "spawned task-n" "a non-stream ship under the non-stream limit did not launch"
+  assert_not_contains "$out" "deferred" "a non-stream ship under the limit was deferred: $out"
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  rc=0
+  out=$(spawn_ship "$case_dir" task-r "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a non-stream ship at 12 non-stream was not deferred: $out"
+  assert_contains "$out" "deferred: project project has 12 non-stream working branches (1 stream; 13 of 16 counted), at or above its non-stream limit of 12 (cap 16 less 4 places reserved for stream work in $home/config/branch-stream-reserve): task task-r is not stream work and was not launched and its backlog item stays queued" \
+    "the reservation deferral did not name the stream and non-stream counts and the reservation"
+  assert_nothing_created "$case_dir" "$home" task-r "$before" "$worktrees"
+  # A stream ship (One Ring is the renamed Deal Modeller) starts whenever the total is under the cap.
+  rc=0
+  out=$(spawn_ship "$case_dir" task-s) || rc=$?
+  expect_code 0 "$rc" "a stream ship under the cap was refused: $out"
+  assert_contains "$out" "spawned task-s" "a stream ship under the cap did not launch"
+  assert_contains "$out" "branch-cap: task task-s is stream work (Deal Modeller)" "the stream ship was not logged under its renamed stream"
+  # The reservation adds no place: at 16 of 16 a stream ship is deferred by the ordinary cap line.
+  stream_ship "$home" "$case_dir/project" st2 AI
+  stream_ship "$home" "$case_dir/project" st3 Auth0
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  rc=0
+  out=$(spawn_ship "$case_dir" task-t "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a stream ship at 16 of 16 was not deferred: $out"
+  assert_contains "$out" "deferred: project project has 16 working branches, at or above its cap of 16" "the reservation let a stream ship past the cap"
+  assert_nothing_created "$case_dir" "$home" task-t "$before" "$worktrees"
+  pass "a reservation holds a non-stream ship at the non-stream limit, admits a stream ship below the cap, and adds no place"
+}
+
+test_stream_reserve_reads_streams_from_open_pr_heads_other_homes_and_none() {
+  local case_dir home mate mate_project out rc=0
+  case_dir=$(make_case stream-heads task-n task-r)
+  home="$case_dir/home"
+  mate="$case_dir/mate"
+  drain_gh "$case_dir" 10 fm/pr-st fm/pr-fb
+  reserve "$case_dir" 4
+  # An open PR's head maps to its task through a record's branch=; a head with no record maps through the name after its prefix.
+  stream_brief "$home" pr-st Auth0
+  write_live "$home" pr-st "$case_dir/project" "branch=fm/pr-st" "pr=https://github.com/o/r/pull/1"
+  stream_brief "$home" pr-fb AI
+  # Stream: none (any case) is not stream work; neither is a task with no brief line.
+  stream_ship "$home" "$case_dir/project" nn1 NONE
+  stream_ship "$home" "$case_dir/project" nn2 none
+  write_live "$home" nobrief "$case_dir/project" "branch=fm/nobrief"
+  # A ship in another local home is read from that home's own brief.
+  make_home "$mate"
+  mate_project="$mate/projects/project"
+  git clone -q "$(git -C "$case_dir/project" remote get-url origin)" "$mate_project"
+  git -C "$mate_project" config "url.$(git -C "$mate_project" remote get-url origin).insteadOf" git@github.com:o/r.git
+  git -C "$mate_project" remote set-url origin git@github.com:o/r.git
+  printf '%s\n' schema=fm-secondmate-parent.v1 route=local "parent_home=$home" > "$mate/.fm-secondmate-parent"
+  printf -- '- mate - a local mate (home: %s; scope: project work; projects: project; added 2026-09-01)\n' "$mate" \
+    > "$home/data/secondmates.md"
+  stream_ship "$mate" "$mate_project" mate-st Sourced-deals
+  out=$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project" 2>&1)
+  assert_equals "branches o/r 14/16 open=10 parked=0 in_flight=4 stream=3 nonstream=11 reserve=4" "$out" \
+    "the count did not split into stream (head mapped by record, head mapped by prefix, ship in another home) and non-stream (none, none, no brief, 8 unmapped PRs)"
+  # 11 non-stream: one place left for a non-stream ship, then none.
+  out=$(spawn_ship "$case_dir" task-n) || fail "a non-stream ship at 11 non-stream of 12 was refused: $out"
+  assert_contains "$out" "spawned task-n" "a non-stream ship at 11 non-stream did not launch"
+  out=$(spawn_ship "$case_dir" task-r "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a non-stream ship at 12 non-stream was not deferred: $out"
+  assert_contains "$out" "12 non-stream working branches (3 stream; 15 of 16 counted)" "the deferral miscounted the split"
+  pass "stream marks come from an open PR's record, its branch-name fallback and each home's brief; none and no line count as non-stream"
+}
+
+test_stream_reserve_holds_exempt_classes_but_never_a_scout_or_a_hotfix() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case stream-exempt task-x task-y task-s task-h)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  reserve "$case_dir" 4
+  branch_ships "$home" "$case_dir/project" live 3 "branch=fm/{id}"
+  printf 'PR drain: sdlc-fix\n' >> "$home/data/task-x/brief.md"
+  printf 'PR drain: sdlc-fix\nStream: FSM\n' >> "$home/data/task-y/brief.md"
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(spawn_ship "$case_dir" task-x "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a non-stream exempt-class ship at 12 non-stream was not deferred: $out"
+  assert_contains "$out" "non-stream limit of 12" "the exempt-class deferral did not name the reservation"
+  assert_nothing_created "$case_dir" "$home" task-x "$before" "$worktrees"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-y) || rc=$?
+  expect_code 0 "$rc" "a stream exempt-class ship under the cap was refused: $out"
+  assert_contains "$out" "branch-cap: exempt (sdlc-fix) at 12 of 16" "the stream exempt-class ship lost its exempt line"
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$(new_worktree "$case_dir" task-s)" task-s "$case_dir/project" --scout) || rc=$?
+  expect_code 0 "$rc" "a scout was held by the reservation: $out"
+  rc=0
+  printf '\n# Setup\nYou are in a disposable git worktree of project, at a detached HEAD on a clean copy of its base branch.\nBase branch: main\n' >> "$home/data/task-h/brief.md"
+  out=$(run_spawn "$case_dir" "$home" "$(new_worktree "$case_dir" task-h)" task-h "$case_dir/project" \
+    --mode no-mistakes --yolo off --base-branch main) || rc=$?
+  expect_code 0 "$rc" "a production hotfix was held by the reservation: $out"
+  pass "a reservation also holds a non-stream exempt-class ship, and never holds a stream ship, a scout or a hotfix"
+}
+
+test_stream_reserve_never_holds_a_ship_resuming_a_counted_branch() {
+  local case_dir home out rc=0
+  case_dir=$(make_case stream-resume task-n)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  reserve "$case_dir" 4
+  branch_ships "$home" "$case_dir/project" live 3 "branch=fm/{id}"
+  # The new ship's own branch (fm/task-n) is already a counted parked branch, so it adds no place.
+  write_live "$home" parked-n "$case_dir/project" "ready_branch=fm/task-n"
+  out=$(spawn_ship "$case_dir" task-n) || rc=$?
+  expect_code 0 "$rc" "a non-stream ship resuming a counted branch was held at the non-stream limit: $out"
+  assert_contains "$out" "spawned task-n" "a ship resuming a counted branch did not launch"
+  pass "a ship resuming an already counted branch adds no place, so the reservation never holds it"
+}
+
+test_stream_reserve_warns_and_launches_when_a_source_is_unreadable() {
+  local case_dir home out rc=0 stamp
+  case_dir=$(make_case stream-unread task-n task-m task-k task-j)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  reserve "$case_dir" 4
+  branch_ships "$home" "$case_dir/project" live 3 "branch=fm/{id}"
+  # A brief that exists and cannot be read leaves that branch's mark unknown. It never holds a ship alone: with 12
+  # readable non-stream branches the limit is already reached, so the ship is held and the line names the brief.
+  stream_ship "$home" "$case_dir/project" st1 FSM
+  if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$home/data/st1/brief.md"
+    out=$(spawn_ship "$case_dir" task-j "$case_dir/unused") || rc=$?
+    expect_code "$DEFER_EXIT" "$rc" "12 readable non-stream branches and an unreadable brief did not hold a non-stream ship: $out"
+    assert_contains "$out" "stream marks not read: brief $home/data/st1/brief.md cannot be read" "the held ship did not name the unreadable brief"
+    # With one fewer open PR the unknown mark decides: warn by name and launch.
+    stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    python3 -I -c 'import json, sys
+json.dump([{"createdAt": sys.argv[1]} for _ in range(8)], sys.stdout)' "$stamp" > "$case_dir/open.json"
+    rc=0
+    out=$(spawn_ship "$case_dir" task-n) || rc=$?
+    chmod 644 "$home/data/st1/brief.md"
+    expect_code 0 "$rc" "an unreadable brief refused a non-stream ship that the readable branches do not hold: $out"
+    assert_contains "$out" "warning: branch-stream reserve for project project is unknown: brief $home/data/st1/brief.md cannot be read; 12 non-stream working branches counted, 1 of them with an unknown stream mark; launching task task-n anyway" \
+      "the unreadable brief was not named"
+    assert_contains "$out" "spawned task-n" "an unreadable brief stopped the launch"
+  fi
+  # A malformed declaration is the captain's reservation unknown: warn by name and launch.
+  printf 'project four\n' > "$home/config/branch-stream-reserve"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-m) || rc=$?
+  expect_code 0 "$rc" "a malformed reservation refused a ship: $out"
+  assert_contains "$out" "warning: branch-stream reserve for project project is unknown: $home/config/branch-stream-reserve line 1 gives project a reserved place count that is not a positive integer; launching task task-m anyway" \
+    "the malformed declaration was not named"
+  # Recovery: the same entry point with a valid declaration reads the real counts again. Nothing is kept from the
+  # failed reads, and the missing marks were never taken as stream (13 of the 14 counted branches are non-stream).
+  reserve "$case_dir" 4
+  rc=0
+  out=$(spawn_ship "$case_dir" task-k "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a valid declaration after the failed reads did not hold a non-stream ship: $out"
+  assert_contains "$out" "non-stream limit of 12" "the valid declaration was not applied after the failed reads"
+  pass "an unreadable brief or reservation file warns by name and launches unless the readable branches already hold the ship, and a valid one applies again"
+}
+
+test_stream_reserve_counts_a_remote_homes_ship_as_unknown_not_as_stream() {
+  local case_dir home out rc=0
+  case_dir=$(make_case stream-remote task-n task-r)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 8
+  reserve "$case_dir" 4
+  branch_ships "$home" "$case_dir/project" live 3 "branch=fm/{id}"
+  remote_mate_with_summary "$case_dir" \
+    '[{"id":"far-a","kind":"ship","project":"project","yolo":"on","pr":null,"branch":"fm/far-a"},
+      {"id":"far-b","kind":"ship","project":"project","yolo":"on","pr":null,"parked":true,"branch":"fm/far-b"}]' 60
+  out=$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project" 2>&1)
+  assert_equals "branches o/r 13/16 open=8 parked=1 in_flight=4 stream=0+ nonstream=13 reserve=4" "$out" \
+    "a remote home's ships were not marked as an unknown stream count"
+  # 11 readable non-stream branches and two unknown: the unknowns alone never hold a ship.
+  out=$(spawn_ship "$case_dir" task-n) || rc=$?
+  expect_code 0 "$rc" "remote ships with unknown marks held a non-stream ship: $out"
+  assert_contains "$out" "remote homes' ships whose briefs this machine cannot read (far-a on far, far-b on far); 13 non-stream working branches counted, 2 of them with an unknown stream mark; launching task task-n anyway" \
+    "the remote ships were not named in the warning"
+  # Another readable non-stream branch makes 12: now they are held.
+  write_live "$home" live-z "$case_dir/project" "branch=fm/live-z"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-r "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "12 readable non-stream branches did not hold a non-stream ship beside remote ships: $out"
+  assert_contains "$out" "stream marks not read: remote homes' ships whose briefs this machine cannot read" "the deferral did not name the unread remote ships"
+  pass "a remote home's ship counts as non-stream but unknown: it never holds a ship alone, and is named when it decides"
+}
+
+test_stream_reserve_counts_a_remote_homes_open_pr_as_unknown_not_as_non_stream() {
+  local case_dir home out rc=0
+  case_dir=$(make_case stream-remote-pr task-n)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9 fm/far-pr
+  reserve "$case_dir" 4
+  branch_ships "$home" "$case_dir/project" live 3 "branch=fm/{id}"
+  remote_mate_with_summary "$case_dir" \
+    '[{"id":"far-pr","kind":"ship","project":"project","yolo":"on","pr":"https://github.com/o/r/pull/9","branch":"fm/far-pr"}]' 60
+  # 11 readable non-stream branches and one open PR from a remote ship: its mark is unknown, so it never holds a ship alone.
+  out=$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project" 2>&1)
+  assert_equals "branches o/r 12/16 open=9 parked=0 in_flight=3 stream=0+ nonstream=12 reserve=4" "$out" \
+    "a remote home's open PR was not marked as an unknown stream count"
+  out=$(spawn_ship "$case_dir" task-n) || rc=$?
+  expect_code 0 "$rc" "a remote home's open PR with an unknown mark held a non-stream ship: $out"
+  assert_contains "$out" "(far-pr on far); 12 non-stream working branches counted, 1 of them with an unknown stream mark; launching task task-n anyway" \
+    "the remote ship's open PR was not named in the warning"
+  pass "a remote home's ship with an open PR counts as non-stream but unknown, as it does in flight"
+}
+
+test_branch_cap_cli_shows_the_stream_split_only_with_a_reservation() {
+  local case_dir home out
+  case_dir=$(make_case stream-cli)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 2
+  stream_ship "$home" "$case_dir/project" st1 Localisation
+  write_live "$home" plain1 "$case_dir/project" "branch=fm/plain1"
+  out=$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project" 2>&1)
+  assert_equals "branches o/r 4/16 open=2 parked=0 in_flight=2" "$out" "a project with no reservation changed its count line"
+  reserve "$case_dir" 4
+  out=$(FM_HOME="$home" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" --rows "$case_dir/project" 2>&1)
+  assert_equals "branches o/r 4/16 open=2 parked=0 in_flight=2 stream=1 nonstream=3 reserve=4
+row inflight fm/plain1 plain1
+row inflight fm/st1 st1
+rows-end" "$out" "a reserved project did not append its stream split and reservation"
+  pass "fm-branch-cap.sh adds the stream split and reservation only for a project with a reservation"
+}
+
 test_undeclared_capacity_keeps_dispatch_uncapped
 test_available_capacity_admits_the_worker
 test_exhausted_capacity_defers_without_leaving_anything_behind
@@ -2361,3 +2609,11 @@ test_branch_cap_counts_a_branch_once_when_its_ship_already_has_an_open_pr
 test_branch_cap_admits_a_ship_resuming_a_branch_already_counted
 test_branch_cap_reports_the_same_total_from_every_home_that_can_see_the_fleet
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read
+test_stream_reserve_holds_a_non_stream_ship_but_admits_a_stream_ship_under_the_cap
+test_stream_reserve_reads_streams_from_open_pr_heads_other_homes_and_none
+test_stream_reserve_holds_exempt_classes_but_never_a_scout_or_a_hotfix
+test_stream_reserve_never_holds_a_ship_resuming_a_counted_branch
+test_stream_reserve_warns_and_launches_when_a_source_is_unreadable
+test_stream_reserve_counts_a_remote_homes_ship_as_unknown_not_as_stream
+test_stream_reserve_counts_a_remote_homes_open_pr_as_unknown_not_as_non_stream
+test_branch_cap_cli_shows_the_stream_split_only_with_a_reservation

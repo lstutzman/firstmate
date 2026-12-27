@@ -134,6 +134,24 @@ A source that cannot be read (GitHub, this machine's task records, a remote home
 `bin/fm-branch-cap.sh <project-dir>` prints the count on demand, for example `branches o/r 6/16 open=4 parked=1 in_flight=1`, and the fleet alarm announces each crossing ([Fleet quota and secondmate alarm](away-and-alarms.md#fleet-quota-and-secondmate-alarm-configfleet-alarmjson)).
 [`bin/fm-project-capacity-lib.sh`](../../bin/fm-project-capacity-lib.sh) (`fm_project_branches`) owns the count and what an unreadable source means.
 
+### Stream reservation (config/branch-stream-reserve)
+
+Lee, main chat, 2026-12-27 ~20:18Z: "A - reserve 4 of the 16 PropertyCompass2 branch places for stream work in my order".
+The reservation sets places aside within the cap; it adds none.
+The optional local, gitignored `config/branch-stream-reserve` in the spawning home's own `config/` (read like [`config/ci-slots`](#ci-slots-configci-slots), but not inherited, so each home that spawns the project's ships carries the line) declares, per project, how many of its branch-cap places are kept for stream work, one `<project-name> <places>` line per project, `#` comments allowed. A home that spawns PropertyCompass2 ships carries:
+
+```
+PropertyCompass2 4
+```
+
+A project with no line has no reservation and the cap behaves as described above. A malformed file (unreadable, a count that is not a positive integer, or a project named twice) is the reservation unknown: `bin/fm-spawn.sh` names it on one `warning: branch-stream reserve for project <name> is unknown: ...` line and launches.
+A brief marks stream work with one `Stream: <name>` line, read the way `bin/fm-spawn.sh` reads `PR drain:`. `none` in any case, an empty value or no line is not stream work, and `One Ring` reads as `Deal Modeller` (the renamed stream). The streams are those in Lee's order: Wolverine, FSM, UX Beautiful, Sourced deals, Deal Modeller, Localisation, AI and Auth0.
+A counted branch is stream work only when its task's brief, in the home that owns the task, carries that line: an open PR's head maps to a task through a task record's `branch=` (or `ready_branch=`), else to a remote home's ship with that branch, else through the branch name after its prefix; a parked or in-flight branch is its record's own task. Anything else counts as non-stream: a dependabot or landing branch, and a task with no brief or no line. A branch whose mark cannot be read (a brief that exists but is unreadable, or a ship on a remote home, whose brief this machine cannot read) counts as non-stream too but is also unknown.
+For a fresh ship of a project with a reservation, `bin/fm-spawn.sh` defers a non-stream ship, one declaring a PR-drain exemption class included, while the non-stream branches are at or above the cap less the reserved places (12 of 16 with 4 reserved). The `deferred:` line, exit 75 and nothing created are the same as for the cap, and the line names the non-stream and stream counts, the total, the limit and the reservation. A stream ship starts whenever the total is under the cap, exactly as before: it prints one `branch-cap: task <id> is stream work (<name>) at <n> of <cap>` line on stderr, and at the cap the ordinary deferral holds it too.
+A relaunch, a scout, a secondmate, a production hotfix ship and a ship resuming an already counted branch are never held by the reservation. Like the cap's own unreadable sources, an unknown mark never holds a ship alone: the spawn holds a ship only when the non-stream branches whose marks are known already reach the limit (the `deferred:` line then names what could not be read). When only the unknown marks keep the count under the limit, it names them on one `warning: branch-stream reserve for project <name> is unknown: ...` line and launches.
+For a project with a reservation `bin/fm-branch-cap.sh` appends the split to its line, `branches o/r 12/16 open=8 parked=1 in_flight=3 stream=4 nonstream=8 reserve=4` (`stream=4+` when a brief could not be read or a remote ship's brief is out of reach, so the count is a lower bound), and the fleet alarm shows it as `<s> stream, <ns> non-stream` beside the count. Both stay as they were for a project with no reservation.
+[`bin/fm-project-capacity-lib.sh`](../../bin/fm-project-capacity-lib.sh) (`fm_branch_reserve_lookup`, `fm_brief_stream` and `fm_project_branch_streams`) owns the file format and the classification.
+
 ## CI slots (config/ci-slots)
 
 The optional local, gitignored `config/ci-slots` declares, per project, the total concurrent gate and admission slots across every host (S), so the fleet's running gates and admissions are measured against one number. They never cap open PRs (Lee, main chat, 2026-11-24T07:55:24Z: "I don't want you limiting the number of slots or anything like that. We need to keep pressing."; Lee, Captain's Log card sdlc-jam-fixes-after-cut item 4, 2026-11-24T08:17:21Z: "Accept all recommendations", cap active gates, not open PRs).
