@@ -418,6 +418,7 @@ test_wait_line_without_colon_keeps_whole_note_and_progress() {
   # A live tmux pane %5 and a secondmate kind let the real crew-state read the status log.
   fb="$h/fakebin"
   mkdir -p "$fb" "$h/wt"
+  # shellcheck disable=SC2016 # literal $1 for the fake tmux script
   printf '#!/usr/bin/env bash\n[ "$1" = list-panes ] && echo %%5\nexit 0\n' > "$fb/tmux"
   chmod +x "$fb/tmux"
   add_task "$h" wait-z kind=secondmate backend=tmux window=%5 "worktree=$h/wt" spawn_gen=s1796600000.1.1
