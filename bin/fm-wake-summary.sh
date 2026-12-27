@@ -36,17 +36,17 @@
 #         delivered to home <home> inbox: <url>`.
 #     A line carrying a `[handoff=<home>]` tag folds only as a repeat ask, and a merger's paused
 #     PR return (`[key=pr-return-<n>]`) never folds: the parent must relay it. A decision-owned payload (`needs-decision:`) with no unread line stays ACTION.
-#   - stale: the task's crew state is paused and the worker's own newest line (last_crew_unheld_status_line,
-#     past any captain-held annotation and the questions it took over) is a pause as above, unless the recheck is due or is
-#     the long-cadence captain-hold recheck. Signal rows still treat a captain-held newest line as not a pause.
 #   - signal `<task>.turn-ended`: the newest status line is a `[wait=job]` pause as above whose
 #     state/<task>.job-wait record has an at= equal to the line's, so the watcher owns the wake
 #     (FLEET-851). Without that record the turn end is ACTION (a bare job wait idled 97 minutes).
 #     It is ACTION too once state/.job-wait-steered-<task> holds that same at=: the watcher already
 #     told the worker the job wait is over, so a turn that ends on the same line leaves nothing else to wake it.
-#   - stale: bin/fm-crew-state.sh reports the task paused, its newest status line is such a
-#     pause, and the wake text is neither the watcher's "declared clearing time has passed" recheck
-#     nor its "job wait over, steer failed" report.
+#   - stale: bin/fm-crew-state.sh reports the task paused, the worker's own newest status line
+#     (last_crew_unheld_status_line, past any captain-held annotation and the questions it took
+#     over) is such a pause, and the wake text is none of the watcher's "declared clearing time has
+#     passed" recheck, its "job wait over, steer failed" report, or its long-cadence "awaiting the
+#     captain - verified hold transfer" recheck. Signal rows still treat a captain-held newest line
+#     as not a pause.
 #   - check `merge landed: <task> <pr-url>`: the task is already torn down (its record is gone;
 #     teardown removes it together with the backlog move). A task with a live record, merged or
 #     not, always wakes: that wake is what triggers cleanup and re-evaluating queued work.
