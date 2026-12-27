@@ -30,6 +30,16 @@
 #   - a no-mistakes task's run was released for that same handoff
 #     (state/<id>.nm-released equals the handoff record); an unreleased run is
 #     waited for, never parked under.
+# A task with no merge-handoff record is also a candidate when it is held for
+# the captain: bin/fm-pr-check.sh hands nothing to the merger while the task has
+# an open captain hold, so the lane would keep its slot until the captain
+# answers. It qualifies when the hold is open on the task id, pr= and
+# ready_evidence=pass for that PR and the copy's head are recorded, the
+# project's merger is another home, the latest status event is the worker's
+# done line (no decision or blocker open), and no steer arrived since. The
+# slot goes back and nothing else changes: no handoff is written or sent, the
+# hold stays, and a steer through bin/fm-send.sh unparks the lane as for any
+# parked task. The attempt key is "held <url> <head> <done-at>".
 # Each handoff record (PR URL and head) is attempted once: the sweep writes it to
 # state/<id>.park-attempt and starts `park` in its own session, so the watcher's
 # check bound cannot cut it off half way. Its log is state/<id>.park-log. A
@@ -193,6 +203,33 @@ park_record_line() {  # <file>: the one line of a single-line record, or fail
   cat "$1" 2>/dev/null
 }
 
+# The captain-held half of park_candidate (header). Sets PARK_HANDOFF to the
+# attempt key for this finished lane: the PR URL, its ready head and the done
+# line's epoch, so a lane that is steered and finishes again parks again.
+# Returns 1 with PARK_WHY unset when the lane is not held at all, so the caller
+# keeps its "not handed" reason, and with PARK_WHY set for any other near miss.
+park_held_candidate() {  # <self-home-id>
+  local self=$1 status="$STATE/$ID.status" last verb done_at evidence verdict rhead rurl merger rc=0
+  [ -f "$status" ] && [ ! -L "$status" ] && [ -r "$status" ] || return 1
+  [ -z "$(status_open_decisions "$status" ship)" ] || return 1
+  last=$(_fm_status_latest_event "$status" merge-handoff-)
+  status_line_verb "$last" verb
+  [ "$verb" = "done" ] || return 1
+  done_at=$(status_line_at_epoch "$last") || return 1
+  fm_office_inbox_quiet_since "$STATE" "$ID" "$done_at" || return 1
+  evidence=$(park_meta_value ready_evidence)
+  read -r verdict rhead rurl _ <<EOF
+$evidence
+EOF
+  [ "$verdict" = pass ] && [ "$rurl" = "$PARK_URL" ] \
+    && [ "$rhead" = "$(git -C "$PARK_WT" rev-parse --verify --quiet HEAD 2>/dev/null)" ] || return 1
+  merger=$("$SCRIPT_DIR/fm-project-mode.sh" --merger "$(basename "$PARK_PROJ")" 2>/dev/null) || return 1
+  [ -n "$merger" ] && [ "$merger" != "$self" ] || return 1
+  FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-captain-hold.sh" open "$ID" --distinguish-absent >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 0 ] || return 1
+  PARK_HANDOFF="held $PARK_URL $rhead $done_at"
+}
+
 # The local candidate rules from the header. Sets PARK_WT, PARK_PROJ, PARK_URL,
 # PARK_HANDOFF, PARK_MODE, PARK_BACKEND; returns 1 with PARK_WHY set otherwise.
 park_candidate() {
@@ -228,9 +265,14 @@ park_candidate() {
     PARK_HANDOFF="ready-branch $PARK_READY $FM_OFFICE_READY_DONE_AT"
     return 0
   fi
-  PARK_HANDOFF=$(park_record_line "$STATE/$ID.merge-handoff") || { PARK_WHY="PR not handed to another home's merger"; return 1; }
-  [ "${PARK_HANDOFF%% *}" = "$PARK_URL" ] || { PARK_WHY="handoff record names another PR"; return 1; }
   self=$(park_home_id) || { PARK_WHY="this home's identity marker is unusable"; return 1; }
+  if ! PARK_HANDOFF=$(park_record_line "$STATE/$ID.merge-handoff"); then
+    # No handoff record: bin/fm-pr-check.sh hands nothing over while the task has
+    # an open captain hold, so a finished, held lane is accepted on its own proof.
+    park_held_candidate "$self" || { PARK_WHY=${PARK_WHY:-"PR not handed to another home's merger"}; return 1; }
+    return 0
+  fi
+  [ "${PARK_HANDOFF%% *}" = "$PARK_URL" ] || { PARK_WHY="handoff record names another PR"; return 1; }
   fm_office_task_landing "$STATE" "$ID" "$self" || fm_office_task_merge_watched "$STATE" "$ID" handed \
     || { PARK_WHY="task is not waiting on its merger"; return 1; }
   if [ "$PARK_MODE" = no-mistakes ]; then

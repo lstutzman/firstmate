@@ -1304,8 +1304,141 @@ test_steer_unpark_does_not_hold_the_lease_lock_over_the_relaunch() {
   pass "a steer that unparks a stopped or parked task lets the relaunch take the lease guard"
 }
 
+# A captain-held, finished lane (FLEET: PR 9716 held a slot 2 h 23 m): its merger
+# is another home, so bin/fm-pr-check.sh hands nothing over while the captain's
+# call is open, and no merge-handoff record exists. The slot still goes back.
+# make_held_lab <name>: a lab with no handoff or release record, the ready
+# evidence at the PR head, and a captain-hold stub that reads open while
+# $dir/hold-open exists.
+make_held_lab() {
+  local name=$1 dir head
+  dir=$(make_lab "$name")
+  head=$(cat "$dir/gh-head")
+  rm -f "$dir/home/state/$ID.merge-handoff" "$dir/home/state/$ID.nm-released"
+  sed -i.bak "/^pr_at=/i ready_evidence=pass $head $URL" "$dir/home/state/$ID.meta"
+  rm -f "$dir/home/state/$ID.meta.bak"
+  : > "$dir/hold-open"
+  cat > "$dir/root/bin/fm-captain-hold.sh" <<'SH'
+#!/usr/bin/env bash
+# Stub: `open <task> --distinguish-absent` is 0 while the lab's hold exists, 1 after.
+[ "${1:-}" = open ] || exit 2
+[ -e "$FM_TEST_LAB/hold-open" ]
+SH
+  chmod +x "$dir/root/bin/fm-captain-hold.sh"
+  printf '%s\n' "$dir"
+}
+
+test_parks_a_captain_held_finished_lane_without_a_handoff() {
+  local dir head out
+  dir=$(make_held_lab held)
+  head=$(cat "$dir/gh-head")
+  : > "$dir/nm.log"
+  out=$(park "$dir" 2>"$dir/err") || fail "held: a captain-held finished lane did not park: $(cat "$dir/err")"
+  case "$out" in "parked: $ID"*) ;; *) fail "held: park did not report the release: $out" ;; esac
+  [ "$(meta_value "$dir" parked)" = 1 ] || fail "held: the record is not marked parked"
+  [ -z "$(meta_value "$dir" worktree)" ] || fail "held: the record still names the returned slot"
+  [ "$(meta_value "$dir" parked_head)" = "$head" ] || fail "held: the parked head is not the PR head"
+  grep -qx "return --force $dir/pool/1/project" "$dir/treehouse.log" || fail "held: the slot was not returned"
+  grep -qx "$ID exit --stop-background" "$dir/control.log" || fail "held: the agent was not stopped through the control plane"
+  [ ! -e "$dir/home/state/$ID.merge-handoff" ] || fail "held: parking wrote a merge handoff"
+  ! grep -q 'axi handoff' "$dir/nm.log" || fail "held: parking handed the run off: $(cat "$dir/nm.log")"
+  [ "$(wc -l < "$dir/home/state/$ID.status" | tr -d ' ')" = 1 ] || fail "held: park wrote to the task's status"
+  [ -e "$dir/hold-open" ] || fail "held: the captain hold was dropped"
+  pass "a captain-held finished lane whose merger is another home returns its slot, sends no handoff and keeps its hold"
+}
+
+test_held_lane_refuses_each_near_miss() {
+  local dir head
+  dir=$(make_held_lab held-no-hold)
+  rm -f "$dir/hold-open"
+  park "$dir" >/dev/null 2>"$dir/err" && fail "held-no-hold: a lane with no open hold and no handoff was parked"
+  grep -q "PR not handed to another home's merger" "$dir/err" || fail "held-no-hold: wrong refusal: $(cat "$dir/err")"
+  assert_not_parked "$dir" held-no-hold
+
+  dir=$(make_held_lab held-decision)
+  printf 'needs-decision [at=1700000150] [key=q1]: which way\n' >> "$dir/home/state/$ID.status"
+  park "$dir" >/dev/null 2>&1 && fail "held-decision: a lane whose latest event is needs-decision was parked"
+  assert_not_parked "$dir" held-decision
+
+  dir=$(make_held_lab held-decision-then-done)
+  {
+    printf 'needs-decision [at=1700000150] [key=q1]: which way\n'
+    printf 'done [at=1700000160]: answered, PR %s checks green\n' "$URL"
+    printf 'blocked [at=1700000170] [key=q2]: stuck\n'
+  } >> "$dir/home/state/$ID.status"
+  park "$dir" >/dev/null 2>&1 && fail "held-blocked: a lane with an open blocker was parked"
+  assert_not_parked "$dir" held-decision-then-done
+
+  dir=$(make_held_lab held-steered)
+  mkdir -p "$dir/home/state/$ID.inbox/handled"
+  printf 'schema=fm-task-inbox.v1\nat=%s\n--\nplease change the copy\n' "$(date -u -d '@1700000200' +%Y-%m-%dT%H:%M:%SZ)" > "$dir/home/state/$ID.inbox/handled/0001.msg"
+  park "$dir" >/dev/null 2>&1 && fail "held-steered: a lane steered after its done line was parked"
+  assert_not_parked "$dir" held-steered
+
+  dir=$(make_held_lab held-unread-steer)
+  mkdir -p "$dir/home/state/$ID.inbox"
+  printf 'restack\n' > "$dir/home/state/$ID.inbox/0001.msg"
+  park "$dir" >/dev/null 2>&1 && fail "held-unread-steer: a lane with a waiting steer was parked"
+  assert_not_parked "$dir" held-unread-steer
+
+  dir=$(make_held_lab held-no-evidence)
+  sed -i.bak '/^ready_evidence=/d' "$dir/home/state/$ID.meta"
+  park "$dir" >/dev/null 2>&1 && fail "held-no-evidence: a lane with no ready evidence was parked"
+  assert_not_parked "$dir" held-no-evidence
+
+  dir=$(make_held_lab held-stale-evidence)
+  head=$(cat "$dir/gh-head")
+  sed -i.bak "s/^ready_evidence=pass $head/ready_evidence=pass 1111111111111111111111111111111111111111/" "$dir/home/state/$ID.meta"
+  park "$dir" >/dev/null 2>&1 && fail "held-stale-evidence: evidence for another head was accepted"
+  assert_not_parked "$dir" held-stale-evidence
+
+  dir=$(make_held_lab held-failed-evidence)
+  sed -i.bak "s/^ready_evidence=pass/ready_evidence=fail/" "$dir/home/state/$ID.meta"
+  park "$dir" >/dev/null 2>&1 && fail "held-failed-evidence: failed ready evidence was accepted"
+  assert_not_parked "$dir" held-failed-evidence
+
+  dir=$(make_held_lab held-own-merger)
+  printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' > "$dir/home/data/projects.md"
+  park "$dir" >/dev/null 2>&1 && fail "held-own-merger: a lane this home merges itself was parked on a hold"
+  assert_not_parked "$dir" held-own-merger
+
+  dir=$(make_held_lab held-dirty)
+  printf 'edit\n' >> "$dir/pool/1/project/change.txt"
+  park "$dir" >/dev/null 2>&1 && fail "held-dirty: a held lane with a dirty copy was parked"
+  assert_not_parked "$dir" held-dirty
+
+  dir=$(make_held_lab held-live-run)
+  FM_TEST_NM_STATUS=running park "$dir" >/dev/null 2>&1 && fail "held-live-run: a held lane under a live run was parked"
+  assert_not_parked "$dir" held-live-run
+  pass "a held lane stays put with no hold, a later decision or blocker, a steer, missing or stale evidence, its own merger, a dirty copy or a live run"
+}
+
+test_sweep_parks_a_held_lane_once_and_a_steer_unparks_it() {
+  local dir head out new i
+  dir=$(make_held_lab held-sweep)
+  head=$(cat "$dir/gh-head")
+  lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep >/dev/null 2>&1 || fail "held-sweep: the sweep failed"
+  i=0
+  until [ "$(meta_value "$dir" parked)" = 1 ] || [ "$i" -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(meta_value "$dir" parked)" = 1 ] || fail "held-sweep: the sweep never parked the held lane: $(cat "$dir/home/state/$ID.park-log" 2>/dev/null)"
+  lab_env "$dir" "$dir/root/bin/fm-tree-park.sh" sweep >/dev/null 2>&1 || fail "held-sweep: a second sweep failed"
+  [ "$(grep -c '^return' "$dir/treehouse.log")" = 1 ] || fail "held-sweep: the copy was returned more than once"
+  # fm-send brings the lane back on a fresh copy at the PR head, hold intact.
+  out=$(lab_env "$dir" "$dir/root/bin/fm-send.sh" "$ID" "Lee answered: go" 2>&1) || fail "held-unpark: the steer to a parked held lane failed: $out"
+  new=$(meta_value "$dir" worktree)
+  [ -n "$new" ] && [ "$new" != "$dir/pool/1/project" ] || fail "held-unpark: the lane got no fresh copy: $new"
+  [ "$(meta_value "$dir" parked)" != 1 ] || fail "held-unpark: the lane stayed parked"
+  [ "$(git -C "$new" rev-parse HEAD)" = "$head" ] || fail "held-unpark: the fresh copy is not at the PR head"
+  grep -q "^$ID relaunch --note-file .* --reason unpark$" "$dir/control.log" || fail "held-unpark: the worker was not relaunched: $(cat "$dir/control.log")"
+  [ -e "$dir/hold-open" ] || fail "held-unpark: the captain hold was dropped"
+  pass "the sweep parks a held lane once, and a steer through fm-send leases a fresh copy and relaunches it"
+}
+
 fm_test_run \
   test_parks_a_clean_handed_off_task \
+  test_parks_a_captain_held_finished_lane_without_a_handoff \
+  test_held_lane_refuses_each_near_miss \
+  test_sweep_parks_a_held_lane_once_and_a_steer_unparks_it \
   test_routed_handoff_record_releases_and_parks \
   test_sweep_parks_once_per_handoff \
   test_sweep_reports_a_failure_after_the_agent_stopped_once \
