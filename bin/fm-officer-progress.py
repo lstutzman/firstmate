@@ -193,8 +193,12 @@ def ask_skip(text):
     return None, None
 
 
+# A card button's option text ("(A) Yes, turn it on", "(2) Move prod deploys") or the all-recommendations tap.
+BUTTON_LABEL = re.compile(r"^(?:\((?:[A-Za-z]|\d{1,2})\)\s+\S|accept all recommendations$)", re.I)
+
+
 def reply_skip(ask):
-    """Why a Top of Mind ask is Lee's reply to a Captain's Log card, not an open ask, or None; judge() drops it.
+    """Why a Top of Mind ask is Lee's reply to a Captain's Log card, not an open ask, or None.
 
     Structured signal: every place the row was said is the Captain's Log, and nothing links or works it.
     A "Start fix:" tap is the one Captain's Log ask that starts work.
@@ -1109,7 +1113,7 @@ def top_of_mind_items(asks, rows, issues, prs, homes):
 
 def judge(snapshots, issues, requested, prs, problems, team, unchecked, blockers, top_of_mind=(), repo_gaps=None, repos=(), teams=()):
     doc = {"schema_version": 1, "source": "progress-officer", "doing": [], "done": [],
-           "start_requests": [], "asks_for_lee": [], "excluded": [], "unclassified": 0,
+           "start_requests": [], "asks_for_lee": [], "excluded": [], "log_replies": [], "unclassified": 0,
            "log_replies_dropped": 0, "filler": None, "coverage": problems}
     team_id = re.compile(r"\b(?:%s)-\d+\b" % "|".join(map(re.escape, teams or (team,))))
     rows = [row for snapshot in snapshots for row in snapshot["rows"]]
@@ -1123,13 +1127,17 @@ def judge(snapshots, issues, requested, prs, problems, team, unchecked, blockers
         doc["excluded"].append(row)
 
     for ask in top_of_mind:
+        if ask.get("kind") != "statement" and reply_skip(ask) and BUTTON_LABEL.match(" ".join(ask["words"].split())):
+            # A card button's label is not an ask: it is in no digest section and only in the dropped count.
+            doc["log_replies_dropped"] += 1
+            continue
         reason = non_work(ask["words"], free_text=True)
         kind = None
         if not reason and ask.get("kind") != "statement":
             reason, kind = ask_skip(ask["words"])
-        if kind != "approval" and ask.get("kind") != "statement" and reply_skip(ask):
-            doc["log_replies_dropped"] += 1
-            continue
+            if not reason and (reason := reply_skip(ask)):
+                kind = "answer"
+                doc["log_replies"].append({"id": ask["id"], "words": ask["words"]})
         if kind == "approval":
             reason = None
         if not reason:
@@ -2056,6 +2064,9 @@ def render_md(doc):
         if not doc[key]:
             lines.append("- None.")
         lines.append("")
+    if doc["log_replies"]:
+        lines.extend(["## Captain's Log replies, not started automatically: judge each", ""]
+                     + ["- %(id)s: %(words)s" % r for r in doc["log_replies"]] + [""])
     if doc["filler"]:
         lines.extend(["## Filler proposal", "", "- " + doc["filler"]["kind"] + " (source: " + doc["filler"]["tag_source"] + "): "
                       + doc["filler"]["reason"], ""])

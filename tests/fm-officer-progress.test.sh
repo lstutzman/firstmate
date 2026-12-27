@@ -2701,6 +2701,12 @@ test_top_of_mind_false_starts() {
 {"rows":[
 {"id":"keep","words":"(1) Keep it as it is","status":"not-started","kind":"ask","work":[],"links":[],
  "said":[{"words":"(1) Keep it as it is","at":"2026-12-16T20:39:20.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"btn-letter","words":"(A) Yes, turn it on (recommended)","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"(A) Yes, turn it on (recommended)","at":"2026-12-26T08:00:00.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"btn-num","words":"(2) Move prod deploys to our runners","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"(2) Move prod deploys to our runners","at":"2026-12-26T08:00:00.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"btn-all","words":"Accept all recommendations","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"Accept all recommendations","at":"2026-12-26T08:00:00.000Z","place":"Captain's Log","home":"main"}]},
 {"id":"cost","words":"66 gbp for 100 houses is not a sustainable cost","status":"not-started","kind":"ask","work":[],"links":[],
  "said":[{"words":"66 gbp for 100 houses is not a sustainable cost","at":"2026-12-10T07:26:18.000Z","place":"Captain's Log","home":"main"}]},
 {"id":"agency","words":"I only said no personal details. I did not say to not keep agency details. Start keeping agency details","status":"not-started","kind":"ask","work":[],"links":[],
@@ -2719,8 +2725,8 @@ JSON
     'only the real open ask and the unrelated Bug start'
   local reasons
   reasons="$(jq -r '.excluded[] | .id + "=" + .reason' "$file")"
-  assert_not_contains "$(jq -r '[.excluded[].id, .start_requests[].id, .asks_for_lee[].id] | join(" ")' "$file")" 'keep' 'a Captain'"'"'s Log reply is in no row list'
-  assert_equals '0' "$(jq -r '[.top_of_mind[] | select(startswith("keep:") or startswith("cost:") or startswith("agency:"))] | length' "$file")" 'a Captain'"'"'s Log reply is not in Top of Mind'
+  assert_contains "$reasons" 'cost=Not a work item: a reply to a Captain' 'a free-text Captain'"'"'s Log reply is listed, not started'
+  assert_contains "$reasons" 'agency=Not a work item: a reply to a Captain' 'a routed free-text Captain'"'"'s Log reply is listed, not started'
   assert_contains "$reasons" 'drain=Already under way' 'an under-way ask never starts'
   assert_contains "$(jq -r '.asks_for_lee[] | .id + "=" + .reason' "$file")" 'ta-rescrub-call=Lee'"'"'s call' \
     'a call row is listed for Lee, not started'
@@ -2728,13 +2734,20 @@ JSON
     'a re-scrub is reserved for Lee, not started'
   local digest
   digest="$(cat "$WORLD_HOME/data/officers/progress/$DATE.md")"
-  assert_not_contains "$digest" '(1) Keep it as it is' 'a Captain'"'"'s Log reply is in no digest section'
-  assert_not_contains "$digest" 'not a sustainable cost' 'a Captain'"'"'s Log statement is in no digest section'
-  assert_not_contains "$digest" 'Start keeping agency details' 'a routed Captain'"'"'s Log reply is in no digest section'
-  assert_not_contains "$digest" 'a reply to a Captain' 'no row carries the card-reply reason'
+  assert_not_contains "$digest" '(A) Yes, turn it on' 'a lettered button label is in no digest section'
+  assert_not_contains "$digest" '(2) Move prod deploys' 'a numbered button label is in no digest section'
+  assert_not_contains "$digest" 'Accept all recommendations' 'the accept-all tap is in no digest section'
+  assert_not_contains "$digest" '(1) Keep it as it is' 'a numbered button label is in no digest section'
+  assert_equals '4' "$(jq -r '.log_replies_dropped' "$file")" 'every dropped button label is counted'
+  assert_contains "$digest" "- Captain's Log card replies dropped: 4" 'the digest Coverage names the dropped-reply count'
+  local replies
+  replies="$(sed -n '/^## Captain'"'"'s Log replies, not started automatically: judge each$/,/^## /p' "$WORLD_HOME/data/officers/progress/$DATE.md")"
+  assert_contains "$replies" '- agency: I only said no personal details. I did not say to not keep agency details. Start keeping agency details' \
+    'a free-text Captain'"'"'s Log reply that may be a directive is listed for judgement'
+  assert_contains "$replies" '- cost: 66 gbp for 100 houses is not a sustainable cost' 'a free-text card reply is listed for judgement'
+  assert_not_contains "$replies" 'btn-' 'a button label is not listed for judgement'
+  assert_not_contains "$replies" 'fresh' 'a chat ask is not listed as a Captain'"'"'s Log reply'
   assert_contains "$digest" 'Add a retry to the export job' 'a real ask is still in the digest'
-  assert_equals '3' "$(jq -r '.log_replies_dropped' "$file")" 'every dropped Captain'"'"'s Log card reply is counted'
-  assert_contains "$digest" "- Captain's Log card replies dropped: 3" 'the digest Coverage names the dropped-reply count'
   assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: log-appr - Approved PC-72' \
     'a Captain'"'"'s Log approval still joins its work as evidence'
   assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: log-stmt - PC-72 crashes the export for every member' \
