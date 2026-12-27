@@ -4,5 +4,5 @@
 # checks both values; on a pin bump, refetch verify.py from
 # https://raw.githubusercontent.com/kunchenguid/no-mistakes/<ref>/.github/actions/require-no-mistakes/verify.py
 # and update both lines.
-ref=32d396ac0f29135daf7fcb9964aba9d5f4e796d6
-sha256=cd27df75b702ba34240b681b13dbaef51e84948cd4a61a6e654894fcec1a08d2
+ref=f6441c96c352a18b9cadcaef6b6c7017e9ac3970
+sha256=bacd65bc54c703a6ec5bdb96e1efaa6ab414b23e6bc96c5c5b93b5b56229129d
