@@ -1390,7 +1390,7 @@ test_ship_and_scout_terminal_closes_open_decisions() {
   printf 'needs-decision [key=k]: q\n' > "$f"
   assert_equals "$(printf 'k\tneeds-decision\tq')" "$(status_open_decisions "$f" ship)" "the ask alone is open"
   for kind in ship scout; do
-    for term in done failed; do
+    for term in 'done' 'failed'; do
       printf 'needs-decision [key=k]: q\n%s: finished\n' "$term" > "$f"
       assert_equals "" "$(status_open_decisions "$f" "$kind")" "a $term closes the open decision on a $kind"
     done
