@@ -179,6 +179,9 @@ APPROVAL_ASK = re.compile(r"^(?:(?:approved?|merged?)\s+(?:the\s+)?(?:pr\b|#\d|[
                           r"|(?:approved?|merged?)(?:\s+(?:it|this|that))?[\s.!,]*(?:(?:thanks|thank you|ok|okay)[\s.!]*)?$)", re.I)
 
 
+OPTION_MARKER = re.compile(r"^\((?:[A-Za-z]|\d{1,2})\)\s+")
+
+
 def ask_skip(text):
     """Why a Top of Mind ask is not startable work: (reason, kind) or (None, None); approvals may still join work."""
     text = " ".join(text.split())
@@ -188,7 +191,7 @@ def ask_skip(text):
         return "Not a work item: an answer or dismissal, not an ask", "answer"
     if text.endswith("?") or QUESTION_ASK.match(text):
         return "Not a work item: a question", "question"
-    if APPROVAL_ASK.match(text):
+    if APPROVAL_ASK.match(OPTION_MARKER.sub("", text)):
         return "Not a new start: an approval or merge word for existing work", "approval"
     return None, None
 
@@ -1127,8 +1130,10 @@ def judge(snapshots, issues, requested, prs, problems, team, unchecked, blockers
         doc["excluded"].append(row)
 
     for ask in top_of_mind:
-        if ask.get("kind") != "statement" and reply_skip(ask) and BUTTON_LABEL.match(" ".join(ask["words"].split())):
+        if (ask.get("kind") != "statement" and reply_skip(ask) and BUTTON_LABEL.match(" ".join(ask["words"].split()))
+                and ask_skip(ask["words"])[1] != "approval"):
             # A card button's label is not an ask: it is in no digest section and only in the dropped count.
+            # One worded as an approval ("(A) Merge PR #12") still joins its work as evidence.
             doc["log_replies_dropped"] += 1
             continue
         reason = non_work(ask["words"], free_text=True)

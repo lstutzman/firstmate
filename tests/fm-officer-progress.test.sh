@@ -2707,6 +2707,8 @@ test_top_of_mind_false_starts() {
  "said":[{"words":"(2) Move prod deploys to our runners","at":"2026-12-26T08:00:00.000Z","place":"Captain's Log","home":"main"}]},
 {"id":"btn-all","words":"Accept all recommendations","status":"not-started","kind":"ask","work":[],"links":[],
  "said":[{"words":"Accept all recommendations","at":"2026-12-26T08:00:00.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"btn-appr","words":"(A) Approve PC-72","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"(A) Approve PC-72","at":"2026-12-26T08:00:00.000Z","place":"Captain's Log","home":"main"}]},
 {"id":"cost","words":"66 gbp for 100 houses is not a sustainable cost","status":"not-started","kind":"ask","work":[],"links":[],
  "said":[{"words":"66 gbp for 100 houses is not a sustainable cost","at":"2026-12-10T07:26:18.000Z","place":"Captain's Log","home":"main"}]},
 {"id":"agency","words":"I only said no personal details. I did not say to not keep agency details. Start keeping agency details","status":"not-started","kind":"ask","work":[],"links":[],
@@ -2750,6 +2752,9 @@ JSON
   assert_contains "$digest" 'Add a retry to the export job' 'a real ask is still in the digest'
   assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: log-appr - Approved PC-72' \
     'a Captain'"'"'s Log approval still joins its work as evidence'
+  assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: btn-appr - (A) Approve PC-72' \
+    'an approval-worded Captain'"'"'s Log button label still joins its work as evidence and is not dropped'
+  assert_not_contains "$replies" 'btn-appr' 'an approval-worded button label is not listed for judgement'
   assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: log-stmt - PC-72 crashes the export for every member' \
     'a Captain'"'"'s Log statement still joins its work as evidence and is not dropped'
   pass 'progress: Top of Mind answers, under-way asks and Lee calls are never starts'
