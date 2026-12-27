@@ -142,16 +142,17 @@ def plain_title(body):
 
 
 def status_events(path):
-    """[(state, epoch or None, note)] for status lines, in file order."""
+    """[(state, epoch or None, note, colonless)] for status lines, in file order."""
     events = []
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 m = STATUS_RE.match(line.rstrip("\n"))
                 if m:
-                    state, tags, note = m.groups()[:3] if m.group(1) else m.groups()[3:]
+                    colonless = not m.group(1)
+                    state, tags, note = m.groups()[3:] if colonless else m.groups()[:3]
                     stamp = next((value for value in STATUS_STAMP_RE.findall(tags) if value), None)
-                    events.append((state, int(stamp) if stamp else None, note))
+                    events.append((state, int(stamp) if stamp else None, note, colonless))
     except OSError:
         pass
     return events
@@ -181,14 +182,14 @@ def crew_state(args, task, secs):
             capture_output=True, text=True, timeout=secs, env=env, stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:
-        return "unknown", "crew-state read timed out"
+        return "unknown", "none", "crew-state read timed out"
     except (OSError, subprocess.SubprocessError):
-        return "unknown", "crew-state unavailable"
+        return "unknown", "none", "crew-state unavailable"
     for line in out.stdout.splitlines():
         m = CREW_RE.match(line.strip())
         if m:
-            return m.group(1), (m.group(3) or "")
-    return "unknown", "crew-state gave no reading"
+            return m.group(1), m.group(2), (m.group(3) or "")
+    return "unknown", "none", "crew-state gave no reading"
 
 
 def started_epoch(meta_path):
@@ -241,21 +242,23 @@ def build(args):
     def read_state(item):
         left = deadline - time.monotonic()
         if left <= 1:
-            return "unknown", "not read in time"
+            return "unknown", "none", "not read in time"
         return crew_state(args, item[0], min(args.crew_secs, left))
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         readings = list(pool.map(read_state, live))
 
     workers = []
-    for (task, path), (state, note) in zip(live, readings):
+    for (task, path), (state, source, note) in zip(live, readings):
         # A finished or parked-for-review task is not being worked on now.
         if state in ("done", "parked"):
             continue
         events = status_events(os.path.join(args.state, task + ".status"))
         latest = next((e for e in reversed(events) if e[0] != "wake"), None)
         if state == "unknown" and latest and latest[0] in WAIT_STATES:
-            state, _, note = latest
+            state, _, note, _ = latest
+        elif source == "status-log" and latest and latest[3] and latest[0] == state:
+            note = latest[2]
         progress = [e for e in events if e[1] is not None and e[0] not in ("resolved", "wake")]
         last = progress[-1][1] if progress else None
         started = started_epoch(path)
