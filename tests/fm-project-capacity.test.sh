@@ -2430,7 +2430,7 @@ test_stream_reserve_never_holds_a_ship_resuming_a_counted_branch() {
 
 test_stream_reserve_warns_and_launches_when_a_source_is_unreadable() {
   local case_dir home out rc=0
-  case_dir=$(make_case stream-unread task-n task-m)
+  case_dir=$(make_case stream-unread task-n task-m task-k)
   home="$case_dir/home"
   drain_gh "$case_dir" 9
   reserve "$case_dir" 4
@@ -2453,7 +2453,14 @@ test_stream_reserve_warns_and_launches_when_a_source_is_unreadable() {
   expect_code 0 "$rc" "a malformed reservation refused a ship: $out"
   assert_contains "$out" "warning: branch-stream reserve for project project is unknown: $home/config/branch-stream-reserve line 1 gives project a reserved place count that is not a positive integer; launching task task-m anyway" \
     "the malformed declaration was not named"
-  pass "an unreadable brief or reservation file warns by name and launches, never refusing a ship"
+  # Recovery: the same entry point with a valid declaration reads the real counts again. Nothing is kept from the
+  # failed reads, and the missing count was never taken as zero (13 of the 15 counted branches are non-stream).
+  reserve "$case_dir" 4
+  rc=0
+  out=$(spawn_ship "$case_dir" task-k "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a valid declaration after the failed reads did not hold a non-stream ship: $out"
+  assert_contains "$out" "non-stream limit of 12" "the valid declaration was not applied after the failed reads"
+  pass "an unreadable brief or reservation file warns by name and launches, never refusing a ship, and a valid one applies again"
 }
 
 test_branch_cap_cli_shows_the_stream_split_only_with_a_reservation() {
