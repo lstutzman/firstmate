@@ -11,7 +11,7 @@ Each run reads Top of Mind once over HTTPS; the progress script's header owns en
 A fetch or payload failure adds a `Top of Mind coverage-incomplete` entry and contributes no asks from that source; the officer never reuses cached asks or blocks other discovery on that failure.
 Each row's `kind` is `ask` or `statement`; a row without `kind` is an ask, and any other value fails payload validation.
 A statement never becomes a start candidate, supplies no `requested-feature` authority, and names no requested roots; it only adds evidence to work it matches.
-Before any ask can become a start candidate, deterministic rules (no model) list it as excluded with a reason when it is one of these:
+Before any ask can become a start candidate, deterministic rules (no model) list it as excluded with a reason, or drop it if it is a Captain's Log reply, when it is one of these:
 - A `Start fix: a tool agents need is missing ...` ask (a tool or CLI gap) is a friction finding: it is listed as routed to the friction lane and never starts as a requested feature.
 - An answer or dismissal, not an ask: a bare yes, no or ok, `never mind`, or ignore, disregard, skip or drop followed by this, that, it, these or those and then punctuation or the end (for example `Ignore this, its not a big deal`); `Skip flaky retries` or `Drop the unused cache` is an ordinary ask.
 - A question: text that ends with `?`, opens with why, what, how, when, where or who followed by a verb such as is, are, do or can, or opens with is, are or should followed by a subject such as we, you, it or this; an imperative such as `Do the calculator rework next` is an ordinary ask.
