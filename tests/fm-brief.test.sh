@@ -1417,6 +1417,8 @@ SIGNALS
     else
       assert_grep 'never closes it' "$brief" \
         "$kind brief did not warn that a later done/working never closes a decision"
+      assert_grep 'closes every decision still open on this task' "$brief" \
+        "$kind brief did not say that its own done closes open decisions"
     fi
   done
   pass "fm-brief.sh: custom pause verb renders in every scaffold"

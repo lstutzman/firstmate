@@ -1380,3 +1380,26 @@ test_reopen_then_close_starts_a_new_episode() {
 
 test_first_close_wins_and_a_second_close_is_a_note
 test_reopen_then_close_starts_a_new_episode
+
+# The brief tells a ship or scout worker that its own done or failed closes every
+# decision still open on the task; a secondmate's terminal line closes none.
+test_ship_and_scout_terminal_closes_open_decisions() {
+  local dir f kind term
+  dir=$(case_dir ship-terminal-close)
+  f="$dir/t.status"
+  printf 'needs-decision [key=k]: q\n' > "$f"
+  assert_equals "$(printf 'k\tneeds-decision\tq')" "$(status_open_decisions "$f" ship)" "the ask alone is open"
+  for kind in ship scout; do
+    for term in 'done' 'failed'; do
+      printf 'needs-decision [key=k]: q\n%s: finished\n' "$term" > "$f"
+      assert_equals "" "$(status_open_decisions "$f" "$kind")" "a $term closes the open decision on a $kind"
+    done
+  done
+  printf 'needs-decision [key=k]: q\ndone: finished\n' > "$f"
+  assert_equals "$(printf 'k\tneeds-decision\tq')" "$(status_open_decisions "$f" secondmate)" \
+    "a secondmate done leaves the decision open"
+  printf 'needs-decision [key=k]: q\nworking: more\n' > "$f"
+  assert_equals "$(printf 'k\tneeds-decision\tq')" "$(status_open_decisions "$f" ship)" "a working line closes nothing"
+  pass "a ship or scout done or failed closes every open decision; working and a secondmate done do not"
+}
+test_ship_and_scout_terminal_closes_open_decisions
