@@ -12,6 +12,10 @@
 # bin/fm-project-capacity-lib.sh (fm_project_branches) owns the count, the three parts and what
 # an unreadable source means; bin/fm-pr-drain.py branch-cap owns the cap (2 x the PR cap).
 # Only a project the PR drain lists (config/pr-drain-projects) has a branch cap. Read-only.
+# A project with a reservation in config/branch-stream-reserve (places kept for stream work within the cap) adds
+# ` stream=<n> nonstream=<n> reserve=<n>` after in_flight (`stream=<n>+` when a brief could not be read, so the count
+# is a lower bound): a counted branch is stream work only when its task's brief carries `Stream: <name>` other than
+# none (bin/fm-project-capacity-lib.sh fm_project_branch_streams owns the rule). No reservation, no such words.
 # --rows follows the `branches` line with one `row <parked|inflight> <branch> <label>` line for each counted
 # branch that has a name (a branch whose PR is open is no row) and ends with `rows-end`, so a reader tells a cut-short
 # answer from a complete one. bin/fm-fleet-alarm.py's stuck-branch alarm reads who owns which branch from them.
@@ -22,6 +26,7 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 
 ROWS=
 if [ "${1:-}" = --rows ]; then
@@ -60,8 +65,17 @@ fm_project_branches "$LOCK" "$PROJECT_ABS" "$STATE" "" || {
   echo "unknown $NAME $FM_BRANCH_UNREAD"
   exit 0
 }
-printf 'branches %s %s/%s open=%s parked=%s in_flight=%s%s\n' "${FM_BRANCH_REPO:-$NAME}" "$FM_BRANCH_TOTAL" "$FM_BRANCH_CAP" \
-  "${FM_BRANCH_OPEN:-unread}" "$FM_BRANCH_PARKED" "$FM_BRANCH_INFLIGHT" "${FM_BRANCH_UNREAD:+ unread: $FM_BRANCH_UNREAD}"
+SPLIT=
+if fm_branch_reserve_lookup "$CONFIG" "$NAME"; then
+  if [ -n "$FM_BRANCH_RESERVE" ]; then
+    fm_project_branch_streams "$STATE" "$DATA"
+    SPLIT=" stream=$FM_BRANCH_STREAM${FM_BRANCH_STREAM_UNREAD:++} nonstream=$FM_BRANCH_NONSTREAM reserve=$FM_BRANCH_RESERVE"
+  fi
+else
+  echo "warning: branch-stream reserve for project $NAME is unknown: $FM_BRANCH_RESERVE_ERROR" >&2
+fi
+printf 'branches %s %s/%s open=%s parked=%s in_flight=%s%s%s\n' "${FM_BRANCH_REPO:-$NAME}" "$FM_BRANCH_TOTAL" "$FM_BRANCH_CAP" \
+  "${FM_BRANCH_OPEN:-unread}" "$FM_BRANCH_PARKED" "$FM_BRANCH_INFLIGHT" "$SPLIT" "${FM_BRANCH_UNREAD:+ unread: $FM_BRANCH_UNREAD}"
 if [ -n "$ROWS" ]; then
   printf '%s' "$FM_BRANCH_ROWS" | while IFS=' ' read -r part branch label; do
     [ -z "$branch" ] || printf 'row %s %s %s\n' "$part" "$branch" "$label"

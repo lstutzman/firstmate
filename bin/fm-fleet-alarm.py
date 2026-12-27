@@ -169,6 +169,9 @@ ships in flight, across every home; bin/fm-branch-cap.sh and bin/fm-project-capa
 PR cap (bin/fm-pr-drain.py branch-cap), announced the same way, a change only: the timer appends `working [key=branch-cap-<owner>-<repo>]`
 when the count reaches the cap and a `resolved` line with that key when it is under it again, each naming the count, its three parts
 and the cap; check prints one line per change. A count with an unread source below the cap keeps the previous state.
+A project with a reservation (config/branch-stream-reserve) also shows the split bin/fm-branch-cap.sh reports, `<s> stream, <ns> non-stream`
+(`<s>+` when a brief could not be read), after the count in the run result and after the three parts in each announcement; the
+announcement rules above are unchanged.
 Stuck branches (FLEET-547; Lee, main chat, 2026-12-08T09:32Z: "We shouldn't have any branches with code that just sit there forever
 and never make it into staging."): the alarm lives here because this timer already reads the drain count and the branch-cap rows, so
 no second watcher runs. For a clone the PR drain lists, bin/fm-branch-cap.sh --rows names each parked or in-flight branch and the
@@ -1880,7 +1883,11 @@ def collect(cfg, relogin=frozenset(), ahead_cache=None, malformed_seen=None, top
             continue
         if len(words) >= 6 and words[0] == 'branches' and re.fullmatch(r'\d+/\d+', words[2]):
             total, cap = (int(part) for part in words[2].split('/'))
-            branches[words[1]] = (total, cap, ' '.join(words[3:6]), 'unread:' in words)
+            # A reserved project's line adds `stream=<n>[+] nonstream=<n> reserve=<n>` after in_flight (bin/fm-branch-cap.sh).
+            split = {key: value for key, value in (word.split('=', 1) for word in words[6:] if re.fullmatch(r'(stream|nonstream|reserve)=\d+\+?', word))}
+            branches[words[1]] = (total, cap, ' '.join(words[3:6]), 'unread:' in words,
+                                  f"{split['stream']} stream, {split['nonstream']} non-stream"
+                                  if 'stream' in split and 'nonstream' in split else '')
             # Stuck branches: the rows say who holds each branch; a cut-short answer (no rows-end, open PRs unread) is unread.
             rows = None
             if lines[-1:] == ['rows-end'] and 'open=unread' not in words:
@@ -2142,15 +2149,17 @@ def check(channel):
         # Branch cap: announce only a change between at (working branches at or above twice the PR cap) and under.
         # A count with an unread source below the cap is a lower bound, so it keeps the previous side.
         branches_announced = dict(stored.get('branch_cap', {}).get(channel, {}))
-        for repo, (total, cap, parts, partial) in sorted(branches.items()):
+        for repo, (total, cap, parts, partial, split) in sorted(branches.items()):
             side = 'at' if total >= cap else 'under'
             if (side == 'under' and partial) or side == branches_announced.get(repo, 'under'):
                 continue
             branches_announced[repo] = side
             changes.append((f'branch-cap-{repo}', side == 'at',
-                            f'Branch cap reached: {repo} has {total} working branches against a cap of {cap} (2 x the PR cap; {parts}); '
+                            f'Branch cap reached: {repo} has {total} working branches against a cap of {cap} (2 x the PR cap; {parts}'
+                            f'{"; " + split if split else ""}); '
                             f'no new ship starts there until a PR lands or a branch is cleaned up' if side == 'at' else
-                            f'Branch cap clear: {repo} has {total} working branches against a cap of {cap} ({parts}); ordinary ship work may resume there'))
+                            f'Branch cap clear: {repo} has {total} working branches against a cap of {cap} ({parts}'
+                            f'{"; " + split if split else ""}); ordinary ship work may resume there'))
         queue_reported = dict(stored.get('queue', {}).get(channel, {}))
         unread = set(not_collected) | {key.split(':', 1)[1] for key in raw if key.startswith('mate-read:')}
         queue_changes = [] if 'mate-read' in raw or 'config' in raw else queue_reports(queue, queue_reported, unread)
@@ -2302,8 +2311,8 @@ def check(channel):
             unread = f"; PR drain unread: {', '.join(drain_unread)}"[:60] if drain_unread else ''
             unread += f"; stuck-branch unread: {', '.join(stuck_unread)}"[:60] if stuck_unread else ''
             # Every poll reports the branch count, so the cap is visible below it too: count/cap and the three parts, `+` for a partial count.
-            counted = ''.join(f"; branch cap {repo} {total}{'+' if partial else ''}/{cap} ({parts})"
-                              for repo, (total, cap, parts, partial) in sorted(branches.items()))[:100]
+            counted = ''.join(f"; branch cap {repo} {total}{'+' if partial else ''}/{cap}{', ' + split if split else ''} ({parts})"
+                              for repo, (total, cap, parts, partial, split) in sorted(branches.items()))[:130 if any(b[4] for b in branches.values()) else 100]
             summary = ((f'{open_alerts} alert(s) open' if open_alerts else 'no alerts') + f'; {quota}')[:200 - len(counted) - len(unread)] + counted + unread
             print('RUN-RESULT ' + json.dumps({'summary': summary, 'counts': {'alerts': open_alerts}}))
 

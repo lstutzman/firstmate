@@ -335,6 +335,18 @@ fm_pr_drain_projects_lookup() {  # <config-dir> <project-name>
   return "$rc"
 }
 
+# config/branch-stream-reserve, `<project-name> <places>` lines in the spawning home's own config/ (same
+# format as ci-slots, not inherited): how many of the project's branch-cap places are kept for stream work.
+# Sets FM_BRANCH_RESERVE (the project's places, or empty when it declares none: no reservation), FM_DECLARED_FILE
+# (the declaration path) and FM_BRANCH_RESERVE_ERROR; returns 1 when the declaration is unreadable.
+fm_branch_reserve_lookup() {  # <config-dir> <project-name>
+  local rc=0
+  fm_declared_number_lookup "$1/branch-stream-reserve" "$2" "reserved place count" || rc=$?
+  FM_BRANCH_RESERVE=$FM_DECLARED
+  FM_BRANCH_RESERVE_ERROR=$FM_DECLARED_ERROR
+  return "$rc"
+}
+
 # Collect this machine's worker task records for one project identity.
 # <project-lock> is fm_treehouse_project_lock_path for the project being
 # admitted, and <project-dir> is that project's own directory, which matches
@@ -774,6 +786,124 @@ fm_branch_is_counted() {
   [ -n "$1" ] || return 1
   case "${FM_BRANCH_SEEN:-}" in *$'\n'"$1"$'\n'*) return 0 ;; esac
   return 1
+}
+
+# The stream a brief names with its `^Stream: <name>` line (read like `^PR drain:`), printed; nothing for no line,
+# an empty value or `none` in any case. `One Ring` is the renamed stream `Deal Modeller`. Returns 1 only when the
+# brief exists and cannot be read; a missing brief is no stream.
+# <brief-file>
+fm_brief_stream() {
+  local file=$1 line lower
+  [ -e "$file" ] || return 0
+  [ -f "$file" ] && [ -r "$file" ] || return 1
+  line=$(sed -n 's/^Stream:[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*$/\1/p' "$file") || return 1
+  line=${line%%$'\n'*}
+  lower=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')
+  case "$lower" in
+    '' | none) ;;
+    'one ring') printf '%s\n' 'Deal Modeller' ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+}
+
+# Sets FM_STREAM_PROBE to the stream <brief-file> names (empty for none); a brief that cannot be read is named in
+# FM_BRANCH_STREAM_UNREAD and reads as no stream.
+fm_stream_probe() {  # <brief-file>
+  local rc=0
+  FM_STREAM_PROBE=$(fm_brief_stream "$1") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    FM_STREAM_PROBE=
+    FM_BRANCH_STREAM_UNREAD="${FM_BRANCH_STREAM_UNREAD:+$FM_BRANCH_STREAM_UNREAD, }brief $1 cannot be read"
+  fi
+}
+
+# How many of the counted working branches are stream work, after fm_project_branch_records. A counted branch is
+# stream work only when its task's brief, in the home that owns the task, carries `Stream: <name>` other than none;
+# a dependabot or landing branch, a task with no brief or no line, and a ship on a remote home (whose brief this
+# machine cannot read) count as non-stream. An open PR's head maps to a task through a task record's branch= (or
+# ready_branch=), else the branch name after its prefix; a parked or in-flight branch is its row's task
+# (FM_BRANCH_ROWS labels: `<id>`, `<id> in <home>`, `<id> on <mate>`). It reads the records and homes
+# fm_project_records already walked. <first-state> and <first-data> are the spawning home's own state and data
+# directories; every other local home's data is <home>/data.
+# Sets FM_BRANCH_STREAM, FM_BRANCH_NONSTREAM (FM_BRANCH_TOTAL less FM_BRANCH_STREAM) and FM_BRANCH_STREAM_UNREAD, a
+# ", "-separated list naming each source that could not be read (a brief, or the task records): the stream count is
+# then a lower bound and a caller must not hold a ship on the non-stream count. Always returns 0.
+fm_project_branch_streams() {  # <first-state> <first-data>
+  local first=$1 first_data=$2 i=0 state meta label id head part branch rest data dir
+  local -a rec_id rec_branch rec_ready rec_data data_dirs
+  FM_BRANCH_STREAM=0
+  FM_BRANCH_NONSTREAM=0
+  FM_BRANCH_STREAM_UNREAD=
+  rec_id=()
+  rec_branch=()
+  rec_ready=()
+  rec_data=()
+  data_dirs=("$first_data")
+  if [ -n "${FM_PROJECT_CAPACITY_ERROR:-}" ]; then
+    FM_BRANCH_STREAM_UNREAD="this machine's task records ($FM_PROJECT_CAPACITY_ERROR)"
+  else
+    for state in ${FM_LOCAL_FIRSTMATE_STATES[@]+"${FM_LOCAL_FIRSTMATE_STATES[@]}"}; do
+      [ "$state" = "$first" ] || data_dirs+=("$(dirname "$state")/data")
+    done
+    while [ "$i" -lt "${#FM_PROJECT_RECORDS[@]}" ]; do
+      meta=${FM_PROJECT_RECORDS[$i]}
+      i=$((i + 1))
+      state=$(dirname "$meta")
+      rec_id+=("$(basename "$meta" .meta)")
+      rec_branch+=("$(fm_meta_get "$meta" branch)")
+      rec_ready+=("$(fm_meta_get "$meta" ready_branch)")
+      if [ "$state" = "$first" ]; then rec_data+=("$first_data"); else rec_data+=("$(dirname "$state")/data"); fi
+    done
+  fi
+  # Open PRs' head branches.
+  while IFS= read -r head; do
+    [ -n "$head" ] || continue
+    id=
+    data=
+    i=0
+    while [ "$i" -lt "${#rec_id[@]}" ]; do
+      if [ "${rec_branch[$i]}" = "$head" ] || [ "${rec_ready[$i]}" = "$head" ]; then
+        id=${rec_id[$i]}
+        data=${rec_data[$i]}
+        break
+      fi
+      i=$((i + 1))
+    done
+    if [ -z "$id" ]; then
+      id=${head#*/}
+      case "$id" in '' | .* | *[!A-Za-z0-9._-]*) continue ;; esac
+      for dir in "${data_dirs[@]}"; do
+        if [ -e "$dir/$id/brief.md" ]; then
+          data=$dir
+          break
+        fi
+      done
+      [ -n "$data" ] || continue
+    fi
+    fm_stream_probe "$data/$id/brief.md"
+    [ -z "$FM_STREAM_PROBE" ] || FM_BRANCH_STREAM=$((FM_BRANCH_STREAM + 1))
+  done <<EOF
+${FM_BRANCH_OPEN_HEADS:-}
+EOF
+  # Parked and in-flight branches: the row's label names the task and its home.
+  while IFS=' ' read -r part branch label; do
+    [ -n "$branch" ] || continue
+    id=${label%% *}
+    case "$id" in '' | .* | *[!A-Za-z0-9._-]*) continue ;; esac
+    rest=${label#"$id"}
+    rest=${rest# }
+    case "$rest" in
+      '') data=$first_data ;;
+      'in '*) data=${rest#in }/data ;;
+      *) continue ;;
+    esac
+    fm_stream_probe "$data/$id/brief.md"
+    [ -z "$FM_STREAM_PROBE" ] || FM_BRANCH_STREAM=$((FM_BRANCH_STREAM + 1))
+  done <<EOF
+${FM_BRANCH_ROWS:-}
+EOF
+  [ "$FM_BRANCH_STREAM" -le "$FM_BRANCH_TOTAL" ] || FM_BRANCH_STREAM=$FM_BRANCH_TOTAL
+  FM_BRANCH_NONSTREAM=$((FM_BRANCH_TOTAL - FM_BRANCH_STREAM))
 }
 
 # Both reads in one call, for a caller that holds no lock (bin/fm-branch-cap.sh). Returns 1 only when
