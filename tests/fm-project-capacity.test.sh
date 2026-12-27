@@ -2413,6 +2413,59 @@ test_stream_reserve_holds_exempt_classes_but_never_a_scout_or_a_hotfix() {
   pass "a reservation also holds a non-stream exempt-class ship, and never holds a stream ship, a scout or a hotfix"
 }
 
+test_stream_reserve_exempts_qualified_security_and_production_outage_only() {
+  local case_dir home out rc=0 before worktrees id reader
+  case_dir=$(make_case stream-urgent sec-ok sec-low cve-ok outage lee-x gate-s outage-full)
+  home="$case_dir/home"
+  drain_gh "$case_dir" 9
+  reserve "$case_dir" 4
+  reader="$case_dir/linear-reader"
+  printf '#!/usr/bin/env bash\nprintf %%s "$FAKE_LINEAR_JSON"\n' > "$reader"
+  chmod +x "$reader"
+  export FM_PR_DRAIN_LINEAR_READER="$reader"
+  branch_ships "$home" "$case_dir/project" live 3 "branch=fm/{id}"
+  for id in sec-ok sec-low cve-ok; do
+    printf '> Quoted from Linear PC-5174 (read-only, verbatim). Stub.\n' >> "$home/data/$id/brief.md"
+  done
+  printf 'PR drain: security\n' >> "$home/data/sec-ok/brief.md"
+  printf 'PR drain: security\n' >> "$home/data/sec-low/brief.md"
+  printf 'PR drain: cve\n' >> "$home/data/cve-ok/brief.md"
+  printf 'PR drain: production-outage\n' >> "$home/data/outage/brief.md"
+  sed -i "s|^Run the project's heavy suite.*|Lee (main chat, 2026-11-16T18:19:06Z): \"build it\"|" "$home/data/lee-x/brief.md"
+  printf 'PR drain: lee-explicit\n' >> "$home/data/lee-x/brief.md"
+  printf 'PR drain: gate-speed\n' >> "$home/data/gate-s/brief.md"
+  # 12 non-stream branches: the reservation holds every non-stream ship from here.
+  out=$(FAKE_LINEAR_JSON='{"priority": 1, "labels": ["security"]}' spawn_ship "$case_dir" sec-ok) || rc=$?
+  expect_code 0 "$rc" "a qualified security ship was held by the reservation: $out"
+  assert_contains "$out" "branch-cap: task sec-ok passes the stream reservation (security fix, high or critical)" "the security pass line is missing"
+  rc=0
+  out=$(FAKE_LINEAR_JSON='{"priority": 1, "labels": ["security"]}' spawn_ship "$case_dir" cve-ok) || rc=$?
+  expect_code 0 "$rc" "a qualified cve ship was held by the reservation: $out"
+  assert_contains "$out" "passes the stream reservation (cve fix, high or critical)" "the cve pass line is missing"
+  rc=0
+  out=$(spawn_ship "$case_dir" outage) || rc=$?
+  expect_code 0 "$rc" "a production-outage ship was held by the reservation: $out"
+  assert_contains "$out" "branch-cap: task outage passes the stream reservation (production-outage)" "the outage pass line is missing"
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  for id in sec-low lee-x gate-s; do
+    rc=0
+    out=$(FAKE_LINEAR_JSON='{"priority": 3, "labels": ["security"]}' spawn_ship "$case_dir" "$id" "$case_dir/unused") || rc=$?
+    expect_code "$DEFER_EXIT" "$rc" "$id was not held by the reservation: $out"
+    assert_contains "$out" "non-stream limit of 12" "$id deferral did not name the reservation"
+    assert_nothing_created "$case_dir" "$home" "$id" "$before" "$worktrees"
+  done
+  # The reservation lifts no cap: at 16 of 16 a production-outage ship still defers on the full cap.
+  stream_ship "$home" "$case_dir/project" st1 FSM
+  stream_ship "$home" "$case_dir/project" st2 AI
+  printf 'PR drain: production-outage\n' >> "$home/data/outage-full/brief.md"
+  rc=0
+  out=$(spawn_ship "$case_dir" outage-full "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a production-outage ship at the full cap was not deferred: $out"
+  assert_contains "$out" "at or above its cap of 16" "the full cap did not hold the outage ship"
+  pass "a reservation lets a qualified security or cve fix and a production-outage ship pass, holds every other class, and adds no place"
+}
+
 test_stream_reserve_never_holds_a_ship_resuming_a_counted_branch() {
   local case_dir home out rc=0
   case_dir=$(make_case stream-resume task-n)
@@ -2612,6 +2665,7 @@ test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read
 test_stream_reserve_holds_a_non_stream_ship_but_admits_a_stream_ship_under_the_cap
 test_stream_reserve_reads_streams_from_open_pr_heads_other_homes_and_none
 test_stream_reserve_holds_exempt_classes_but_never_a_scout_or_a_hotfix
+test_stream_reserve_exempts_qualified_security_and_production_outage_only
 test_stream_reserve_never_holds_a_ship_resuming_a_counted_branch
 test_stream_reserve_warns_and_launches_when_a_source_is_unreadable
 test_stream_reserve_counts_a_remote_homes_ship_as_unknown_not_as_stream
