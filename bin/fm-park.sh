@@ -488,7 +488,8 @@ GATE_PROGRAM="$JQ_TIME"'
        elif $s.conflict == "behind" then "the branch is behind its base"
        elif $s.conflict == "unknown" then "mergeability is not computed yet (\($s.merge_status))" else empty end),
       (if $s.blocked_other != null then "the forge reports merge status \($s.blocked_other)" else empty end),
-      (if $s.ci != "success" then "CI is \($s.ci) on head \($s.head[0:12])" else empty end),
+      (if $s.ci == "none" and $noci != "" then $noci
+       elif $s.ci != "success" then "CI is \($s.ci) on head \($s.head[0:12])" else empty end),
       (if ($s | has("required_missing") | not) then empty
        elif $s.required_missing == null then "the required checks of the base branch could not be read"
        elif ($s.required_missing | length) > 0 then "required check(s) \($s.required_missing | join(", ")) have not reported on head \($s.head[0:12])"
@@ -520,17 +521,35 @@ TRIGGER_PROGRAM="$JQ_TIME"'
       ]
     }'
 
+# The reason a lane with no PR CI is refused when its project's merger is
+# another home (merger= in data/projects.md): that merger lands it and
+# bin/fm-tree-park.sh returns its slot after the handoff, so waiting here for
+# CI that never reports is the wrong tool. Empty for every other lane, which
+# keeps the plain "CI is none" reason; any doubt about the merger keeps it too.
+no_ci_refusal() {  # <id>
+  local project merger self rc=0
+  project=$(fm_meta_get "$STATE/$1.meta" project)
+  [ -n "$project" ] || return 0
+  merger=$("$SCRIPT_DIR/fm-project-mode.sh" --merger "$(basename "$project")" 2>/dev/null) || return 0
+  [ -n "$merger" ] || return 0
+  self=$(fm_parent_channel_home_id "$FM_HOME") || rc=$?
+  case "$rc" in 0) ;; 1) self=main ;; *) return 0 ;; esac
+  [ "$merger" != "$self" ] || return 0
+  printf '%s has no PR CI and its merger lands it; fm-park does not apply. fm-tree-park returns the slot after handoff.\n' "$(basename "$project")"
+}
+
 # gate_eval <id> <expect-head> prints the gate result JSON; returns 1 when the
 # forge cannot be read.
 gate_eval() {  # <id> <expect-head>
-  local id=$1 expect=$2 pr snap bots
+  local id=$1 expect=$2 pr snap bots noci
   pr=$(fm_meta_get "$STATE/$id.meta" pr)
   [ -n "$pr" ] || return 1
+  noci=$(no_ci_refusal "$id")
   snap=$(snapshot "$pr" --required) || return 1
   [ -n "$snap" ] || return 1
   bots=$(review_bots_json) || return 1
   printf '%s' "$snap" | jq -c --argjson now "$(date +%s)" --argjson quiet "$QUIET_SECS" \
-    --arg expect "$expect" --argjson bots "$bots" "$GATE_PROGRAM"
+    --arg expect "$expect" --arg noci "$noci" --argjson bots "$bots" "$GATE_PROGRAM"
 }
 
 gate_print() {  # <gate-json>; returns 0 clean, 3 unclean
@@ -834,7 +853,7 @@ watch_unparked() {  # <id>
   idle_secs=$(step_secs "$READ_SECS") || return 0
   fm_run_timed "$idle_secs" "$SCRIPT_DIR/fm-park.sh" idle-check "$id" >/dev/null 2>&1 || return 0
   result=$(printf '%s' "$snap" | jq -c --argjson now "$(date +%s)" --argjson quiet "$QUIET_SECS" \
-    --arg expect "" --argjson bots "$(review_bots_json)" "$GATE_PROGRAM") || return 0
+    --arg expect "" --arg noci "" --argjson bots "$(review_bots_json)" "$GATE_PROGRAM") || return 0
   [ "$(printf '%s' "$result" | jq -r .clean)" = true ] || return 0
   action_start "$id" park
 }

@@ -1372,8 +1372,36 @@ test_land_waits_for_an_action_under_way() {
   pass "a merge-time cleanup waits for a relaunch of the same lane that is under way"
 }
 
+# A project whose merger is another home has no PR CI and never will have one
+# that fm-park could wait on: the refusal names the tool that does apply. Only
+# the wording of the "CI is none" reason changes, for that one case.
+test_no_ci_refusal_names_fm_tree_park_for_another_homes_merger() {
+  local w out rc=0 want
+  w=$(make_world gh-merger-ci "$GH_URL")
+  mkdir -p "$w/data"
+  printf '%s\n' '- project [no-mistakes merger=slarti] - fixture (added 2026-01-01)' > "$w/data/projects.md"
+  gh_fixture "$w/gh.1.json" rollup=null
+  want="project has no PR CI and its merger lands it; fm-park does not apply. fm-tree-park returns the slot after handoff."
+  rm -f "$w/gh.count"
+  out=$(run_park "$w" gate lane 2>&1) || rc=$?
+  [ "$rc" = 3 ] || fail "merger-ci-none: gate exit $rc, wanted 3 (unclean): $out"
+  case "$out" in *"unclean: $want"*) ;; *) fail "merger-ci-none: wrong refusal text: $out" ;; esac
+  case "$out" in *"CI is none"*) fail "merger-ci-none: the old wording stayed: $out" ;; esac
+  # Another CI state on such a project is still reported as it was.
+  gh_fixture "$w/gh.1.json" 'rollup="PENDING"'
+  rm -f "$w/gh.count"
+  out=$(run_park "$w" gate lane 2>&1) || true
+  case "$out" in *"CI is pending"*) ;; *) fail "merger-ci-none: a pending CI lost its reason: $out" ;; esac
+  # This home's own merger, or no merger binding, keeps the old wording.
+  printf '%s\n' '- project [no-mistakes] - fixture (added 2026-01-01)' > "$w/data/projects.md"
+  gh_fixture "$w/gh.1.json" rollup=null
+  expect_unclean "$w" own-merger-ci-none "CI is none"
+  pass "a project whose merger is another home refuses a no-CI lane with the fm-tree-park wording; every other case keeps its reason"
+}
+
 fm_test_run \
   test_github_gate_clean_and_each_unclean_condition \
+  test_no_ci_refusal_names_fm_tree_park_for_another_homes_merger \
   test_github_gate_uses_merge_guard_check_supersession \
   test_github_gate_refuses_until_every_required_check_reports \
   test_github_gate_refuses_until_every_listed_check_reports \
