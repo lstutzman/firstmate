@@ -3454,6 +3454,30 @@ test_no_run_idle_pane_paused() {
   pass "no run + idle pane on a paused: status reports state: paused with its reason"
 }
 
+# A verified captain-held line is the supervisor's annotation on the worker's own
+# latest line, not the worker's state: a paused worker still reads paused (with the
+# held key in the detail) and a finished lane still reads done.
+test_captain_held_line_reads_the_workers_own_state() {
+  reset_fakes
+  local d; d=$(new_case captain-held-own)
+  make_repo_on_branch "$d/wt" fm/feat-held
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-held.meta" "window=fm:fm-feat-held" "worktree=$d/wt" "kind=ship" "harness=claude"
+  printf 'paused: holding for the upstream tool release\ncaptain-held [key=k-held]: tracked by captain-task\n' > "$d/state/feat-held.status"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" feat-held
+  local out; out=$(run_crew_state "$d" feat-held)
+  assert_contains "$out" "state: paused" "a captain-held line over a paused worker reads paused"
+  assert_contains "$out" "holding for the upstream tool release" "the worker's own reason is the detail"
+  assert_contains "$out" "k-held" "the held key stays in the detail"
+  printf 'done: finished the work\ncaptain-held [key=k-held]: tracked by captain-task\n' > "$d/state/feat-held.status"
+  out=$(run_crew_state "$d" feat-held)
+  assert_contains "$out" "state: done" "a done lane under a hold still reads done"
+  assert_contains "$out" "k-held" "the held key stays in the detail of a done lane"
+  pass "a captain-held line reads the worker's own latest state and keeps the held key"
+}
+
 test_secondmate_open_block_survives_unrelated_append() {
   reset_fakes
   local d out suffix gen
@@ -7264,6 +7288,7 @@ test_no_run_herdr_idle_agent_status_and_idle_record_stays_idle
 test_no_run_idle_pane_uses_log
 test_no_run_idle_pane_uses_keyed_log
 test_no_run_idle_pane_paused
+test_captain_held_line_reads_the_workers_own_state
 test_no_run_idle_pane_custom_paused_verb
 test_no_run_idle_secondmate_resolved_event_not_state
 test_dead_window_ignores_stale_status_log

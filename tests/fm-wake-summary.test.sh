@@ -392,6 +392,38 @@ test_stale_on_a_declared_pause() {
   pass "a stale on a declared pause is no-action; a due recheck, a working crew and an unknown window are not"
 }
 
+# A task held for the captain: the held line is the supervisor's annotation, so the stale
+# rule judges the worker's own latest line. A paused worker's stale wake is no-action, a done
+# lane stays ACTION (it needs cleanup), and the long-cadence recheck stays ACTION.
+test_stale_on_a_captain_held_task() {
+  local d state out rc=0 held
+  held='stale: fm:fm-ch1 (paused 3600s, awaiting external - declared pause, rechecked on a long cadence not a wedge; confirm the wait still holds)'
+  d=$(make_case stale-held); state="$d/state"
+  printf 'window=fm:fm-ch1\n' > "$state/ch1.meta"
+  printf 'paused [cause=external]: waiting on upstream\ncaptain-held [key=k1]: tracked by captain-task\n' > "$state/ch1.status"
+  crew_state "$state" ch1 'state: paused · source: status-log · waiting on upstream · held k1'
+  out=$(classify "$state" "$(row 4 stale fm:fm-ch1 "$held")") || rc=$?
+  assert_equals 0 "$rc" "a paused worker under a hold: exit"
+  assert_contains "$out" "#4 stale fm:fm-ch1: no-action" "a paused worker under a hold is no-action"
+
+  rc=0; out=$(classify "$state" "$(row 4 stale fm:fm-ch1 'stale: fm:fm-ch1 (captain-held 90000s, awaiting the captain - verified hold transfer, rechecked on a long cadence not a wedge; answer the held decision or release the hold)')") || rc=$?
+  assert_equals 1 "$rc" "the long-cadence recheck: exit"
+  assert_contains "$out" "ACTION" "the long-cadence captain-held recheck stays ACTION"
+
+  printf 'done: finished\ncaptain-held [key=k1]: tracked by captain-task\n' > "$state/ch1.status"
+  crew_state "$state" ch1 'state: done · source: status-log · finished · held k1'
+  rc=0; out=$(classify "$state" "$(row 4 stale fm:fm-ch1 "$held")") || rc=$?
+  assert_equals 1 "$rc" "a done lane under a hold: exit"
+  assert_contains "$out" "ACTION - state: done" "a done lane under a hold stays ACTION"
+  # Signal rows are unchanged: a newest captain-held line is still not a pause.
+  printf 'paused [cause=external]: waiting on upstream\ncaptain-held [key=k1]: tracked by captain-task\n' > "$state/ch1.status"
+  crew_state "$state" ch1 'state: paused · source: status-log · waiting on upstream · held k1'
+  rc=0; out=$(classify "$state" "$(row 5 signal ch1.status 'status: ch1')") || rc=$?
+  assert_equals 1 "$rc" "a signal row on a captain-held newest line: exit"
+  assert_contains "$out" "ACTION - newest status line is not a pause" "a signal row on a captain-held line stays ACTION"
+  pass "a stale on a captain-held task judges the worker's own line; the long recheck and a done lane stay ACTION"
+}
+
 # --- check: merge landed --------------------------------------------------
 
 test_merge_landed() {
@@ -1234,6 +1266,7 @@ test_signal_on_an_unread_pause_needs_action
 test_turn_ended_inside_a_watched_job_wait_folds_and_every_other_case_wakes
 test_signal_refusals
 test_stale_on_a_declared_pause
+test_stale_on_a_captain_held_task
 test_merge_landed
 test_office_lane_delivery
 test_other_rows_need_action

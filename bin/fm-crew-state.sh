@@ -188,7 +188,10 @@
 #      reading that row could not be bound to, so a single line never labels one
 #      run's outcome with another run's identity, and never asserts a second,
 #      earlier run the unbindable row does not prove.
-#   3. Reconcile the status log through fm-classify-lib.sh's status_current_line:
+#   3. Reconcile the status log through fm-classify-lib.sh's status_current_line
+#      (when that line is a verified `captain-held` annotation, the worker's own
+#      latest line from last_crew_status_line decides the state and the held key
+#      is appended to the detail):
 #      open decisions survive unrelated events and continuation prose cannot
 #      hide a declaration. Ship/scout terminal declarations supersede stale log
 #      decisions. If it says needs-decision/blocked but
@@ -288,6 +291,7 @@ SEP=' · '
 emit() {  # <state> <source> [detail]
   local line="state: $1${SEP}source: $2"
   [ -n "${3:-}" ] && line="$line${SEP}$3"
+  [ -n "${HELD_DETAIL:-}" ] && line="$line${SEP}$HELD_DETAIL"
   printf '%s\n' "$line"
   exit 0
 }
@@ -421,6 +425,15 @@ map_log_state() {  # <line>
 }
 
 LOG_LINE=$(status_current_line "$LOG" "$KIND")
+# A verified captain-held line is the supervisor's annotation, not the worker's state: judge the
+# worker's own latest line (a paused worker reads paused, a finished lane reads done) and keep the
+# held key in the detail.
+HELD_DETAIL=
+if status_is_captain_held "$LOG_LINE"; then
+  HELD_KEY=$(status_line_decision_key "$LOG_LINE")
+  HELD_DETAIL="captain-held${HELD_KEY:+ [key=$HELD_KEY]}"
+  LOG_LINE=$(last_crew_status_line "$LOG")
+fi
 LOG_VERB=$(status_line_verb "$LOG_LINE")
 
 # --- remote secondmate: the true source is the remote endpoint ---------------
