@@ -11,12 +11,12 @@ Each run reads Top of Mind once over HTTPS; the progress script's header owns en
 A fetch or payload failure adds a `Top of Mind coverage-incomplete` entry and contributes no asks from that source; the officer never reuses cached asks or blocks other discovery on that failure.
 Each row's `kind` is `ask` or `statement`; a row without `kind` is an ask, and any other value fails payload validation.
 A statement never becomes a start candidate, supplies no `requested-feature` authority, and names no requested roots; it only adds evidence to work it matches.
-Before any ask can become a start candidate, deterministic rules (no model) list it as excluded with a reason when it is one of these:
+Before any ask can become a start candidate, deterministic rules (no model) list it as excluded with a reason, or drop it if it is a Captain's Log card button label, when it is one of these:
 - A `Start fix: a tool agents need is missing ...` ask (a tool or CLI gap) is a friction finding: it is listed as routed to the friction lane and never starts as a requested feature.
 - An answer or dismissal, not an ask: a bare yes, no or ok, `never mind`, or ignore, disregard, skip or drop followed by this, that, it, these or those and then punctuation or the end (for example `Ignore this, its not a big deal`); `Skip flaky retries` or `Drop the unused cache` is an ordinary ask.
 - A question: text that ends with `?`, opens with why, what, how, when, where or who followed by a verb such as is, are, do or can, or opens with is, are or should followed by a subject such as we, you, it or this; an imperative such as `Do the calculator rework next` is an ordinary ask.
-- An approval or merge word (approve or merge followed by `PR`, `#<number>`, a Linear identifier such as `PC-123` or a commit SHA, a whole reply such as `approved`, `Approved, thanks` or `Merge it`, `lgtm`, or `ship it`; `Merge the two dashboards` is an ordinary ask): it joins the PR or work it matches as evidence and supplies no authority, and one that matches nothing is listed, never started.
-- A Captain's Log reply: an ask said only on the Captain's Log, with no recorded work or links, that does not start `Start fix`; it is also listed in `log_replies` for judgement.
+- An approval or merge word (approve or merge followed by `PR`, `#<number>`, a Linear identifier such as `PC-123` or a commit SHA, a whole reply such as `approved`, `Approved, thanks` or `Merge it`, `lgtm`, or `ship it`; `Merge the two dashboards` is an ordinary ask): it joins the PR or work it matches as evidence and supplies no authority, and one that matches nothing is listed, never started; a card button label worded as an approval, such as `(A) Merge PR #12`, is an approval too, so the leading `(A)` or `(1)` marker is ignored when matching.
+- A Captain's Log reply: an ask said only on the Captain's Log, with no recorded work or links, that does not start `Start fix` and is not an approval or merge word or a `statement`; it is excluded and also listed in `log_replies` for judgement. A card button label said only there with no work or links (option text that starts with one letter or a one- or two-digit number in parentheses, such as `(A)` or `(1)`, then a space and text, or exactly `Accept all recommendations`, in any case) is dropped at intake before every other rule unless it is a `statement` or an approval, button-worded or not, which still joins its work: it appears in no digest section and is counted only in `log_replies_dropped`.
 - A duplicate: a later ask in the same run whose normalised title equals an earlier ask's (work already recorded is covered by the join rules below).
 When a rule is unsure, the ask is listed rather than started.
 Every `not-started` ask and every `under-way` or `waiting` ask is checked against current home records and open PRs.
@@ -164,11 +164,12 @@ The dated JSON file contains the complete discovery report under [progress-run.s
 | `excluded` | Evidence that prevents a new start, including existing cards and incomplete discovery |
 | `unclassified` | Count of open items with no recorded start class; they are not listed |
 | `declined` | Count of start requests not re-sent because their target home declined them with unchanged evidence (see below) |
+| `log_replies_dropped` | Count of Captain's Log card button labels dropped at intake; the Markdown digest's Coverage section names it when it is not 0 |
 | `unanswered` | Count of start requests delivered to a `start-home` office more than 6 hours ago with no recorded outcome (see [Outcomes](#outcomes)) |
 | `filler` | The extra discovery pass, or `null` |
 | `coverage` | Read failures or unsupported inputs; an empty array means all configured sources were read |
 | `top_of_mind` | One line per fresh Top of Mind ask: the ask and its start request or the reason it is listed instead |
-| `log_replies` | Top of Mind asks said only on the Captain's Log with no work or links, each `{id, words}`; they are never started automatically, are also listed in `excluded`, and the digest lists them under "Captain's Log replies, not started automatically: judge each" so a new directive gets a judgement |
+| `log_replies` | Top of Mind asks said only on the Captain's Log with no work or links and no button label, each `{id, words}`; they are never started automatically, are also listed in `excluded`, and the digest lists them under "Captain's Log replies, not started automatically: judge each" so a new directive gets a judgement |
 | `linear_coverage` | Linear discovery counts described under [Progress officer](#progress-officer) |
 
 Each work record has `id`, `title`, `owner_home`, nullable `linear_id`, all linked `linear_ids`, nullable `authorising_class`, nullable `tag_source`, `reason`, `evidence`, numeric `priority` (0 means unspecified), nullable `rank`, and nullable `execute`.

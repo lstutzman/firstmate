@@ -2701,6 +2701,14 @@ test_top_of_mind_false_starts() {
 {"rows":[
 {"id":"keep","words":"(1) Keep it as it is","status":"not-started","kind":"ask","work":[],"links":[],
  "said":[{"words":"(1) Keep it as it is","at":"2026-12-16T20:39:20.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"btn-letter","words":"(A) Yes, turn it on (recommended)","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"(A) Yes, turn it on (recommended)","at":"2026-12-26T08:00:00.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"btn-num","words":"(2) Move prod deploys to our runners","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"(2) Move prod deploys to our runners","at":"2026-12-26T08:00:00.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"btn-all","words":"Accept all recommendations","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"Accept all recommendations","at":"2026-12-26T08:00:00.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"btn-appr","words":"(A) Approve PC-72","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"(A) Approve PC-72","at":"2026-12-26T08:00:00.000Z","place":"Captain's Log","home":"main"}]},
 {"id":"cost","words":"66 gbp for 100 houses is not a sustainable cost","status":"not-started","kind":"ask","work":[],"links":[],
  "said":[{"words":"66 gbp for 100 houses is not a sustainable cost","at":"2026-12-10T07:26:18.000Z","place":"Captain's Log","home":"main"}]},
 {"id":"agency","words":"I only said no personal details. I did not say to not keep agency details. Start keeping agency details","status":"not-started","kind":"ask","work":[],"links":[],
@@ -2708,27 +2716,47 @@ test_top_of_mind_false_starts() {
 {"id":"drain","words":"For this drain, get the open count to 0 before we start anything else. After that resume the SDLC speed suite items","status":"under-way","kind":"ask","work":[],"links":[],
  "said":[{"words":"x","at":"2026-12-05T12:34:00.000Z","place":"chat, relayed by main","home":"slarti"}]},
 {"id":"fresh","words":"Add a retry to the export job","status":"not-started","kind":"ask","work":[],"links":[],
- "said":[{"words":"x","at":"2026-12-16T09:00:00.000Z","place":"chat","home":"main"}]}]}
+ "said":[{"words":"x","at":"2026-12-16T09:00:00.000Z","place":"chat","home":"main"}]},
+{"id":"log-appr","words":"Approved PC-72","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"Approved PC-72","at":"2026-12-16T10:00:00.000Z","place":"Captain's Log","home":"main"}]},
+{"id":"log-stmt","words":"PC-72 crashes the export for every member","status":"not-started","kind":"statement","work":[],"links":[],
+ "said":[{"words":"PC-72 crashes the export for every member","at":"2026-12-16T11:00:00.000Z","place":"Captain's Log","home":"main"}]}]}
 JSON
   run_progress >/dev/null || fail 'false-start run failed'
   assert_equals 'PC-72 fresh' "$(jq -r '[.start_requests[].id] | sort | join(" ")' "$file")" \
     'only the real open ask and the unrelated Bug start'
   local reasons
   reasons="$(jq -r '.excluded[] | .id + "=" + .reason' "$file")"
-  assert_contains "$reasons" 'keep=Not a work item: a reply to a Captain' 'a Captain'"'"'s Log reply is not an ask'
-  assert_contains "$reasons" 'cost=Not a work item: a reply to a Captain' 'a Captain'"'"'s Log statement is not an ask'
-  assert_contains "$reasons" 'agency=Not a work item: a reply to a Captain' 'a routed Captain'"'"'s Log reply is not an ask'
+  assert_contains "$reasons" 'cost=Not a work item: a reply to a Captain' 'a free-text Captain'"'"'s Log reply is listed, not started'
+  assert_contains "$reasons" 'agency=Not a work item: a reply to a Captain' 'a routed free-text Captain'"'"'s Log reply is listed, not started'
   assert_contains "$reasons" 'drain=Already under way' 'an under-way ask never starts'
   assert_contains "$(jq -r '.asks_for_lee[] | .id + "=" + .reason' "$file")" 'ta-rescrub-call=Lee'"'"'s call' \
     'a call row is listed for Lee, not started'
   assert_contains "$(jq -r '.asks_for_lee[] | .id + "=" + .reason' "$file")" 'archive-rescrub=Outside automatic-start authority: re-scrub' \
     'a re-scrub is reserved for Lee, not started'
+  local digest
+  digest="$(cat "$WORLD_HOME/data/officers/progress/$DATE.md")"
+  assert_not_contains "$digest" '(A) Yes, turn it on' 'a lettered button label is in no digest section'
+  assert_not_contains "$digest" '(2) Move prod deploys' 'a numbered button label is in no digest section'
+  assert_not_contains "$digest" 'Accept all recommendations' 'the accept-all tap is in no digest section'
+  assert_not_contains "$digest" '(1) Keep it as it is' 'a numbered button label is in no digest section'
+  assert_equals '4' "$(jq -r '.log_replies_dropped' "$file")" 'every dropped button label is counted'
+  assert_contains "$digest" "- Captain's Log card replies dropped: 4" 'the digest Coverage names the dropped-reply count'
   local replies
   replies="$(sed -n '/^## Captain'"'"'s Log replies, not started automatically: judge each$/,/^## /p' "$WORLD_HOME/data/officers/progress/$DATE.md")"
   assert_contains "$replies" '- agency: I only said no personal details. I did not say to not keep agency details. Start keeping agency details' \
-    'a Captain'"'"'s Log reply that may be a directive is listed for judgement'
-  assert_contains "$replies" '- keep: (1) Keep it as it is' 'every Captain'"'"'s Log reply is listed'
+    'a free-text Captain'"'"'s Log reply that may be a directive is listed for judgement'
+  assert_contains "$replies" '- cost: 66 gbp for 100 houses is not a sustainable cost' 'a free-text card reply is listed for judgement'
+  assert_not_contains "$replies" 'btn-' 'a button label is not listed for judgement'
   assert_not_contains "$replies" 'fresh' 'a chat ask is not listed as a Captain'"'"'s Log reply'
+  assert_contains "$digest" 'Add a retry to the export job' 'a real ask is still in the digest'
+  assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: log-appr - Approved PC-72' \
+    'a Captain'"'"'s Log approval still joins its work as evidence'
+  assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: btn-appr - (A) Approve PC-72' \
+    'an approval-worded Captain'"'"'s Log button label still joins its work as evidence and is not dropped'
+  assert_not_contains "$replies" 'btn-appr' 'an approval-worded button label is not listed for judgement'
+  assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: log-stmt - PC-72 crashes the export for every member' \
+    'a Captain'"'"'s Log statement still joins its work as evidence and is not dropped'
   pass 'progress: Top of Mind answers, under-way asks and Lee calls are never starts'
 }
 

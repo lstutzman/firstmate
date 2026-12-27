@@ -179,6 +179,9 @@ APPROVAL_ASK = re.compile(r"^(?:(?:approved?|merged?)\s+(?:the\s+)?(?:pr\b|#\d|[
                           r"|(?:approved?|merged?)(?:\s+(?:it|this|that))?[\s.!,]*(?:(?:thanks|thank you|ok|okay)[\s.!]*)?$)", re.I)
 
 
+OPTION_MARKER = re.compile(r"^\((?:[A-Za-z]|\d{1,2})\)\s+")
+
+
 def ask_skip(text):
     """Why a Top of Mind ask is not startable work: (reason, kind) or (None, None); approvals may still join work."""
     text = " ".join(text.split())
@@ -188,9 +191,13 @@ def ask_skip(text):
         return "Not a work item: an answer or dismissal, not an ask", "answer"
     if text.endswith("?") or QUESTION_ASK.match(text):
         return "Not a work item: a question", "question"
-    if APPROVAL_ASK.match(text):
+    if APPROVAL_ASK.match(OPTION_MARKER.sub("", text)):
         return "Not a new start: an approval or merge word for existing work", "approval"
     return None, None
+
+
+# A card button's option text ("(A) Yes, turn it on", "(2) Move prod deploys") or the all-recommendations tap.
+BUTTON_LABEL = re.compile(r"^(?:\((?:[A-Za-z]|\d{1,2})\)\s+\S|accept all recommendations$)", re.I)
 
 
 def reply_skip(ask):
@@ -1110,7 +1117,7 @@ def top_of_mind_items(asks, rows, issues, prs, homes):
 def judge(snapshots, issues, requested, prs, problems, team, unchecked, blockers, top_of_mind=(), repo_gaps=None, repos=(), teams=()):
     doc = {"schema_version": 1, "source": "progress-officer", "doing": [], "done": [],
            "start_requests": [], "asks_for_lee": [], "excluded": [], "log_replies": [], "unclassified": 0,
-           "filler": None, "coverage": problems}
+           "log_replies_dropped": 0, "filler": None, "coverage": problems}
     team_id = re.compile(r"\b(?:%s)-\d+\b" % "|".join(map(re.escape, teams or (team,))))
     rows = [row for snapshot in snapshots for row in snapshot["rows"]]
     homes = [snapshot["home"] for snapshot in snapshots] or ["unknown"]
@@ -1123,6 +1130,12 @@ def judge(snapshots, issues, requested, prs, problems, team, unchecked, blockers
         doc["excluded"].append(row)
 
     for ask in top_of_mind:
+        if (ask.get("kind") != "statement" and reply_skip(ask) and BUTTON_LABEL.match(" ".join(ask["words"].split()))
+                and ask_skip(ask["words"])[1] != "approval"):
+            # A card button's label is not an ask: it is in no digest section and only in the dropped count.
+            # One worded as an approval ("(A) Merge PR #12") still joins its work as evidence.
+            doc["log_replies_dropped"] += 1
+            continue
         reason = non_work(ask["words"], free_text=True)
         kind = None
         if not reason and ask.get("kind") != "statement":
@@ -2078,6 +2091,8 @@ def render_md(doc):
                  "%(rate_limit_retries)d rate-limit retries, "
                  "%(descriptions_truncated)d listed descriptions truncated, "
                  "%(unverified_starts)d start candidates unverified." % stats)
+    if doc["log_replies_dropped"]:
+        lines.append("- Captain's Log card replies dropped: %d" % doc["log_replies_dropped"])
     if not doc["coverage"]:
         lines.append("- All configured sources read.")
     return "\n".join(lines) + "\n"
