@@ -16,7 +16,7 @@ Before any ask can become a start candidate, deterministic rules (no model) list
 - An answer or dismissal, not an ask: a bare yes, no or ok, `never mind`, or ignore, disregard, skip or drop followed by this, that, it, these or those and then punctuation or the end (for example `Ignore this, its not a big deal`); `Skip flaky retries` or `Drop the unused cache` is an ordinary ask.
 - A question: text that ends with `?`, opens with why, what, how, when, where or who followed by a verb such as is, are, do or can, or opens with is, are or should followed by a subject such as we, you, it or this; an imperative such as `Do the calculator rework next` is an ordinary ask.
 - An approval or merge word (approve or merge followed by `PR`, `#<number>`, a Linear identifier such as `PC-123` or a commit SHA, a whole reply such as `approved`, `Approved, thanks` or `Merge it`, `lgtm`, or `ship it`; `Merge the two dashboards` is an ordinary ask): it joins the PR or work it matches as evidence and supplies no authority, and one that matches nothing is listed, never started.
-- A Captain's Log reply: an ask said only on the Captain's Log, with no recorded work or links, that does not start `Start fix`; it is dropped at intake and appears in no digest section or count.
+- A Captain's Log reply: an ask said only on the Captain's Log, with no recorded work or links, that does not start `Start fix` and is not an approval or merge word or a `statement`; it is dropped at intake, appears in no digest section, and is counted only in `log_replies_dropped`.
 - A duplicate: a later ask in the same run whose normalised title equals an earlier ask's (work already recorded is covered by the join rules below).
 When a rule is unsure, the ask is listed rather than started.
 Every `not-started` ask and every `under-way` or `waiting` ask is checked against current home records and open PRs.
@@ -164,6 +164,7 @@ The dated JSON file contains the complete discovery report under [progress-run.s
 | `excluded` | Evidence that prevents a new start, including existing cards and incomplete discovery |
 | `unclassified` | Count of open items with no recorded start class; they are not listed |
 | `declined` | Count of start requests not re-sent because their target home declined them with unchanged evidence (see below) |
+| `log_replies_dropped` | Count of Captain's Log card replies dropped at intake; the Markdown digest's Coverage section names it when it is not 0 |
 | `unanswered` | Count of start requests delivered to a `start-home` office more than 6 hours ago with no recorded outcome (see [Outcomes](#outcomes)) |
 | `filler` | The extra discovery pass, or `null` |
 | `coverage` | Read failures or unsupported inputs; an empty array means all configured sources were read |

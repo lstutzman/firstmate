@@ -17,6 +17,7 @@
     "unclassified": {"type": "integer", "minimum": 0},
     "declined": {"type": "integer", "minimum": 0},
     "unanswered": {"type": "integer", "minimum": 0},
+    "log_replies_dropped": {"type": "integer", "minimum": 0},
     "coverage": {"type": "array", "items": {"type": "string"}},
     "top_of_mind": {"type": "array", "items": {"type": "string"}},
     "linear_coverage": {

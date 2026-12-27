@@ -2708,7 +2708,9 @@ test_top_of_mind_false_starts() {
 {"id":"drain","words":"For this drain, get the open count to 0 before we start anything else. After that resume the SDLC speed suite items","status":"under-way","kind":"ask","work":[],"links":[],
  "said":[{"words":"x","at":"2026-12-05T12:34:00.000Z","place":"chat, relayed by main","home":"slarti"}]},
 {"id":"fresh","words":"Add a retry to the export job","status":"not-started","kind":"ask","work":[],"links":[],
- "said":[{"words":"x","at":"2026-12-16T09:00:00.000Z","place":"chat","home":"main"}]}]}
+ "said":[{"words":"x","at":"2026-12-16T09:00:00.000Z","place":"chat","home":"main"}]},
+{"id":"log-appr","words":"Approved PC-72","status":"not-started","kind":"ask","work":[],"links":[],
+ "said":[{"words":"Approved PC-72","at":"2026-12-16T10:00:00.000Z","place":"Captain's Log","home":"main"}]}]}
 JSON
   run_progress >/dev/null || fail 'false-start run failed'
   assert_equals 'PC-72 fresh' "$(jq -r '[.start_requests[].id] | sort | join(" ")' "$file")" \
@@ -2729,6 +2731,10 @@ JSON
   assert_not_contains "$digest" 'Start keeping agency details' 'a routed Captain'"'"'s Log reply is in no digest section'
   assert_not_contains "$digest" 'a reply to a Captain' 'no row carries the card-reply reason'
   assert_contains "$digest" 'Add a retry to the export job' 'a real ask is still in the digest'
+  assert_equals '3' "$(jq -r '.log_replies_dropped' "$file")" 'every dropped Captain'"'"'s Log card reply is counted'
+  assert_contains "$digest" "- Captain's Log card replies dropped: 3" 'the digest Coverage names the dropped-reply count'
+  assert_contains "$(jq -r '.start_requests[] | select(.id == "PC-72") | .evidence[]' "$file")" 'Top of Mind: log-appr - Approved PC-72' \
+    'a Captain'"'"'s Log approval still joins its work as evidence'
   pass 'progress: Top of Mind answers, under-way asks and Lee calls are never starts'
 }
 

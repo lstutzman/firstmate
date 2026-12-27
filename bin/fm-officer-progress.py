@@ -1110,7 +1110,7 @@ def top_of_mind_items(asks, rows, issues, prs, homes):
 def judge(snapshots, issues, requested, prs, problems, team, unchecked, blockers, top_of_mind=(), repo_gaps=None, repos=(), teams=()):
     doc = {"schema_version": 1, "source": "progress-officer", "doing": [], "done": [],
            "start_requests": [], "asks_for_lee": [], "excluded": [], "unclassified": 0,
-           "filler": None, "coverage": problems}
+           "log_replies_dropped": 0, "filler": None, "coverage": problems}
     team_id = re.compile(r"\b(?:%s)-\d+\b" % "|".join(map(re.escape, teams or (team,))))
     rows = [row for snapshot in snapshots for row in snapshot["rows"]]
     homes = [snapshot["home"] for snapshot in snapshots] or ["unknown"]
@@ -1123,13 +1123,13 @@ def judge(snapshots, issues, requested, prs, problems, team, unchecked, blockers
         doc["excluded"].append(row)
 
     for ask in top_of_mind:
-        if reply_skip(ask):
-            # Lee's reply to a Captain's Log card is not an ask: it is in no digest section and no count.
-            continue
         reason = non_work(ask["words"], free_text=True)
         kind = None
         if not reason and ask.get("kind") != "statement":
             reason, kind = ask_skip(ask["words"])
+        if kind != "approval" and ask.get("kind") != "statement" and reply_skip(ask):
+            doc["log_replies_dropped"] += 1
+            continue
         if kind == "approval":
             reason = None
         if not reason:
@@ -2075,6 +2075,8 @@ def render_md(doc):
                  "%(rate_limit_retries)d rate-limit retries, "
                  "%(descriptions_truncated)d listed descriptions truncated, "
                  "%(unverified_starts)d start candidates unverified." % stats)
+    if doc["log_replies_dropped"]:
+        lines.append("- Captain's Log card replies dropped: %d" % doc["log_replies_dropped"])
     if not doc["coverage"]:
         lines.append("- All configured sources read.")
     return "\n".join(lines) + "\n"
