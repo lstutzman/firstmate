@@ -41,7 +41,13 @@ TAIL_RE = re.compile(
 URL_TAIL_RE = re.compile(r"\s*https://\S+\s*$")
 REPO_RE = re.compile(r"\(repo: ([^)]*)\)")
 LINEAR_RE = re.compile(r"\b([A-Z][A-Z0-9]*-\d+)\b")
-STATUS_RE = re.compile(r"^([a-z][a-z-]*)((?:\s*(?:\[[^\]]*\]|corr=[0-9a-fA-F]{16}))*)\s*:\s*(.*)$")
+# State, then tags, then the note after ": ". A line whose tags are followed by
+# plain text with no ": " (FLEET-1030) takes the text after the last tag as its note.
+STATUS_TAG = r"(?:\[[^\]]*\]|corr=[0-9a-fA-F]{16})"
+STATUS_RE = re.compile(
+    r"^([a-z][a-z-]*)((?:\s*" + STATUS_TAG + r")*)\s*:\s*(.*)$"
+    r"|^([a-z][a-z-]*)((?:\s*" + STATUS_TAG + r")+)\s+(\S.*)$"
+)
 STATUS_STAMP_RE = re.compile(r"\[(?:at=(\d{9,11})|[^\]]*)\]")
 WAIT_STATES = ("paused", "blocked", "needs-decision")
 CREW_RE = re.compile(r"^state: (\S+) · source: (\S+)(?: · (.*))?$")
@@ -143,7 +149,7 @@ def status_events(path):
             for line in fh:
                 m = STATUS_RE.match(line.rstrip("\n"))
                 if m:
-                    state, tags, note = m.groups()
+                    state, tags, note = m.groups()[:3] if m.group(1) else m.groups()[3:]
                     stamp = next((value for value in STATUS_STAMP_RE.findall(tags) if value), None)
                     events.append((state, int(stamp) if stamp else None, note))
     except OSError:

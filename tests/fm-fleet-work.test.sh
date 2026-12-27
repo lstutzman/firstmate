@@ -412,6 +412,24 @@ test_watcher_exports_on_its_cadence_without_overlap() {
   pass "the watcher exports on its cadence, never overlaps, and 0 turns it off"
 }
 
+test_wait_line_without_colon_keeps_whole_note_and_progress() {
+  local h w
+  h=$(make_home nocolon)
+  add_task "$h" wait-z kind=ship spawn_gen=s1796600000.1.1
+  # No ': ' after the tag block, and a colon later in the text (FLEET-1030).
+  printf 'paused [at=1796699000] [wait=job] Full E2E on the served tip (started 14:33:13Z, head 4cd01d7880)\n' > "$h/state/wait-z.status"
+  run_export "$h" || fail "export"
+  w=$(jq -c '.workers[] | select(.task == "wait-z")' "$h/state/fleet-work.json")
+  [ "$(jq -r .state_note <<<"$w")" = "Full E2E on the served tip (started 14:33:13Z, head 4cd01d7880)" ] \
+    || fail "note must be the whole text after the tags: $(jq -r .state_note <<<"$w")"
+  [ "$(jq -r .last_progress_at <<<"$w")" = "$(date -u -d @1796699000 +%Y-%m-%dT%H:%M:%SZ)" ] \
+    || fail "a lone paused wait line is the newest progress: $(jq -r .last_progress_at <<<"$w")"
+  printf 'paused [at=1796699100] [wait=job]: kept: whole\n' > "$h/state/wait-z.status"
+  run_export "$h" || fail "export"
+  [ "$(jq_get "$h" '.workers[] | select(.task == "wait-z") | .state_note')" = "kept: whole" ] || fail "colon form keeps text after later colons"
+  pass "a wait line with no colon after its tags keeps its whole note and counts as progress"
+}
+
 fm_test_run \
   test_empty_home_writes_valid_empty_feed \
   test_secondmate_home_names_its_id \
@@ -430,4 +448,5 @@ fm_test_run \
   test_error_marker_follows_failure_and_clears_on_success \
   test_real_crew_state_reads_a_task_whose_worktree_is_gone \
   test_declared_wait_survives_gone_endpoint_until_resolved \
-  test_watcher_exports_on_its_cadence_without_overlap
+  test_watcher_exports_on_its_cadence_without_overlap \
+  test_wait_line_without_colon_keeps_whole_note_and_progress
