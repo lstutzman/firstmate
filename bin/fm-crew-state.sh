@@ -190,8 +190,9 @@
 #      earlier run the unbindable row does not prove.
 #   3. Reconcile the status log through fm-classify-lib.sh's status_current_line
 #      (when that line is a verified `captain-held` annotation, the worker's own
-#      latest line from last_crew_status_line decides the state and the held key
-#      is appended to the detail):
+#      latest line from last_crew_unheld_status_line, past the questions the hold
+#      took over, decides the state and the held key is appended to the detail;
+#      with no such line the captain-held line stands):
 #      open decisions survive unrelated events and continuation prose cannot
 #      hide a declaration. Ship/scout terminal declarations supersede stale log
 #      decisions. If it says needs-decision/blocked but
@@ -426,13 +427,16 @@ map_log_state() {  # <line>
 
 LOG_LINE=$(status_current_line "$LOG" "$KIND")
 # A verified captain-held line is the supervisor's annotation, not the worker's state: judge the
-# worker's own latest line (a paused worker reads paused, a finished lane reads done) and keep the
-# held key in the detail.
+# worker's own latest line past the questions the hold took over (a paused worker reads paused, a
+# finished lane reads done) and keep the held key in the detail.
 HELD_DETAIL=
 if status_is_captain_held "$LOG_LINE"; then
-  HELD_KEY=$(status_line_decision_key "$LOG_LINE")
-  HELD_DETAIL="captain-held${HELD_KEY:+ [key=$HELD_KEY]}"
-  LOG_LINE=$(last_crew_status_line "$LOG")
+  CREW_LINE=$(last_crew_unheld_status_line "$LOG")
+  if [ -n "$CREW_LINE" ]; then
+    HELD_KEY=$(status_line_decision_key "$LOG_LINE")
+    HELD_DETAIL="captain-held${HELD_KEY:+ [key=$HELD_KEY]}"
+    LOG_LINE=$CREW_LINE
+  fi
 fi
 LOG_VERB=$(status_line_verb "$LOG_LINE")
 
@@ -1720,7 +1724,7 @@ if [ "$KIND" != secondmate ]; then
         if [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
           && fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
           if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] \
-            || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
+            || [ "$(status_crew_unheld_lines "$LOG" | awk 'NF { l = $0 } END { print l }')" != "$LOG_LINE" ]; then
             emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
           fi
           if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" \

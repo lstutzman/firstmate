@@ -406,6 +406,17 @@ test_stale_on_a_captain_held_task() {
   assert_equals 0 "$rc" "a paused worker under a hold: exit"
   assert_contains "$out" "#4 stale fm:fm-ch1: no-action" "a paused worker under a hold is no-action"
 
+  # The commonest transfer: the hold took over the worker's open question, so the worker's
+  # earlier pause is its own line.
+  printf 'paused [cause=external]: waiting on upstream\nneeds-decision [key=k1]: which upstream?\ncaptain-held [key=k1]: tracked by captain-task\n' > "$state/ch1.status"
+  rc=0; out=$(classify "$state" "$(row 4 stale fm:fm-ch1 "$held")") || rc=$?
+  assert_equals 0 "$rc" "a paused worker whose question the hold took over: exit"
+  assert_contains "$out" "#4 stale fm:fm-ch1: no-action" "a question the hold took over is not the worker's newest line"
+  printf 'needs-decision [key=k1]: which upstream?\ncaptain-held [key=k1]: tracked by captain-task\n' > "$state/ch1.status"
+  rc=0; out=$(classify "$state" "$(row 4 stale fm:fm-ch1 "$held")") || rc=$?
+  assert_equals 1 "$rc" "a hold with no earlier worker line: exit"
+  assert_contains "$out" "ACTION" "with no worker line left the captain-held line is judged and stays ACTION"
+
   rc=0; out=$(classify "$state" "$(row 4 stale fm:fm-ch1 'stale: fm:fm-ch1 (captain-held 90000s, awaiting the captain - verified hold transfer, rechecked on a long cadence not a wedge; answer the held decision or release the hold)')") || rc=$?
   assert_equals 1 "$rc" "the long-cadence recheck: exit"
   assert_contains "$out" "ACTION" "the long-cadence captain-held recheck stays ACTION"

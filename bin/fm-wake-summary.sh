@@ -36,8 +36,8 @@
 #         delivered to home <home> inbox: <url>`.
 #     A line carrying a `[handoff=<home>]` tag folds only as a repeat ask, and a merger's paused
 #     PR return (`[key=pr-return-<n>]`) never folds: the parent must relay it. A decision-owned payload (`needs-decision:`) with no unread line stays ACTION.
-#   - stale: the task's crew state is paused and the worker's own newest line (last_crew_status_line,
-#     past any supervisor captain-held annotation) is a pause as above, unless the recheck is due or is
+#   - stale: the task's crew state is paused and the worker's own newest line (last_crew_unheld_status_line,
+#     past any captain-held annotation and the questions it took over) is a pause as above, unless the recheck is due or is
 #     the long-cadence captain-hold recheck. Signal rows still treat a captain-held newest line as not a pause.
 #   - signal `<task>.turn-ended`: the newest status line is a `[wait=job]` pause as above whose
 #     state/<task>.job-wait record has an at= equal to the line's, so the watcher owns the wake
@@ -298,7 +298,8 @@ classify_stale() { # <key> <payload>
   word=$(crew_state_word "$line")
   if [ "$word" != paused ]; then verdict ACTION "$line"; return; fi
   # The worker's own line: a captain-held line is the supervisor's annotation over it.
-  newest=$(last_crew_status_line "$STATE/$task.status")
+  newest=$(last_crew_unheld_status_line "$STATE/$task.status")
+  [ -n "$newest" ] || newest=$(last_status_line "$STATE/$task.status")
   if why=$(pause_line_ok "$newest"); then :; else verdict ACTION "$why"; return; fi
   verdict no-action "declared pause, recheck cadence only; $line"
 }

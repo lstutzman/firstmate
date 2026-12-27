@@ -199,6 +199,46 @@ last_crew_status_line() {  # <status-file>
   printf '%s\n' "${scan##*$'\n'}"
 }
 
+# The crew's own lines in the last FM_CLASSIFY_EVENT_WINDOW_LINES of
+# <status-file>, oldest first: past the resolved and captain-held annotations,
+# and past every needs-decision or blocked line whose decision key a later
+# captain-held line names, because the hold took that question over.
+status_crew_unheld_lines() {  # <status-file>
+  local f=$1 i line verb key held=' ' kept='' resolve captain
+  local -a lines=()
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
+  captain=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
+  while IFS= read -r line || [ -n "$line" ]; do lines+=("$line"); done \
+    < <(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null)
+  for ((i = ${#lines[@]} - 1; i >= 0; i--)); do
+    line=${lines[i]}
+    case "$line" in *:*) status_line_verb "$line" verb ;; *) verb='' ;; esac
+    case "$verb" in
+      "$captain")
+        key=$(status_line_decision_key "$line") && held="$held$key "
+        continue
+        ;;
+      "$resolve") continue ;;
+      needs-decision|blocked)
+        if [ "$held" != ' ' ] && key=$(status_line_decision_key "$line"); then
+          case "$held" in *" $key "*) continue ;; esac
+        fi
+        ;;
+    esac
+    kept=$line$'\n'$kept
+  done
+  printf '%s' "$kept"
+}
+
+# The crew's own latest event under a captain hold: the event scan of
+# status_crew_unheld_lines. Empty when no crew event remains.
+last_crew_unheld_status_line() {  # <status-file>
+  local scan
+  scan=$(status_crew_unheld_lines "$1" | _fm_status_event_scan) || return 0
+  printf '%s\n' "${scan##*$'\n'}"
+}
+
 # 0 when <verb> is exactly one recognized status verb, with no leftover token.
 _fm_status_verb_recognized() {  # <verb>
   case "$1" in

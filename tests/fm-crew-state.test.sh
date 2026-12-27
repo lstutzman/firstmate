@@ -3475,7 +3475,33 @@ test_captain_held_line_reads_the_workers_own_state() {
   out=$(run_crew_state "$d" feat-held)
   assert_contains "$out" "state: done" "a done lane under a hold still reads done"
   assert_contains "$out" "k-held" "the held key stays in the detail of a done lane"
+  printf 'paused: holding for the upstream tool release\nneeds-decision [key=k-held]: which release?\ncaptain-held [key=k-held]: tracked by captain-task\n' > "$d/state/feat-held.status"
+  out=$(run_crew_state "$d" feat-held)
+  assert_contains "$out" "state: paused" "the question the hold took over is not the worker's state"
+  assert_contains "$out" "holding for the upstream tool release" "the worker's earlier pause is the detail"
+  assert_contains "$out" "k-held" "the held key stays in the detail over a closed question"
+  assert_not_contains "$out" "which release?" "the closed question is not the detail"
+  printf 'working: wiring the parser\nneeds-decision [key=k-held]: which release?\ncaptain-held [key=k-held]: tracked by captain-task\n' > "$d/state/feat-held.status"
+  out=$(run_crew_state "$d" feat-held)
+  assert_contains "$out" "wiring the parser" "a working worker under a hold reads its own working line"
+  assert_not_contains "$out" "state: parked" "a question the hold took over does not park the lane"
+  assert_contains "$out" "k-held" "the held key stays in the detail of a working lane"
   pass "a captain-held line reads the worker's own latest state and keeps the held key"
+}
+
+# A Codex done: with a later captain-held annotation has not resumed work: the done head
+# still latches and the lane reads done.
+test_codex_done_under_captain_hold_still_latches() {
+  reset_fakes
+  local d out
+  d=$(codex_local_only_case codex-held codexheld codex 'done: ready in branch fm/codexheld')
+  printf 'captain-held [key=k-held]: tracked by captain-task\n' >> "$d/state/codexheld.status"
+  out=$(run_crew_state "$d" codexheld)
+  assert_contains "$out" "state: done" "a Codex done under a hold reads done"
+  assert_not_contains "$out" "work resumed after done" "a captain-held annotation is not resumed work"
+  grep -q '^local_done_head=' "$d/state/codexheld.meta" \
+    || fail "a Codex done under a hold must still latch its head"
+  pass "a Codex done under a captain hold still reads done and latches its head"
 }
 
 test_secondmate_open_block_survives_unrelated_append() {
@@ -7260,6 +7286,7 @@ test_other_branch_run_ignored
 test_unpushed_ship_done_is_blocked
 test_ready_evidence_state_read_only_reads_the_record
 test_codex_local_only_done_latches_head
+test_codex_done_under_captain_hold_still_latches
 test_codex_done_without_switch_stays_unknown
 test_codex_unfinished_records_no_head
 test_codex_unproven_done_stays_unknown
