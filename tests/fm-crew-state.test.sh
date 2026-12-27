@@ -3454,6 +3454,61 @@ test_no_run_idle_pane_paused() {
   pass "no run + idle pane on a paused: status reports state: paused with its reason"
 }
 
+# A verified captain-held line is the supervisor's annotation on the worker's own
+# latest line, not the worker's state: a paused worker still reads paused (with the
+# held key in the detail) and a finished lane still reads done.
+test_captain_held_line_reads_the_workers_own_state() {
+  reset_fakes
+  local d; d=$(new_case captain-held-own)
+  make_repo_on_branch "$d/wt" fm/feat-held
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-held.meta" "window=fm:fm-feat-held" "worktree=$d/wt" "kind=ship" "harness=claude"
+  printf 'paused: holding for the upstream tool release\ncaptain-held [key=k-held]: tracked by captain-task\n' > "$d/state/feat-held.status"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" feat-held
+  local out; out=$(run_crew_state "$d" feat-held)
+  assert_contains "$out" "state: paused" "a captain-held line over a paused worker reads paused"
+  assert_contains "$out" "holding for the upstream tool release" "the worker's own reason is the detail"
+  assert_contains "$out" "k-held" "the held key stays in the detail"
+  printf 'done: finished the work\ncaptain-held [key=k-held]: tracked by captain-task\n' > "$d/state/feat-held.status"
+  out=$(run_crew_state "$d" feat-held)
+  assert_contains "$out" "state: done" "a done lane under a hold still reads done"
+  assert_contains "$out" "k-held" "the held key stays in the detail of a done lane"
+  printf 'paused: holding for the upstream tool release\nneeds-decision [key=k-held]: which release?\ncaptain-held [key=k-held]: tracked by captain-task\n' > "$d/state/feat-held.status"
+  out=$(run_crew_state "$d" feat-held)
+  assert_contains "$out" "state: paused" "the question the hold took over is not the worker's state"
+  assert_contains "$out" "holding for the upstream tool release" "the worker's earlier pause is the detail"
+  assert_contains "$out" "k-held" "the held key stays in the detail over a closed question"
+  assert_not_contains "$out" "which release?" "the closed question is not the detail"
+  printf 'working: wiring the parser\nneeds-decision [key=k-held]: which release?\ncaptain-held [key=k-held]: tracked by captain-task\n' > "$d/state/feat-held.status"
+  out=$(run_crew_state "$d" feat-held)
+  assert_contains "$out" "wiring the parser" "a working worker under a hold reads its own working line"
+  assert_not_contains "$out" "state: parked" "a question the hold took over does not park the lane"
+  assert_contains "$out" "k-held" "the held key stays in the detail of a working lane"
+  printf 'working: wiring the parser\nneeds-decision [key=k-a]: which parser?\nneeds-decision [key=k-held]: which release?\nresolved [key=k-a]: use the new parser\ncaptain-held [key=k-held]: tracked by captain-task\n' > "$d/state/feat-held.status"
+  out=$(run_crew_state "$d" feat-held)
+  assert_contains "$out" "wiring the parser" "a question a resolve answered is not the worker's state under a hold"
+  assert_not_contains "$out" "state: parked" "an answered question does not park a held lane"
+  assert_not_contains "$out" "which parser?" "the answered question is not the detail"
+  pass "a captain-held line reads the worker's own latest state and keeps the held key"
+}
+
+# A Codex done: with a later captain-held annotation has not resumed work: the done head
+# still latches and the lane reads done.
+test_codex_done_under_captain_hold_still_latches() {
+  reset_fakes
+  local d out
+  d=$(codex_local_only_case codex-held codexheld codex 'done: ready in branch fm/codexheld')
+  printf 'captain-held [key=k-held]: tracked by captain-task\n' >> "$d/state/codexheld.status"
+  out=$(run_crew_state "$d" codexheld)
+  assert_contains "$out" "state: done" "a Codex done under a hold reads done"
+  assert_not_contains "$out" "work resumed after done" "a captain-held annotation is not resumed work"
+  grep -q '^local_done_head=' "$d/state/codexheld.meta" \
+    || fail "a Codex done under a hold must still latch its head"
+  pass "a Codex done under a captain hold still reads done and latches its head"
+}
+
 test_secondmate_open_block_survives_unrelated_append() {
   reset_fakes
   local d out suffix gen
@@ -7236,6 +7291,7 @@ test_other_branch_run_ignored
 test_unpushed_ship_done_is_blocked
 test_ready_evidence_state_read_only_reads_the_record
 test_codex_local_only_done_latches_head
+test_codex_done_under_captain_hold_still_latches
 test_codex_done_without_switch_stays_unknown
 test_codex_unfinished_records_no_head
 test_codex_unproven_done_stays_unknown
@@ -7264,6 +7320,7 @@ test_no_run_herdr_idle_agent_status_and_idle_record_stays_idle
 test_no_run_idle_pane_uses_log
 test_no_run_idle_pane_uses_keyed_log
 test_no_run_idle_pane_paused
+test_captain_held_line_reads_the_workers_own_state
 test_no_run_idle_pane_custom_paused_verb
 test_no_run_idle_secondmate_resolved_event_not_state
 test_dead_window_ignores_stale_status_log
