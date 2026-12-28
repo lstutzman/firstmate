@@ -82,6 +82,8 @@
 #                            renames counted under both names), with no note. Any other shared file keeps the pair
 #                            counted unless the independence-note rule above covers it. Source of the list: PropertyCompass2
 #                            assemble-pile.py (files it merges line by line), kept in step by hand; see docs/officers/lee-rules.json.
+#   file     {path, regex, max_age}  lines of the last 1 MB of one absolute-path file matching the regex; a file that is
+#                            missing, unreadable or modified more than max_age seconds ago (60 to 2592000) is unread
 # A read that fails, times out or answers something unexpected is unread: amber, never a count of 0.
 #
 # Colour (`check` prints it; the page-check officer shows it): derived on every run, never stored.
