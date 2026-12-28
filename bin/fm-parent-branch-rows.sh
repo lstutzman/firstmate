@@ -144,6 +144,7 @@ for dir in "$PROJECTS"/*/; do
   inflight=${head#* in_flight=}
   inflight=${inflight%% *}
   named=0
+  grep '^mark ' "$TMP/cap" > "$TMP/marks" || true
   while IFS=' ' read -r word part branch label; do
     [ "$word" = row ] || continue
     id=${label%% *}
@@ -154,7 +155,7 @@ for dir in "$PROJECTS"/*/; do
       printf '%s\n' "$branch" >> "$TMP/rowbranches"
       continue
     fi
-    mark=$(awk -v b="$branch" '$1 == "mark" && $2 == b { print $3; exit }' "$TMP/cap")
+    mark=$(awk -v b="$branch" '$1 == "mark" && $2 == b { print $3; exit }' "$TMP/marks")
     case "$mark" in 1 | 0) ;; *) mark='?' ;; esac
     printf 'row %s %s %s %s\n' "$part" "$branch" "$mark" "$id" >> "$TMP/body"
     named=$((named + 1))
