@@ -1347,6 +1347,15 @@ _fm_is_pending_reply_held() {  # <key> <note>
   case "$2" in pending-reply-held:*) return 0 ;; *) return 1 ;; esac
 }
 
+# 0 when <status-line> is a keyed pending-reply-held blocked line.
+_fm_status_line_is_pending_reply_held() {  # <status-line>
+  local verb key
+  status_line_verb "$1" verb
+  [ "$verb" = blocked ] || return 1
+  key=$(status_line_decision_key "$1") || return 1
+  _fm_is_pending_reply_held "$key" "$(status_line_note "$1")"
+}
+
 _fm_is_pending_reply_escalation() {  # <key> <note>
   case "$1" in pending-reply-*) ;; *) return 1 ;; esac
   case "$2" in
@@ -4282,8 +4291,10 @@ if len(r) == 1 and isinstance(r[0][2], int):
 # caller); a caller without that library reads the whole log, which can only
 # surface more. An unreadable span surfaces. Scoped to .status files - a mate's
 # bare turn-ended ping always used the ordinary provably-working absorb.
-_fm_secondmate_status_new_lines_routine() {  # <status-file> <state>
-  local f=$1 state=$2 start=0 size chunk line verb
+# Also used to absorb a span of only pending-reply-held lines: with <held-only>
+# set, 0 only when the new span is non-empty and every line in it is held.
+_fm_secondmate_status_new_lines_routine() {  # <status-file> <state> [<held-only>]
+  local f=$1 state=$2 held_only=${3:-} start=0 size chunk line verb seen_line=0
   if command -v fm_wake_signal_seen_size >/dev/null 2>&1; then
     start=$(fm_wake_signal_seen_size "$state" "$f")
   fi
@@ -4292,11 +4303,16 @@ _fm_secondmate_status_new_lines_routine() {  # <status-file> <state>
   size=${size//[[:space:]]/}
   case "$size" in ''|*[!0-9]*) return 1 ;; esac
   [ "$start" -le "$size" ] || start=0
-  [ "$start" -lt "$size" ] || return 0
+  if [ "$start" -ge "$size" ]; then [ -z "$held_only" ]; return; fi
   chunk=$(_fm_status_read_span "$f" "$start" "$((size - start))") || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in *[![:space:]]*) ;; *) continue ;; esac
     case "$line" in *corr=*) return 1 ;; esac
+    seen_line=1
+    # A held line is a declared wait the parent home wrote (see
+    # _fm_is_pending_reply_held), not parent-directed content.
+    _fm_status_line_is_pending_reply_held "$line" && continue
+    [ -z "$held_only" ] || return 1
     status_line_verb "$line" verb
     case "$verb" in
       working|"${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}") ;;
@@ -4305,10 +4321,10 @@ _fm_secondmate_status_new_lines_routine() {  # <status-file> <state>
   done <<EOF
 $chunk
 EOF
-  return 0
+  [ -z "$held_only" ] || [ "$seen_line" -eq 1 ]
 }
 signal_crew_provably_working() {  # <file> ...
-  local f base dir task seen=""
+  local f base dir task seen="" held=""
   for f in "$@"; do
     base=${f##*/}
     dir=${f%/*}
@@ -4321,6 +4337,10 @@ signal_crew_provably_working() {  # <file> ...
     [ -n "$task" ] || continue
     case "$base" in
       *.status)
+        # A span of only pending-reply-held lines is a declared wait that needs
+        # nobody's action, so it absorbs without proof that the crew is working:
+        # the mate is normally idle on its own decision when one is written.
+        _fm_secondmate_status_new_lines_routine "$f" "$dir" held-only && { held=1; continue; }
         if [ "$(grep '^kind=' "$dir/$task.meta" 2>/dev/null | tail -1 | cut -d= -f2-)" = secondmate ]; then
           _fm_secondmate_status_new_lines_routine "$f" "$dir" || return 1
         fi
@@ -4333,7 +4353,7 @@ signal_crew_provably_working() {  # <file> ...
     seen="$seen $task"
     crew_is_provably_working "$task" || crew_aborted_run_superseded_by_busy "$task" || return 1
   done
-  [ -n "$seen" ] || return 1
+  [ -n "$seen" ] || [ -n "$held" ] || return 1
   return 0
 }
 
