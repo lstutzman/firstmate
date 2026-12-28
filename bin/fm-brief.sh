@@ -1252,7 +1252,7 @@ The worktree is your laboratory - install, run, edit, and make scratch commits f
 The report is the only thing that survives, so anything worth keeping must be in it.
 
 # Rules
-1. Never push to any remote and never open a PR.
+1. Never push to any remote and never open a PR, and never delete a remote branch. If the task needs a remote branch deleted, run \`status needs-decision --cause policy "{exact branches}"\` and stop; firstmate obtains the approval.
 2. Stay inside this worktree; outside it, write only the report and status file below, except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done.
 3. Use gh-axi for GitHub operations${BROWSER_TAIL}${WRAPPER_NOTE}
 4. Report status with \`$STATUS_CMD <state> [options] "{one short line}"\`, written \`status\` below.
