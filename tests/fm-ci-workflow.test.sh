@@ -833,7 +833,7 @@ test_lint_job_follows_its_own_runs_on_variable() {
 }
 
 # Self-hosted runners have no Node, so every job that installs an npm package
-# globally sets up a pinned Node first (Pi needs 22.19 or newer); the hosted
+# sets up a pinned Node first (Pi needs 22.19 or newer); the hosted
 # macOS runner brings its own.
 test_npm_jobs_set_up_a_pinned_node_first() {
   local bad
@@ -842,14 +842,14 @@ doc = YAML.load_file(ARGV[0])
 doc.fetch("jobs").each do |name, job|
   next if name == "macos-stock-bash"
   steps = job.fetch("steps", [])
-  first_npm = steps.index { |step| step["run"].to_s.include?("npm install -g") } or next
+  first_npm = steps.index { |step| step["run"].to_s.match?(/npm install -g|fm-install-ci-npm\.sh/) } or next
   node = steps.index { |step| step["uses"].to_s.start_with?("actions/setup-node@") }
   version = node && steps[node].dig("with", "node-version").to_s
   next if node && node < first_npm && version =~ /\A\d+\.\d+\.\d+\z/ && Gem::Version.new(version) >= Gem::Version.new("22.19.0")
   puts name
 end
 ' "$CI_WORKFLOW") || fail "could not inspect ci.yml steps"
-  [ -z "$bad" ] || fail "jobs that run npm install -g without an earlier pinned setup-node (22.19 or newer): $bad"
+  [ -z "$bad" ] || fail "jobs that install npm packages without an earlier pinned setup-node (22.19 or newer): $bad"
   pass "every Linux job that installs npm packages pins Node first"
 }
 
