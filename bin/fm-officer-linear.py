@@ -467,8 +467,24 @@ def held_by_person(issue, lin):
     return not (ident and who in LEE_ASSIGNEES and lin.linked_pr(ident))
 
 
+LOCATION_HEADING = re.compile(r"^[^\S\r\n]*#{1,6}[^\S\r\n]+(?:code[^\S\r\n]+)?location[^\S\r\n]*#*[^\S\r\n]*$", re.I)
+ANY_HEADING = re.compile(r"^[^\S\r\n]*#{1,6}(?:\s|$)")
+
+
 def has_location(body):
-    return bool(LOCATION_LINE.search(body or ""))
+    """A one-line 'Location: <path>' form, or a Location / Code location heading with a non-blank line under it before the next heading."""
+    body = body or ""
+    if LOCATION_LINE.search(body):
+        return True
+    lines = body.splitlines()
+    for i, line in enumerate(lines):
+        if LOCATION_HEADING.match(line):
+            for nxt in lines[i + 1:]:
+                if ANY_HEADING.match(nxt):
+                    break
+                if nxt.strip():
+                    return True
+    return False
 
 
 def recurrence_line(old, issue):

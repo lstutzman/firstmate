@@ -600,6 +600,36 @@ jev_receipts() {  # <scenario>: one line per receipt, in order
     else "decision \(.subject) \(.decision) \(.source) \(.overridden)" end'
 }
 
+# has_location accepts a "Location" or "Code location" Markdown heading of any level with content under it, besides the
+# one-line forms; a heading with nothing under it before the next heading or the end still fails.
+test_has_location_accepts_a_location_heading_with_content() {
+  local out
+  out=$(LIB="$LIB" python3 -I - <<'PY2'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("lib", os.environ["LIB"])
+lib = importlib.util.module_from_spec(spec)
+sys.modules["lib"] = lib
+spec.loader.exec_module(lib)
+cases = [
+    ("heading and path", "## Location\nbin/fm-officer-linear.py\n", True),
+    ("code location, blank line, backticked paragraph", "Intro\n\n## Code location\n\n`bin/a.py` and `bin/b.py` hold it.\n\n## Other\nx", True),
+    ("level 1 and 4, mixed case", "# LOCATION\nbin/a.py\n", True),
+    ("level 4", "#### code Location\nbin/a.py", True),
+    ("one-line form", "Location: bin/a.py", True),
+    ("bulleted one-line form", "- **Code location:** bin/a.py", True),
+    ("heading at end of text", "text\n## Location\n", False),
+    ("heading then blanks to end", "## Location\n\n\n", False),
+    ("heading into next heading", "## Location\n\n## Notes\nsome text", False),
+    ("other heading", "## Notes\nbin/a.py", False),
+    ("empty body", "", False),
+]
+bad = [n for n, body, want in cases if lib.has_location(body) is not want]
+print("bad: " + ", ".join(bad) if bad else "ok")
+PY2
+)
+  assert_equals "ok" "$out" "has_location heading cases"
+}
+
 # A duplicate check local-jev could not answer is recorded as a fallback or a timeout, never as a model answer
 # (docs/local-jev-receipts.md), and a missing local-jev records nothing.
 test_dedupe_fallbacks_write_their_source() {
@@ -1711,4 +1741,5 @@ test_failed_write_is_failed_and_retried_next_run
 test_cluster_reuses_the_oldest_open_item_of_its_title
 test_cluster_update_mismatch_is_written_and_no_json_is_failed
 test_cluster_never_reuses_a_same_title_item_of_the_other_project
+test_has_location_accepts_a_location_heading_with_content
 test_no_call_closes_or_deletes
