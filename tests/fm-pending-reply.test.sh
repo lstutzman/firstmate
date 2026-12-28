@@ -521,11 +521,13 @@ test_escalation_grace_measures_from_recovery_turn_completion() {
   [ "$escalations" = 1 ] || fail "missed recovery should publish exactly one escalation, got $escalations"
   [ "$(bash -c '. "$1/bin/fm-classify-lib.sh"; status_line_cause "$2"' _ "$ROOT" "$status_line")" = external ] \
     || fail "missed escalation should carry cause=external: $status_line"
+  [ "$(bash -c '. "$1/bin/fm-classify-lib.sh"; status_line_dep "$2"' _ "$ROOT" "$status_line")" = "task/$(fm_pending_reply_get "$(fm_pending_reply_path "$state" "$corr")" task_id)" ] \
+    || fail "missed escalation should name the mate's task as its dependency: $status_line"
   [ -n "$(fm_pending_reply_escalation_line "$state/hibit.status" "$(fm_pending_reply_path "$state" "$corr")" "$corr")" ] \
     || fail "the cause-tagged escalation must still be recognised"
   # An escalation written before the cause tag existed is still recognised and
   # is not re-posted as a new episode when the escalation retries.
-  sed -i.bak 's/ \[cause=external\]//' "$state/hibit.status" && rm -f "$state/hibit.status.bak"
+  sed -i.bak 's/ \[cause=external\]\( \[dep=[^]]*\]\)\?//' "$state/hibit.status" && rm -f "$state/hibit.status.bak"
   grep -qF 'cause=' "$state/hibit.status" && fail "legacy fixture still carries a cause"
   [ -n "$(fm_pending_reply_escalation_line "$state/hibit.status" "$(fm_pending_reply_path "$state" "$corr")" "$corr")" ] \
     || fail "a legacy untagged escalation must still be recognised"

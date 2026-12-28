@@ -1314,7 +1314,10 @@ fm_pending_reply_escalation_payload() {  # <record-path> <kind>
 # Cause tag each escalation kind carries (vocabulary: status_line_cause in
 # bin/fm-classify-lib.sh). held is waiting on the mate's own open decision, so
 # decision; delivery-unknown, recovery-delivery and missed are all waiting on
-# another agent (its inbox or its report), so external.
+# another agent (its inbox or its report), so external. An external kind also
+# names that agent's task as [dep=task/<id>], so bin/fm-external-wait-recheck.sh
+# re-checks the wait on its timer (the task's own `done` clears it) instead of
+# the line standing as an unnamed hold.
 fm_pending_reply_escalation_cause() {  # <kind>
   case "$1" in held) printf decision ;; *) printf external ;; esac
 }
@@ -1337,6 +1340,7 @@ fm_pending_reply_escalation_line() {  # <status-file> <record-path> <corr_id>
         "blocked [key=$own_key]: $payload"|"blocked: $payload") found=$line; break ;;
         "blocked [key=$own_key]: $payload "*|"blocked: $payload "*) found=$line; break ;;
         "blocked [key=$own_key] [cause="*"]: $payload"|"blocked [key=$own_key] [cause="*"]: $payload "*) found=$line; break ;;
+        "blocked [key=$own_key] [cause="*"] [dep="*"]: $payload"|"blocked [key=$own_key] [cause="*"] [dep="*"]: $payload "*) found=$line; break ;;
       esac
     done
   done < <(grep -aF -- "pending-reply-id=$corr" "$status_file" 2>/dev/null)
@@ -1525,7 +1529,7 @@ fm_pending_reply_maybe_escalate() {  # <state-dir> <corr_id>
 _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
   local state=$1 corr=$2
   local rec phase completed now payload parent_status line kind first display
-  local delivered task_id meta sm_home remote_host grace age key new_episode legacy_line
+  local delivered task_id meta sm_home remote_host grace age key new_episode legacy_line cause dep_tag untagged_dep_line
   rec=$(fm_pending_reply_path "$state" "$corr")
   [ -f "$rec" ] || return 1
   phase=$(fm_pending_reply_get "$rec" phase)
@@ -1606,7 +1610,11 @@ _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
   mkdir -p "$(dirname "$parent_status")" 2>/dev/null || return 1
   key=$(fm_pending_reply_escalation_key "$corr")
   legacy_line="blocked [key=$key]: $payload"
-  line="blocked [key=$key] [cause=$(fm_pending_reply_escalation_cause "$kind")]: $payload"
+  cause=$(fm_pending_reply_escalation_cause "$kind")
+  dep_tag=''
+  case "$task_id" in ''|*[!A-Za-z0-9._-]*) ;; *) [ "$cause" = external ] && dep_tag=" [dep=task/$task_id]" ;; esac
+  line="blocked [key=$key] [cause=$cause]$dep_tag: $payload"
+  untagged_dep_line="blocked [key=$key] [cause=$cause]: $payload"
   # A record that already escalated reaches here again only after a reset, so
   # a closed decision means the operator settled the earlier episode and this
   # loss is a new one. While the decision is open the identical line is a retry.
@@ -1618,7 +1626,7 @@ _fm_pending_reply_maybe_escalate_locked() {  # <state-dir> <corr_id>
     esac
   fi
   # An identical untagged line written before the cause tag existed is the same retry.
-  if [ "$new_episode" -eq 0 ] || { ! status_event_recorded "$parent_status" "$line" && ! status_event_recorded "$parent_status" "$legacy_line"; }; then
+  if [ "$new_episode" -eq 0 ] || { ! status_event_recorded "$parent_status" "$line" && ! status_event_recorded "$parent_status" "$untagged_dep_line" && ! status_event_recorded "$parent_status" "$legacy_line"; }; then
     printf '%s\n' "$(status_stamp_line "$line")" >> "$parent_status" 2>/dev/null || return 1
   fi
   now=$(fm_pending_reply_now)
