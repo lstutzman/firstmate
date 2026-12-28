@@ -270,6 +270,7 @@ test_healthy_recovery_rearms_next_stale_episode() {
 
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_live_watcher "$dir" "$pid" || fail "could not record the live watcher for recovery"
   touch "$home/state/.last-watcher-beat"
   healthy=$(run_guard_case "$dir")
@@ -390,6 +391,7 @@ test_healthy_read_only_does_not_clear_marker() {
   before=$(cat "$marker")
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_live_watcher "$dir" "$pid" || fail "could not record the live watcher for read-only recovery"
   touch "$home/state/.last-watcher-beat"
   healthy=$(run_guard_case_read_only "$dir")
@@ -569,6 +571,7 @@ test_autoarm_open_claim_does_not_explain_stale_beacon() {
   home=$(case_home "$dir")
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(fm_test_pid_identity "$pid") \
     || fail "could not compute the open-claim owner identity"
   [ -n "$identity" ] || fail "open-claim owner identity was empty"
@@ -759,6 +762,7 @@ test_extension_held_unhealthy_locks_stay_alarm() {
       *)
         sleep 60 &
         holder_pid=$!
+        fm_test_await_exec "$holder_pid" "sleep 60" || fail "fixture sleeper $holder_pid never exec'd"
         record_live_watcher "$dir" "$holder_pid" \
           || fail "could not record the watcher lock for $case_name"
         case "$case_name" in
@@ -965,6 +969,7 @@ test_extension_live_watcher_is_healthy_without_ownership_evidence() {
   home=$(case_home "$dir")
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_live_watcher "$dir" "$pid" || fail "could not record the live watcher"
   touch "$home/state/.last-watcher-beat"
   out=$(run_guard_case_extension "$dir")

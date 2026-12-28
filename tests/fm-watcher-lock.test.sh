@@ -246,6 +246,7 @@ test_live_stalled_watch_lock_is_replaced_past_hard_bound() {
   sleep 300 &
   holder=$!
   fm_test_track_pid "$holder"
+  fm_test_await_exec "$holder" "sleep 300" || fail "fixture sleeper $holder never exec'd"
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$holder") || fail "could not identify the fake holder"
   mkdir -p "$state/.watch.lock"
   printf '%s\n' "$holder" > "$state/.watch.lock/pid"
@@ -491,6 +492,7 @@ test_guard_warnings() {
   sleep 60 &
   pid=$!
   fm_test_track_pid "$pid"
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$pid") || fail "could not identify fresh guard watcher"
   mkdir -p "$state/.watch.lock"
   printf '%s\n' "$pid" > "$state/.watch.lock/pid"
@@ -2228,6 +2230,7 @@ test_arm_waits_for_peer_beacon_after_child_stands_down() {
   sleep 300 &
   peer=$!
   fm_test_track_pid "$peer"
+  fm_test_await_exec "$peer" "sleep 300" || fail "fixture sleeper $peer never exec'd"
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$peer") || fail "could not identify peer pid"
   mkdir "$state/.watch.lock"
   printf '%s\n' "$peer" > "$state/.watch.lock/pid"
@@ -2696,6 +2699,7 @@ test_pid_identity_is_locale_invariant() {
   sleep 300 &
   live=$!
   fm_test_track_pid "$live"
+  fm_test_await_exec "$live" "sleep 300" || fail "fixture sleeper $live never exec'd"
   no_proc="$TMP_ROOT/no-proc"
   fakebin="$TMP_ROOT/locale-ps"
   locale_log="$TMP_ROOT/locale-ps.observed"
@@ -2760,6 +2764,7 @@ test_pid_identity_is_terminal_width_invariant() {
   sleep "$long_arg" &
   live=$!
   fm_test_track_pid "$live"
+  fm_test_await_exec "$live" "sleep $long_arg" || fail "fixture sleeper $live never exec'd"
   narrow=$(COLUMNS=20 FM_PROC_ROOT_OVERRIDE="$no_proc" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live" 2>/dev/null)
   wide=$(COLUMNS=1000 FM_PROC_ROOT_OVERRIDE="$no_proc" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live" 2>/dev/null)
   kill "$live" 2>/dev/null || true
@@ -2962,6 +2967,7 @@ test_msys_pid_identity_uses_proc() {
   sleep 300 &
   live=$!
   fm_test_track_pid "$live"
+  fm_test_await_exec "$live" "sleep 300" || fail "fixture sleeper $live never exec'd"
   identity=$(bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live" 2>/dev/null)
   kill "$live" 2>/dev/null || true
   wait "$live" 2>/dev/null || true

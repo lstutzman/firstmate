@@ -374,6 +374,31 @@ fm_test_pid_identity() {
     '. "$1"; fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$pid"
 }
 
+# fm_test_await_exec <pid> <expected command line>
+# `cmd &` returns at fork, before the child execs cmd, so a pid identity read at
+# once can record the forked shell's command line (or, on Linux, the empty one
+# seen mid-exec) and never match a later recompute of the same live pid
+# (FLEET-1062). Block until ps reports the exec'd command line before reading an
+# identity; the bound only turns a child that never execs into a failure. A
+# readable /proc cmdline is read first because Git Bash's ps rejects -o.
+# Exported so fixtures' `bash -c` probes can call it.
+fm_test_await_exec() {
+  local i=0 args
+  while :; do
+    if [ -r "/proc/$1/cmdline" ]; then
+      args=$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null)
+      args=${args% }
+    else
+      args=$(ps -o args= -p "$1" 2>/dev/null)
+    fi
+    [ "$args" = "$2" ] && return 0
+    [ "$i" -lt 200 ] || return 1
+    sleep 0.05
+    i=$((i + 1))
+  done
+}
+export -f fm_test_await_exec
+
 FM_TEST_OWNER_IDENTITY=$(fm_test_pid_identity "$$") || {
   rm -f "$FM_TEST_CLEANUP_REGISTRY"
   return 1

@@ -426,6 +426,7 @@ test_attached_arm_hands_a_stalled_holder_to_its_replacement() {
   # the shape of a watcher wedged mid-cycle that still answers TERM.
   sleep 300 &
   holder=$!
+  fm_test_await_exec "$holder" "sleep 300" || fail "fixture sleeper $holder never exec'd"
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$holder") \
     || fail "could not identify the fake holder"
   mkdir -p "$state/.watch.lock"
@@ -1831,6 +1832,7 @@ test_handling_delivered_accepts_already_acked_generation() {
   mkdir -p "$home/data" "$state/.watch.lock"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(bash -c '. "$1"; fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$pid") \
     || fail "could not read the fixture watcher identity"
   printf '%s' "$home" > "$state/.watch.lock/fm-home"
@@ -1886,6 +1888,7 @@ test_handling_delivered_rejects_a_superseded_generation() {
   mkdir -p "$home/data" "$state/.watch.lock"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(bash -c '. "$1"; fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$pid") \
     || fail "could not read the fixture watcher identity"
   printf '%s' "$home" > "$state/.watch.lock/fm-home"
