@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""fm-officer-engineer.py - the Chief Engineer's daily read of the fleet app's Engine room data.
+
+Run only through `bin/fm-officer.sh run <id>`, which owns the officer contract;
+docs/configuration/officers.md "Engineer officer" owns the registry fields and
+docs/officers/engineer-rubric.md owns what counts as work and every threshold below.
+
+Usage:
+  fm-officer-engineer.py run --app <https-url> --date <YYYY-MM-DD> --out <lane-dir> [--now <epoch>]
+                             [--writes none|linear] [--team PC] [--max-creates <n>]
+                             [--max-linear-calls <n>] [--bundle-cap <n>] [--rubric <file>] [--jev <jev.py>]
+                             [--fm-home <dir>] [--start-home <home>=<projects>[=<role>[=<mandate>]]]...
+
+It reads only `GET <app>/api/engine-room/*` (curl, never a write): summary, runs, one run's steps, tests and coverage
+(fleet-app's collector and API, FLEET-1054). It calls no model: every finding is a rule over those figures, so the
+"ways to improve" model step stays a fleet-app job. Seven finding classes, each a `source` the rubric names:
+
+  stage-regression  a stage's last-7-day median is at least stage-regression-pct and stage-regression-s above the prior
+                    28 days (the API's own week_over_week, which already needs 10 passing runs on each side);
+  step-regression   a gate step that sits on the critical path of at least half its sampled recent runs and whose median
+                    grew by step-regression-pct and step-regression-s; the critical path of one run is the chain of
+                    leaf steps that ends last and walks back through the latest step that finished before the next began;
+  step-failure      a gate step that failed in a larger share of all gate runs this week than in the prior 28 days;
+  failure-rise      a stage's failure share this week against the prior 28 days;
+  slow-test         a test in the last 7 days' slowest list whose median grew against the 35-day figure, or that is a new
+                    entrant (every slow sighting of it is inside the 7 days);
+  brittle-test      a test the API reports failing and passing on the same tree, or passing only on a retry;
+  wait-growth       a stage's median queue or slot wait (each run's wait_s) against the prior 28 days;
+  coverage-drop     a project's line or branch coverage fell between its two latest points.
+
+A finding's project decides where it files: gate-host, boat, pile and any queue wait are tooling (project Fleet, team
+FLEET); gate, deploy, nightly, tests and coverage are PropertyCompass2 SDLC (team PC, Source agent, area ci-cd). A
+release or rollback finding names the production deploy path, so the contract's production-actions class holds it for
+Lee. A stale collector (gate or nightly-e2e with no run for stale-hours) and every source the API says does not exist yet
+are coverage gaps: they are in the digest and never filed.
+
+A source the API cannot answer (unreachable, 404, unreadable) is a coverage gap, never "no findings": the
+classes that source feeds are not judged, and reported.json keeps those classes' earlier entries, so the next good read
+does not report them again as new. Re-running a date on unchanged inputs writes identical bytes.
+
+Linear (--writes linear, with max-creates, max-linear-calls, jev) follows docs/officers/contract.md through
+bin/fm-officer-linear.py: one bundle per area, `engineer-fp:<sha256>` markers, start requests to the --start-home office.
+With the default --writes none nothing is filed or started and no ledger is kept: the digest-only mode, which the
+rubric requires until its thresholds have been checked against about two weeks of collected data.
+
+Outputs <date>.json and <date>.md in --out, prints one `Coverage gap:` line per gap and
+`DIGEST <date> <n-new> <date>.md` last.
+"""
+
+import argparse
+import datetime
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+RUBRIC_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "officers", "engineer-rubric.md")
+CLASSES = ("stage-regression", "step-regression", "step-failure", "failure-rise", "slow-test", "brittle-test", "wait-growth", "coverage-drop")
+TYPE_LABEL = "Improvement"
+SOURCE_LABEL = "agent"
+AREA_LABEL = "ci-cd"
+FAMILY = "engine room"
+AREA = {"stage-regression": "pipeline timing", "step-regression": "pipeline timing", "wait-growth": "queue wait",
+        "step-failure": "pipeline reliability", "failure-rise": "pipeline reliability", "slow-test": "test health",
+        "brittle-test": "test health", "coverage-drop": "coverage"}
+# Stages whose fix is fleet tooling (gate-host-steer, the pc-ci host, boat, the merger); every other stage is PropertyCompass2 SDLC.
+FLEET_STAGES = ("gate-host", "boat-precheck", "boat-admission", "pile")
+PRODUCTION_STAGES = ("release", "rollback")
+STEP_STAGE = "gate"
+SUMMARY_DAYS = 35
+WINDOW_DAYS = 7
+BASELINE_DAYS = 28
+RUN_LIST_MAX = 500
+STALE_STAGES = ("gate", "nightly-e2e")
+# Starting values (docs/officers/engineer-rubric.md "Settings the code reads" owns and overrides them).
+DEFAULTS = {
+    "stage-regression-pct": 15.0, "stage-regression-s": 60.0, "stage-regression-high-pct": 30.0, "stage-regression-high-s": 300.0,
+    "step-regression-pct": 15.0, "step-regression-s": 30.0, "step-min-runs": 5.0, "step-sample": 30.0,
+    "failure-rise-points": 10.0, "failure-rise-high-points": 20.0, "failure-min-runs": 10.0, "failure-min-failed": 3.0,
+    "step-failure-points": 5.0, "step-failure-min-runs": 3.0,
+    "slow-test-pct": 25.0, "slow-test-ms": 500.0, "slow-test-min-runs": 3.0, "slow-test-new-ms": 2000.0, "slow-test-list": 20.0,
+    "wait-pct": 25.0, "wait-s": 60.0, "wait-min-runs": 10.0,
+    "coverage-drop-points": 1.0, "coverage-drop-high-points": 5.0, "coverage-stale-days": 3.0, "stale-hours": 36.0,
+}
+
+
+def _lib():
+    mod = sys.modules.get("fm_officer_linear")
+    if mod is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fm-officer-linear.py")
+        spec = importlib.util.spec_from_file_location("fm_officer_linear", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules["fm_officer_linear"] = mod
+    return mod
+
+
+def _corpus():
+    mod = sys.modules.get("fm_officer_corpus")
+    if mod is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fm-officer-corpus.py")
+        spec = importlib.util.spec_from_file_location("fm_officer_corpus", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules["fm_officer_corpus"] = mod
+    return mod
+
+
+corpus = _corpus()
+
+
+# ---- reading the app ------------------------------------------------------------------------
+
+class Reader:
+    """GET-only reads of /api/engine-room/*; remembers which paths could not be read and why."""
+
+    def __init__(self, app):
+        self.app = app.rstrip("/")
+        self.failed = {}
+
+    def get(self, path):
+        """The JSON object at the path, or None (recorded in `failed`): a missing source is never an empty one."""
+        proc = subprocess.run(["curl", "-sS", "--max-time", "30", "-w", "\n%{http_code}", self.app + "/api/engine-room/" + path],
+                              capture_output=True, check=False)
+        if proc.returncode != 0:
+            self.failed[path] = "unreachable"
+            return None
+        body, _, code = proc.stdout.decode("utf-8", "replace").rpartition("\n")
+        try:
+            doc = json.loads(body) if code == "200" else None
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict):
+            self.failed[path] = "never published" if code == "404" else "unreadable (HTTP %s)" % code
+            return None
+        return doc
+
+
+def rows(doc, key):
+    value = doc.get(key) if isinstance(doc, dict) else None
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def num(value):
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def epoch(iso):
+    try:
+        return datetime.datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def median(values):
+    values = sorted(values)
+    if not values:
+        return None
+    mid = len(values) // 2
+    return float(values[mid]) if len(values) % 2 else (values[mid - 1] + values[mid]) / 2.0
+
+
+def sample(items, n):
+    """At most n items spread evenly over the list, the same ones on every run of the same input."""
+    if len(items) <= n:
+        return list(items)
+    return [items[i * len(items) // n] for i in range(n)]
+
+
+def iso_from(now, days):
+    return datetime.datetime.fromtimestamp(now - days * 86400, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Limits:
+    def __init__(self, rubric):
+        self.values = dict(DEFAULTS)
+        self.gaps = []
+        for key in DEFAULTS:
+            raw = rubric.settings.get(key)
+            if raw is None:
+                continue
+            try:
+                value = float(raw[0])
+            except (IndexError, ValueError):
+                value = -1.0
+            if value <= 0:
+                self.gaps.append("rubric %s is not a positive number; the starting value %g stands" % (key, DEFAULTS[key]))
+            else:
+                self.values[key] = value
+
+    def __getitem__(self, key):
+        return self.values[key]
+
+
+# ---- the finding classes --------------------------------------------------------------------
+
+def finding(klass, scope, key, title, summary, severity, location, project, evidence, line="", fix=""):
+    return {"class": klass, "source": klass, "scope": scope, "key": key, "title": title, "summary": summary, "severity": severity,
+            "location": location, "project": project, "evidence": evidence, "line": line, "fix": fix}
+
+
+def project_of(stage):
+    return "Fleet" if stage in FLEET_STAGES else ""
+
+
+def stage_findings(summary, limits):
+    out = []
+    for s in rows(summary, "stages"):
+        stage = s.get("stage")
+        if not isinstance(stage, str):
+            continue
+        wow = s.get("week_over_week") if isinstance(s.get("week_over_week"), dict) else None
+        change_s, pct = (num(wow.get("change_s")), num(wow.get("change_pct"))) if wow else (None, None)
+        if change_s is not None and pct is not None and pct >= limits["stage-regression-pct"] and change_s >= limits["stage-regression-s"]:
+            high = pct >= limits["stage-regression-high-pct"] and change_s >= limits["stage-regression-high-s"]
+            prod = stage in PRODUCTION_STAGES
+            out.append(finding(
+                "stage-regression", stage, stage, "Stage %s: the last 7 days are slower than the prior 28" % stage,
+                "A fix would change the production deploy path." if prod else "Find the change that made the %s stage slower, and fix or revert it." % stage,
+                "high" if high else "medium", "pipeline stage %s" % stage, project_of(stage),
+                {"last7_p50_s": wow["last7_p50_s"], "prior28_p50_s": wow["prior28_p50_s"], "change_s": change_s, "change_pct": pct,
+                 "runs_last7": wow.get("runs_last7"), "runs_prior28": wow.get("runs_prior28")},
+                "median %.0f s against %.0f s (+%.1f%%)" % (wow["last7_p50_s"], wow["prior28_p50_s"], pct)))
+    return out
+
+
+def failure_findings(summary, limits, now):
+    out = []
+    cut = time.strftime("%Y-%m-%d", time.gmtime(now - WINDOW_DAYS * 86400))
+    for s in rows(summary, "stages"):
+        stage = s.get("stage")
+        days = rows(s, "by_day")
+        if not isinstance(stage, str) or not days:
+            continue
+        recent = [d for d in days if str(d.get("day")) >= cut]
+        prior = [d for d in days if str(d.get("day")) < cut]
+        r_runs, r_failed = sum(num(d.get("runs")) or 0 for d in recent), sum(num(d.get("failed")) or 0 for d in recent)
+        p_runs, p_failed = sum(num(d.get("runs")) or 0 for d in prior), sum(num(d.get("failed")) or 0 for d in prior)
+        if r_runs < limits["failure-min-runs"] or p_runs < limits["failure-min-runs"] or r_failed < limits["failure-min-failed"]:
+            continue
+        rise = 100.0 * (r_failed / r_runs - p_failed / p_runs)
+        if rise >= limits["failure-rise-points"]:
+            prod = stage in PRODUCTION_STAGES
+            out.append(finding(
+                "failure-rise", stage, stage, "Stage %s: failures rose against the prior 28 days" % stage,
+                "A fix would change the production deploy path." if prod else "Find why more %s runs fail than before, and fix the cause." % stage,
+                "high" if rise >= limits["failure-rise-high-points"] else "medium", "pipeline stage %s" % stage, project_of(stage),
+                {"failure_share_last7": round(r_failed / r_runs, 3), "failure_share_prior": round(p_failed / p_runs, 3), "points": round(rise, 1),
+                 "runs_last7": r_runs, "runs_prior": p_runs},
+                "%.1f%% of %d runs failed, against %.1f%% of %d" % (100.0 * r_failed / r_runs, r_runs, 100.0 * p_failed / p_runs, p_runs)))
+    return out
+
+
+def critical_path(steps):
+    """Names of the leaf steps on one run's critical path: the step that ends last, then the latest one finished before it began."""
+    parents = {s.get("parent") for s in steps}
+    leaves = [s for s in steps if s.get("name") not in parents and num(s.get("start_s")) is not None and num(s.get("end_s")) is not None]
+    if not leaves:
+        return set()
+    cur = max(leaves, key=lambda s: (s["end_s"], s.get("duration_s") or 0, s["name"]))
+    path = {cur["name"]}
+    while True:
+        before = [s for s in leaves if s["name"] not in path and s["end_s"] <= cur["start_s"] + 1]
+        if not before:
+            return path
+        cur = max(before, key=lambda s: (s["end_s"], s.get("duration_s") or 0, s["name"]))
+        path.add(cur["name"])
+
+
+def step_findings(reader, limits, now, unread):
+    """(step-regression findings, step-failure findings, notes): reads the gate's passing and failing runs' steps, a bounded sample each."""
+    out_reg, out_fail, notes = [], [], []
+    cut = now - WINDOW_DAYS * 86400
+    window = "from=%s&limit=%d" % (iso_from(now, SUMMARY_DAYS), RUN_LIST_MAX)
+    listed = {}
+    for result in ("pass", "fail"):
+        doc = reader.get("runs?stage=%s&result=%s&%s" % (STEP_STAGE, result, window))
+        if doc is None:
+            unread.update({"step-regression", "step-failure"} if result == "pass" else {"step-failure"})
+            continue
+        listed[result] = [r for r in rows(doc, "runs") if isinstance(r.get("run_key"), str) and epoch(r.get("started_at")) is not None]
+    cap = int(limits["step-sample"])
+
+    def details(runs):
+        got = []
+        for r in sample(runs, cap):
+            doc = reader.get("runs/" + r["run_key"].replace("/", "%2F"))
+            steps = rows(doc, "steps") if doc is not None else []
+            if steps:
+                got.append((r, steps))
+        return got
+
+    if "pass" in listed:
+        recent = details([r for r in listed["pass"] if epoch(r["started_at"]) >= cut])
+        prior = details([r for r in listed["pass"] if epoch(r["started_at"]) < cut])
+        times = {}
+        for tag, group in (("recent", recent), ("prior", prior)):
+            for _, steps in group:
+                path = critical_path(steps) if tag == "recent" else set()
+                for s in steps:
+                    if num(s.get("duration_s")) is None or not isinstance(s.get("name"), str):
+                        continue
+                    t = times.setdefault(s["name"], {"recent": [], "prior": [], "critical": 0})
+                    t[tag].append(float(s["duration_s"]))
+                    t["critical"] += int(tag == "recent" and s["name"] in path)
+        for name in sorted(times):
+            t = times[name]
+            if len(t["recent"]) < limits["step-min-runs"] or len(t["prior"]) < limits["step-min-runs"]:
+                continue
+            a, b = median(t["recent"]), median(t["prior"])
+            if b > 0 and a - b >= limits["step-regression-s"] and 100.0 * (a - b) / b >= limits["step-regression-pct"] and t["critical"] * 2 >= len(t["recent"]):
+                out_reg.append(finding(
+                    "step-regression", STEP_STAGE + "/" + name, STEP_STAGE + "|" + name, "Gate step %s: slower on the critical path" % name,
+                    "Find the change that made the %s gate step slower, and fix or revert it." % name,
+                    "medium", "gate step %s" % name, "",
+                    {"recent_p50_s": round(a, 1), "prior_p50_s": round(b, 1), "change_pct": round(100.0 * (a - b) / b, 1), "recent_runs": len(t["recent"]),
+                     "prior_runs": len(t["prior"]), "critical_in_recent": t["critical"]},
+                    "median %.0f s against %.0f s on the critical path in %d of %d sampled runs" % (a, b, t["critical"], len(t["recent"]))))
+        notes.append("Gate steps read from %d recent and %d prior passing runs (at most %d each)." % (len(recent), len(prior), cap))
+    if "fail" in listed and "pass" in listed:
+        total = {"recent": 0, "prior": 0}
+        for r in listed["pass"] + listed["fail"]:
+            total["recent" if epoch(r["started_at"]) >= cut else "prior"] += 1
+        failing = {"recent": [r for r in listed["fail"] if epoch(r["started_at"]) >= cut], "prior": [r for r in listed["fail"] if epoch(r["started_at"]) < cut]}
+        share = {}
+        for tag, runs in failing.items():
+            got = details(runs)
+            scale = len(runs) / len(got) if got else 0.0
+            counts = {}
+            for _, steps in got:
+                parents = {s.get("parent") for s in steps}
+                for name in {s["name"] for s in steps if isinstance(s.get("name"), str) and s["name"] not in parents and num(s.get("exit")) not in (None, 0.0)}:
+                    counts[name] = counts.get(name, 0) + 1
+            share[tag] = {n: (c, c * scale / total[tag] if total[tag] else 0.0) for n, c in counts.items()}
+        for name in sorted(share["recent"]):
+            count, now_share = share["recent"][name]
+            before = share["prior"].get(name, (0, 0.0))[1]
+            if count >= limits["step-failure-min-runs"] and total["recent"] >= limits["failure-min-runs"] and 100.0 * (now_share - before) >= limits["step-failure-points"]:
+                out_fail.append(finding(
+                    "step-failure", STEP_STAGE + "/" + name, STEP_STAGE + "|" + name, "Gate step %s: fails in more gate runs than before" % name,
+                    "Find why the %s gate step fails more often than before, and fix the cause." % name,
+                    "medium", "gate step %s" % name, "",
+                    {"failing_runs_last7": count, "share_last7": round(now_share, 3), "share_prior": round(before, 3), "runs_last7": total["recent"]},
+                    "%.1f%% of gate runs failed there, against %.1f%%" % (100.0 * now_share, 100.0 * before)))
+    return out_reg, out_fail, notes
+
+
+def wait_findings(reader, summary, limits, now, unread):
+    out = []
+    cut = now - WINDOW_DAYS * 86400
+    for s in rows(summary, "stages"):
+        stage = s.get("stage")
+        if not isinstance(stage, str) or num(s.get("wait_p50_s")) is None:
+            continue
+        doc = reader.get("runs?stage=%s&from=%s&limit=%d" % (stage, iso_from(now, SUMMARY_DAYS), RUN_LIST_MAX))
+        if doc is None:
+            unread.add("wait-growth")
+            continue
+        recent, prior = [], []
+        for r in rows(doc, "runs"):
+            t, w = epoch(r.get("started_at")), num(r.get("wait_s"))
+            if t is not None and w is not None:
+                (recent if t >= cut else prior).append(w)
+        if len(recent) < limits["wait-min-runs"] or len(prior) < limits["wait-min-runs"]:
+            continue
+        a, b = median(recent), median(prior)
+        if a - b >= limits["wait-s"] and (b <= 0 or 100.0 * (a - b) / b >= limits["wait-pct"]):
+            out.append(finding(
+                "wait-growth", stage, stage, "Stage %s: runs wait longer before they start" % stage,
+                "Find why runs of the %s stage wait longer for a slot, and fix the queue." % stage,
+                "medium", "queue before stage %s" % stage, "Fleet",
+                {"recent_wait_p50_s": round(a, 1), "prior_wait_p50_s": round(b, 1), "runs_last7": len(recent), "runs_prior": len(prior)},
+                "median wait %.0f s against %.0f s" % (a, b)))
+    return out
+
+
+def test_findings(reader, limits, unread):
+    out = []
+    n = int(limits["slow-test-list"])
+    recent = reader.get("tests?slowest=%d&days=%d" % (n, WINDOW_DAYS))
+    base = reader.get("tests?slowest=%d&days=%d" % (RUN_LIST_MAX, SUMMARY_DAYS))
+    if recent is None or base is None:
+        unread.add("slow-test")
+    else:
+        baseline = {(t.get("framework"), t.get("test_id")): t for t in rows(base, "slowest")}
+        capped = len(baseline) >= RUN_LIST_MAX
+        for t in rows(recent, "slowest")[:n]:
+            test_id, framework = t.get("test_id"), t.get("framework")
+            now_ms, runs = num(t.get("median_ms")), num(t.get("runs")) or 0
+            if not isinstance(test_id, str) or not isinstance(framework, str) or now_ms is None or runs < limits["slow-test-min-runs"]:
+                continue
+            old = baseline.get((framework, test_id))
+            old_ms, old_runs = (num(old.get("median_ms")), num(old.get("runs")) or 0) if old else (None, 0)
+            if old is None and capped:
+                continue  # the 35-day list is full, so absence from it proves nothing
+            new_entrant = old is None or old_runs <= runs
+            grew = old_ms is not None and now_ms - old_ms >= limits["slow-test-ms"] and old_ms > 0 and 100.0 * (now_ms - old_ms) / old_ms >= limits["slow-test-pct"]
+            if (new_entrant and now_ms >= limits["slow-test-new-ms"]) or (not new_entrant and grew):
+                out.append(finding(
+                    "slow-test", framework, "%s|%s" % (framework, test_id), "Slow test: %s" % test_id,
+                    "Make this %s test faster, or find why it got slower." % framework, "medium", "%s test %s" % (framework, test_id), "",
+                    {"median_ms_last7": now_ms, "median_ms_35d": old_ms, "runs_last7": runs, "runs_35d": old_runs, "reason": "new entrant" if new_entrant else "grew"},
+                    "median %.0f ms in the last 7 days (%s)" % (now_ms, "new entrant in the slowest %d" % n if new_entrant else "35-day median %.0f ms" % old_ms)))
+    brittle = reader.get("tests?brittle=1&days=%d" % WINDOW_DAYS)
+    if brittle is None:
+        unread.add("brittle-test")
+    else:
+        seen = {}
+        for t in rows(brittle, "brittle"):
+            if isinstance(t.get("test_id"), str) and isinstance(t.get("framework"), str):
+                seen.setdefault((t["framework"], t["test_id"]), []).append(t)
+        for (framework, test_id), hits in sorted(seen.items()):
+            kinds = sorted({str(h.get("kind")) for h in hits})
+            out.append(finding(
+                "brittle-test", framework, "%s|%s" % (framework, test_id), "Brittle test: %s" % test_id,
+                "Find the leaked state, ordering or load timing that makes this test fail and pass on one tree; never rerun until green.",
+                "medium", "%s test %s" % (framework, test_id), "",
+                {"kinds": kinds, "trees": sorted({str(h.get("tree")) for h in hits})[:5], "failed_in": sorted({r for h in hits for r in h.get("failed_in", [])})[:5]},
+                "%s on %d tree(s) in the last 7 days" % (" and ".join(kinds), len({h.get("tree") for h in hits}))))
+    return out
+
+
+def coverage_findings(reader, limits, now, unread):
+    """(findings, coverage gaps): the two latest points of each project and source."""
+    doc = reader.get("coverage")
+    if doc is None:
+        unread.add("coverage-drop")
+        return [], []
+    points = rows(doc, "points")
+    if not points:
+        return [], []
+    series = {}
+    for p in points:
+        if isinstance(p.get("project"), str) and isinstance(p.get("day"), str):
+            series.setdefault((p["project"], p.get("source")), []).append(p)
+    out, gaps = [], []
+    today = time.strftime("%Y-%m-%d", time.gmtime(now - limits["coverage-stale-days"] * 86400))
+    for (project, _), pts in sorted(series.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
+        pts.sort(key=lambda p: p["day"])
+        if pts[-1]["day"] < today:
+            gaps.append("coverage for %s has not been collected since %s" % (project, pts[-1]["day"]))
+        if len(pts) < 2:
+            continue
+        worst = None
+        for kind, c, t in (("lines", "lines_covered", "lines_total"), ("branches", "branches_covered", "branches_total")):
+            ratio = [100.0 * p[c] / p[t] if num(p.get(c)) is not None and num(p.get(t)) else None for p in pts[-2:]]
+            if None not in ratio and ratio[0] - ratio[1] >= limits["coverage-drop-points"] and (worst is None or ratio[0] - ratio[1] > worst[1]):
+                worst = (kind, ratio[0] - ratio[1], ratio)
+        if worst:
+            kind, drop, ratio = worst
+            out.append(finding(
+                "coverage-drop", project, project, "Coverage of %s fell" % project,
+                "Find the change that cut %s coverage, and add the tests it removed or skipped." % project,
+                "high" if drop >= limits["coverage-drop-high-points"] else "medium", "%s coverage" % project, "",
+                {"kind": kind, "from_day": pts[-2]["day"], "to_day": pts[-1]["day"], "from_pct": round(ratio[0], 2), "to_pct": round(ratio[1], 2)},
+                "%s coverage %.2f%% on %s, from %.2f%% on %s" % (kind, ratio[1], pts[-1]["day"], ratio[0], pts[-2]["day"])))
+    return out, gaps
+
+
+def judge(reader, limits, now):
+    """(findings, coverage gaps, notes, unread classes) from one read of the Engine room API."""
+    findings, gaps, notes, unread = [], [], [], set()
+    summary = reader.get("summary?days=%d" % SUMMARY_DAYS)
+    if summary is None:
+        unread.update({"stage-regression", "failure-rise", "wait-growth"})
+        gaps.append("the summary is %s, so stage timings, failure shares and waits were not judged" % reader.failed["summary?days=%d" % SUMMARY_DAYS])
+        summary = {}
+    else:
+        findings += stage_findings(summary, limits) + failure_findings(summary, limits, now)
+        findings += wait_findings(reader, summary, limits, now, unread)
+        for c in rows(summary, "collected"):
+            last = epoch(c.get("last"))
+            if c.get("stage") in STALE_STAGES and last is not None and now - last > limits["stale-hours"] * 3600:
+                gaps.append("the %s stage has no run since %s, so its collector looks stale" % (c["stage"], c["last"]))
+        gaps += [str(n) for n in (summary.get("no_source") if isinstance(summary.get("no_source"), list) else []) if isinstance(n, str)]
+        if not rows(summary, "stages"):
+            # A summary with no stage at all is a collector that has not filled (or lost) its store, not a pipeline with no runs.
+            unread.update({"stage-regression", "failure-rise", "wait-growth"})
+            gaps.append("the summary lists no stage with a run, so nothing was judged")
+    reg, fail, step_notes = step_findings(reader, limits, now, unread)
+    findings += reg + fail
+    notes += step_notes
+    findings += test_findings(reader, limits, unread)
+    cov, cov_gaps = coverage_findings(reader, limits, now, unread)
+    findings += cov
+    gaps += cov_gaps
+    for path, why in sorted(reader.failed.items()):
+        if path.startswith("runs/"):
+            continue
+        if not path.startswith("summary"):
+            gaps.append("/api/engine-room/%s is %s, so what it feeds was not judged" % (path.split("&")[0], why))
+    skipped = sum(1 for p in reader.failed if p.startswith("runs/"))
+    if skipped:
+        notes.append("%d run detail(s) could not be read and were left out of the step figures." % skipped)
+    return findings, gaps, notes, unread
+
+
+# ---- the shared officer contract ------------------------------------------------------------
+
+def officer(lib):
+    return lib.Officer("engineer", "Chief Engineer", "Chief Engineer", RUBRIC_FILE, CLASSES)
+
+
+def lib_findings(lib, items):
+    out = []
+    for i in items:
+        lf = lib.make_finding(i["class"], i["scope"], i["key"], i["title"], i["summary"], "real", i["severity"], False, i["evidence"],
+                              location=i["location"], project=i["project"], fix=i["fix"])
+        lf["item"] = i
+        lf["bundle"] = {"family": FAMILY, "area": AREA[i["class"]], **({"line": i["line"]} if i["line"] else {})}
+        out.append(lf)
+    return out
+
+
+def description(lf, date, off, near=None, recurrence=None):
+    i = lf["item"]
+    lines = ["Filed by the Chief Engineer from the fleet app's Engine room data (%s)." % date,
+             "What it is for: make the pipeline faster and more reliable, with evidence from its own timings.", "Epic: not assigned; whoever triages this picks one.", "",
+             "Severity: %s. Class: %s. Evidence: %s." % (lf["severity"], i["class"], i["line"]), off.found_line(1, date, date), "Location: %s" % i["location"]]
+    if recurrence:
+        lines.append(recurrence)
+    if near:
+        lines.append("Near match (not treated as the same issue): %s, local-jev %.2f." % near)
+    lines += ["Proposed: %s" % i["fix"]]
+    return "\n".join(lines) + "\n%s:%s" % (off.marker, lf["fingerprint"])
+
+
+def file_findings(lib, off, todo, args, out, ledger, found, jev, lin, allowed):
+    filer = lib.Filer(off, lin, args.team, args.date, out, ledger, found, jev, allowed)
+    bundles = lib.Bundles(filer, args.bundle_cap)
+
+    def labels_for(names):
+        def label_set(f):
+            wanted = [TYPE_LABEL, SOURCE_LABEL, AREA_LABEL]
+            return wanted, [w for w in wanted if w.lower() not in names]
+        return label_set
+
+    rows_, reason = lib.file_in_bundles(filer, bundles, todo, args, labels_for, lambda f, near=None, recurrence=None: description(f, args.date, off, near, recurrence))
+    return rows_, reason, filer.creates
+
+
+def linear_pass(args, items, unread_all, offices):
+    lib = _lib()
+    off = officer(lib)
+    out = args.out
+    linear = args.writes == "linear"
+    lin = lib.Linear(args.max_linear_calls)
+    state, found, ledger = (lib.read_json(os.path.join(out, n), {}) for n in (lib.STATE_FILE, lib.FOUND_FILE, lib.LEDGER_FILE))
+    findings = lib_findings(lib, items)
+    rubric = lib.load_rubric(args.rubric, off)
+    jev = lib.Jev(args.jev)
+    lib.apply_found(findings, found, ledger)
+    created = state.setdefault("created", {})
+    writes, blocked = [], None
+    if linear:
+        writes, blocked, n = file_findings(lib, off, findings, args, out, ledger, found, jev, lin, max(0, args.max_creates - created.get(args.date, 0)))
+        created[args.date] = created.get(args.date, 0) + n
+        lib.apply_found(findings, found, ledger)
+    handled = state.setdefault("handled", {})
+    starts, held, asks = lib.plan_starts(off, findings, rubric, args.date, args.writes, args.fm_home, offices, handled)
+    for rank, row in enumerate(starts, 1):
+        row["rank"] = rank
+    gaps = rubric.gaps + ([jev.gap] if jev.gap and linear else [])
+    if linear:
+        for name, doc in ((lib.LEDGER_FILE, ledger), (lib.STATE_FILE, state), (lib.FOUND_FILE, found)):
+            lib.write_json(os.path.join(out, name), doc)
+    for f in findings:
+        f["item"]["linear"] = {"severity": f["severity"], "found": f["found"], "score": f["score"],
+                               **{k: v for k, v in (f["filing"] or {}).items() if k in ("action", "issue", "reason", "found", "recurrence_of")}}
+    return {"writes": args.writes, "writes_done": writes, "writes_blocked": blocked, "linear_calls": lin.n, "linear_call_budget": lin.budget,
+            "linear_gaps": gaps, "not_filed": lib.not_filed_lines(findings) if linear else [], "start_requests": starts, "held": held, "asks_for_lee": asks}
+
+
+def render_md(doc):
+    lines = ["# Chief Engineer digest for %s" % doc["date"], "", "%d new finding(s) to act on, %d in all." % (doc["actionable"], len(doc["findings"])), ""]
+    lines += ["- " + n for n in doc["notes"]]
+    for klass in CLASSES:
+        found = [i for i in doc["findings"] if i["class"] == klass]
+        if not found:
+            continue
+        lines += ["", "## %s (%d)" % (klass, len(found)), ""]
+        for i in found:
+            lines.append("- %s[%s] %s: %s. %s" % ("NEW " if i["new"] else "", i["severity"], i["location"], i["title"], i["line"]))
+    if not doc["findings"]:
+        lines += ["", "No finding crossed a threshold."]
+    if doc["coverage"]:
+        lines += ["", "## Coverage gaps", ""] + ["- " + c for c in doc["coverage"]]
+    lines += ["", "## Linear", "", "Writes: %s; %d linear-axi call(s) of %d%s." % (
+        doc["writes"], doc["linear_calls"], doc["linear_call_budget"], "; stopped: " + doc["writes_blocked"] if doc["writes_blocked"] else "")]
+    lines += ["- " + n for n in doc["not_filed"] + doc["linear_gaps"]]
+    lines += ["- Start request: %s (%s, score %.1f)." % (r["title"], r["issue"], r["score"]) for r in doc["start_requests"]]
+    lines += ["- " + a["line"] for a in doc["asks_for_lee"]]
+    return "\n".join(lines) + "\n"
+
+
+def run(args):
+    lib = _lib()
+    now = args.now if args.now is not None else int(time.time())
+    args.now = now
+    lib.check_common_args(argparse.ArgumentParser(prog="fm-officer-engineer.py"), args)
+    os.makedirs(args.out, exist_ok=True)
+    rubric = lib.load_rubric(args.rubric, officer(lib))
+    limits = Limits(rubric)
+    items, gaps, notes, unread = judge(Reader(args.app), limits, now)
+    items.sort(key=lambda i: (CLASSES.index(i["class"]), i["scope"], i["key"]))
+    for i in items:
+        i["fingerprint"] = lib.fingerprint(i["class"], i["scope"], i["key"])
+    new = corpus.mark_new(args.out, args.date, items, unread)
+    linear = linear_pass(args, items, unread, lib.parse_start_homes(args.start_home))
+    doc = {"officer_role": "engineer", "source": "engineer-officer", "generated_at": lib.iso(now), "date": args.date, "actionable": new,
+           "counts": {c: sum(1 for i in items if i["class"] == c) for c in CLASSES}, "findings": items, "unread": sorted(unread),
+           "coverage": gaps + linear["linear_gaps"] + limits.gaps, "notes": notes, **linear}
+    if args.fm_home:
+        lib.progress.write_handoff(os.path.join(args.out, args.date + ".start-requests.sh"),
+                                   [r["execute"] for r in linear["start_requests"] if r["execute"]["env"]["FM_HOME"] == args.fm_home])
+    corpus.write_if_changed(os.path.join(args.out, args.date + ".json"), json.dumps(doc, sort_keys=True, indent=1, ensure_ascii=False) + "\n")
+    corpus.write_if_changed(os.path.join(args.out, args.date + ".md"), render_md(doc))
+    for c in doc["coverage"]:
+        print("Coverage gap: engineer: %s" % c)
+    print("DIGEST %s %d %s.md" % (args.date, new, args.date))
+    return 0
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="fm-officer-engineer.py")
+    parser.add_argument("action", choices=["run"])
+    parser.add_argument("--app", required=True)
+    parser.add_argument("--date", required=True)
+    parser.add_argument("--out", required=True)
+    _lib().add_common_args(parser, RUBRIC_FILE)
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(T\d{2})?", args.date):
+        parser.error("--date must be YYYY-MM-DD or YYYY-MM-DDTHH")
+    if not args.app.startswith("https://"):
+        parser.error("--app must be an https URL")
+    return run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

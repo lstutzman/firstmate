@@ -1,0 +1,383 @@
+#!/usr/bin/env bash
+# Behavior tests for the Chief Engineer officer, driven through bin/fm-officer.sh run against fixture
+# fleet-app Engine room pages (a fake curl serving files of the shapes fleet-app's /api/engine-room/* answers).
+#
+# Covers: each finding class (stage regression, gate step regression on the critical path, step failure, failure
+# rise, slow and new-entrant tests, brittle tests, queue wait growth, coverage drop) and the quiet world that raises none;
+# the coverage gaps (a stale collector, sources the API says do not exist yet) that are never findings; recovery: an
+# unreachable or unpublished endpoint is a gap, not "no findings", and keeps the reported-once ledger and the bundle
+# state, so the next good read reports nothing as new; GET-only reads under /api/engine-room; rubric thresholds;
+# registry validation; and, with writes: linear against a fake linear-axi, routing (tooling to team FLEET, SDLC to team PC
+# with Source agent and area ci-cd), bundles, the production hold, starts, and duplicate prevention across days.
+set -u
+
+# shellcheck source=tests/officer-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/officer-helpers.sh"
+
+OFFICER="$ROOT/bin/fm-officer.sh"
+TMP_ROOT=$(fm_test_tmproot fm-officer-engineer)
+DATE=2026-12-28
+NOW=1798530000 # 2026-12-29T07:40:00Z
+
+# fake_linear <bindir>: the library suite's fake, answering both teams' label lists with $FAKE_LINEAR_DIR/labels.txt.
+fake_linear() {
+  cat > "$1/linear-axi" <<'SH'
+#!/usr/bin/env bash
+d=${FAKE_LINEAR_DIR:-}
+[ -n "$d" ] || { echo '{"ok":false,"error":{"code":"UNKNOWN","message":"no fake linear dir"}}'; exit 1; }
+printf '%s\n' "$*" >> "$d/log"
+case "$1 $2" in
+  "label list")
+    printf '{"ok":true,"data":{"labels":['
+    sep=''; while IFS= read -r l; do printf '%s{"name":"%s"}' "$sep" "$l"; sep=','; done < "$d/labels.txt"
+    echo ']}}' ;;
+  "issue search"|"issue list") echo '{"ok":true,"data":{"issues":[]}}' ;;
+  "issue view")
+    echo '{"ok":true,"data":{"issue":{"identifier":"'"$3"'","state":"Todo","stateType":"unstarted","description":"Found: 1 times (first 2026-12-24, last 2026-12-24, by engineer)"}}}' ;;
+  "issue create")
+    case " $* " in
+      *" --verify "*)
+        n=$(( $(cat "$d/created" 2>/dev/null || echo 100) + 1 ))
+        echo "$n" > "$d/created"
+        for a in "$@"; do [ "${prev:-}" = "--body-file" ] && cat "$a" >> "$d/bodies" && echo >> "$d/bodies"; prev=$a; done
+        team=PC; case " $* " in *" --team FLEET "*) team=FLEET ;; esac
+        echo '{"ok":true,"data":{"issue":{"identifier":"'"$team"'-'"$n"'"}}}' ;;
+      *) echo '{"ok":true,"data":{"dryRun":true}}' ;;
+    esac ;;
+  "issue update")
+    case " $* " in *" --verify "*) echo "UPDATE $3" >> "$d/updates" ;; esac
+    echo '{"ok":true,"data":{"issue":{"identifier":"'"$3"'"}}}' ;;
+  "issue comment")
+    case " $* " in *" --verify "*) echo "COMMENT $3" >> "$d/comments" ;; esac
+    echo '{"ok":true,"data":{"dryRun":true}}' ;;
+  "issue relation") echo '{"ok":true,"data":{"dryRun":true}}' ;;
+  *) echo '{"ok":false,"error":{"code":"UNKNOWN","message":"unexpected call"}}'; exit 1 ;;
+esac
+SH
+  chmod +x "$1/linear-axi"
+}
+
+# build_world <dir> <quiet|loud>: Engine room pages, one file per request the officer makes.
+# "loud" regresses the gate, a production stage, a boat stage and the pile's wait, with slow and brittle tests and a
+# coverage drop; "quiet" is the same pipeline with nothing past a threshold.
+build_world() {
+  python3 -I - "$1" "$2" "$NOW" <<'PY'
+import datetime, json, os, sys
+root, mode, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+loud = mode == "loud"
+os.makedirs(root, exist_ok=True)
+iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+day = lambda n: datetime.datetime.fromtimestamp(now - n * 86400, datetime.timezone.utc).strftime("%Y-%m-%d")
+def put(name, doc):
+    with open(os.path.join(root, name), "w") as fh:
+        json.dump(doc, fh)
+
+def days(recent_runs, recent_failed, prior_runs, prior_failed):
+    out = []
+    for n in range(34, -1, -1):
+        r, f = (recent_runs, recent_failed) if n < 7 else (prior_runs, prior_failed)
+        out.append({"day": day(n), "runs": r, "p50_s": 100, "p90_s": 150, "failed": f})
+    return out
+
+def wow(a, b, ra=20, rb=40):
+    return {"last7_p50_s": a, "prior28_p50_s": b, "change_s": round(a - b, 1), "change_pct": round(100 * (a - b) / b, 1), "runs_last7": ra, "runs_prior28": rb}
+
+stages = [
+    {"stage": "gate", "runs": 60, "p50_s": 2200, "p90_s": 2600, "failure_share": .2, "week_over_week": wow(2400, 2000) if loud else wow(2050, 2000), "wait_p50_s": 30,
+     "by_day": days(4, 2, 6, 1) if loud else days(4, 0, 6, 0)},
+    {"stage": "staging-deploy", "runs": 80, "p50_s": 850, "p90_s": 900, "failure_share": 0.0, "week_over_week": wow(890, 850, 30, 50), "wait_p50_s": None, "by_day": days(2, 0, 2, 0)},
+    {"stage": "release", "runs": 12, "p50_s": 1800, "p90_s": 1900, "failure_share": 0.0, "week_over_week": wow(2500, 1800, 10, 12) if loud else None, "wait_p50_s": None, "by_day": days(0, 0, 0, 0)},
+    {"stage": "boat-admission", "runs": 200, "p50_s": 600, "p90_s": 700, "failure_share": 0.1, "week_over_week": wow(800, 600, 30, 70) if loud else wow(610, 600, 30, 70), "wait_p50_s": None, "by_day": days(5, 0, 5, 0)},
+    {"stage": "pile", "runs": 40, "p50_s": 300, "p90_s": 400, "failure_share": 0.0, "week_over_week": None, "wait_p50_s": 200 if loud else 100, "by_day": days(1, 0, 1, 0)},
+    {"stage": "nightly-e2e", "runs": 20, "p50_s": 3000, "p90_s": 3500, "failure_share": .3, "week_over_week": None, "wait_p50_s": None, "by_day": days(1, 0, 1, 0)},
+]
+put("summary", {"generated_at": iso(now), "days": 35, "stages": stages, "tests": [],
+                "collected": [{"stage": "gate", "runs": 60, "first": iso(now - 30 * 86400), "last": iso(now - 3600)},
+                              {"stage": "nightly-e2e", "runs": 20, "first": iso(now - 30 * 86400), "last": iso(now - 2 * 86400)}],
+                "storage": {"test_blob_bytes": 1}, "no_source": ["queue and slot wait (gate-host-steer keeps no history)", "coverage"]})
+
+def run(key, stage, age_days, wait=None, result="pass"):
+    return {"run_key": key, "stage": stage, "source": "pc-ci", "started_at": iso(now - age_days * 86400), "wait_s": wait, "result": result, "duration_s": 100}
+
+passes = [run("gp%d" % i, "gate", 0.2 + i * 0.3) for i in range(20)] + [run("gq%d" % i, "gate", 8 + i * 0.6) for i in range(40)]
+fails = [run("gf%d" % i, "gate", 0.5 + i * 0.5, result="fail") for i in range(8 if loud else 0)] + [run("gg%d" % i, "gate", 10 + i * 3, result="fail") for i in range(4 if loud else 0)]
+put("runs_gate_pass", {"runs": passes})
+put("runs_gate_fail", {"runs": fails})
+put("runs_gate", {"runs": passes + fails})
+put("runs_pile", {"runs": [run("pl%d" % i, "pile", 0.3 + i * 0.3, wait=300 if loud else 100) for i in range(20)] + [run("pm%d" % i, "pile", 8 + i, wait=100) for i in range(20)]})
+put("runs_release", {"runs": []})
+
+def step(name, start, end, exit_=0, parent=None):
+    return {"name": name, "parent": parent, "start_s": start, "end_s": end, "duration_s": end - start, "exit": exit_}
+
+def steps(test_s, failing=None):
+    return [step("build", 0, 100), step("lint", 100, 200, 1 if failing == "lint" else 0), step("test.infrastructure-3", 100, 100 + test_s, 1 if failing == "test.infrastructure-3" else 0, parent="tests"),
+            step("tests", 100, 100 + test_s)]
+for r in passes:
+    recent = r["run_key"].startswith("gp")
+    put("run_" + r["run_key"], {**r, "steps": steps(900 if recent and loud else 600)})
+for r in fails:
+    first = r["run_key"].startswith("gf") or r["run_key"] == "gg0"
+    put("run_" + r["run_key"], {**r, "steps": steps(600, "test.infrastructure-3" if first else "lint")})
+
+def test(framework, test_id, runs, median):
+    return {"test_id": test_id, "framework": framework, "suite": "S", "runs": runs, "max_ms": median * 2, "median_ms": median, "last_run_key": "gp0"}
+put("tests_recent", {"slowest": [test("dotnet", "Pc.Tests.SlowA", 5, 5000), test("dotnet", "Pc.Tests.NewB", 4, 4000), test("dotnet", "Pc.Tests.StableC", 6, 3000),
+                                 test("dotnet", "Pc.Tests.FastD", 4, 800), test("vitest", "Pc.Tests.RareE", 2, 9000)] if loud else
+                                [test("dotnet", "Pc.Tests.StableC", 6, 3000)]})
+put("tests_base", {"slowest": [test("dotnet", "Pc.Tests.SlowA", 20, 3000), test("dotnet", "Pc.Tests.NewB", 4, 4000), test("dotnet", "Pc.Tests.StableC", 24, 3000),
+                               test("dotnet", "Pc.Tests.FastD", 4, 800), test("vitest", "Pc.Tests.RareE", 2, 9000)]})
+put("tests_brittle", {"brittle": [
+    {"test_id": "Pc.Tests.BrittleF", "framework": "dotnet", "tree": "t1", "failed_in": ["gf0"], "passed_in": ["gp0"], "kind": "fail-then-pass"},
+    {"test_id": "Pc.Tests.BrittleF", "framework": "dotnet", "tree": "t2", "failed_in": ["gf1"], "passed_in": ["gp1"], "kind": "fail-then-pass"},
+    {"test_id": "checkout flow", "framework": "playwright", "tree": "t3", "failed_in": ["n1"], "passed_in": ["n1"], "kind": "passed-on-retry"}] if loud else []})
+point = lambda n, project, c, t, bc, bt: {"day": day(n), "project": project, "lines_covered": c, "lines_total": t, "branches_covered": bc, "branches_total": bt, "source": "nightly"}
+put("coverage", {"source": "nightly", "note": "Coverage points as collected.", "points": [
+    point(2, "Infrastructure", 9100, 10000, 920, 1000), point(1, "Infrastructure", 8800 if loud else 9100, 10000, 920, 1000),
+    point(2, "Web", 5687, 10000, 444, 1000), point(1, "Web", 5700, 10000, 445, 1000)]})
+PY
+}
+
+# install_curl <fakebin> <pages>: serves the pages for https://app.test/api/engine-room/*, logs every call.
+install_curl() {
+  cat > "$1/curl" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$1/curl.calls"
+[ -f "$1/unreachable" ] && exit 7
+url=\${@: -1}
+p=\${url#https://app.test/api/engine-room/}
+case "\$p" in
+  summary*) f=summary ;;
+  "runs?stage=gate&result=pass"*) f=runs_gate_pass ;;
+  "runs?stage=gate&result=fail"*) f=runs_gate_fail ;;
+  "runs?stage="*) st=\${p#runs?stage=}; f=runs_\${st%%&*} ;;
+  runs/*) f=run_\${p#runs/} ;;
+  "tests?slowest=20&days=7"*) f=tests_recent ;;
+  "tests?slowest=500&days=35"*) f=tests_base ;;
+  "tests?brittle=1"*) f=tests_brittle ;;
+  coverage*) f=coverage ;;
+  *) f=none ;;
+esac
+if [ -f "$2/\$f" ] && [ ! -f "$1/missing.\$f" ]; then cat "$2/\$f"; printf '\n200'; else printf '\n404'; fi
+SH
+  chmod +x "$1/curl"
+}
+
+# make_world <name> <loud|quiet> [extra registry fields]: sets HOME_DIR, PAGES, FAKEBIN; the registry line has no writes.
+make_world() {
+  local name=$1
+  HOME_DIR="$TMP_ROOT/$name/home"
+  PAGES="$TMP_ROOT/$name/pages"
+  FAKEBIN="$TMP_ROOT/$name/fakebin"
+  officer_home "$HOME_DIR"
+  mkdir -p "$FAKEBIN"
+  build_world "$PAGES" "$2"
+  install_curl "$FAKEBIN" "$PAGES"
+  fake_linear "$FAKEBIN"
+  fake_officer_graphql "$FAKEBIN"
+  printf -- '- engineer - Chief Engineer (role: engineer; cadence: daily 07:40; app: https://app.test%s; model: none; added 2026-12-28)\n' "${3:-}" \
+    > "$HOME_DIR/data/officers.md"
+  export FAKE_LINEAR_DIR="$TMP_ROOT/$name/linear"
+  mkdir -p "$FAKE_LINEAR_DIR"
+  printf '%s\n' Bug Improvement agent ci-cd > "$FAKE_LINEAR_DIR/labels.txt"
+}
+
+run_engineer() {  # [date] [now]
+  PATH="$FAKEBIN:$PATH" FM_OFFICER_NOW="${2:-$NOW}" FM_HOME="$HOME_DIR" "$OFFICER" run engineer --date "${1:-$DATE}"
+}
+
+lane() { printf '%s/data/officers/engineer\n' "$HOME_DIR"; }
+count_class() { jq --arg c "$1" '[.findings[] | select(.class == $c)] | length' "$(lane)/${2:-$DATE}.json"; }
+titles_of() { jq -r --arg c "$1" '[.findings[] | select(.class == $c) | .scope] | sort | join(",")' "$(lane)/${2:-$DATE}.json"; }
+count_lines() { local n; n=$(grep -c -- "$1" "$2" 2>/dev/null || true); echo "${n:-0}"; }
+
+test_every_class_is_found() {
+  local out json
+  make_world loud loud
+  out=$(run_engineer) || fail "an engineer run must succeed: $out"
+  json="$(lane)/$DATE.json"
+  assert_equals "boat-admission,gate,release" "$(titles_of stage-regression)" "a stage whose 7-day median rose 15% and 60 s is a regression (the gate, a boat stage and the release)"
+  assert_equals "gate/test.infrastructure-3" "$(titles_of step-regression)" "a critical-path gate step that grew is one finding; lint, which did not grow, is not"
+  assert_equals "gate/test.infrastructure-3" "$(titles_of step-failure)" "a gate step failing in more of the gate's runs is one finding"
+  assert_equals "gate" "$(titles_of failure-rise)" "a stage failing 10 points more is a failure rise"
+  assert_equals "dotnet,dotnet" "$(titles_of slow-test)" "a slow test that grew and a new entrant are found; a stable, a fast and a rare one are not"
+  assert_equals "Pc.Tests.NewB new entrant,Pc.Tests.SlowA grew" "$(jq -r '[.findings[] | select(.class == "slow-test") | (.key | split("|")[1]) + " " + .evidence.reason] | sort | join(",")' "$json")" \
+    "the new entrant and the grown test are the two"
+  assert_equals "dotnet,playwright" "$(titles_of brittle-test)" "a fail-then-pass test and a pass-on-retry test are brittle, once per test"
+  assert_equals "pile" "$(titles_of wait-growth)" "a stage whose runs wait 25% and 60 s longer is wait growth"
+  assert_equals "Infrastructure" "$(titles_of coverage-drop)" "a project whose coverage fell 3 points is a drop; a rising one is not"
+  assert_equals high "$(jq -r '.findings[] | select(.class == "stage-regression" and .scope == "release") | .severity' "$json")" "a 38% and 700 s regression is high"
+  assert_equals medium "$(jq -r '.findings[] | select(.class == "stage-regression" and .scope == "gate") | .severity' "$json")" "a 20% regression is medium"
+  assert_equals high "$(jq -r '.findings[] | select(.class == "failure-rise") | .severity' "$json")" "a 30-point failure rise is high"
+  assert_equals "" "$(jq -r '.findings[] | select(.class == "wait-growth" and .project != "Fleet") | .scope' "$json")" "queue waits are fleet tooling"
+  assert_equals Fleet "$(jq -r '.findings[] | select(.class == "stage-regression" and .scope == "boat-admission") | .project' "$json")" "a boat stage is fleet tooling"
+  assert_equals "" "$(jq -r '.findings[] | select(.class == "stage-regression" and .scope == "gate") | .project' "$json")" "a gate stage is PropertyCompass2 SDLC"
+  assert_contains "$out" "DIGEST $DATE 12 data/officers/engineer/$DATE.md" "every finding is new on the first run"
+  assert_contains "$(<"$(lane)/$DATE.md")" "median 2400 s against 2000 s (+20.0%)" "the digest shows the measured figures"
+  assert_contains "$(<"$(lane)/$DATE.md")" "on the critical path in 20 of 20 sampled runs" "and what put a step on the critical path"
+  pass "fm-officer engineer: each finding class is found, scored and routed from its Engine room figures"
+}
+
+test_quiet_world_raises_nothing_and_gaps_are_not_findings() {
+  local out
+  make_world quiet quiet
+  out=$(run_engineer) || fail "a quiet run must succeed: $out"
+  assert_contains "$out" "DIGEST $DATE 0 " "figures inside every threshold raise nothing"
+  assert_equals 0 "$(jq '.findings | length' "$(lane)/$DATE.json")" "no finding of any class"
+  assert_contains "$out" "Coverage gap: engineer: the nightly-e2e stage has no run since" "a collector with no run for 36 hours is a gap"
+  assert_contains "$out" "Coverage gap: engineer: queue and slot wait (gate-host-steer keeps no history)" "a source the API says does not exist yet is a gap"
+  assert_contains "$out" "Coverage gap: engineer: coverage" "so is coverage"
+  assert_not_contains "$out" "the gate stage has no run" "a fresh collector is not stale"
+  pass "fm-officer engineer: a quiet pipeline files nothing, and stale or missing sources are gaps, not findings"
+}
+
+test_reads_are_get_only_and_stay_under_engine_room() {
+  local calls
+  make_world getonly loud
+  run_engineer >/dev/null || fail "a run must succeed"
+  calls=$(<"$FAKEBIN/curl.calls")
+  assert_equals 0 "$(grep -c -- ' -X \|--data\|--request\| -d \| -T \|--upload' "$FAKEBIN/curl.calls")" "no read carries a write flag"
+  assert_equals 0 "$(grep -o 'https\?://[^ ]*' "$FAKEBIN/curl.calls" | grep -vc '^https://app.test/api/engine-room/')" "every request is under /api/engine-room/"
+  assert_equals "$(grep -c '^-sS' "$FAKEBIN/curl.calls")" "$(grep -c 'https://app.test/api/engine-room/' "$FAKEBIN/curl.calls")" "and every call names such a URL"
+  assert_contains "$calls" "api/engine-room/summary?days=35" "the summary is read"
+  assert_contains "$calls" "api/engine-room/coverage" "so is coverage"
+  assert_contains "$calls" "api/engine-room/tests?brittle=1&days=7" "so are the brittle tests"
+  assert_absent "$FAKE_LINEAR_DIR/log" "with no writes a run makes no Linear call"
+  assert_absent "$(lane)/filed-fingerprints.json" "and keeps no ledger"
+  pass "fm-officer engineer: it reads only GET /api/engine-room/* and, with writes: none, touches no Linear"
+}
+
+# The recovery contract: an input that cannot be read is a gap and a kept ledger, never "nothing found".
+test_unreachable_or_stale_input_keeps_the_ledger_and_recovers() {
+  local out before
+  make_world recover loud
+  run_engineer >/dev/null || fail "the first run must succeed"
+  before=$(cksum < "$(lane)/reported.json")
+  touch "$FAKEBIN/unreachable"
+  out=$(run_engineer 2026-12-29 $((NOW + 86400))) || fail "a run with the app unreachable must succeed, as a gap: $out"
+  assert_contains "$out" "Coverage gap: engineer: the summary is unreachable" "an unreachable app is named, not read as an empty pipeline"
+  assert_contains "$out" "DIGEST 2026-12-29 0 " "an outage reports no new finding"
+  assert_equals 0 "$(jq '.findings | length' "$(lane)/2026-12-29.json")" "and judges none"
+  assert_equals "$before" "$(cksum < "$(lane)/reported.json")" "the reported-once ledger is kept exactly as it was (treating missing data as empty would clear it)"
+  rm "$FAKEBIN/unreachable"
+  touch "$FAKEBIN/missing.coverage" "$FAKEBIN/missing.tests_brittle"
+  out=$(run_engineer 2026-12-30 $((NOW + 2 * 86400))) || fail "a run with two endpoints unpublished must succeed: $out"
+  assert_contains "$out" "/api/engine-room/coverage is never published" "an unpublished endpoint is named"
+  assert_equals 0 "$(count_class coverage-drop 2026-12-30)" "the coverage class is not judged"
+  assert_equals 0 "$(count_class brittle-test 2026-12-30)" "and neither is the brittle-test class"
+  assert_equals 9 "$(jq '.findings | length' "$(lane)/2026-12-30.json")" "while the classes whose pages were read are judged as before"
+  assert_contains "$out" "DIGEST 2026-12-30 0 " "a class that was not read does not make the others new"
+  rm "$FAKEBIN/missing.coverage" "$FAKEBIN/missing.tests_brittle"
+  out=$(run_engineer 2026-12-31 $((NOW + 3 * 86400))) || fail "the recovered run must succeed: $out"
+  assert_contains "$out" "DIGEST 2026-12-31 0 " "after recovery nothing is reported as new again"
+  assert_equals "$before" "$(cksum < "$(lane)/reported.json")" "and the ledger still holds every earlier entry"
+  assert_equals 12 "$(jq '.findings | length' "$(lane)/2026-12-31.json")" "every finding is judged again"
+  printf '{"generated_at":"x","days":35,"stages":[],"tests":[],"collected":[],"storage":{"test_blob_bytes":0},"no_source":[]}' > "$PAGES/summary"
+  out=$(run_engineer 2027-01-01 $((NOW + 4 * 86400))) || fail "a run with an empty summary must succeed: $out"
+  assert_contains "$out" "the summary lists no stage with a run, so nothing was judged" "a summary with no stage is a gap too"
+  assert_equals "$before" "$(cksum < "$(lane)/reported.json")" "and it clears no ledger entry the pages that were read still hold"
+  pass "fm-officer engineer: an unreachable, unpublished or empty source is a coverage gap that keeps the ledger, and the next good read reports nothing as new"
+}
+
+test_rerun_writes_identical_bytes() {
+  local first second
+  make_world rerun loud
+  run_engineer >/dev/null || fail "first run must succeed"
+  first=$(cd "$(lane)" && cksum "$DATE.json" "$DATE.md" reported.json)
+  run_engineer >/dev/null || fail "rerun must succeed"
+  second=$(cd "$(lane)" && cksum "$DATE.json" "$DATE.md" reported.json)
+  assert_equals "$first" "$second" "a rerun of a date on unchanged pages writes identical bytes"
+  pass "fm-officer engineer: a rerun is byte-identical"
+}
+
+test_rubric_thresholds_and_bad_values() {
+  local rubric out
+  make_world rubric loud
+  rubric="$TMP_ROOT/rubric/rubric.md"
+  sed -e 's/^- stage-regression-pct: 15$/- stage-regression-pct: 50/' -e 's/^- slow-test-new-ms: 2000$/- slow-test-new-ms: banana/' "$ROOT/docs/officers/engineer-rubric.md" > "$rubric"
+  sed -i.bak "s|; model: none;|; rubric: $rubric; model: none;|" "$HOME_DIR/data/officers.md"
+  out=$(run_engineer) || fail "a run with an edited rubric must succeed: $out"
+  assert_equals "" "$(titles_of stage-regression)" "a 50% regression threshold admits none of the 20%, 38% and 33% regressions"
+  assert_contains "$out" "slow-test-new-ms is not a positive number; the starting value 2000 stands" "a bad threshold is named and the starting value stays"
+  assert_equals 2 "$(count_class slow-test)" "so the new entrant is still found at 2000 ms"
+  pass "fm-officer engineer: thresholds come from the rubric, and a bad value keeps the starting value and says so"
+}
+
+test_registry_line_is_checked() {
+  make_world registry quiet
+  assert_equals "" "$(FM_HOME="$HOME_DIR" "$OFFICER" ensure | grep -v 'watcher check is not registered' || true)" "a well-formed engineer line has no problem beyond its unregistered check"
+  sed -i.bak 's|; app: https://app.test||' "$HOME_DIR/data/officers.md"
+  assert_contains "$(FM_HOME="$HOME_DIR" "$OFFICER" ensure)" "an engineer officer needs app: <https URL of the fleet app>" "an engineer line without app is refused"
+  sed -i.bak 's|; cadence|; app: https://app.test; writes: corrections; cadence|' "$HOME_DIR/data/officers.md"
+  assert_contains "$(FM_HOME="$HOME_DIR" "$OFFICER" ensure)" "writes must be linear or none" "a writes value the contract does not have is refused"
+  pass "fm-officer engineer: the registry line needs the app and a contract writes value"
+}
+
+# linear_world <name> [fields]: the loud world with writes: linear through the fake.
+linear_world() {
+  make_world "$1" loud "; writes: linear; jev: /nonexistent/jev.py${2:-}"
+}
+
+test_findings_are_routed_bundled_and_filed_once() {
+  local log dir json
+  linear_world filed
+  dir=$FAKE_LINEAR_DIR
+  log=$dir/log
+  json="$(lane)/$DATE.json"
+  run_engineer >/dev/null || fail "a writing run must succeed"
+  assert_equals 5 "$(count_lines '^issue create .*--verify' "$log")" "at most max-creates (5) bundles: the loud world has six, PC timing, reliability, test health and coverage and FLEET timing and queue wait"
+  assert_contains "$(grep '^issue create .*--verify' "$log")" "--title Automated findings: pipeline timing (engine room)" "a bundle is titled by area and source family"
+  assert_equals 1 "$(count_lines '^issue create .*--team FLEET .*--label Improvement --verify' "$log")" "fleet tooling files in team FLEET with the Type label alone"
+  assert_equals 1 "$(jq '[.not_filed[] | select(contains("max-creates"))] | length' "$json")" "the bundle the cap left (FLEET queue wait) is named in the digest"
+  assert_equals 0 "$(count_lines '^issue create .*--team FLEET .*--label agent' "$log")" "and no Source label"
+  assert_contains "$(grep '^issue create .*--team PC .*--verify' "$log" | head -n 1)" "--label Improvement --label agent --label ci-cd" "a PropertyCompass2 bundle has Type, Source agent and area ci-cd"
+  assert_equals 5 "$(count_lines '^engineer-fp:' "$dir/bodies")" "every body carries its bundle's engineer-fp marker"
+  assert_contains "$(<"$dir/bodies")" "- [ ] engineer-fp:" "and one checklist line per finding"
+  assert_equals 0 "$(count_lines 'Pc.Tests.StableC\|Pc.Tests.FastD\|RareE' "$dir/bodies")" "findings under a threshold are never filed"
+  assert_equals 1 "$(jq '.asks_for_lee | length' "$json")" "the production release finding is one keyed hold"
+  assert_equals "engineer-holds-$DATE" "$(jq -r '.asks_for_lee[0].key' "$json")" "named engineer-holds-<date>"
+  assert_equals production-actions "$(jq -r '.held[0].class' "$json")" "held as the contract's production-actions class"
+  assert_equals "failure-rise" "$(jq -r '[.start_requests[].source] | join(",")' "$json")" "the high PropertyCompass2 reliability bundle starts; the held timing bundle and the medium ones do not"
+  pass "fm-officer engineer: findings are routed to FLEET or PC, bundled by area, held when they name the production deploy path, and started"
+}
+
+test_second_day_files_nothing_new() {
+  local log fp1 fp2
+  linear_world dup
+  log=$FAKE_LINEAR_DIR/log
+  run_engineer >/dev/null || fail "first run must succeed"
+  fp1=$(jq -r '[.findings[].fingerprint] | sort | join(",")' "$(lane)/$DATE.json")
+  run_engineer >/dev/null || fail "a same-day rerun must succeed"
+  assert_equals 5 "$(count_lines '^issue create .*--verify' "$log")" "a rerun files nothing more"
+  run_engineer 2026-12-29 $((NOW + 86400)) >/dev/null || fail "the next day's run must succeed"
+  fp2=$(jq -r '[.findings[].fingerprint] | sort | join(",")' "$(lane)/2026-12-29.json")
+  assert_equals "$fp1" "$fp2" "a recurring finding keeps the same fingerprint the next day (it hashes the class and subject, not the date)"
+  assert_equals 6 "$(count_lines '^issue create .*--verify' "$log")" "so the next day creates only the one bundle the cap left, and no second item for any finding"
+  assert_equals 2 "$(count_lines '^issue create .*--team FLEET .*--verify' "$log")" "the one the cap left is the FLEET queue-wait bundle"
+  assert_equals 0 "$(count_lines '^COMMENT' "$FAKE_LINEAR_DIR/comments")" "and a bundle gets no per-finding comment"
+  assert_equals true "$(jq '[.findings[] | select(.linear.found >= 2)] | length > 0' "$(lane)/2026-12-29.json")" "while each finding's found count rises"
+  pass "fm-officer engineer: a finding that recurs is the same fingerprint, files no second item and raises its found count"
+}
+
+test_digest_only_files_and_starts_nothing() {
+  local json
+  make_world digestonly loud "; writes: none"
+  run_engineer >/dev/null || fail "a digest-only run must succeed"
+  json="$(lane)/$DATE.json"
+  assert_equals none "$(jq -r .writes "$json")" "the registry's writes value is carried"
+  assert_equals 0 "$(jq '.start_requests | length' "$json")" "no start request is made"
+  assert_absent "$FAKE_LINEAR_DIR/log" "and Linear is never called"
+  assert_absent "$(lane)/bundles.json" "and no bundle state is kept"
+  pass "fm-officer engineer: writes: none is digest-only"
+}
+
+test_every_class_is_found
+test_quiet_world_raises_nothing_and_gaps_are_not_findings
+test_reads_are_get_only_and_stay_under_engine_room
+test_unreachable_or_stale_input_keeps_the_ledger_and_recovers
+test_rerun_writes_identical_bytes
+test_rubric_thresholds_and_bad_values
+test_registry_line_is_checked
+test_findings_are_routed_bundled_and_filed_once
+test_second_day_files_nothing_new
+test_digest_only_files_and_starts_nothing
