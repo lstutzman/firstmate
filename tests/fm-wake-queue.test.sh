@@ -19,27 +19,6 @@ GUARD="$ROOT/bin/fm-guard.sh"
 TMP_ROOT=$(fm_test_tmproot fm-wake-tests)
 
 
-test_unreachable_remote_precondition_names_a_checkout_without_tracked_commands() {
-  local plain tracked out rc=0
-  plain="$TMP_ROOT/precondition-plain"
-  tracked="$TMP_ROOT/precondition-tracked"
-  mkdir -p "$plain/bin" "$tracked/bin"
-  git init -q "$plain"
-  git init -q "$tracked"
-  printf '#!/usr/bin/env bash\n' > "$plain/bin/fm-probe.sh"
-  printf '#!/usr/bin/env bash\n' > "$tracked/bin/fm-probe.sh"
-  git -C "$tracked" add bin/fm-probe.sh
-  out=$( (require_tracked_remote_command "$plain" fm-probe.sh) 2>&1 ) || rc=$?
-  [ "$rc" -ne 0 ] || fail "a checkout that tracks no command passed the precondition"
-  case "$out" in
-    *'not tracked by a git checkout'*'never unreachable'*) ;;
-    *) fail "the precondition did not name the cause: $out" ;;
-  esac
-  (require_tracked_remote_command "$tracked" fm-probe.sh) \
-    || fail "a checkout that tracks the command failed the precondition"
-  pass "watch liveness: a copy without tracked commands fails the unreachable-remote case with its cause"
-}
-
 test_branch_grant_requires_lock_acquisition() {
   local dir fixture state action outcome rc
   local -a args
@@ -4002,21 +3981,18 @@ test_secondmate_liveness_tick_skips_mate_whose_lock_is_held() {
   pass "watch liveness: a mate mid-episode under the shared liveness lock is skipped entirely"
 }
 
-# require_tracked_remote_command <root> <command>: fm-on.sh runs only a command
-# that <root>'s git tracks, and exits 1 for any other. The liveness probe reads
-# that exit as "remote endpoint probe unreadable", so in a copy with no git
-# index (rsync --exclude .git, a git archive) a case that waits for the
-# unreachable verdict polls to its ceiling. Name the cause up front instead.
-require_tracked_remote_command() {
-  git -C "$1" ls-files --error-unmatch "bin/$2" >/dev/null 2>&1 \
-    || fail "$2 is not tracked by a git checkout at $1: fm-on.sh refuses untracked commands, so a remote probe here reads unreadable, never unreachable. Run this suite from a git checkout (a clone or worktree), not a copy made without .git."
-}
-
 test_secondmate_liveness_tick_preserves_unreachable_remote() {
-  local dir state
-  require_tracked_remote_command "$ROOT" fm-remote-secondmate-control.sh
+  local dir state code
   dir=$(make_secondmate_liveness_case liveness-remote-down)
   state="$dir/state"
+  # fm-on.sh runs only a command its code root's git tracks. A fixture code root
+  # keeps that check true in a copy made without .git, so the probe reaches ssh.
+  code="$dir/code"
+  mkdir -p "$code/bin"
+  git init -q "$code"
+  cp "$ROOT/bin/fm-remote-secondmate-control.sh" "$code/bin/"
+  git -C "$code" add bin/fm-remote-secondmate-control.sh \
+    || fail "the fixture code root could not track the remote command"
   rm -f "$state/sm1.meta"
   cat > "$state/rsm1.meta" <<EOF
 window=remote:rsm1
@@ -4040,7 +4016,7 @@ SH
   chmod +x "$dir/fakebin/ssh"
   : > "$dir/ssh.log"
 
-  run_liveness_leg "$dir" unreachable FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log"; pid=$LIVENESS_PID
+  run_liveness_leg "$dir" unreachable FM_ROOT_OVERRIDE="$code" FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log"; pid=$LIVENESS_PID
   # The tick logs its verdict once the probe has returned, so wait for that line, not for a fixed time:
   # a watcher on a loaded host reaches its first liveness tick late. The poll ceiling only bounds a hang.
   wait_for_file_text "$state/.watch-triage.log" 'secondmate rsm1 liveness: remote host unavailable or endpoint state unknown; route preserved on lab-host' 1200 \
@@ -4141,4 +4117,3 @@ test_secondmate_liveness_tick_error_keeps_scanning_and_wakes
 test_secondmate_liveness_tick_unqueued_outcome_is_an_error_not_a_wake
 test_secondmate_liveness_tick_skips_mate_whose_lock_is_held
 test_secondmate_liveness_tick_preserves_unreachable_remote
-test_unreachable_remote_precondition_names_a_checkout_without_tracked_commands
