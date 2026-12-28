@@ -2183,7 +2183,7 @@ EOF
 test_started_arm_matches_a_delivery_recorded_after_exec() {
   local mode dir repo state fakebin armout arm status real_sleep f
   real_sleep=$(command -v sleep)
-  for mode in valid foreign none; do
+  for mode in none foreign valid; do
     dir=$(make_case "started-exec-delivery-$mode")
     repo="$dir/repo"
     state="$repo/state"
