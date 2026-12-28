@@ -340,18 +340,21 @@ INNER
 test_partial_prior_window_skips_regressions_and_is_a_coverage_gap() {
   local out md
   make_world partial loud
+  out=$(run_engineer) || fail "the first run must succeed: $out"
+  assert_equals "boat-admission,gate,release" "$(titles_of stage-regression)" "with every prior window complete, each stage regression is found"
   set_partial "$PAGES" gate:true boat-admission:false release:absent
-  out=$(run_engineer) || fail "a run with a partial prior window must succeed: $out"
-  md=$(<"$(lane)/$DATE.md")
-  assert_equals "boat-admission,release" "$(titles_of stage-regression)" "a stage with a partial prior window raises no regression; a not-partial one and one with the field missing still do"
-  assert_equals 0 "$(count_class step-regression)" "while the gate's prior window is partial, no step-regression is raised on it"
-  assert_equals "gate/test.infrastructure-3" "$(titles_of step-failure)" "and the classes that do not use that window are unchanged"
+  out=$(run_engineer 2026-12-29 $((NOW + 86400))) || fail "a run with a partial prior window must succeed: $out"
+  md=$(<"$(lane)/2026-12-29.md")
+  assert_equals "boat-admission,release" "$(titles_of stage-regression 2026-12-29)" "a stage with a partial prior window raises no regression; a not-partial one and one with the field missing still do"
+  assert_equals 0 "$(count_class step-regression 2026-12-29)" "while the gate's prior window is partial, no step-regression is raised on it"
+  assert_equals "gate/test.infrastructure-3" "$(titles_of step-failure 2026-12-29)" "and the classes that do not use that window are unchanged"
   assert_contains "$md" "stage gate: prior window partial since 2026-12-20T10:00:00.000Z" "the partial stage is listed in the coverage section"
-  assert_equals 0 "$(count_lines "stage boat-admission: prior window partial" "$(lane)/$DATE.md")" "a stage that is not partial is not listed"
+  assert_equals 0 "$(count_lines "stage boat-admission: prior window partial" "$(lane)/2026-12-29.md")" "a stage that is not partial is not listed"
   set_partial "$PAGES" gate:false
-  out=$(run_engineer 2026-12-29 $((NOW + 86400))) || fail "the recovered run must succeed: $out"
-  assert_equals "boat-admission,gate,release" "$(titles_of stage-regression 2026-12-29)" "once the window is complete the regression is found again"
-  assert_equals "gate/test.infrastructure-3" "$(titles_of step-regression 2026-12-29)" "and so is the step regression"
+  out=$(run_engineer 2026-12-30 $((NOW + 2 * 86400))) || fail "the recovered run must succeed: $out"
+  assert_equals "boat-admission,gate,release" "$(titles_of stage-regression 2026-12-30)" "once the window is complete the regression is found again"
+  assert_equals "gate/test.infrastructure-3" "$(titles_of step-regression 2026-12-30)" "and so is the step regression"
+  assert_contains "$out" "DIGEST 2026-12-30 0 " "the regressions reported before the partial window are not new again"
   pass "fm-officer engineer: a partial prior window skips the stage and step regressions and is named as a coverage gap (FLEET-1056)"
 }
 

@@ -305,6 +305,8 @@ def step_findings(reader, limits, now, unread, partial=()):
     The step-regression class is skipped while the gate stage's prior window is partial (FLEET-1056).
     A run detail that cannot be read, or has no steps, leaves both classes unjudged (unread), never judged on what is left."""
     classes = {"step-regression", "step-failure"}
+    if STEP_STAGE in partial:
+        unread.add("step-regression")
     passing = window_runs(reader, "stage=%s&result=pass" % STEP_STAGE, now)
     failing = window_runs(reader, "stage=%s&result=fail" % STEP_STAGE, now)
     if passing is None or failing is None:
@@ -504,6 +506,8 @@ def judge(reader, limits, now):
         summary = {}
     else:
         partial = partial_stages(summary)
+        if partial:
+            unread.add("stage-regression")
         gaps += ["stage %s: prior window partial since %s, so its stage regression was not judged" % (n, partial[n]) for n in sorted(partial)]
         findings += stage_findings(summary, limits, partial) + failure_findings(summary, limits, now)
         findings += wait_findings(reader, summary, limits, now, unread)

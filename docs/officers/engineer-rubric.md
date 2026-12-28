@@ -19,7 +19,7 @@ The officer reads only `GET <app>/api/engine-room/*` and judges it with rules, n
 Each finding class is one `source` the settings name, and one fingerprint per class and subject (a stage, a gate step or a test), so a recurring finding is one line whose found count grows.
 
 - `stage-regression`: a stage's last-7-day median is slower than its prior 28 days by at least `stage-regression-pct` percent and `stage-regression-s` seconds (the API only offers the comparison from 10 passing runs on each side).
-  A stage whose `week_over_week` has `prior28_partial` true (a backfill is still filling its prior window) raises no `stage-regression`, and while the gate stage is partial no `step-regression` either; the digest's coverage section lists it as `prior window partial since <prior28_first_at>`.
+  A stage whose `week_over_week` has `prior28_partial` true (a backfill is still filling its prior window) raises no `stage-regression`, and while the gate stage is partial no `step-regression` either; the digest's coverage section lists it as `prior window partial since <prior28_first_at>`, and reported.json keeps that class's earlier entries, so the regression is not new again once the window is complete.
   A missing `prior28_partial` (an older app) counts as not partial.
 - `step-regression`: a gate step that sits on the critical path of at least half of a sample of its recent runs, and whose median grew by `step-regression-pct` percent and `step-regression-s` seconds.
   A bounded sample of `step-sample` runs a side is read, spread evenly over the window.
