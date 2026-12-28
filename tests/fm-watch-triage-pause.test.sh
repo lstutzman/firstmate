@@ -2542,7 +2542,7 @@ test_finished_job_wait_steers_the_worker() {
   job_done_round "$dir" || fail "the watcher did not reach a steady round"
   [ "$(grep -c '^parked ' "$dir/send.log" 2>/dev/null || echo 0)" -eq 1 ] \
     || fail "a finished job wait did not steer the worker exactly once: $(cat "$dir/send.log" 2>/dev/null)"
-  grep -qF "write a new paused --wait-job line; its log must end with the marker" "$dir/send.log" \
+  grep -qF "write a new paused --wait-job line" "$dir/send.log" \
     || fail "the steer did not tell the worker to write a new paused line: $(cat "$dir/send.log" 2>/dev/null)"
   grep -q "^parked Your declared job wait is over: " "$dir/send.log" \
     || fail "the steer no longer starts with the job-wait-over notice: $(cat "$dir/send.log" 2>/dev/null)"
@@ -2553,6 +2553,27 @@ test_finished_job_wait_steers_the_worker() {
   bash -c '. "$1" && fm_task_inbox_inline_eligible "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$msg" \
     || fail "the steer (${#msg} characters) cannot be delivered inline: $msg"
   pass "a [wait=job] pause whose named log already ends with its marker steers the worker once"
+}
+
+# A real log path is longer than the test's. The notice must still be one plain
+# steer (inline, taken on delivery), not a durable inbox record plus a doorbell
+# the watcher re-rings: that sent the worker the same wait end twice.
+test_finished_job_wait_steer_fits_inline_with_a_long_log_path() {
+  local dir state at long msg
+  dir=$(job_done_steer_case job-done-long $'compiling\n== done' 0)
+  state="$dir/state"
+  long="$dir/$(printf 'x%.0s' $(seq 1 90)).log"
+  mv "$dir/run4.log" "$long"
+  at=$(sed -n "s/^at=//p" "$state/parked.job-wait")
+  printf 'at=%s\nlog=%s\nmarker=%s\n' "$at" "$long" '== done' > "$state/parked.job-wait"
+  job_done_round "$dir" || fail "the watcher did not reach a steady round"
+  [ "$(grep -c '^parked ' "$dir/send.log" 2>/dev/null || echo 0)" -eq 1 ] \
+    || fail "a finished job wait did not steer the worker exactly once: $(cat "$dir/send.log" 2>/dev/null)"
+  msg=$(cat "$dir/send.log"); msg=${msg#parked }
+  [ "${#long}" -ge 120 ] || fail "test log path too short to prove anything: ${#long}"
+  bash -c '. "$1" && fm_task_inbox_inline_eligible "$2"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$msg" \
+    || fail "the steer for a ${#long}-character log path (${#msg} characters) cannot be delivered inline: $msg"
+  pass "a job-wait-over steer for a long log path still rides inline as one steer"
 }
 
 # The log read can take seconds over ssh; a worker that wrote a new status line
@@ -2656,7 +2677,7 @@ test_known_end_line_steers_whatever_the_marker() {
   printf 'working\nCtrl+c:cancel\n' > "$dir/pane.txt"
   FM_CONFIG_OVERRIDE="$dir/config" FM_SEND_BIN="$dir/fake-send.sh" FM_JOB_WAIT_CHECK_SECS=1 job_wait_round "$dir" absorb \
     || fail "a known end line surfaced"
-  grep -qF "now ends with 'HEAVY-DONE'" "$dir/send.log" 2>/dev/null \
+  grep -qF "ends with 'HEAVY-DONE'" "$dir/send.log" 2>/dev/null \
     || fail "a known end line did not steer the worker: $(cat "$dir/send.log" 2>/dev/null)"
   dir=$(job_done_steer_case job-other-end $'compiling\nstill going' 0)
   mkdir -p "$dir/config"; printf 'HEAVY-DONE \n\n' > "$dir/config/job-wait-end-lines"
@@ -3256,6 +3277,7 @@ fm_test_run_concurrent 3 \
   test_dated_job_wait_keeps_its_declared_time \
   test_plain_pause_keeps_the_long_cadence \
   test_finished_job_wait_steers_the_worker \
+  test_finished_job_wait_steer_fits_inline_with_a_long_log_path \
   test_job_wait_steer_skipped_when_status_changes_during_log_read \
   test_finished_dated_job_wait_steers_the_worker \
   test_finished_job_wait_steers_a_busy_pane_on_the_next_poll \
