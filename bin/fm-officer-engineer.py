@@ -211,11 +211,22 @@ def project_of(stage):
     return "Fleet" if stage in FLEET_STAGES else ""
 
 
-def stage_findings(summary, limits):
+def partial_stages(summary):
+    """{stage: prior28_first_at} for each stage whose prior-28-day window the app says is still being filled (FLEET-1056).
+    A missing prior28_partial (an older app) is not partial."""
+    out = {}
+    for s in rows(summary, "stages"):
+        wow = s.get("week_over_week")
+        if isinstance(s.get("stage"), str) and isinstance(wow, dict) and wow.get("prior28_partial") is True:
+            out[s["stage"]] = str(wow.get("prior28_first_at") or "an unknown time")
+    return out
+
+
+def stage_findings(summary, limits, partial=()):
     out = []
     for s in rows(summary, "stages"):
         stage = s.get("stage")
-        if not isinstance(stage, str):
+        if not isinstance(stage, str) or stage in partial:
             continue
         wow = s.get("week_over_week") if isinstance(s.get("week_over_week"), dict) else None
         change_s, pct = (num(wow.get("change_s")), num(wow.get("change_pct"))) if wow else (None, None)
@@ -289,10 +300,13 @@ def window_runs(reader, query, now):
     return got
 
 
-def step_findings(reader, limits, now, unread):
+def step_findings(reader, limits, now, unread, partial=()):
     """(step-regression findings, step-failure findings, notes): reads the gate's passing and failing runs' steps, a bounded sample each.
+    The step-regression class is skipped while the gate stage's prior window is partial (FLEET-1056).
     A run detail that cannot be read, or has no steps, leaves both classes unjudged (unread), never judged on what is left."""
     classes = {"step-regression", "step-failure"}
+    if STEP_STAGE in partial:
+        unread.add("step-regression")
     passing = window_runs(reader, "stage=%s&result=pass" % STEP_STAGE, now)
     failing = window_runs(reader, "stage=%s&result=fail" % STEP_STAGE, now)
     if passing is None or failing is None:
@@ -329,7 +343,7 @@ def step_findings(reader, limits, now, unread):
         if len(t["recent"]) < limits["step-min-runs"] or len(t["prior"]) < limits["step-min-runs"]:
             continue
         a, b = median(t["recent"]), median(t["prior"])
-        if b > 0 and a - b >= limits["step-regression-s"] and 100.0 * (a - b) / b >= limits["step-regression-pct"] and t["critical"] * 2 >= len(t["recent"]):
+        if STEP_STAGE not in partial and b > 0 and a - b >= limits["step-regression-s"] and 100.0 * (a - b) / b >= limits["step-regression-pct"] and t["critical"] * 2 >= len(t["recent"]):
             out_reg.append(finding(
                 "step-regression", STEP_STAGE + "/" + name, STEP_STAGE + "|" + name, "Gate step %s: slower on the critical path" % name,
                 "Find the change that made the %s gate step slower, and fix or revert it." % name,
@@ -484,13 +498,18 @@ def coverage_findings(reader, limits, now, unread):
 def judge(reader, limits, now):
     """(findings, coverage gaps, notes, unread classes) from one read of the Engine room API."""
     findings, gaps, notes, unread = [], [], [], set()
+    partial = {}
     summary = reader.get("summary?days=%d" % SUMMARY_DAYS)
     if summary is None:
         unread.update({"stage-regression", "failure-rise", "wait-growth"})
         gaps.append("the summary is %s, so stage timings, failure shares and waits were not judged" % reader.failed["summary?days=%d" % SUMMARY_DAYS])
         summary = {}
     else:
-        findings += stage_findings(summary, limits) + failure_findings(summary, limits, now)
+        partial = partial_stages(summary)
+        if partial:
+            unread.add("stage-regression")
+        gaps += ["stage %s: prior window partial since %s, so its stage regression was not judged" % (n, partial[n]) for n in sorted(partial)]
+        findings += stage_findings(summary, limits, partial) + failure_findings(summary, limits, now)
         findings += wait_findings(reader, summary, limits, now, unread)
         for c in rows(summary, "collected"):
             last = epoch(c.get("last"))
@@ -501,7 +520,7 @@ def judge(reader, limits, now):
             # A summary with no stage at all is a collector that has not filled (or lost) its store, not a pipeline with no runs.
             unread.update({"stage-regression", "failure-rise", "wait-growth"})
             gaps.append("the summary lists no stage with a run, so nothing was judged")
-    reg, fail, step_notes = step_findings(reader, limits, now, unread)
+    reg, fail, step_notes = step_findings(reader, limits, now, unread, partial)
     findings += reg + fail
     notes += step_notes
     findings += test_findings(reader, limits, unread)
