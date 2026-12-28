@@ -187,7 +187,7 @@ JOB_COMPLETED=1
 cat "$FM_REMOTE_JOB_STDOUT"
 cat "$FM_REMOTE_JOB_STDERR" >&2
 RESULT=$FM_REMOTE_JOB_EXIT
-fm_remote_job_reap "$ACCOUNT_HOME" "$JOB_ID" || true
+fm_remote_job_reap "$ACCOUNT_HOME" "$JOB_ID" 2>/dev/null || true
 trap - EXIT
 rm -rf -- "$TMP"
 exit "$RESULT"

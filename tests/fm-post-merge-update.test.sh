@@ -196,6 +196,15 @@ test_problems_raise_one_check_wake() {
   wait_calls "$w" 1 || fail "no update started"
   settle
   grep -rq 'post-merge update needs a look' "$w/home/state" || fail "skipped home not reported"
+  kept=$(grep -rho 'raw output: [^ ;]*' "$w/home/state" | head -1 | sed 's/^raw output: //')
+  [ -n "$kept" ] && [ -f "$kept" ] || fail "a skipped remote must name a kept raw-output file"
+  grep -q 'skipped on h: dirty' "$kept" || fail "the kept file must hold the raw fm-update output"
+  for i in 1 2 3 4 5 6 7; do : > "$w/home/state/.post-merge-update/raw-update-0000$i.log"; done
+  report "$w" "$w/home" "$w/fmproject" "$FM_URL/2" || fail "second report failed"
+  wait_calls "$w" 2 || fail "no second update started"
+  settle
+  [ "$(find "$w/home/state/.post-merge-update" -name 'raw-update-*.log' | wc -l)" -le 5 ] \
+    || fail "kept raw output must be bounded"
   w=$(new_world g fail)
   report "$w" "$w/home" "$w/fmproject" "$FM_URL/1" || fail "report failed"
   wait_calls "$w" 1 || fail "no update started"
