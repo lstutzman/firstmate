@@ -1476,6 +1476,7 @@ test_fresh_arming_claim_with_stale_beacon_is_never_reclaimed() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
+  await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
   record_autoarm_owner "$dir" "$pid"
   record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=%s\n' "$pid" "$(date +%s)" \
@@ -1580,6 +1581,7 @@ test_identity_matched_arming_claim_is_never_reclaimed() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
+  await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
   record_autoarm_owner "$dir" "$pid"
   record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
   record_autoarm_epoch "$dir" 464 "$pid" arming
@@ -1626,6 +1628,7 @@ test_stuck_live_legacy_owner_is_retired_and_reclaimed() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
+  await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
   record_autoarm_owner "$dir" "$pid"
   record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
   record_autoarm_epoch "$dir" 464 "$pid" arming
@@ -1651,6 +1654,7 @@ test_stopped_legacy_owner_is_reclaimed_with_term_pending() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
+  await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
   record_autoarm_owner "$dir" "$pid"
   record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
   record_autoarm_epoch "$dir" 464 "$pid" arming
@@ -1735,6 +1739,7 @@ test_stuck_generation_claim_is_superseded_and_rearms() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
+  await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
   record_autoarm_v2_claim "$dir" 464 "$pid" arming "$pid" || fail "could not record a v2 claim"
   touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
   touch -t 202001010000 "$dir/state/.last-watcher-beat"
