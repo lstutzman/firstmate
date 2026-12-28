@@ -301,6 +301,69 @@ EOF
   pass "T3e a legacy remote advance still restarts the live remote mate"
 }
 
+# --- T3f: the remote update result comes from stdout only ------------------
+# The host's job stderr (and the entrypoint's reap diagnostics) trail its stdout
+# while the exit stays 0. Only the last stdout `synced:`/`current:` line is the
+# result; stderr is kept for the failure and malformed messages.
+remote_update_world() { # <world> <mode>: a remote mate whose fake ssh runs <mode>
+  local w=$1 mode=$2
+  cat > "$w/fakebin/fake-ssh" <<SH
+#!/usr/bin/env bash
+set -u
+cat > /dev/null
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
+done
+shift 2
+argv_b64=\$4
+decode() { printf '%s' "\$1" | base64 --decode 2>/dev/null || printf '%s' "\$1" | base64 -D; }
+rargs=()
+while IFS= read -r -d '' a; do rargs+=("\$a"); done < <(decode "\$argv_b64")
+case "\${rargs[1]:-}" in
+  update)
+    case "$mode" in
+      synced) printf 'synced: aaaaaaaa instr=bin\n'; echo 'rmdir: x: Directory not empty' >&2 ;;
+      current) printf 'current: aaaaaaaa\n'; echo 'rmdir: x: Directory not empty' >&2 ;;
+      malformed) printf 'no result here\n'; echo 'rmdir: x: Directory not empty' >&2 ;;
+      fail) echo 'boom on stdout'; echo 'real failure' >&2; exit 3 ;;
+    esac ;;
+  state) printf 'alive\n' ;;
+  *) exit 91 ;;
+esac
+SH
+  chmod +x "$w/fakebin/fake-ssh"
+  printf -- '- sm1 - remote domain (host: remote-mac; root: /srv/fm; home: /srv/sm1; scope: things; projects: p; added 2026-09-03)\n' \
+    > "$w/home/data/secondmates.md"
+}
+
+run_update_both() { # <world>: stdout then stderr, merged
+  local w=$1
+  PATH="$w/fakebin:$PATH" FM_FAKE_DIR="$w/fake" FM_SSH_BIN="$w/fakebin/fake-ssh" \
+    FM_ROOT_OVERRIDE="$w/main" FM_HOME="$w/home" "$UPDATE" 2>&1
+}
+
+test_remote_result_ignores_stderr() {
+  local w out
+  w=$(new_world t3f1); remote_update_world "$w" synced
+  out=$(run_update_both "$w")
+  assert_contains "$out" "remote secondmate sm1: updated on remote-mac (aaaaaaaa, instructions changed: bin)" \
+    "trailing stderr after a synced line must not hide the result"
+  w=$(new_world t3f2); remote_update_world "$w" current
+  out=$(run_update_both "$w")
+  assert_contains "$out" "remote secondmate sm1: already current on remote-mac" \
+    "trailing stderr after a current line must not hide the result"
+  w=$(new_world t3f3); remote_update_world "$w" malformed
+  out=$(run_update_both "$w")
+  assert_contains "$out" "skipped on remote-mac: malformed update result" "no result line must stay malformed"
+  assert_contains "$out" "malformed update result (last stdout line: no result here; last stderr line: rmdir: x: Directory not empty)" \
+    "the malformed message must name the last stdout and stderr lines"
+  w=$(new_world t3f4); remote_update_world "$w" fail
+  out=$(run_update_both "$w")
+  assert_contains "$out" "skipped on remote-mac: real failure (last stdout line: boom on stdout; last stderr line: real failure)" \
+    "a non-zero exit reports the first stderr line and names the last stdout line"
+  pass "T3f a remote update result is read from stdout; stderr only explains failures"
+}
+
 # --- T4: dirty secondmate is skipped, its edit preserved -------------------
 test_dirty_secondmate_skipped() {
   local w out
@@ -720,6 +783,7 @@ test_bin_only_advance_restarts
 test_unprovable_runtime_gets_fallback_nudge
 test_dead_secondmate_gets_no_action
 test_legacy_remote_advance_restarts
+test_remote_result_ignores_stderr
 test_dirty_secondmate_skipped
 test_diverged_secondmate_skipped
 test_squash_merged_divergence_reconciles

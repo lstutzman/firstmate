@@ -308,8 +308,17 @@ if [ -f "$SECONDMATES_MD" ]; then
     id=$SECONDMATE_REGISTRY_ID
     home=$SECONDMATE_REGISTRY_HOME
     if [ "$SECONDMATE_REGISTRY_REMOTE" -eq 1 ]; then
-      if remote_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh update "$id" < /dev/null 2>&1); then
-        remote_result=$(printf '%s\n' "$remote_out" | tail -1)
+      # The result is the last stdout `synced:`/`current:` line. Stderr (job or
+      # reap diagnostics trailing a successful job) is read only to explain a
+      # failure, so it can never displace the result.
+      remote_err_file=$(mktemp "${TMPDIR:-/tmp}/fm-update-remote.XXXXXX") || remote_err_file=/dev/null
+      if remote_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh update "$id" < /dev/null 2>"$remote_err_file"); then remote_rc=0; else remote_rc=$?; fi
+      remote_err=$(cat "$remote_err_file" 2>/dev/null || true)
+      [ "$remote_err_file" = /dev/null ] || rm -f "$remote_err_file"
+      remote_last_out=$(printf '%s\n' "$remote_out" | grep -v '^$' | tail -1 || true)
+      remote_last_err=$(printf '%s\n' "$remote_err" | grep -v '^$' | tail -1 || true)
+      if [ "$remote_rc" -eq 0 ]; then
+        remote_result=$(printf '%s\n' "$remote_out" | grep -E '^(synced|current): ' | tail -1 || true)
         case "$remote_result" in
           synced:*)
             remote_detail=${remote_result#synced: }
@@ -342,10 +351,14 @@ if [ -f "$SECONDMATES_MD" ]; then
               claim_settled_secondmate "$id"
             fi
             ;;
-          *) echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: malformed update result" >&2 ;;
+          *)
+            echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: malformed update result (last stdout line: ${remote_last_out:-none}; last stderr line: ${remote_last_err:-none})" >&2
+            ;;
         esac
       else
-        echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: ${remote_out%%$'\n'*}" >&2
+        remote_msg=${remote_err%%$'\n'*}
+        [ -n "$remote_msg" ] || remote_msg=${remote_out%%$'\n'*}
+        echo "remote secondmate $id: skipped on $SECONDMATE_REGISTRY_HOST: $remote_msg (last stdout line: ${remote_last_out:-none}; last stderr line: ${remote_last_err:-none})" >&2
       fi
     elif [ -n "$secondmate_base" ]; then
       process_secondmate "$id" "$home" "" "$secondmate_base" yes

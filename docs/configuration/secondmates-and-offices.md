@@ -14,6 +14,7 @@ A durable per-PR marker under `state/.post-merge-update/` means a pull request s
 `fm-update.sh` holds a per-home lock, so this run and a manual `/updatefirstmate` wait for each other (up to `FM_UPDATE_LOCK_WAIT` seconds, default 900) instead of racing.
 It carries every guard `fm-update.sh` has (clean tree, ancestry, branch, self-update source) and never forces, stashes, restarts, or relaunches a session; restarts stay with `/updatefirstmate`.
 Success is silent; a skipped home, a failed update, or a child-reported merge that `gh` could not read raises one `check:` wake in the primary home.
+When a remote secondmate is skipped, including a malformed update result, that wake also names a kept copy of the `fm-update.sh` output under `state/.post-merge-update/raw-update-*.log` (the newest five are kept), which quotes the host's last stdout and stderr lines.
 Create the empty, home-local `config/no-post-merge-update` file to opt that home out.
 
 ## Secondmate routes (data/secondmates.md)
