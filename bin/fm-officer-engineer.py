@@ -13,7 +13,7 @@ Usage:
 
 It reads only `GET <app>/api/engine-room/*` (curl, never a write): summary, runs, one run's steps, tests and coverage
 (fleet-app's collector and API, FLEET-1054). It calls no model: every finding is a rule over those figures, so the
-"ways to improve" model step stays a fleet-app job. Seven finding classes, each a `source` the rubric names:
+"ways to improve" model step stays a fleet-app job. Eight finding classes, each a `source` the rubric names:
 
   stage-regression  a stage's last-7-day median is at least stage-regression-pct and stage-regression-s above the prior
                     28 days (the API's own week_over_week, which already needs 10 passing runs on each side);
@@ -27,7 +27,7 @@ It reads only `GET <app>/api/engine-room/*` (curl, never a write): summary, runs
                     entrant (every slow sighting of it is inside the 7 days);
   brittle-test      a test the API reports failing and passing on the same tree, or passing only on a retry;
   wait-growth       a stage's median queue or slot wait (each run's wait_s) against the prior 28 days;
-  coverage-drop     a project's line or branch coverage fell between its two latest points.
+  coverage-drop     a project's line or branch coverage from one source fell between its two latest points.
 
 A finding's project decides where it files: gate-host, boat, pile and any queue wait are tooling (project Fleet, team
 FLEET); gate, deploy, nightly, tests and coverage are PropertyCompass2 SDLC (team PC, Source agent, area ci-cd). A
@@ -36,7 +36,7 @@ Lee. A stale collector (gate or nightly-e2e with no run for stale-hours) and eve
 are coverage gaps: they are in the digest and never filed.
 
 Each run listing is asked per window (the last 7 days, and the 28 before them), because one 35-day listing is cut at the
-API's row cap. A source the API cannot answer (unreachable, 404, unreadable, an empty summary, or a gate run detail with no
+API's row cap; a gate run listing that still reaches the cap leaves step-failure unjudged. A source the API cannot answer (unreachable, 404, unreadable, an empty summary, or a gate run detail with no
 steps) is a coverage gap, never "no findings": the classes that source feeds are not judged, and reported.json keeps those classes' earlier entries, so the next good read
 does not report them again as new. Re-running a date on unchanged inputs writes identical bytes.
 
