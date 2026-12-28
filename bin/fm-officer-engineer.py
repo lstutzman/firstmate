@@ -338,7 +338,8 @@ def step_findings(reader, limits, now, unread):
                  "prior_runs": len(t["prior"]), "critical_in_recent": t["critical"]},
                 "median %.0f s against %.0f s on the critical path in %d of %d sampled runs" % (a, b, t["critical"], len(t["recent"]))))
     total = {tag: len(passing[tag]) + len(failing[tag]) for tag in ("recent", "prior")}
-    if any(len(w[tag]) >= RUN_LIST_MAX for w in (passing, failing) for tag in w):
+    capped = any(len(w[tag]) >= RUN_LIST_MAX for w in (passing, failing) for tag in w)
+    if capped:
         unread.add("step-failure")
     else:
         share = {}
@@ -362,6 +363,8 @@ def step_findings(reader, limits, now, unread):
                     {"failing_runs_last7": count, "share_last7": round(now_share, 3), "share_prior": round(before, 3), "runs_last7": total["recent"]},
                     "%.1f%% of gate runs failed there, against %.1f%%" % (100.0 * now_share, 100.0 * before)))
     notes = ["Gate steps read from %d recent and %d prior passing runs (at most %d each)." % (len(recent), len(prior), cap)]
+    if capped:
+        notes.append("A gate run listing reached the %d-row cap, so step failures were not judged." % RUN_LIST_MAX)
     if unreadable[0]:
         unread.update(classes)
         notes.append("%d run detail(s) could not be read, so gate steps were not judged." % unreadable[0])

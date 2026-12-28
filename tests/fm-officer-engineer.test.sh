@@ -294,6 +294,21 @@ test_unreachable_or_stale_input_keeps_the_ledger_and_recovers() {
   rm "$FAKEBIN/missing.run_gp3"
   out=$(run_engineer 2026-12-31 $((NOW + 3 * 86400))) || fail "the recovered rerun must succeed: $out"
   assert_contains "$out" "DIGEST 2026-12-31 0 " "the step findings are not new again once their details can be read"
+  cp "$PAGES/runs_gate_fail" "$TMP_ROOT/recover/runs_gate_fail"
+  python3 -I - "$PAGES/runs_gate_fail" "$NOW" <<'PY'
+import datetime, json, sys
+path, now = sys.argv[1], int(sys.argv[2]) + 3 * 86400
+iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+runs = [{"run_key": "gc%d" % i, "stage": "gate", "source": "pc-ci", "started_at": iso(now - 8 * 86400 - i * 3600), "wait_s": None, "result": "fail", "duration_s": 100}
+        for i in range(500)]
+json.dump({"runs": runs}, open(path, "w"))
+PY
+  out=$(run_engineer 2026-12-31 $((NOW + 3 * 86400))) || fail "a run with a capped gate listing must succeed: $out"
+  assert_contains "$(<"$(lane)/2026-12-31.md")" "A gate run listing reached the 500-row cap, so step failures were not judged." "a capped listing is named"
+  assert_equals 0 "$(count_class step-failure 2026-12-31)" "step failures are not judged on a capped denominator"
+  assert_equals 12 "$(jq '.findings | length' "$(lane)/2026-12-31.json")" "while every other class still is"
+  assert_equals "$before" "$(cksum < "$(lane)/reported.json")" "and the step-failure entries are kept"
+  cp "$TMP_ROOT/recover/runs_gate_fail" "$PAGES/runs_gate_fail"
   printf '{"generated_at":"x","days":35,"stages":[],"tests":[],"collected":[],"storage":{"test_blob_bytes":0},"no_source":[]}' > "$PAGES/summary"
   out=$(run_engineer 2027-01-01 $((NOW + 4 * 86400))) || fail "a run with an empty summary must succeed: $out"
   assert_contains "$out" "the summary lists no stage with a run, so nothing was judged" "a summary with no stage is a gap too"
