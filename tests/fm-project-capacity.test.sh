@@ -2385,7 +2385,7 @@ head feature/a 1" "$(cat "$case_dir/published")" "the published rows are not the
   # The copy the remote home receives, read by a home that has no records of its own: the same line main printed, then a
   # sparse one for the project the parent's drain does not list.
   remote_bound_home "$case_dir"
-  /usr/bin/trash "$BOUND/state/bound-d.meta"
+  rm -f "$BOUND/state/bound-d.meta"
   cp "$case_dir/published" "$BOUND/config/parent-branch-rows"
   sed -i "s/^generated=.*/generated=$(date +%s)/" "$BOUND/config/parent-branch-rows"
   printf 'project 4\n' > "$BOUND/config/branch-stream-reserve"
@@ -2552,7 +2552,7 @@ SH
   # The shared captain file rides along with every remote inherit push: a changed copy owes the remote home a reread,
   # and with no reachable session the nudge stays owed for the next convergence. The owed reread the failed push left is
   # cleared and a clean push leaves none, so only the captain file can owe the next one.
-  /usr/bin/trash "$parent/state/.secondmate-nudge-pending/fixture.pending" 2>/dev/null || true
+  rm -f "$parent/state/.secondmate-nudge-pending/fixture.pending"
   out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
     FM_OFFICE_NOW=1800000160 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || fail "a clean periodic push failed: $out"
   assert_absent "$parent/state/.secondmate-nudge-pending/fixture.pending" "a clean rows-only push left a reread owed"
