@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fm-branch-cap.sh - a project's working-branch count against its cap, on demand.
 #
-# Usage: fm-branch-cap.sh [--rows] <project-dir>
+# Usage: fm-branch-cap.sh [--rows] [--marks] <project-dir>
 #
 # Prints one line and exits 0 (bin/fm-fleet-alarm.py reads the same line on its schedule):
 #   branches <owner/repo> <total>/<cap> open=<n|unread> parked=<n> in_flight=<n>[ unread: <sources>]
@@ -19,6 +19,9 @@
 # --rows follows the `branches` line with one `row <parked|inflight> <branch> <label>` line for each counted
 # branch that has a name (a branch whose PR is open is no row) and ends with `rows-end`, so a reader tells a cut-short
 # answer from a complete one. bin/fm-fleet-alarm.py's stuck-branch alarm reads who owns which branch from them.
+# --marks (read with --rows by bin/fm-parent-branch-rows.sh) follows with one `mark <branch> <1|0|?>` line per counted branch
+# and per open PR head, then `marks-end`: stream work (1), non-stream (0) or a brief that could not be read (?). It reads the
+# stream marks whether or not the project has a reservation.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,11 +32,15 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 
 ROWS=
-if [ "${1:-}" = --rows ]; then
-  ROWS=1
-  shift
-fi
-PROJECT=${1:?usage: fm-branch-cap.sh [--rows] <project-dir>}
+MARKS=
+while :; do
+  case "${1:-}" in
+    --rows) ROWS=1; shift ;;
+    --marks) MARKS=1; shift ;;
+    *) break ;;
+  esac
+done
+PROJECT=${1:?usage: fm-branch-cap.sh [--rows] [--marks] <project-dir>}
 
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
@@ -66,9 +73,11 @@ fm_project_branches "$LOCK" "$PROJECT_ABS" "$STATE" "" || {
   exit 0
 }
 SPLIT=
+STREAMED=
 if fm_branch_reserve_lookup "$CONFIG" "$NAME"; then
   if [ -n "$FM_BRANCH_RESERVE" ]; then
     fm_project_branch_streams "$STATE" "$DATA"
+    STREAMED=1
     SPLIT=" stream=$FM_BRANCH_STREAM$([ "$FM_BRANCH_STREAM_UNKNOWN" -eq 0 ] || echo +) nonstream=$FM_BRANCH_NONSTREAM reserve=$FM_BRANCH_RESERVE"
   fi
 else
@@ -81,4 +90,11 @@ if [ -n "$ROWS" ]; then
     [ -z "$branch" ] || printf 'row %s %s %s\n' "$part" "$branch" "$label"
   done
   echo rows-end
+fi
+if [ -n "$MARKS" ]; then
+  [ -n "$STREAMED" ] || fm_project_branch_streams "$STATE" "$DATA"
+  printf '%s' "$FM_BRANCH_MARKS" | while IFS=' ' read -r branch mark; do
+    [ -z "$branch" ] || printf 'mark %s %s\n' "$branch" "$mark"
+  done
+  echo marks-end
 fi

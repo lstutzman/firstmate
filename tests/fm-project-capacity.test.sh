@@ -2265,12 +2265,305 @@ test_branch_cap_reports_the_same_total_from_every_home_that_can_see_the_fleet() 
   # The mate's parent is local, so it reads the same tree from the same anchor.
   assert_equals "$want" "$(FM_HOME="$mate" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$mate_project")" \
     "a local child home reported a different total than the root home reading the same records"
-  # A home whose parent is on another machine cannot read the parent's tree: it counts its own tree and says so,
-  # rather than reading as the whole fleet (Slarti counted 19 against main's 75).
-  assert_equals "branches o/r 5/16 open=4 parked=0 in_flight=1 unread: other homes' task records (this home's parent is on far.example, whose tree it cannot read)" \
+  # A home whose parent is on another machine cannot read the parent's tree and the parent has sent no copy of its rows:
+  # it counts its own tree and says so, rather than reading as the whole fleet (Slarti counted 19 against main's 75).
+  # The binding's parent_host= is the child's own alias, so the line never names it as the parent's machine.
+  assert_equals "branches o/r 5/16 open=4 parked=0 in_flight=1 unread: the parent fleet's branches (the parent has sent no copy of its branch rows)" \
     "$(FM_HOME="$bound" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$bound_project")" \
     "a home under a remote parent counted a partial fleet as if it were the whole fleet"
   pass "every home that can see the fleet reports the same total, and a home under a remote parent names what it cannot read"
+}
+
+# --- a remote home counts the parent fleet (config/parent-branch-rows) -----------
+
+# A bound home (its parent is on another machine) with its own clone of the case project and one own branch.
+remote_bound_home() {  # <case-dir>  (sets BOUND, BOUND_PROJECT)
+  local case_dir=$1
+  BOUND="$case_dir/bound"
+  make_home "$BOUND"
+  BOUND_PROJECT="$BOUND/projects/project"
+  git clone -q "$(git -C "$case_dir/project" remote get-url origin)" "$BOUND_PROJECT"
+  git -C "$BOUND_PROJECT" config "url.$(git -C "$BOUND_PROJECT" remote get-url origin).insteadOf" git@github.com:o/r.git
+  git -C "$BOUND_PROJECT" remote set-url origin git@github.com:o/r.git
+  printf '%s\n' schema=fm-secondmate-parent.v1 route=remote parent_host=macbook > "$BOUND/.fm-secondmate-parent"
+  cp "$case_dir/home/config/pr-drain-projects" "$BOUND/config/pr-drain-projects"
+  write_live "$BOUND" bound-d "$BOUND_PROJECT" "branch=feature/d"
+}
+bound_cap() {  # <case-dir> [args...]
+  local case_dir=$1
+  shift
+  FM_HOME="$BOUND" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$@" "$BOUND_PROJECT" 2>&1
+}
+# A published copy, generated <age> seconds ago; the remaining arguments are its lines.
+parent_copy() {  # <home> <age-seconds> <line...>
+  local home=$1 age=$2
+  shift 2
+  { printf 'fm-parent-branch-rows-v1\ngenerated=%s\n' "$(($(date +%s) - age))"; printf '%s\n' "$@"; } > "$home/config/parent-branch-rows"
+}
+
+test_a_remote_home_counts_the_parent_fleets_published_rows_once() {
+  local case_dir out
+  case_dir=$(make_case parent-rows)
+  drain_gh "$case_dir" 4 feature/a
+  remote_bound_home "$case_dir"
+  out=$(bound_cap "$case_dir")
+  assert_equals "branches o/r 5/16 open=4 parked=0 in_flight=1 unread: the parent fleet's branches (the parent has sent no copy of its branch rows)" "$out" \
+    "a home with no copy of the parent's rows did not name them as unread"
+  # The parent counted two branches this home cannot see, the one this home also counts (feature/d) and an open PR's head.
+  parent_copy "$BOUND" 60 project=project 'row parked fm/p1 1 p1' 'row inflight fm/p2 0 p2' 'row inflight feature/d 0 other' 'head feature/a 1'
+  out=$(bound_cap "$case_dir")
+  assert_equals "branches o/r 7/16 open=4 parked=1 in_flight=2" "$out" \
+    "the parent's rows were not counted once each, or feature/d was counted twice"
+  assert_not_contains "$out" "unread" "a fresh copy of the parent's rows still read as unread"
+  # The stream split counts the parent's marks: p1 and the head feature/a are stream work.
+  printf 'project 4\n' > "$BOUND/config/branch-stream-reserve"
+  assert_equals "branches o/r 7/16 open=4 parked=1 in_flight=2 stream=2 nonstream=5 reserve=4" "$(bound_cap "$case_dir")" \
+    "the parent's stream marks did not reach the stream split"
+  # A mark the parent could not read stays unknown, never non-stream and settled.
+  parent_copy "$BOUND" 60 project=project 'row parked fm/p1 ? p1' 'row inflight fm/p2 0 p2'
+  assert_equals "branches o/r 7/16 open=4 parked=1 in_flight=2 stream=0+ nonstream=7 reserve=4" "$(bound_cap "$case_dir")" \
+    "a parent mark of ? read as a settled non-stream branch"
+  pass "a home under a remote parent counts the parent's published rows once each, with their stream marks, and an unreadable mark stays unknown"
+}
+
+test_a_remote_home_never_reads_a_stale_missing_or_unusable_parent_copy_as_empty() {
+  local case_dir out good
+  case_dir=$(make_case parent-rows-unusable)
+  drain_gh "$case_dir" 4
+  remote_bound_home "$case_dir"
+  # Recovery: no copy, then a valid one; the same home reads the fleet once it arrives, never the first answer.
+  assert_contains "$(bound_cap "$case_dir")" "unread: the parent fleet's branches (the parent has sent no copy of its branch rows)" \
+    "a missing copy was not named"
+  parent_copy "$BOUND" 60 project=project 'row parked fm/p1 0 p1'
+  assert_equals "branches o/r 6/16 open=4 parked=1 in_flight=1" "$(bound_cap "$case_dir")" "a valid copy was not read after a missing one"
+  good="$BOUND/config/parent-branch-rows"
+  cp "$good" "$case_dir/good-copy"
+  parent_copy "$BOUND" 7300 project=project 'row parked fm/p1 0 p1'
+  out=$(bound_cap "$case_dir")
+  assert_equals "branches o/r 5/16 open=4 parked=0 in_flight=1 unread: the parent fleet's branches (the parent's copy of its branch rows is older than 7200 seconds)" "$out" \
+    "a stale copy was counted or read as no branches"
+  parent_copy "$BOUND" 60 project=other-project 'row parked fm/p1 0 p1'
+  assert_contains "$(bound_cap "$case_dir")" "(the parent's copy of its branch rows has no entry for project)" "a copy with no block for the project was read as no branches"
+  parent_copy "$BOUND" 60 project=project 'row sideways fm/p1 0 p1'
+  assert_contains "$(bound_cap "$case_dir")" "(the parent's copy of its branch rows is malformed)" "a malformed row was counted"
+  printf 'not a copy\n' > "$BOUND/config/parent-branch-rows"
+  assert_contains "$(bound_cap "$case_dir")" "(the parent's copy of its branch rows is malformed)" "a file with no header was counted"
+  # What the parent could not read, or could not name, stays named on this home's line, and its rows still count.
+  parent_copy "$BOUND" 60 project=project 'unread=open PRs of o/r (GitHub unreadable: HTTP 502)' 'row parked fm/p1 0 p1' 'unnamed 2'
+  out=$(bound_cap "$case_dir")
+  assert_contains "$out" "branches o/r 6/16 open=4 parked=1 in_flight=1 unread: the parent fleet's branches (the parent could not read open PRs of o/r (GitHub unreadable: HTTP 502); 2 of the parent's branches have no name)" \
+    "the parent's own gaps were not carried onto this home's line"
+  ln -sf "$case_dir/good-copy" "$BOUND/config/parent-branch-rows"
+  assert_contains "$(bound_cap "$case_dir")" "(the parent's copy of its branch rows is unreadable)" "a symlinked copy was read"
+  pass "a stale, missing, malformed, symlinked or project-less copy of the parent's rows is named as unread and never read as no branches; a valid copy recovers it"
+}
+
+test_the_parent_publishes_the_rows_a_remote_home_reads_and_the_two_homes_agree() {
+  local case_dir root out want got
+  case_dir=$(make_case parent-rows-publish)
+  root="$case_dir/home"
+  drain_gh "$case_dir" 4 feature/a
+  mkdir -p "$root/projects"
+  ln -s "$case_dir/project" "$root/projects/project"
+  stream_brief "$root" st1 FSM
+  write_live "$root" st1 "$case_dir/project" "branch=fm/st1"
+  write_live "$root" plain "$case_dir/project" "branch=fm/plain"
+  write_live "$root" parked "$case_dir/project" "branch=fm/parked" "ready_branch=fm/parked"
+  stream_brief "$root" head1 Wolverine
+  write_live "$root" head1 "$case_dir/project" "branch=feature/a"
+  printf 'project 4\n' > "$root/config/branch-stream-reserve"
+  want=$(FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-branch-cap.sh" "$case_dir/project")
+  assert_equals "branches o/r 7/16 open=4 parked=1 in_flight=2 stream=2 nonstream=5 reserve=4" "$want" "the parent fixture is not the fleet the test expects"
+  FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-parent-branch-rows.sh" "$case_dir/published" 1800000000 || fail "the parent could not publish its rows"
+  assert_equals "fm-parent-branch-rows-v1
+generated=1800000000
+project=project
+row parked fm/parked 0 parked
+row inflight fm/plain 0 plain
+row inflight fm/st1 1 st1
+head feature/a 1" "$(cat "$case_dir/published")" "the published rows are not the parent's counted branches with their marks"
+  # The copy the remote home receives, read by a home that has no records of its own: the same line main printed, then a
+  # sparse one for the project the parent's drain does not list.
+  remote_bound_home "$case_dir"
+  rm -f "$BOUND/state/bound-d.meta"
+  cp "$case_dir/published" "$BOUND/config/parent-branch-rows"
+  sed -i "s/^generated=.*/generated=$(date +%s)/" "$BOUND/config/parent-branch-rows"
+  printf 'project 4\n' > "$BOUND/config/branch-stream-reserve"
+  got=$(bound_cap "$case_dir")
+  assert_equals "$want" "$got" "a home under a remote parent did not report the line the parent reports"
+  out=$(bound_cap "$case_dir" --rows --marks)
+  assert_contains "$out" "row inflight fm/st1 st1 via parent" "the parent's branch was not counted as the parent's"
+  assert_contains "$out" "mark fm/st1 1" "the parent's stream mark was lost on the remote home"
+  pass "the parent publishes its counted rows with stream marks, and a home under it reports the line the parent reports"
+}
+
+test_the_parent_publishes_nothing_for_a_project_the_drain_does_not_list_and_says_so_for_an_unreadable_one() {
+  local case_dir root
+  case_dir=$(make_case parent-rows-none)
+  root="$case_dir/home"
+  mkdir -p "$root/projects"
+  ln -s "$case_dir/project" "$root/projects/project"
+  printf 'stale\n' > "$case_dir/published"
+  FM_HOME="$root" "$ROOT/bin/fm-parent-branch-rows.sh" "$case_dir/published" 1800000000 || fail "publishing with no listed project failed"
+  assert_absent "$case_dir/published" "a copy was left in place when the parent lists no project"
+  drain_gh "$case_dir" fail
+  FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-parent-branch-rows.sh" "$case_dir/published" 1800000000 || fail "publishing an unreadable project failed"
+  assert_equals "fm-parent-branch-rows-v1
+generated=1800000000
+project=project
+unread=open PRs of o/r (GitHub unreadable: HTTP 502)" "$(cat "$case_dir/published")" "an unreadable count was published as rows or as nothing"
+  pass "the parent publishes no copy when it lists no project, and a block of unread lines when its own count is unreadable"
+}
+
+# The real inherit push (bin/fm-remote-inherit-push.sh) over a fake ssh to a local "remote" home, with the allowlist cut to the
+# one item under test on both ends.
+push_parent_rows() {  # <parent-home> <remote-home> <fake-ssh>
+  (
+    # shellcheck source=bin/fm-wake-lib.sh
+    . "$ROOT/bin/fm-wake-lib.sh"
+    # shellcheck source=bin/fm-secondmate-nudge-lib.sh
+    . "$ROOT/bin/fm-secondmate-nudge-lib.sh"
+    local lock generation
+    lock=$(fm_remote_inherit_transaction_lock_path "$1/state" fixture)
+    fm_lock_acquire_wait "$lock" || exit 1
+    trap 'fm_lock_release "$lock"' EXIT
+    generation=$(fm_remote_inherit_generation_next "$1/state" fixture) || exit 1
+    FM_HOME="$1" FM_ROOT_OVERRIDE="$ROOT" FM_INHERITABLE_CONFIG=parent-branch-rows PATH="$4:$PATH" \
+      FM_FIXTURE_SENDER_LOCK="$lock" FM_FIXTURE_RECEIVER="$2" FM_SSH_BIN="$3" FM_OFFICE_NOW=1800000000 \
+      bash "$ROOT/bin/fm-remote-inherit-push.sh" fixture "$generation"
+  )
+}
+
+test_the_inherit_push_delivers_the_parents_rows_and_mirrors_their_absence() {
+  local case_dir parent remote ssh
+  case_dir=$(make_case parent-rows-push)
+  parent="$case_dir/home"
+  remote="$case_dir/receiver"
+  ssh="$case_dir/fake-ssh"
+  mkdir -p "$remote/config" "$remote/data" "$remote/state" "$parent/projects"
+  ln -s "$case_dir/project" "$parent/projects/project"
+  drain_gh "$case_dir" 4 feature/a
+  write_live "$parent" st1 "$case_dir/project" "branch=fm/st1"
+  printf -- '- fixture - Synthetic remote (host: fixture-host; root: %s; home: %s; scope: fixtures; projects: project; added 2026-12-27)\n' "$ROOT" "$remote" \
+    > "$parent/data/secondmates.md"
+  cat > "$ssh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
+done
+[ "$1" = fixture-host ] && [ "$2" = fm-remote-entrypoint.sh ] && [ "$3" = 1 ] || exit 91
+decode() { perl -MMIME::Base64=decode_base64 -e 'print decode_base64($ARGV[0])' "$1"; }
+root=$(decode "$4")
+args=()
+while IFS= read -r -d '' arg; do args+=("$arg"); done < <(decode "$6")
+[ "${args[0]}" = fm-remote-inherit.sh ] || exit 93
+exec env FM_HOME="$FM_FIXTURE_RECEIVER" FM_INHERITABLE_CONFIG=parent-branch-rows bash "$root/bin/${args[0]}" "${args[@]:1}"
+SH
+  chmod +x "$ssh"
+  push_parent_rows "$parent" "$remote" "$ssh" "$case_dir/fakebin" > "$case_dir/push.out" 2>&1 || fail "the inherit push failed: $(cat "$case_dir/push.out")"
+  assert_present "$remote/config/parent-branch-rows" "the parent's branch rows did not reach the remote home"
+  assert_equals "fm-parent-branch-rows-v1
+generated=1800000000
+project=project
+unread=remote homes' ships (fixture (no readable cached summary))
+row inflight fm/st1 0 st1
+head feature/a 0" "$(cat "$remote/config/parent-branch-rows")" "the remote home received something other than the parent's counted rows and its own named gaps"
+  # The parent lists no project any more: the copy is mirrored as absence, so the remote home cannot keep reading old rows as current.
+  : > "$parent/config/pr-drain-projects"
+  push_parent_rows "$parent" "$remote" "$ssh" "$case_dir/fakebin" > "$case_dir/push2.out" 2>&1 || fail "the second inherit push failed: $(cat "$case_dir/push2.out")"
+  assert_absent "$remote/config/parent-branch-rows" "a copy the parent no longer publishes stayed on the remote home"
+  pass "the inherit push delivers the parent's counted rows to a remote home and mirrors their absence"
+}
+
+test_the_copy_for_a_remote_home_leaves_out_the_rows_learned_from_that_home() {
+  local case_dir root
+  case_dir=$(make_case parent-rows-own)
+  root="$case_dir/home"
+  drain_gh "$case_dir" 4
+  mkdir -p "$root/projects"
+  ln -s "$case_dir/project" "$root/projects/project"
+  write_live "$root" st1 "$case_dir/project" "branch=fm/st1"
+  remote_mate_with_summary "$case_dir" '[{"id":"far-a","kind":"ship","project":"project","yolo":"on","pr":null,"branch":"fm/far-a"}]' 60
+  FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-parent-branch-rows.sh" "$case_dir/for-far" 1800000000 far \
+    || fail "the parent could not publish its rows for far"
+  # far counts its own ship from its own records; a cached row of it would count again once it lands there.
+  assert_equals "fm-parent-branch-rows-v1
+generated=1800000000
+project=project
+row inflight fm/st1 0 st1" "$(cat "$case_dir/for-far")" "the copy for far carried far's own ship, or lost the parent's"
+  FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-parent-branch-rows.sh" "$case_dir/for-other" 1800000000 other \
+    || fail "the parent could not publish its rows for another home"
+  assert_contains "$(cat "$case_dir/for-other")" "row inflight fm/far-a ? far-a" "the copy for another home lost far's ship"
+  pass "the parent's copy for a remote home leaves out the rows it learned from that home and keeps them for every other home"
+}
+
+test_only_a_changed_item_other_than_the_parents_rows_owes_a_reread() {
+  (
+    # shellcheck source=bin/fm-secondmate-nudge-lib.sh
+    . "$ROOT/bin/fm-secondmate-nudge-lib.sh"
+    ! fm_remote_inherit_changed "pushed: config/parent-branch-rows
+unchanged: config/backend" || fail "a new copy of the parent's rows alone owed the remote home a reread"
+    ! fm_remote_inherit_changed "removed: config/parent-branch-rows" || fail "removing the parent's rows alone owed a reread"
+    fm_remote_inherit_changed "pushed: config/parent-branch-rows
+pushed: config/backend" || fail "a changed config item next to the rows owed no reread"
+    fm_remote_inherit_changed "removed: config/pr-freeze" || fail "a removed config item owed no reread"
+  ) || exit 1
+  pass "a push that changes only the parent's branch rows owes the remote home no reread; any other changed item does"
+}
+
+test_the_periodic_push_sends_the_rows_to_each_remote_home_and_names_a_failure() {
+  local case_dir parent remote ssh rc=0 out
+  case_dir=$(make_case parent-rows-periodic)
+  parent="$case_dir/home"
+  remote="$case_dir/receiver"
+  ssh="$case_dir/fake-ssh"
+  mkdir -p "$remote/config" "$remote/data" "$remote/state" "$parent/projects"
+  ln -s "$case_dir/project" "$parent/projects/project"
+  drain_gh "$case_dir" 4
+  write_live "$parent" st1 "$case_dir/project" "branch=fm/st1"
+  printf -- '- fixture - Synthetic remote (host: fixture-host; root: %s; home: %s; scope: fixtures; projects: project; added 2026-12-27)\n' "$ROOT" "$remote" \
+    > "$parent/data/secondmates.md"
+  cat > "$ssh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
+done
+[ -z "${FM_FIXTURE_DOWN:-}" ] || exit 255
+[ "$1" = fixture-host ] && [ "$2" = fm-remote-entrypoint.sh ] && [ "$3" = 1 ] || exit 91
+decode() { perl -MMIME::Base64=decode_base64 -e 'print decode_base64($ARGV[0])' "$1"; }
+root=$(decode "$4")
+args=()
+while IFS= read -r -d '' arg; do args+=("$arg"); done < <(decode "$6")
+[ "${args[0]}" = fm-remote-inherit.sh ] || exit 93
+exec env FM_HOME="$FM_FIXTURE_RECEIVER" FM_INHERITABLE_CONFIG=parent-branch-rows bash "$root/bin/${args[0]}" "${args[@]:1}"
+SH
+  chmod +x "$ssh"
+  out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
+    FM_OFFICE_NOW=1800000000 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || fail "the periodic push failed: $out"
+  assert_contains "$(cat "$remote/config/parent-branch-rows" 2>/dev/null)" "row inflight fm/st1 0 st1" "the periodic push did not deliver the parent's rows"
+  assert_absent "$parent/state/.secondmate-nudge-pending/fixture.pending" "a push that changed only the rows owed the remote home a reread"
+  out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
+    FM_FIXTURE_DOWN=1 FM_OFFICE_NOW=1800000100 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || rc=$?
+  expect_code 1 "$rc" "a failed periodic push exited as a success: $out"
+  assert_contains "$out" "warning: config/parent-branch-rows: not pushed to fixture: " "a failed periodic push did not name the home"
+  assert_contains "$(cat "$remote/config/parent-branch-rows")" "generated=1800000000" "a failed periodic push changed the remote home's last copy"
+  # The shared captain file rides along with every remote inherit push: a changed copy owes the remote home a reread,
+  # and with no reachable session the nudge stays owed for the next convergence. The owed reread the failed push left is
+  # cleared and a clean push leaves none, so only the captain file can owe the next one.
+  rm -f "$parent/state/.secondmate-nudge-pending/fixture.pending"
+  out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
+    FM_OFFICE_NOW=1800000160 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || fail "a clean periodic push failed: $out"
+  assert_absent "$parent/state/.secondmate-nudge-pending/fixture.pending" "a clean rows-only push left a reread owed"
+  printf '%s\n' '# Shared captain (main-authoritative; read-only in secondmate homes; must not be edited there; edit it in the main firstmate; marked status)' \
+    'A new preference.' > "$parent/data/captain-shared.md"
+  out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
+    FM_OFFICE_NOW=1800000200 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || true
+  assert_contains "$out" "pushed: data/captain-shared.md" "the shared captain file did not ride along: $out"
+  assert_contains "$(cat "$parent/state/.secondmate-nudge-pending/fixture.pending" 2>/dev/null)" "owed=1" \
+    "a push that changed the shared captain file left no owed reread"
+  pass "the periodic push sends the parent's rows to each remote home, a failed one is named and leaves the last copy, and another changed item stays owed a reread"
 }
 
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read() {
@@ -2664,6 +2957,14 @@ test_branch_cap_counts_every_local_home_and_the_remote_homes_cached_summaries
 test_branch_cap_counts_a_branch_once_when_its_ship_already_has_an_open_pr
 test_branch_cap_admits_a_ship_resuming_a_branch_already_counted
 test_branch_cap_reports_the_same_total_from_every_home_that_can_see_the_fleet
+test_a_remote_home_counts_the_parent_fleets_published_rows_once
+test_a_remote_home_never_reads_a_stale_missing_or_unusable_parent_copy_as_empty
+test_the_parent_publishes_the_rows_a_remote_home_reads_and_the_two_homes_agree
+test_the_parent_publishes_nothing_for_a_project_the_drain_does_not_list_and_says_so_for_an_unreadable_one
+test_the_inherit_push_delivers_the_parents_rows_and_mirrors_their_absence
+test_the_copy_for_a_remote_home_leaves_out_the_rows_learned_from_that_home
+test_only_a_changed_item_other_than_the_parents_rows_owes_a_reread
+test_the_periodic_push_sends_the_rows_to_each_remote_home_and_names_a_failure
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read
 test_stream_reserve_holds_a_non_stream_ship_but_admits_a_stream_ship_under_the_cap
 test_stream_reserve_reads_streams_from_open_pr_heads_other_homes_and_none

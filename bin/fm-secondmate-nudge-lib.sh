@@ -114,3 +114,11 @@ fm_secondmate_remote_sync_changed() { # <sync-output>
   esac
   [ -n "$instr" ]
 }
+
+# True when one remote inherit push changed an item the running agent rereads: a
+# `pushed:` or `removed:` line for any item but config/parent-branch-rows, which
+# bin/fm-branch-cap.sh reads afresh on every count and which changes on every push.
+fm_remote_inherit_changed() { # <push-output>
+  printf '%s\n' "$1" | grep -E '^(pushed|removed): ' \
+    | grep -Fvxq -e 'pushed: config/parent-branch-rows' -e 'removed: config/parent-branch-rows'
+}

@@ -109,8 +109,10 @@
 # its branch name: a task record with pr= is already an open PR, and so is a record (or remote ship) whose
 # branch is the head of an open PR before its record says so, or one that another record already counted;
 # a scout and a secondmate hold no branch. A home whose parent is on another machine (route=remote) cannot
-# read the parent's tree, so it names the other homes' records as unread instead of passing its own tree
-# off as the fleet.
+# read the parent's tree, so it counts the parent's published rows instead (config/parent-branch-rows, written by
+# bin/fm-parent-branch-rows.sh and pushed by bin/fm-remote-inherit-push.sh; fm_parent_branch_rows_read), and names
+# the parent fleet's branches as unread when that copy is missing, stale or unusable instead of passing its own
+# tree off as the fleet.
 # bin/fm-spawn.sh owns the verdict and the exemptions: a relaunch, a scout, a secondmate, a production hotfix ship
 # (--base-branch main, the hotfix and emergency lanes, which add no drift from staging; Lee, main chat,
 # 2026-12-06T20:18:21Z: "We cannot have a hotfix take seven hours. ... it has to be able to be done in about less
@@ -697,10 +699,11 @@ fm_branch_count_one() {
   fi
 }
 
-# The host of this home's top-most parent when that parent is on another machine (the walk of
-# fm_local_firstmate_state_dirs stops there, so the parent's own tree and its other homes' task records
-# are out of reach), else nothing.
-fm_branch_remote_parent_host() {
+# The home holding this home's remote parent binding when its top-most parent is on another machine (the walk of
+# fm_local_firstmate_state_dirs stops there, so the parent's own tree and its other homes' task records are out of
+# reach), else nothing. The binding's parent_host= names the SSH alias that reaches a remote home from its parent,
+# never the parent's own machine, so nothing here reports it as the parent's host.
+fm_branch_remote_parent_root() {
   local root
   root=$(fm_firstmate_root_home "$FM_HOME" 2>/dev/null) || return 0
   [ -f "$root/.fm-secondmate-parent" ] && [ ! -L "$root/.fm-secondmate-parent" ] || return 0
@@ -710,7 +713,105 @@ fm_branch_remote_parent_host() {
       . "$FM_CAPACITY_LIB_DIR/fm-secondmate-parent-lib.sh" 2>/dev/null; } || return 0
   fm_secondmate_parent_record_parse "$root/.fm-secondmate-parent" || return 0
   [ "$FM_SECONDMATE_PARENT_ROUTE" = remote ] || return 0
-  printf '%s\n' "${FM_SECONDMATE_PARENT_HOST:-another machine}"
+  printf '%s\n' "$root"
+}
+
+# The parent fleet's counted branch rows, as the parent published them to this remote home (config/parent-branch-rows,
+# an inherited item: bin/fm-parent-branch-rows.sh writes it, bin/fm-remote-inherit-push.sh sends it). The copy is read
+# from <root-home>/config, the home holding the remote binding, so a local child of that home reads it too. Grammar,
+# one record per line, one block per project the parent's drain lists:
+#   fm-parent-branch-rows-v1
+#   generated=<epoch seconds the parent built it>
+#   project=<project directory name>
+#   unread=<a source the parent could not read for this project>    (any number)
+#   row <parked|inflight> <branch> <1|0|?> <task id>               (a counted branch; the mark is stream, non-stream, unknown)
+#   head <branch> <1|0|?>                                           (an open PR's head branch and its mark)
+#   unnamed <n>                                                     (counted branches the parent could not name)
+# Only a copy at most FM_PARENT_ROWS_MAX_AGE seconds old counts. A missing, unreadable, stale or malformed copy, or one
+# with no block for the project, reads nothing and is named in FM_PARENT_ROWS_UNREAD (never as zero branches).
+# Sets FM_PARENT_ROWS (one `<parked|inflight>\037<branch>\037<task id> via parent` entry per row),
+# FM_PARENT_MARKS (`<branch> <mark>` lines, rows and heads) and FM_PARENT_ROWS_UNREAD. Always returns 0.
+# <root-home> <project-name> <now-epoch>
+FM_PARENT_ROWS_MAX_AGE=${FM_PARENT_ROWS_MAX_AGE:-7200}
+fm_parent_branch_rows_read() {
+  local root=$1 name=$2 now=$3 file line word a b c d generated='' seen='' inblock=0 first=1 why='' bytes
+  FM_PARENT_ROWS=()
+  FM_PARENT_MARKS=
+  FM_PARENT_ROWS_UNREAD=
+  file="$root/config/parent-branch-rows"
+  if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+    FM_PARENT_ROWS_UNREAD="the parent has sent no copy of its branch rows"
+    return 0
+  fi
+  if [ ! -f "$file" ] || [ -L "$file" ]; then
+    FM_PARENT_ROWS_UNREAD="the parent's copy of its branch rows is unreadable"
+    return 0
+  fi
+  bytes=$(LC_ALL=C wc -c < "$file" 2>/dev/null | tr -d ' ')
+  case "$bytes" in '' | *[!0-9]*) bytes=9999999 ;; esac
+  if [ "$bytes" -gt 1048576 ]; then
+    FM_PARENT_ROWS_UNREAD="the parent's copy of its branch rows is unreadable"
+    return 0
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$first" -eq 1 ]; then
+      first=0
+      [ "$line" = fm-parent-branch-rows-v1 ] || { why="the parent's copy of its branch rows is malformed"; break; }
+      continue
+    fi
+    case "$line" in
+      generated=*)
+        generated=${line#generated=}
+        case "$generated" in '' | *[!0-9]*) why="the parent's copy of its branch rows is malformed"; break ;; esac
+        ;;
+      project=*)
+        [ "${line#project=}" = "$name" ] && { inblock=1; seen=1; } || inblock=0
+        ;;
+      *)
+        [ "$inblock" -eq 1 ] || continue
+        read -r word a b c d <<EOF
+$line
+EOF
+        case "$word" in
+          unread=*) FM_PARENT_ROWS_UNREAD="${FM_PARENT_ROWS_UNREAD:+$FM_PARENT_ROWS_UNREAD; }the parent could not read ${line#unread=}" ;;
+          row)
+            case "$a" in parked | inflight) ;; *) why="the parent's copy of its branch rows is malformed"; break ;; esac
+            case "$b" in '' | *[!A-Za-z0-9._/@+-]*) why="the parent's copy of its branch rows is malformed"; break ;; esac
+            case "$c" in 1 | 0 | '?') ;; *) why="the parent's copy of its branch rows is malformed"; break ;; esac
+            case "$d" in '' | *[!A-Za-z0-9._-]*) why="the parent's copy of its branch rows is malformed"; break ;; esac
+            FM_PARENT_ROWS+=("$a"$'\037'"$b"$'\037'"$d via parent")
+            FM_PARENT_MARKS="$FM_PARENT_MARKS$b $c"$'\n'
+            ;;
+          head)
+            case "$a" in '' | *[!A-Za-z0-9._/@+-]*) why="the parent's copy of its branch rows is malformed"; break ;; esac
+            case "$b" in 1 | 0 | '?') ;; *) why="the parent's copy of its branch rows is malformed"; break ;; esac
+            FM_PARENT_MARKS="$FM_PARENT_MARKS$a $b"$'\n'
+            ;;
+          unnamed)
+            case "$a" in '' | *[!0-9]*) why="the parent's copy of its branch rows is malformed"; break ;; esac
+            [ "$a" -eq 0 ] || FM_PARENT_ROWS_UNREAD="${FM_PARENT_ROWS_UNREAD:+$FM_PARENT_ROWS_UNREAD; }$a of the parent's branches have no name"
+            ;;
+          *) why="the parent's copy of its branch rows is malformed"; break ;;
+        esac
+        ;;
+    esac
+  done < "$file"
+  if [ -z "$why" ] && [ -z "$generated" ]; then why="the parent's copy of its branch rows is malformed"; fi
+  if [ -z "$why" ] && [ "$((now - generated))" -gt "$FM_PARENT_ROWS_MAX_AGE" ]; then
+    why="the parent's copy of its branch rows is older than $FM_PARENT_ROWS_MAX_AGE seconds"
+  fi
+  if [ -z "$why" ] && [ -z "$seen" ]; then why="the parent's copy of its branch rows has no entry for $name"; fi
+  if [ -n "$why" ]; then
+    FM_PARENT_ROWS=()
+    FM_PARENT_MARKS=
+    FM_PARENT_ROWS_UNREAD=$why
+  fi
+  return 0
+}
+
+# The mark (1 stream, 0 non-stream, ? unknown) the parent gave <branch>, printed; nothing when it gave none.
+fm_parent_mark_get() {  # <branch>
+  printf '%s' "${FM_PARENT_MARKS:-}" | awk -v b="$1" '$1 == b { print $2; exit }'
 }
 
 # The other two parts of the branch cap and the sum, after fm_project_branch_prs. <project-lock>,
@@ -727,11 +828,12 @@ fm_branch_remote_parent_host() {
 # adds the task records to FM_BRANCH_UNREAD when this machine's records cannot be read. A remote home
 # with no current summary warns on stderr by name (fm_remote_ship_rows), is not counted and is named in
 # FM_BRANCH_UNREAD (fm_remote_ship_rows sets FM_REMOTE_SHIP_UNREAD). A home
-# whose parent is on another machine reads only its own tree and the cached summaries it holds, so it
-# names the other homes' records as unread (Slarti read 19 where main, reading every home, read 75).
+# whose parent is on another machine reads its own tree, the cached summaries it holds and the parent's published rows
+# (fm_parent_branch_rows_read), counted after its own so a branch counts once; with no current copy of those rows it
+# names the parent fleet's branches as unread (Slarti read 19 where main, reading every home, read 75).
 # Always returns 0: an unreadable source is a named gap, never a zero.
 fm_project_branch_records() {  # <project-lock> <project-dir> <first-state> <own-id>
-  local i=0 meta label row rkind rpr rparked rbranch branch parent_host
+  local i=0 meta label row rkind rpr rparked rbranch branch parent_root
   FM_BRANCH_PARKED=0
   FM_BRANCH_ROWS=
   FM_BRANCH_PARKED_IDS=
@@ -755,10 +857,7 @@ fm_project_branch_records() {  # <project-lock> <project-dir> <first-state> <own
   else
     FM_BRANCH_UNREAD="${FM_BRANCH_UNREAD:+$FM_BRANCH_UNREAD; }this machine's task records ($FM_PROJECT_CAPACITY_ERROR)"
   fi
-  parent_host=$(fm_branch_remote_parent_host)
-  if [ -n "$parent_host" ]; then
-    FM_BRANCH_UNREAD="${FM_BRANCH_UNREAD:+$FM_BRANCH_UNREAD; }other homes' task records (this home's parent is on $parent_host, whose tree it cannot read)"
-  fi
+  parent_root=$(fm_branch_remote_parent_root)
   # Remote homes: a ship with no PR holds a branch there too; a parked one says so in its summary.
   fm_remote_ship_rows "$(basename "$2")" "$(date +%s)"
   [ -z "$FM_REMOTE_SHIP_UNREAD" ] || FM_BRANCH_UNREAD="${FM_BRANCH_UNREAD:+$FM_BRANCH_UNREAD; }remote homes' ships ($FM_REMOTE_SHIP_UNREAD)"
@@ -773,6 +872,20 @@ EOF
       fm_branch_count_one inflight "$label" "$rbranch"
     fi
   done
+  # A home whose parent is on another machine cannot read the parent's tree: the parent's counted rows come from the copy
+  # it published here (fm_parent_branch_rows_read), after every row this home read itself, so a branch counts once.
+  FM_PARENT_ROWS=()
+  FM_PARENT_MARKS=
+  if [ -n "$parent_root" ]; then
+    fm_parent_branch_rows_read "$parent_root" "$(basename "$2")" "$(date +%s)"
+    [ -z "$FM_PARENT_ROWS_UNREAD" ] || FM_BRANCH_UNREAD="${FM_BRANCH_UNREAD:+$FM_BRANCH_UNREAD; }the parent fleet's branches ($FM_PARENT_ROWS_UNREAD)"
+    for row in ${FM_PARENT_ROWS[@]+"${FM_PARENT_ROWS[@]}"}; do
+      IFS=$'\037' read -r rkind rbranch label <<EOF
+$row
+EOF
+      fm_branch_count_one "$rkind" "$label" "$rbranch"
+    done
+  fi
   FM_BRANCH_TOTAL=$((${FM_BRANCH_OPEN:-0} + FM_BRANCH_PARKED + FM_BRANCH_INFLIGHT))
   return 0
 }
@@ -834,12 +947,13 @@ fm_stream_probe() {  # <brief-file>
 # reads as zero and never lets the count be held up by itself: a caller holds a ship only when
 # FM_BRANCH_NONSTREAM less FM_BRANCH_STREAM_UNKNOWN already reaches the limit. Always returns 0.
 fm_project_branch_streams() {  # <first-state> <first-data>
-  local first=$1 first_data=$2 i=0 state meta label id head part branch rest data dir row rbranch remote=
+  local first=$1 first_data=$2 i=0 state meta label id head part branch rest data dir row rbranch remote='' pmark pmark_unknown=0 before
   local -a rec_id rec_branch rec_ready rec_data data_dirs
   FM_BRANCH_STREAM=0
   FM_BRANCH_NONSTREAM=0
   FM_BRANCH_STREAM_UNKNOWN=0
   FM_BRANCH_STREAM_UNREAD=
+  FM_BRANCH_MARKS=
   rec_id=()
   rec_branch=()
   rec_ready=()
@@ -887,20 +1001,40 @@ EOF
       if [ -n "$id" ]; then
         FM_BRANCH_STREAM_UNKNOWN=$((FM_BRANCH_STREAM_UNKNOWN + 1))
         remote="${remote:+$remote, }$id"
+        FM_BRANCH_MARKS="$FM_BRANCH_MARKS$head ?"$'\n'
         continue
       fi
       id=${head#*/}
-      case "$id" in '' | .* | *[!A-Za-z0-9._-]*) continue ;; esac
+      case "$id" in '' | .* | *[!A-Za-z0-9._-]*) FM_BRANCH_MARKS="$FM_BRANCH_MARKS$head 0"$'\n'; continue ;; esac
       for dir in "${data_dirs[@]}"; do
         if [ -e "$dir/$id/brief.md" ]; then
           data=$dir
           break
         fi
       done
-      [ -n "$data" ] || continue
+      if [ -z "$data" ]; then
+        # No brief on this machine: the parent's own mark for the head, when it published one.
+        pmark=$(fm_parent_mark_get "$head")
+        if [ -n "$pmark" ]; then
+          FM_BRANCH_MARKS="$FM_BRANCH_MARKS$head $pmark"$'\n'
+          case "$pmark" in
+            1) FM_BRANCH_STREAM=$((FM_BRANCH_STREAM + 1)) ;;
+            '?')
+              FM_BRANCH_STREAM_UNKNOWN=$((FM_BRANCH_STREAM_UNKNOWN + 1))
+              pmark_unknown=$((pmark_unknown + 1))
+              ;;
+          esac
+        else
+          FM_BRANCH_MARKS="$FM_BRANCH_MARKS$head 0"$'\n'
+        fi
+        continue
+      fi
     fi
+    before=$FM_BRANCH_STREAM_UNKNOWN
     fm_stream_probe "$data/$id/brief.md"
     [ -z "$FM_STREAM_PROBE" ] || FM_BRANCH_STREAM=$((FM_BRANCH_STREAM + 1))
+    if [ "$FM_BRANCH_STREAM_UNKNOWN" -gt "$before" ]; then pmark='?'; elif [ -n "$FM_STREAM_PROBE" ]; then pmark=1; else pmark=0; fi
+    FM_BRANCH_MARKS="$FM_BRANCH_MARKS$head $pmark"$'\n'
   done <<EOF
 ${FM_BRANCH_OPEN_HEADS:-}
 EOF
@@ -908,7 +1042,7 @@ EOF
   while IFS=' ' read -r part branch label; do
     [ -n "$branch" ] || continue
     id=${label%% *}
-    case "$id" in '' | .* | *[!A-Za-z0-9._-]*) continue ;; esac
+    case "$id" in '' | .* | *[!A-Za-z0-9._-]*) FM_BRANCH_MARKS="$FM_BRANCH_MARKS$branch 0"$'\n'; continue ;; esac
     rest=${label#"$id"}
     rest=${rest# }
     case "$rest" in
@@ -917,18 +1051,37 @@ EOF
       'on '*)
         FM_BRANCH_STREAM_UNKNOWN=$((FM_BRANCH_STREAM_UNKNOWN + 1))
         remote="${remote:+$remote, }$label"
+        FM_BRANCH_MARKS="$FM_BRANCH_MARKS$branch ?"$'\n'
+        continue
+        ;;
+      'via parent')
+        # A branch only the parent's copy named: its brief is on the parent's machine, so the parent's mark stands.
+        pmark=$(fm_parent_mark_get "$branch")
+        pmark=${pmark:-?}
+        FM_BRANCH_MARKS="$FM_BRANCH_MARKS$branch $pmark"$'\n'
+        case "$pmark" in
+          1) FM_BRANCH_STREAM=$((FM_BRANCH_STREAM + 1)) ;;
+          '?')
+            FM_BRANCH_STREAM_UNKNOWN=$((FM_BRANCH_STREAM_UNKNOWN + 1))
+            pmark_unknown=$((pmark_unknown + 1))
+            ;;
+        esac
         continue
         ;;
       *) continue ;;
     esac
+    before=$FM_BRANCH_STREAM_UNKNOWN
     fm_stream_probe "$data/$id/brief.md"
     [ -z "$FM_STREAM_PROBE" ] || FM_BRANCH_STREAM=$((FM_BRANCH_STREAM + 1))
+    if [ "$FM_BRANCH_STREAM_UNKNOWN" -gt "$before" ]; then pmark='?'; elif [ -n "$FM_STREAM_PROBE" ]; then pmark=1; else pmark=0; fi
+    FM_BRANCH_MARKS="$FM_BRANCH_MARKS$branch $pmark"$'\n'
   done <<EOF
 ${FM_BRANCH_ROWS:-}
 EOF
   [ "$FM_BRANCH_STREAM" -le "$FM_BRANCH_TOTAL" ] || FM_BRANCH_STREAM=$FM_BRANCH_TOTAL
   FM_BRANCH_NONSTREAM=$((FM_BRANCH_TOTAL - FM_BRANCH_STREAM))
   [ -z "$remote" ] || FM_BRANCH_STREAM_UNREAD="${FM_BRANCH_STREAM_UNREAD:+$FM_BRANCH_STREAM_UNREAD, }remote homes' ships whose briefs this machine cannot read ($remote)"
+  [ "$pmark_unknown" -eq 0 ] || FM_BRANCH_STREAM_UNREAD="${FM_BRANCH_STREAM_UNREAD:+$FM_BRANCH_STREAM_UNREAD, }the parent fleet's branches whose briefs the parent could not read ($pmark_unknown)"
   # Unreadable task records: no row could be matched to a brief, so any non-stream branch might be stream work.
   [ -z "${FM_PROJECT_CAPACITY_ERROR:-}" ] || FM_BRANCH_STREAM_UNKNOWN=$FM_BRANCH_NONSTREAM
   [ "$FM_BRANCH_STREAM_UNKNOWN" -le "$FM_BRANCH_NONSTREAM" ] || FM_BRANCH_STREAM_UNKNOWN=$FM_BRANCH_NONSTREAM
