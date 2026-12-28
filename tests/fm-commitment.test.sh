@@ -681,6 +681,67 @@ SERVER
   pass "a stack check is red for a related group of open PRs with none stacked (green when each unstacked pair under an exempt parent carries clean independence notes at both current heads), green when the only files two PRs share are line-merged files, green for a stacked pair, a recently closed stacked member or no related PRs, and amber when GitHub or Linear cannot be read"
 }
 
+test_a_file_check_counts_matching_lines_of_a_fresh_file() {
+  local home file out dir="$TMP_ROOT/file-check" f line
+  home=$(new_home file-check)
+  mkdir -p "$dir"
+  f="$dir/latest.txt"
+  file="$TMP_ROOT/file-check.json"
+  line='2026-12-28T00:01:57Z audit-red-piles: 5 red pile gate runs, 0 with alarms, 0 alarm lines'
+  rules_json "$file" "[rule(1, checks=[{\"id\": \"fresh-ok\", \"kind\": \"file\", \"path\": \"$f\", \"regex\": \", 0 with alarms, 0 alarm lines\", \"max_age\": 3600, \"min\": 1}])]"
+  FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null || fail "the file check was refused"
+  # missing file: unread (amber), never an empty count
+  assert_equals "r1-test=amber" "$(colours_of "$home")" "a missing file is amber, never a zero count"
+  out=$(FM_HOME="$home" bash "$COMMIT" check --json)
+  assert_contains "$(jq -r '.[0].checks[0].result' <<<"$out")" "$f" "a missing file's result names the path"
+  assert_contains "$(jq -r '.[0].checks[0].result' <<<"$out")" "unread" "a missing file is unread"
+  # fresh file with a matching last line passes
+  printf '%s\n' "$line" > "$f"
+  assert_equals "r1-test=green" "$(colours_of "$home")" "a fresh file with a matching line is green"
+  out=$(FM_HOME="$home" bash "$COMMIT" check --json)
+  assert_equals "file:$f" "$(jq -r '.[0].checks[0].link' <<<"$out")" "a file check links its file"
+  assert_equals "pass" "$(jq -r '.[0].checks[0].state' <<<"$out")" "the check passes"
+  # stale file: not a pass, the age is named
+  touch -d '3 hours ago' "$f"
+  assert_equals "r1-test=amber" "$(colours_of "$home")" "a stale file is amber, never green"
+  out=$(FM_HOME="$home" bash "$COMMIT" check --json)
+  assert_contains "$(jq -r '.[0].checks[0].result' <<<"$out")" "s old, over the 3600s limit" "a stale file's result names its age"
+  assert_contains "$(jq -r '.[0].checks[0].result' <<<"$out")" "$f" "a stale file's result names the path"
+  # fresh again with valid input after the failures: rated again
+  touch "$f"
+  assert_equals "r1-test=green" "$(colours_of "$home")" "valid input after a stale read is rated again"
+  # fresh file whose line does not match: red under min 1
+  printf '2026-12-28T00:01:57Z audit-red-piles: 5 red pile gate runs, 2 with alarms, 3 alarm lines\n' > "$f"
+  assert_equals "r1-test=red" "$(colours_of "$home")" "a fresh file with no matching line is red"
+  # only the tail is read: an old match beyond the last 1 MB does not count
+  { printf '%s\n' "$line"; head -c 1100000 /dev/zero | tr '\0' 'x'; printf '\n'; } > "$f"
+  assert_equals "r1-test=red" "$(colours_of "$home")" "a match beyond the last 1 MB is not read"
+  pass "a file check counts matching lines of a fresh file; a missing or stale file is amber and names the path and age; a fresh non-matching file is red"
+}
+
+test_malformed_file_checks_are_refused() {
+  local file bad home
+  file="$TMP_ROOT/file-bad.json"
+  for bad in '"path": "relative/latest.txt", "regex": "x", "max_age": 3600' \
+             '"path": "/tmp/x", "regex": "(", "max_age": 3600' \
+             '"path": "/tmp/x", "regex": "", "max_age": 3600' \
+             '"path": "/tmp/x", "regex": "x"' \
+             '"path": "/tmp/x", "regex": "x", "max_age": 59' \
+             '"path": "/tmp/x", "regex": "x", "max_age": 2592001' \
+             '"path": "/tmp/x", "regex": "x", "max_age": 60.5' \
+             '"path": "/tmp/x", "regex": "x", "max_age": True' \
+             '"path": "/tmp/x\ny", "regex": "x", "max_age": 3600' \
+             '"regex": "x", "max_age": 3600' \
+             '"path": "/tmp/x", "regex": "x", "max_age": 3600, "home": "h"'; do
+    rules_json "$file" "[rule(1, checks=[{\"id\": \"c\", \"kind\": \"file\", $bad, \"min\": 1}])]"
+    home=$(new_home file-bad)
+    FM_HOME="$home" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 && fail "a malformed file check was accepted: $bad"
+  done
+  rules_json "$file" '[rule(1, checks=[{"id": "c", "kind": "file", "path": "/tmp/x", "regex": "x", "max_age": 60, "min": 1}, {"id": "d", "kind": "file", "path": "/tmp/x", "regex": "x", "max_age": 2592000, "max": 0}])]'
+  FM_HOME="$(new_home file-ok)" bash "$COMMIT" seed --file "$file" >/dev/null 2>&1 || fail "the age bounds 60 and 2592000 were refused"
+  pass "a file check refuses a relative path, a bad or empty regex, a missing, out-of-range or non-integer max_age, a multi-line path, a missing path and an unknown field"
+}
+
 test_a_legacy_row_is_never_green_because_a_file_exists() {
   local home out log
   home=$(new_home legacy)
@@ -720,4 +781,5 @@ fm_test_run test_add_records_one_row_with_every_field test_a_row_may_be_recorded
   test_seed_records_the_tracked_rules_and_is_idempotent test_seed_updates_a_changed_rule_with_history_and_refuses_a_bad_file test_check_refreshes_rule_rows_from_the_rules_file_without_writing_the_register \
   test_check_colours_follow_tested_refusals_and_checks test_a_failed_read_is_amber_and_never_a_zero_count \
   test_linear_checks_read_the_team_without_echoing_the_credential test_a_stack_check_is_red_for_related_open_prs_with_none_stacked test_git_and_backlog_checks_read_this_checkout_and_a_home_backlog \
+  test_a_file_check_counts_matching_lines_of_a_fresh_file test_malformed_file_checks_are_refused \
   test_a_legacy_row_is_never_green_because_a_file_exists test_tracked_rules_resolve_against_this_checkout
