@@ -55,6 +55,12 @@ cat > "$REMOTE_ROOT/bin/fm-probe-two.sh" <<'SH'
 printf 'home=%s\nroot=%s\nworker=%s\n' "$FM_HOME" "$FM_ROOT_OVERRIDE" "${FM_REMOTE_JOB_ACTIVE:-}"
 if [ -n "${TOP_SECRET:-}" ]; then printf 'secret=leaked\n'; else printf 'secret=absent\n'; fi
 SH
+cat > "$REMOTE_ROOT/bin/fm-probe-reap-noise.sh" <<'SH'
+#!/usr/bin/env bash
+for job in "$1"/*/; do : > "$job/stray"; done
+printf 'synced: aaaaaaaa\n'
+printf 'job stderr line\n' >&2
+SH
 cat > "$REMOTE_ROOT/bin/fm-probe-path.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$PATH"
@@ -615,5 +621,18 @@ out=$(fm_on shared-box fm-probe-two.sh 2>&1) && fail "an alias-only route with t
 assert_contains "$out" "ambiguous" "alias-only ambiguity lost its error"
 write_registry
 pass "an exact secondmate id wins over a shared SSH alias; alias-only matches stay ambiguous"
+
+# A completed job whose record the entrypoint cannot reap (here a stray file
+# blocks the final rmdir, as seen on real hosts) must still end its stderr with
+# the job's own stderr and keep the job's exit code: reap noise trailing the
+# result once made fm-update.sh misread a successful update as malformed.
+set +e
+fm_on ios fm-probe-reap-noise.sh "$TMP_ROOT/remote-jobs/jobs" >"$TMP_ROOT/reap.out" 2>"$TMP_ROOT/reap.err"
+rc=$?
+set -e
+expect_code 0 "$rc" "an unreapable completed job changed the exit code"
+assert_equals "synced: aaaaaaaa" "$(cat "$TMP_ROOT/reap.out")" "the job's stdout was not relayed"
+assert_equals "job stderr line" "$(tail -1 "$TMP_ROOT/reap.err")" "reap diagnostics trailed the job's stderr"
+pass "a failed reap after a completed job adds nothing to its stderr or exit code"
 
 echo "ALL TESTS PASSED"

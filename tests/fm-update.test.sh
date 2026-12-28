@@ -355,10 +355,12 @@ test_remote_result_ignores_stderr() {
   w=$(new_world t3f3); remote_update_world "$w" malformed
   out=$(run_update_both "$w")
   assert_contains "$out" "skipped on remote-mac: malformed update result" "no result line must stay malformed"
-  assert_contains "$out" "rmdir: x: Directory not empty" "the malformed message must name the last stderr line"
+  assert_contains "$out" "malformed update result (last stdout line: no result here; last stderr line: rmdir: x: Directory not empty)" \
+    "the malformed message must name the last stdout and stderr lines"
   w=$(new_world t3f4); remote_update_world "$w" fail
   out=$(run_update_both "$w")
-  assert_contains "$out" "skipped on remote-mac: real failure" "a non-zero exit reports the first stderr line"
+  assert_contains "$out" "skipped on remote-mac: real failure (last stdout line: boom on stdout; last stderr line: real failure)" \
+    "a non-zero exit reports the first stderr line and names the last stdout line"
   pass "T3f a remote update result is read from stdout; stderr only explains failures"
 }
 

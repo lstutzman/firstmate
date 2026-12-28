@@ -207,8 +207,9 @@ EOF
     problems=$(grep -E 'skipped|^error:' "$out" | head -3 | tr '\n' ';' | cut -c1-400)
     if [ "$rc" -ne 0 ] || [ -n "$problems" ]; then
       [ -n "$problems" ] || problems="fm-update.sh exited $rc"
-      # A remote skip or malformed result leaves no other trace of the host's
-      # output, so keep the raw text (newest five files) and name it.
+      # A remote skip or malformed result names the host's last stdout and
+      # stderr lines only in fm-update's output, so keep that output (newest
+      # five files) and name it.
       if grep -qE 'remote secondmate .*skipped' "$out"; then
         mkdir -p "$dir" 2>/dev/null || true
         kept="$dir/raw-update-$(date +%s)-$$.log"
