@@ -2640,8 +2640,8 @@ test_hold_bound_escalates_once_and_survives_restart() (
   [ ! -s "$HOLD_HOOK_LOG" ] || fail "the escalation replaces the repost"
   open=$(status_open_decisions "$state/hibit.status" | cut -f1 | grep "^pending-reply-$corr\$" || true)
   [ "$open" = "pending-reply-$corr" ] || fail "the escalation must open a durable keyed decision"
-  _fm_is_pending_reply_escalation "pending-reply-$corr" "pending-reply-held: task=hibit" \
-    || fail "a held escalation must wake the supervisor like every other pending-reply escalation"
+  ! _fm_is_pending_reply_escalation "pending-reply-$corr" "pending-reply-held: task=hibit" \
+    || fail "a held escalation is a declared wait and must not count as a waking escalation"
   # Polls after the escalation, and a restarted watcher, add nothing.
   export FM_PENDING_REPLY_NOW=9000
   fm_pending_reply_tick "$state"
@@ -2656,6 +2656,42 @@ test_hold_bound_escalates_once_and_survives_restart() (
   [ "$(held_lines "$state" "$corr")" = 1 ] || fail "a restart must not escalate again"
   [ ! -s "$HOLD_HOOK_LOG" ] || fail "no repost may follow the escalation"
   pass "a hold past the bound escalates exactly once and a restart does not repeat it"
+)
+
+# A held line only says the mate holds its own open decision past the bound, so it
+# wakes nobody, yet it stays a keyed open decision that closes on the correlated
+# report. The other three escalation kinds still wake.
+test_held_line_is_non_waking_but_stays_an_open_decision() (
+  local home state corr status record needs kind rc key
+  hold_fixture hold-nonwaking 1000
+  home=$HOLD_HOME
+  corr=$HOLD_CORR
+  state="$home/state"
+  export FM_PENDING_REPLY_NOW=2000
+  fm_pending_reply_tick "$state"
+  [ "$(held_lines "$state" "$corr")" = 1 ] || fail "precondition: one held line"
+  status="$TMP_ROOT/held-only.status"
+  grep "pending-reply-held: task=hibit pending-reply-id=$corr " "$state/hibit.status" > "$status"
+  rc=0
+  status_span_first_actionable_record "$status" 0 record needs || rc=$?
+  [ "$rc" = 1 ] || fail "a held line must produce no wake event, got rc=$rc record=$record"
+  [ "$needs" = 0 ] || fail "a held line must not flag a waking decision, got $needs"
+  [ "$(status_open_decisions "$status" | cut -f1)" = "pending-reply-$corr" ] \
+    || fail "a held line must stay in the open decisions"
+  printf 'working [at=1]: answered corr=%s\n' "$corr" >> "$state/hibit.status"
+  fm_pending_reply_tick "$state"
+  [ -z "$(status_open_decisions "$state/hibit.status" | cut -f1 | grep "^pending-reply-$corr\$" || true)" ] \
+    || fail "the correlated report must close the held decision"
+  for kind in missed delivery-unknown recovery-delivery-failed recovery-delivery-unknown; do
+    key="pending-reply-k$kind"
+    status="$TMP_ROOT/kind-$kind.status"
+    printf 'blocked [key=%s] [at=1]: pending-reply-%s: task=hibit pending-reply-id=k%s request=x\n' \
+      "$key" "$kind" "$kind" > "$status"
+    rc=0
+    status_span_first_actionable_record "$status" 0 record needs || rc=$?
+    [ "$rc" = 0 ] && [ "$needs" = 1 ] || fail "a $kind line must still wake (rc=$rc needs=$needs)"
+  done
+  pass "a held line wakes nobody yet stays an open decision; the other kinds still wake"
 )
 
 test_hold_escalation_closes_when_the_report_arrives() (
@@ -3198,6 +3234,7 @@ test_same_kind_escalation_reopens_after_operator_close
 test_tick_folds_each_log_once_however_many_records_are_open || exit 1
 test_hold_bound_leaves_a_younger_hold_alone || exit 1
 test_hold_bound_escalates_once_and_survives_restart || exit 1
+test_held_line_is_non_waking_but_stays_an_open_decision || exit 1
 test_hold_escalation_closes_when_the_report_arrives || exit 1
 test_working_mate_with_open_decisions_gets_the_repost || exit 1
 test_waiting_mate_is_held_and_escalates_once || exit 1

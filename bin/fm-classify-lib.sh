@@ -1337,10 +1337,20 @@ _fm_decision_key_transition_allowed() {  # <key> <note>
   return 0
 }
 
+# A held line only reports that a mate holds its own open decision past the bound
+# (fm-pending-reply-lib.sh), which needs nobody's action: it is a declared wait,
+# like paused:. It stays a keyed open decision in the fold, so OPEN DECISIONS
+# still lists it and the correlated report or --resolve-key still closes it, but
+# the span scan below never surfaces it as a wake event.
+_fm_is_pending_reply_held() {  # <key> <note>
+  case "$1" in pending-reply-*) ;; *) return 1 ;; esac
+  case "$2" in pending-reply-held:*) return 0 ;; *) return 1 ;; esac
+}
+
 _fm_is_pending_reply_escalation() {  # <key> <note>
   case "$1" in pending-reply-*) ;; *) return 1 ;; esac
   case "$2" in
-    pending-reply-missed:*|pending-reply-held:*|pending-reply-delivery-unknown:*|pending-reply-recovery-delivery-failed:*|pending-reply-recovery-delivery-unknown:*) return 0 ;;
+    pending-reply-missed:*|pending-reply-delivery-unknown:*|pending-reply-recovery-delivery-failed:*|pending-reply-recovery-delivery-unknown:*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -3880,6 +3890,7 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
           rc=0
           continue
         }
+        [ "$verb" = blocked ] && _fm_is_pending_reply_held "$key" "$(status_line_note "$line")" && continue
         if [ "$folded" -eq 0 ]; then
           origins=$(_fm_status_open_decision_origins "$chunk_file" "$(_fm_status_kind "$f")") || { failed=1; break; }
           folded=1
