@@ -2550,7 +2550,12 @@ SH
   assert_contains "$out" "warning: config/parent-branch-rows: not pushed to fixture: " "a failed periodic push did not name the home"
   assert_contains "$(cat "$remote/config/parent-branch-rows")" "generated=1800000000" "a failed periodic push changed the remote home's last copy"
   # The shared captain file rides along with every remote inherit push: a changed copy owes the remote home a reread,
-  # and with no reachable session the nudge stays owed for the next convergence.
+  # and with no reachable session the nudge stays owed for the next convergence. The owed reread the failed push left is
+  # cleared and a clean push leaves none, so only the captain file can owe the next one.
+  /usr/bin/trash "$parent/state/.secondmate-nudge-pending/fixture.pending" 2>/dev/null || true
+  out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
+    FM_OFFICE_NOW=1800000160 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || fail "a clean periodic push failed: $out"
+  assert_absent "$parent/state/.secondmate-nudge-pending/fixture.pending" "a clean rows-only push left a reread owed"
   printf '%s\n' '# Shared captain (main-authoritative; read-only in secondmate homes; must not be edited there; edit it in the main firstmate; marked status)' \
     'A new preference.' > "$parent/data/captain-shared.md"
   out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \

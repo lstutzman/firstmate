@@ -22,8 +22,9 @@
 # --push sends only this item to every remote second mate in data/secondmates.md, each under its route's transaction
 # lock with the next generation, as bin/fm-office.sh sends an office's feed. The rows alone owe no reread, because
 # bin/fm-branch-cap.sh reads the copy on every count; when the push also changed another item (the shared captain file
-# rides along with every remote inherit push), the owed reread is recorded and the nudge sent as bin/fm-config-push.sh
-# does, and a nudge that cannot be sent stays owed for the next convergence. bin/fm-watch.sh (remote_summary_tick) runs it after each
+# rides along with every remote inherit push), the nudge is sent as bin/fm-config-push.sh does: the reread is recorded
+# as owed before the push (bin/fm-secondmate-nudge-lib.sh), so a kill or a nudge that cannot be sent leaves it owed for
+# the next convergence. bin/fm-watch.sh (remote_summary_tick) runs it after each
 # remote-summary refresh, every FM_REMOTE_SUMMARY_INTERVAL_SECS (default 1800), well inside the reader's
 # FM_PARENT_ROWS_MAX_AGE (default 7200). A home whose push fails gets one `warning: config/parent-branch-rows: not
 # pushed to <id>: <why>` line on stderr and the others are still sent; the exit is 1 when any failed.
@@ -57,26 +58,30 @@ if [ "${1:-}" = --push ]; then
       why="cannot lock its remote inheritance"
     else
       gen=$(fm_remote_inherit_generation_next "$STATE" "$id" 2>/dev/null) || gen=
+      pending=0
+      if fm_secondmate_remote_nudge_owed "$STATE" "$id"; then pending=1; fi
       if [ -z "$gen" ]; then
         why="cannot publish the next inheritance generation"
+      elif ! fm_secondmate_nudge_write "$STATE" "$id" "$SECONDMATE_REGISTRY_HOME" "" remote "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 1; then
+        why="cannot record the owed reread"
       else
         rc=0
         out=$(FM_INHERITABLE_CONFIG=parent-branch-rows "$SCRIPT_DIR/fm-remote-inherit-push.sh" "$id" "$gen" 2>&1) || rc=$?
         [ -z "$out" ] || printf '%s\n' "$out"
+        nudge=$pending
+        if [ "$rc" -eq 255 ] || fm_remote_inherit_changed "$out"; then nudge=1; fi
         if [ "$rc" -ne 0 ]; then
           why=$(printf '%s\n' "$out" | sed -n 's/^error: //p' | head -n 1)
           [ -n "$why" ] || why="the remote push exited $rc"
-        fi
-        if [ "$rc" -eq 255 ] || fm_remote_inherit_changed "$out"; then
-          if ! fm_secondmate_nudge_write "$STATE" "$id" "$SECONDMATE_REGISTRY_HOME" "" remote "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 1; then
-            printf 'warning: config/parent-branch-rows: %s: cannot record the owed reread\n' "$id" >&2
-            status=1
-          elif [ "$rc" -eq 0 ] && FM_HOME="$FM_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_STATE_OVERRIDE="$STATE" \
-            "$SCRIPT_DIR/fm-send.sh" "fm-$id" "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" >/dev/null 2>&1; then
-            rm -f -- "$(fm_secondmate_nudge_marker_path "$STATE" "$id")"
-          else
-            printf 'warning: config/parent-branch-rows: %s: reread nudge not sent; retry retained\n' "$id" >&2
-          fi
+          [ "$nudge" -eq 1 ] || fm_secondmate_nudge_write "$STATE" "$id" "$SECONDMATE_REGISTRY_HOME" "" remote \
+            "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" 1 0 || true
+        elif [ "$nudge" -eq 0 ]; then
+          rm -f -- "$(fm_secondmate_nudge_marker_path "$STATE" "$id")"
+        elif FM_HOME="$FM_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_STATE_OVERRIDE="$STATE" \
+          "$SCRIPT_DIR/fm-send.sh" "fm-$id" "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" >/dev/null 2>&1; then
+          rm -f -- "$(fm_secondmate_nudge_marker_path "$STATE" "$id")"
+        else
+          printf 'warning: config/parent-branch-rows: %s: reread nudge not sent; retry retained\n' "$id" >&2
         fi
       fi
       fm_lock_release "$lock" || true
