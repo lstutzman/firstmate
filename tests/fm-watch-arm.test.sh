@@ -2171,6 +2171,80 @@ EOF
   pass "watch-arm: the OpenCode arm plugin decides with the shared supervision predicate"
 }
 
+# A started cycle's child can exit before this arm ever sees it healthy, so the
+# arm finds its wake only in the delivery record the child wrote for itself. The
+# arm reads the child's identity right after `&`, which returns before the child
+# execs - twice under the watcher's `env bash` shebang - so that read can name
+# the forked shell instead of the watcher (FLEET-1062). Exec keeps the pid and
+# start time, so the record must still match on them. This fake watcher re-execs
+# only after the arm's first 0.2s poll, which makes the arm's fork-time read
+# always differ from the identity the child records; a record naming another
+# start time, or no record at all, must still fail the cycle.
+test_started_arm_matches_a_delivery_recorded_after_exec() {
+  local mode dir repo state fakebin armout arm status real_sleep f
+  real_sleep=$(command -v sleep)
+  for mode in valid foreign none; do
+    dir=$(make_case "started-exec-delivery-$mode")
+    repo="$dir/repo"
+    state="$repo/state"
+    fakebin="$dir/fakebin"
+    armout="$dir/arm.out"
+    mkdir -p "$repo/bin" "$repo/data"
+    fm_test_track_watcher_state "$state"
+    for f in "$ROOT"/bin/*; do
+      ln -s "$f" "$repo/bin/${f##*/}"
+    done
+    rm -f "$repo/bin/fm-watch.sh"
+    cat > "$repo/bin/fm-watch.sh" <<'SH'
+#!/usr/bin/env bash
+i=0
+until [ -e "$FM_TEST_ARM_POLLED" ]; do
+  [ "$i" -lt 600 ] || exit 3
+  sleep 0.05
+  i=$((i + 1))
+done
+exec bash -c '
+  . "$1"
+  case "$3" in
+    valid) identity=$(fm_pid_identity "$$") || exit 4 ;;
+    foreign) identity="linux-starttime=1 cmdline-hex=00" ;;
+    *) exit 0 ;;
+  esac
+  printf "%s\t%s\t%s\n" "$$" "$identity" "check: fixture delivered" >> "$2/.watch-deliveries.log"
+' _ "$FM_TEST_WAKE_LIB" "$FM_STATE_OVERRIDE" "$FM_TEST_LEDGER_MODE"
+SH
+    chmod +x "$repo/bin/fm-watch.sh"
+    cat > "$fakebin/sleep" <<SH
+#!/usr/bin/env bash
+[ "\$1" != 0.2 ] || : > "$dir/arm-polled"
+exec "$real_sleep" "\$@"
+SH
+    chmod +x "$fakebin/sleep"
+    PATH="$fakebin:$PATH" FM_HOME="$repo" FM_STATE_OVERRIDE="$state" \
+      FM_TEST_ARM_POLLED="$dir/arm-polled" FM_TEST_WAKE_LIB="$ROOT/bin/fm-wake-lib.sh" \
+      FM_TEST_LEDGER_MODE="$mode" FM_ARM_SUCCESSOR_CONFIRM_TIMEOUT=1 FM_ARM_CONFIRM_TIMEOUT=30 \
+      "$repo/bin/fm-watch-arm.sh" > "$armout" 2>&1 &
+    arm=$!
+    fm_test_track_pid "$arm"
+    wait_for_exit "$arm" 400
+    status=$?
+    [ -e "$dir/arm-polled" ] || fail "started-exec $mode: the arm never polled, so the case proved nothing: $(cat "$armout")"
+    case "$mode" in
+      valid)
+        expect_code 0 "$status" "a started child's own delivery record must close its cycle after an exec: $(cat "$armout")"
+        grep -qxF "check: fixture delivered" "$armout" \
+          || fail "the arm did not report the delivered wake: $(cat "$armout")"
+        ;;
+      *)
+        expect_code 1 "$status" "a started cycle with a $mode delivery record must fail: $(cat "$armout")"
+        grep -qF "watcher: FAILED - cycle ended without an actionable reason" "$armout" \
+          || fail "the arm did not fail the unexplained $mode cycle: $(cat "$armout")"
+        ;;
+    esac
+  done
+  pass "watch-arm: a started cycle matches its child's delivery record across an exec, and only that record"
+}
+
 test_append_wakes_handling_successor after-ack
 test_append_wakes_handling_successor before-ack
 test_append_wakes_handling_successor after-ack missing
@@ -2216,3 +2290,4 @@ test_take_over_confirms_a_watcher_stopped_inside_its_event_wait
 test_opencode_arm_plugin_decides_with_the_shared_predicate
 test_hung_remote_poll_keeps_the_beacon_fresh_and_is_reported
 test_slow_check_sweep_keeps_the_beacon_fresh
+test_started_arm_matches_a_delivery_recorded_after_exec

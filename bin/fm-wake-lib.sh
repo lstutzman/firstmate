@@ -230,6 +230,27 @@ fm_pid_start_time() {
   printf '%s\n' "$out"
 }
 
+# fm_identity_has_start_time <fm_pid_identity value> <fm_pid_start_time value>
+# True when the identity names a process with that start time, whatever command
+# it ran: a parent's fork-time start-time read still matches a record its child
+# wrote for itself after an exec.
+fm_identity_has_start_time() {
+  local identity=$1 start=$2
+  [ -n "$identity" ] && [ -n "$start" ] || return 1
+  case "$start" in
+    proc-starttime=*)
+      case "$identity" in
+        "$start cmdline-hex="*|"linux-${start#proc-} cmdline-hex="*) return 0 ;;
+      esac
+      return 1
+      ;;
+  esac
+  case "$identity" in
+    "$start "*) return 0 ;;
+  esac
+  return 1
+}
+
 fm_path_mtime() {
   if [ "$_FM_UNAME" = Darwin ]; then
     /usr/bin/stat -f %m "$1" 2>/dev/null
