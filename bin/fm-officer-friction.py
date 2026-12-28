@@ -423,7 +423,7 @@ STATUS_RE = re.compile(r"^([a-z][a-z-]*)\b([^:]*):\s?(.*)$")
 AT_RE = re.compile(r"(?:^|[\s\[])at=(\d+)\b")
 KEY_RE = re.compile(r"(?:^|[\s\[])key=([^\]\s]+)")
 CAUSE_RE = re.compile(r"(?:^|[\s\[])cause=([^\]\s]+)")
-DEP_RE = re.compile(r"(?:^|[\s\[])dep=pr/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/\d+\]")
+DEP_RE = re.compile(r"(?:^|[\s\[])dep=(?:pr/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/\d+|reply/[a-f0-9]{16})\]")
 MERGE_HANDOFF_KEY_RE = re.compile(r"^merge-handoff-\d+$")
 # The causes a worker may state on a blocked or needs-decision line (bin/fm-classify-lib.sh
 # status_line_cause owns the vocabulary) and the friction group each joins when no text rule
@@ -1694,7 +1694,7 @@ def bosun_section(hosts):
 
 
 def parse_status_line(line):
-    """(state, key, at, text, stated cause or None, names a PR dependency) of one status line, or None."""
+    """(state, key, at, text, stated cause or None, names a self-clearing dependency) of one status line, or None."""
     m = STATUS_RE.match(line.strip())
     if not m:
         return None
@@ -1776,11 +1776,12 @@ def reserved_class(key, stated, text):
 
 
 def self_clearing_external(ev):
-    """True for a stated-external wait the decision sweep closes by itself when its PR merges.
+    """True for a stated-external wait that closes by itself once its named dependency answers.
 
-    That is a merge-handoff-<n> key (bin/fm-pr-merge.sh's) or a line carrying a [dep=pr/...] tag
-    (bin/fm-decision-sweep.sh): the dependency is named and rechecked on a timer, so it is the fixed
-    state of this finding, not friction.
+    That is a merge-handoff-<n> key (bin/fm-pr-merge.sh's), a line carrying a [dep=pr/...] tag
+    (bin/fm-decision-sweep.sh closes it when the PR merges) or a [dep=reply/<corr>] tag (a pending-reply
+    escalation, closed by the correlated report in bin/fm-pending-reply-lib.sh): the dependency is named
+    and rechecked on a timer, so it is the fixed state of this finding, not friction.
     """
     return (ev["state"] in ("needs-decision", "blocked") and ev.get("stated") == "external"
             and (ev.get("dep") or bool(MERGE_HANDOFF_KEY_RE.match(ev.get("key") or ""))))

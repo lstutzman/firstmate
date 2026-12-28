@@ -470,7 +470,7 @@ test_partial_resolve_write_blocks_firing() {
 }
 
 test_escalation_grace_measures_from_recovery_turn_completion() {
-  local home state corr hook_log status_line escalations
+  local home state corr hook_log status_line escalations recheck
   home=$(setup_parent escalation-grace-from-completion)
   state="$home/state"
   hook_log="$TMP_ROOT/escalation-grace-from-completion.log"
@@ -521,13 +521,36 @@ test_escalation_grace_measures_from_recovery_turn_completion() {
   [ "$escalations" = 1 ] || fail "missed recovery should publish exactly one escalation, got $escalations"
   [ "$(bash -c '. "$1/bin/fm-classify-lib.sh"; status_line_cause "$2"' _ "$ROOT" "$status_line")" = external ] \
     || fail "missed escalation should carry cause=external: $status_line"
-  [ "$(bash -c '. "$1/bin/fm-classify-lib.sh"; status_line_dep "$2"' _ "$ROOT" "$status_line")" = "task/$(fm_pending_reply_get "$(fm_pending_reply_path "$state" "$corr")" task_id)" ] \
-    || fail "missed escalation should name the mate's task as its dependency: $status_line"
+  # The recovery time is the request's creation (40000) plus the documented
+  # 24-hour default hold bound: 126400 is 1970-01-02T11:06:40Z.
+  case "$status_line" in
+    *" until 1970-01-02T11:06Z") : ;;
+    *) fail "missed escalation should state the request's recovery time: $status_line" ;;
+  esac
+  # No reply arrived and that time has passed, so the re-check wakes the home.
+  recheck=$(FM_HOME="$home" "$ROOT/bin/fm-external-wait-recheck.sh")
+  case "$recheck" in
+    *"file=hibit.status dep=reply/$corr verdict=overdue new=1 "*) : ;;
+    *) fail "an unanswered escalation past its recovery time should be overdue"$'\n'"$recheck" ;;
+  esac
+  python3 -I - "$ROOT/bin/fm-officer-friction.py" "$status_line" "$corr" <<'PY' \
+    || fail "the friction officer should read the escalation as a self-clearing wait, and the same line with no dependency as friction"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("fm_officer_friction", sys.argv[1])
+friction = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(friction)
+def label(line):
+    state, key, at, text, cause, dep = friction.parse_status_line(line)
+    return friction.status_label({"state": state, "key": key, "at": at, "text": text, "stated": cause, "dep": dep})
+line, corr = sys.argv[2], sys.argv[3]
+assert label(line) is None, label(line)
+assert label(line.replace(" [dep=reply/%s]" % corr, "")) is not None
+PY
   [ -n "$(fm_pending_reply_escalation_line "$state/hibit.status" "$(fm_pending_reply_path "$state" "$corr")" "$corr")" ] \
     || fail "the cause-tagged escalation must still be recognised"
   # An escalation written before the cause tag existed is still recognised and
   # is not re-posted as a new episode when the escalation retries.
-  sed -i.bak 's/ \[cause=external\]\( \[dep=[^]]*\]\)\?//' "$state/hibit.status" && rm -f "$state/hibit.status.bak"
+  sed -i.bak 's/ \[cause=external\] \[dep=[^]]*\]//; s/ until [0-9TZ:-]*$//' "$state/hibit.status" && rm -f "$state/hibit.status.bak"
   grep -qF 'cause=' "$state/hibit.status" && fail "legacy fixture still carries a cause"
   [ -n "$(fm_pending_reply_escalation_line "$state/hibit.status" "$(fm_pending_reply_path "$state" "$corr")" "$corr")" ] \
     || fail "a legacy untagged escalation must still be recognised"
@@ -538,6 +561,40 @@ test_escalation_grace_measures_from_recovery_turn_completion() {
 
   export FM_PENDING_REPLY_GRACE_SECS=0
   pass "missed-report escalation grace is measured from the recovery turn's completion"
+}
+
+test_escalation_reply_dependency_clears_once_the_reply_resolves() {
+  local home state corr now recheck
+  home=$(setup_parent escalation-reply-dependency)
+  state="$home/state"
+  # Invoked indirectly through FM_PENDING_REPLY_SEND_HOOK.
+  # shellcheck disable=SC2329
+  recovery_hook() { :; }
+  export -f recovery_hook
+  export FM_PENDING_REPLY_SEND_HOOK='recovery_hook'
+  now=$(date +%s)
+  export FM_PENDING_REPLY_NOW=$now
+  corr=$(fm_pending_reply_create "$home" "$state" "hibit" "answer the open question")
+  fm_pending_reply_mark_delivered "$state" "$corr"
+  fm_pending_reply_mark_turn_completed "$state" "$corr" request
+  fm_pending_reply_send_recovery "$state" "$corr" || fail "recovery send failed"
+  fm_pending_reply_mark_turn_completed "$state" "$corr" recovery
+  fm_pending_reply_maybe_escalate "$state" "$corr" || fail "escalation should fire"
+  unset FM_PENDING_REPLY_NOW
+  # The recovery time is a day away and the mate has not replied: still waiting.
+  recheck=$(FM_HOME="$home" "$ROOT/bin/fm-external-wait-recheck.sh")
+  case "$recheck" in
+    *"file=hibit.status dep=reply/$corr verdict=waiting new=0 until="*) : ;;
+    *) fail "an unanswered escalation inside its recovery time should be waiting"$'\n'"$recheck" ;;
+  esac
+  # Once the record is resolved the dependency answers and the wait is cleared.
+  fm_pending_reply_set "$(fm_pending_reply_path "$state" "$corr")" phase resolved
+  recheck=$(FM_HOME="$home" "$ROOT/bin/fm-external-wait-recheck.sh")
+  case "$recheck" in
+    *"file=hibit.status dep=reply/$corr verdict=cleared new=1 "*) : ;;
+    *) fail "an escalation whose reply resolved should be cleared"$'\n'"$recheck" ;;
+  esac
+  pass "a missed-report escalation names its reply as a re-checked dependency"
 }
 
 test_recovery_attempt_is_never_reinjected() {
@@ -3184,6 +3241,7 @@ test_recovery_grace_measures_from_turn_completion
 test_recovery_fresh_status_read_resolves_before_firing
 test_partial_resolve_write_blocks_firing
 test_escalation_grace_measures_from_recovery_turn_completion
+test_escalation_reply_dependency_clears_once_the_reply_resolves
 test_recovery_attempt_is_never_reinjected
 test_recovery_reply_resolves_original
 test_second_missed_turn_escalates_once_and_stays_durable

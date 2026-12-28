@@ -41,6 +41,8 @@
 #   pr/<owner>/<repo>/<number>  that GitHub pull request is no longer open (a paused wait only;
 #                               a blocked or needs-decision wait on a PR is closed by bin/fm-decision-sweep.sh)
 #   task/<id>                   state/<id>.status ends in a `done` line
+#   reply/<corr_id>             that pending-reply record (bin/fm-pending-reply-lib.sh,
+#                               state/pending-replies/<corr_id>) is resolved
 # Any other dependency name is kept for the repeat count but never re-checked.
 #
 # Two more report-only signals for a pr/<owner>/<repo>/<number> dependency that is
@@ -65,8 +67,8 @@
 # bin/fm-watch.sh sends, and resolves its own line as the brief says.
 #
 # Repeat count: every external-wait declaration that names a machine or service
-# dependency (any kind but task/ and pr/, which are fan-in waits on another
-# owner, not outages), across every state/*.status in FM_HOME, is counted per
+# dependency (any kind but task/, reply/ and pr/, which are fan-in waits on
+# another owner, not outages), across every state/*.status in FM_HOME, is counted per
 # dependency (identical lines in one log count once). A dependency named by 3 or
 # more declarations is reported on one `repeat` line naming it and the
 # tasks, and reported again only when its count grows
@@ -241,6 +243,16 @@ probe() {  # <dep>
         printf 'down\tnot done'
       fi
       ;;
+    reply)
+      case "$rest" in '' | *[!a-f0-9]*) printf 'skip\tmalformed'; return 0 ;; esac
+      f="${FM_PENDING_REPLY_DIR_OVERRIDE:-$STATE/pending-replies}/$rest"
+      [ -f "$f" ] || { printf 'down\tno such reply'; return 0; }
+      if [ "$(grep '^phase=' "$f" 2>/dev/null | tail -1)" = phase=resolved ]; then
+        printf 'up\treplied'
+      else
+        printf 'down\tno reply'
+      fi
+      ;;
     *) printf 'skip\tno re-check for this kind' ;;
   esac
 }
@@ -266,7 +278,7 @@ result_for() {  # <dep>
         esac
       fi
     else
-      case "${dep%%/*}" in ssh | https | task) checks=$((checks + 1)) ;; esac
+      case "${dep%%/*}" in ssh | https | task | reply) checks=$((checks + 1)) ;; esac
       hit=$(probe "$dep")
     fi
     CACHE="$CACHE$dep	$hit"$'\n'
@@ -450,6 +462,7 @@ REPEAT_OUT=$(
       [ "$(status_line_cause "$line")" = external ] || continue
       d=$(status_line_dep "$line") || continue
       [ "${d%%/*}" != task ] || continue
+      [ "${d%%/*}" != reply ] || continue
       [ "${d%%/*}" != pr ] || continue
       printf '%s\t%s\n' "$d" "${f##*/}"
     done
