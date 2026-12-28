@@ -341,10 +341,12 @@
 #   `Stream: <name>` line (none in any case, or no line, is no stream; `One Ring` reads as `Deal Modeller`) marks a
 #   stream ship. While the cap less the reserved places or more of the counted branches are non-stream
 #   (bin/fm-project-capacity-lib.sh fm_project_branch_streams owns which are), a fresh non-stream ship, a PR-drain
-#   exempt class included, is deferred with the same `deferred:` line shape and exit 75, naming the stream and
+#   exempt class included (except below), is deferred with the same `deferred:` line shape and exit 75, naming the stream and
 #   non-stream counts and the reservation. A stream ship starts whenever the total is under the cap: the
 #   reservation adds no place. A relaunch, a scout, a secondmate, a production hotfix and a ship resuming an
-#   already counted branch are never held by it. A branch whose stream mark cannot be read (an unreadable brief, a
+#   already counted branch are never held by it, nor is a security or cve ship whose Linear item qualified
+#   (high or critical, as for its drain exemption) or a production-outage ship: each prints one
+#   `branch-cap: task <id> passes the stream reservation (<why>)` line (production-outage still meets the total cap). A branch whose stream mark cannot be read (an unreadable brief, a
 #   remote home's ship) counts as non-stream but never holds a ship alone: the spawn is held only when the other
 #   non-stream branches already reach the limit, else it warns by name and launches; an unreadable declaration
 #   warns by name and launches.
@@ -5132,6 +5134,20 @@ spawn_stream_reserve_admit() {
     return 0
   fi
   fm_branch_is_counted "$BRANCH" && return 0
+  # An urgent class starts at once (fleet rules): a security or cve ship whose Linear item qualified (no unproven mark)
+  # and a production-outage ship pass; every other class, and an unqualified security or cve ship, stay held below.
+  case "${SPAWN_DRAIN_CLASS:-}" in
+    security | cve)
+      if [ -z "$SPAWN_SECURITY_UNPROVEN" ]; then
+        echo "branch-cap: task $ID passes the stream reservation (${SPAWN_DRAIN_CLASS} fix, high or critical)" >&2
+        return 0
+      fi
+      ;;
+    production-outage)
+      echo "branch-cap: task $ID passes the stream reservation (production-outage)" >&2
+      return 0
+      ;;
+  esac
   fm_project_branch_streams "$STATE" "$DATA"
   limit=$((FM_BRANCH_CAP - FM_BRANCH_RESERVE))
   [ "$limit" -ge 0 ] || limit=0
