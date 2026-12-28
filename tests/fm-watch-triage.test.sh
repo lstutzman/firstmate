@@ -1753,6 +1753,42 @@ test_secondmate_routine_progress_absorbed_then_note_surfaced() {
   pass "a busy secondmate's routine working: is absorbed while its later note: still surfaces"
 }
 
+# A pending-reply-held line on a secondmate's parent log is a declared wait the
+# parent home wrote: the mate is idle on its own decision, so the line must not
+# wake main even though no busy evidence exists, yet it stays an open decision.
+# A parent-directed note in the same span still wakes.
+test_secondmate_pending_reply_held_absorbed_while_idle() {
+  local dir state fakebin out pid held
+  dir=$(make_case secondmate-held-idle); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"
+  printf 'kind=secondmate\n' > "$state/mate.meta"
+  printf 'needs-decision [key=captain-ask]: merge or wait?\n' > "$state/mate.status"
+  prime_status_seen "$state" "$state/mate.status"
+  held='blocked [key=pending-reply-0123456789abcdef] [cause=decision] [at=2000]: pending-reply-held: task=mate pending-reply-id=0123456789abcdef request=x'
+  printf '%s\n' "$held" >> "$state/mate.status"
+  export FM_FAKE_CREW_STATE='state: unknown · source: none · idle worker'
+  watch_bg "$state" "$fakebin" "$out"
+  pid=$!
+  if ! wait_poll_cycle "$state" "$pid"; then
+    reap "$pid"; fail "a held line on an idle secondmate's log woke main: $(cat "$out")"
+  fi
+  [ ! -s "$out" ] || { reap "$pid"; fail "a held line printed a wake reason: $(cat "$out")"; }
+  [ ! -s "$state/.wake-queue" ] || { reap "$pid"; fail "a held line enqueued a durable wake"; }
+  status_open_decisions "$state/mate.status" | cut -f1 | grep -qx 'pending-reply-0123456789abcdef' \
+    || { reap "$pid"; fail "an absorbed held line left the open decisions"; }
+  printf 'note: routed reply for the parent\n' >> "$state/mate.status"
+  wait_for_exit "$pid" 100 || fail "a note after an absorbed held line did not wake"
+  grep -F "$state/mate.status" "$state/.wake-queue" >/dev/null \
+    || fail "the note after a held line was not durably queued"
+  # Classifier: held alone absorbs, held beside a note does not.
+  printf '%s\nnote: for the parent\n' "$held" > "$dir/mix.status"
+  cp "$state/mate.meta" "$dir/mix.meta"
+  ! signal_crew_provably_working "$dir/mix.status" \
+    || fail "a note beside a held line was absorbed"
+  unset FM_FAKE_CREW_STATE
+  pass "a pending-reply-held line on an idle secondmate's log absorbs and stays open; a note beside it still wakes"
+}
+
 test_secondmate_buried_block_wakes_despite_busy_agent() {
   local dir state fakebin out suffix pid
   for suffix in '' 'note: unrelated progress' 'resolved [key=other]: unrelated answer'; do
@@ -4288,6 +4324,7 @@ fm_test_run \
   test_working_note_not_working_surfaced \
   test_secondmate_status_note_surfaced_despite_busy_agent \
   test_secondmate_routine_progress_absorbed_then_note_surfaced \
+  test_secondmate_pending_reply_held_absorbed_while_idle \
   test_secondmate_buried_block_wakes_despite_busy_agent \
   test_self_announced_close_does_not_rewake_but_next_note_does \
   test_self_announced_close_after_open_decisions_fold_does_not_rewake \
