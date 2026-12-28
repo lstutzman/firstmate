@@ -27,17 +27,24 @@ printf '%s\n' "\$*" >> "$CALLS"
 echo "fresh=1 cached=0 failed=0"
 SH
 chmod +x "$FAKE_DIR/fm-fleet-snapshot.sh"
+PUSHES="$TMP_ROOT/pushes"
+cat > "$FAKE_DIR/fm-parent-branch-rows.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$PUSHES"
+SH
+chmod +x "$FAKE_DIR/fm-parent-branch-rows.sh"
 
 REMOTE='- far - a remote mate (host: far.example; root: /srv/fm; home: /srv/home; scope: other; projects: project; added 2026-09-01)'
 LOCAL='- near - a local mate (home: /srv/near; scope: other; projects: project; added 2026-09-01)'
 
 reset_case() {
-  rm -rf -- "${STATE:?}"/* "${STATE:?}"/.[!.]* "$CALLS" "$FM_HOME/data/secondmates.md"
+  rm -rf -- "${STATE:?}"/* "${STATE:?}"/.[!.]* "$CALLS" "$PUSHES" "$FM_HOME/data/secondmates.md"
   SCRIPT_DIR=$FAKE_DIR
   unset FM_REMOTE_SUMMARY_INTERVAL_SECS
 }
 
 calls() { if [ -f "$CALLS" ]; then wc -l < "$CALLS" | tr -d ' '; else printf 0; fi; }
+pushes() { if [ -f "$PUSHES" ]; then wc -l < "$PUSHES" | tr -d ' '; else printf 0; fi; }
 
 wait_for_calls() {  # <count>
   local want=$1 i=0
@@ -135,7 +142,29 @@ SH
   pass 'the periodic path replaces a cached remote summary that is past the ship max age'
 }
 
+test_each_refresh_pushes_the_parents_branch_rows_once() {
+  local i=0
+  reset_case
+  printf '%s\n' "$REMOTE" > "$FM_HOME/data/secondmates.md"
+  remote_summary_tick
+  until [ "$(pushes)" = 1 ]; do
+    i=$((i + 1)); [ "$i" -lt 200 ] || fail "the tick did not push the parent's branch rows: $(pushes)"; sleep 0.1
+  done
+  assert_equals "--push" "$(cat "$PUSHES")" "the tick did not run the rows push mode"
+  remote_summary_tick
+  sleep 0.5
+  [ "$(pushes)" = 1 ] || fail "the rows were pushed again inside the interval: $(pushes)"
+  fm_touch_epoch "$(( $(date +%s) - 1900 ))" "$STATE/.remote-summary-last-run"
+  remote_summary_tick
+  i=0
+  until [ "$(pushes)" = 2 ]; do
+    i=$((i + 1)); [ "$i" -lt 200 ] || fail "the rows were not pushed on the next interval: $(pushes)"; sleep 0.1
+  done
+  pass "each remote-summary refresh (every 1800 seconds) pushes the parent's branch rows once, well inside their 7200-second max age"
+}
+
 fm_test_run \
+  test_each_refresh_pushes_the_parents_branch_rows_once \
   test_a_remote_home_starts_one_refresh_per_interval \
   test_the_refresh_waits_for_the_default_interval \
   test_a_home_without_a_remote_secondmate_is_left_alone \

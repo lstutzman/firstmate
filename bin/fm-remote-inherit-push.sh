@@ -164,10 +164,10 @@ while IFS= read -r rel; do
       ;;
     config/parent-branch-rows)
       # The parent fleet's counted branch rows with their stream marks, for a remote home that cannot read the parent's
-      # tree (bin/fm-parent-branch-rows.sh). No drain-listed project leaves the source absent, so the copy is mirrored as
+      # tree (bin/fm-parent-branch-rows.sh), less the rows it learned from this home itself. No drain-listed project leaves the source absent, so the copy is mirrored as
       # absence there; a copy that cannot be built fails this item only.
       source="$TMP/parent-branch-rows.resolved"
-      if ! "$SCRIPT_DIR/fm-parent-branch-rows.sh" "$source" "$FEED_NOW"; then
+      if ! "$SCRIPT_DIR/fm-parent-branch-rows.sh" "$source" "$FEED_NOW" "$ID"; then
         printf 'error: %s: the branch rows cannot be built\n' "$rel" >&2
         FAILED=1
         rm -f -- "$source"

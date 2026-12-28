@@ -4556,6 +4556,10 @@ office_unprovisioned_tick() {
 # remote secondmate runs it. Detached and bounded like decision_sweep_tick; the
 # stamp is touched at launch so a slow collection is not relaunched, and the
 # last result is kept in state/.remote-summary-refresh.last for diagnosis.
+# After the refresh it sends each remote home the parent fleet's branch rows
+# (bin/fm-parent-branch-rows.sh --push), which that home reads only while they
+# are at most FM_PARENT_ROWS_MAX_AGE (7200) seconds old; that result is kept in
+# state/.parent-branch-rows-push.last.
 remote_summary_tick() {
   local interval
   interval=${FM_REMOTE_SUMMARY_INTERVAL_SECS:-1800}
@@ -4569,6 +4573,10 @@ remote_summary_tick() {
       "$SCRIPT_DIR/fm-fleet-snapshot.sh" --remote-summary-refresh \
       </dev/null >"$STATE/.remote-summary-refresh.last.tmp" 2>&1 || true
     mv -f "$STATE/.remote-summary-refresh.last.tmp" "$STATE/.remote-summary-refresh.last"
+    fm_run_timed 120 env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-parent-branch-rows.sh" --push \
+      </dev/null >"$STATE/.parent-branch-rows-push.last.tmp" 2>&1 || true
+    mv -f "$STATE/.parent-branch-rows-push.last.tmp" "$STATE/.parent-branch-rows-push.last"
   ) </dev/null >/dev/null 2>&1 &
 }
 

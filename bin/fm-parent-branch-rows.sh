@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # fm-parent-branch-rows.sh - the parent fleet's counted branch rows, written for a remote home to read.
 #
-# Usage: fm-parent-branch-rows.sh <out-file> [now-epoch]
+# Usage: fm-parent-branch-rows.sh <out-file> [now-epoch] [for-home-id]
+#        fm-parent-branch-rows.sh --push
 #
 # A home whose parent is on another machine cannot read the parent's tree, so it cannot count the parent's parked and
 # in-flight branches or their stream marks (bin/fm-project-capacity-lib.sh, fm_branch_remote_parent_root). The parent
@@ -13,6 +14,17 @@
 # run in this home, so the rows are exactly what this home counts. A project whose count could not be made is a block
 # with only `unread=` lines, never an empty one. With no listed project nothing is written and <out-file> is left
 # absent. Always exits 0 unless <out-file> cannot be written.
+#
+# With <for-home-id>, the copy is for that remote home: rows this home counted from that home's own cached summary
+# (label `<id> on <for-home-id>`) are left out, because the remote home counts its own ships from its own records and a
+# cached row of a ship that has since landed there would count again.
+#
+# --push sends only this item to every remote second mate in data/secondmates.md, each under its route's transaction
+# lock with the next generation, as bin/fm-office.sh sends an office's feed, and with no reread nudge, because
+# bin/fm-branch-cap.sh reads the copy on every count. bin/fm-watch.sh (remote_summary_tick) runs it after each
+# remote-summary refresh, every FM_REMOTE_SUMMARY_INTERVAL_SECS (default 1800), well inside the reader's
+# FM_PARENT_ROWS_MAX_AGE (default 7200). A home whose push fails gets one `warning: config/parent-branch-rows: not
+# pushed to <id>: <why>` line on stderr and the others are still sent; the exit is 1 when any failed.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,10 +32,55 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 
-OUT=${1:?usage: fm-parent-branch-rows.sh <out-file> [now-epoch]}
+if [ "${1:-}" = --push ]; then
+  # shellcheck source=bin/fm-secondmate-registry-lib.sh
+  . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  # shellcheck source=bin/fm-secondmate-nudge-lib.sh
+  . "$SCRIPT_DIR/fm-secondmate-nudge-lib.sh"
+  [ -f "$DATA/secondmates.md" ] && [ ! -L "$DATA/secondmates.md" ] || exit 0
+  status=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "- "*) ;; *) continue ;; esac
+    secondmate_registry_parse_line "$line" || continue
+    [ "$SECONDMATE_REGISTRY_REMOTE" -eq 1 ] || continue
+    id=$SECONDMATE_REGISTRY_ID
+    why=
+    lock=$(fm_remote_inherit_transaction_lock_path "$STATE" "$id") || lock=
+    if [ -z "$lock" ] || ! fm_lock_acquire_wait "$lock"; then
+      why="cannot lock its remote inheritance"
+    else
+      gen=$(fm_remote_inherit_generation_next "$STATE" "$id" 2>/dev/null) || gen=
+      if [ -z "$gen" ]; then
+        why="cannot publish the next inheritance generation"
+      else
+        rc=0
+        out=$(FM_INHERITABLE_CONFIG=parent-branch-rows "$SCRIPT_DIR/fm-remote-inherit-push.sh" "$id" "$gen" 2>&1) || rc=$?
+        [ -z "$out" ] || printf '%s\n' "$out"
+        if [ "$rc" -ne 0 ]; then
+          why=$(printf '%s\n' "$out" | sed -n 's/^error: //p' | head -n 1)
+          [ -n "$why" ] || why="the remote push exited $rc"
+        fi
+      fi
+      fm_lock_release "$lock" || true
+    fi
+    if [ -n "$why" ]; then
+      printf 'warning: config/parent-branch-rows: not pushed to %s: %s\n' "$id" "$why" >&2
+      status=1
+    fi
+  done < "$DATA/secondmates.md"
+  exit "$status"
+fi
+
+OUT=${1:?usage: fm-parent-branch-rows.sh <out-file> [now-epoch] [for-home-id]}
 NOW=${2:-$(date +%s)}
 case "$NOW" in '' | *[!0-9]*) echo "error: now-epoch must be seconds" >&2; exit 2 ;; esac
+FOR=${3:-}
+case "$FOR" in *[!A-Za-z0-9._-]*) echo "error: for-home-id is not a second mate id" >&2; exit 2 ;; esac
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-parent-branch-rows.XXXXXX") || { echo "error: cannot create a staging directory" >&2; exit 1; }
 trap 'rm -rf -- "$TMP"' EXIT
@@ -74,6 +131,11 @@ for dir in "$PROJECTS"/*/; do
     id=${label%% *}
     case "$branch" in '' | *[!A-Za-z0-9._/@+-]*) continue ;; esac
     case "$id" in '' | *[!A-Za-z0-9._-]*) continue ;; esac
+    if [ -n "$FOR" ] && [ "$label" = "$id on $FOR" ]; then
+      named=$((named + 1))
+      printf '%s\n' "$branch" >> "$TMP/rowbranches"
+      continue
+    fi
     mark=$(awk -v b="$branch" '$1 == "mark" && $2 == b { print $3; exit }' "$TMP/cap")
     case "$mark" in 1 | 0) ;; *) mark='?' ;; esac
     printf 'row %s %s %s %s\n' "$part" "$branch" "$mark" "$id" >> "$TMP/body"

@@ -2476,6 +2476,81 @@ head feature/a 0" "$(cat "$remote/config/parent-branch-rows")" "the remote home 
   pass "the inherit push delivers the parent's counted rows to a remote home and mirrors their absence"
 }
 
+test_the_copy_for_a_remote_home_leaves_out_the_rows_learned_from_that_home() {
+  local case_dir root
+  case_dir=$(make_case parent-rows-own)
+  root="$case_dir/home"
+  drain_gh "$case_dir" 4
+  mkdir -p "$root/projects"
+  ln -s "$case_dir/project" "$root/projects/project"
+  write_live "$root" st1 "$case_dir/project" "branch=fm/st1"
+  remote_mate_with_summary "$case_dir" '[{"id":"far-a","kind":"ship","project":"project","yolo":"on","pr":null,"branch":"fm/far-a"}]' 60
+  FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-parent-branch-rows.sh" "$case_dir/for-far" 1800000000 far \
+    || fail "the parent could not publish its rows for far"
+  # far counts its own ship from its own records; a cached row of it would count again once it lands there.
+  assert_equals "fm-parent-branch-rows-v1
+generated=1800000000
+project=project
+row inflight fm/st1 0 st1" "$(cat "$case_dir/for-far")" "the copy for far carried far's own ship, or lost the parent's"
+  FM_HOME="$root" PATH="$case_dir/fakebin:$PATH" "$ROOT/bin/fm-parent-branch-rows.sh" "$case_dir/for-other" 1800000000 other \
+    || fail "the parent could not publish its rows for another home"
+  assert_contains "$(cat "$case_dir/for-other")" "row inflight fm/far-a ? far-a" "the copy for another home lost far's ship"
+  pass "the parent's copy for a remote home leaves out the rows it learned from that home and keeps them for every other home"
+}
+
+test_only_a_changed_item_other_than_the_parents_rows_owes_a_reread() {
+  (
+    # shellcheck source=bin/fm-secondmate-nudge-lib.sh
+    . "$ROOT/bin/fm-secondmate-nudge-lib.sh"
+    ! fm_remote_inherit_changed "pushed: config/parent-branch-rows
+unchanged: config/backend" || fail "a new copy of the parent's rows alone owed the remote home a reread"
+    ! fm_remote_inherit_changed "removed: config/parent-branch-rows" || fail "removing the parent's rows alone owed a reread"
+    fm_remote_inherit_changed "pushed: config/parent-branch-rows
+pushed: config/backend" || fail "a changed config item next to the rows owed no reread"
+    fm_remote_inherit_changed "removed: config/pr-freeze" || fail "a removed config item owed no reread"
+  ) || exit 1
+  pass "a push that changes only the parent's branch rows owes the remote home no reread; any other changed item does"
+}
+
+test_the_periodic_push_sends_the_rows_to_each_remote_home_and_names_a_failure() {
+  local case_dir parent remote ssh rc=0 out
+  case_dir=$(make_case parent-rows-periodic)
+  parent="$case_dir/home"
+  remote="$case_dir/receiver"
+  ssh="$case_dir/fake-ssh"
+  mkdir -p "$remote/config" "$remote/data" "$remote/state" "$parent/projects"
+  ln -s "$case_dir/project" "$parent/projects/project"
+  drain_gh "$case_dir" 4
+  write_live "$parent" st1 "$case_dir/project" "branch=fm/st1"
+  printf -- '- fixture - Synthetic remote (host: fixture-host; root: %s; home: %s; scope: fixtures; projects: project; added 2026-12-27)\n' "$ROOT" "$remote" \
+    > "$parent/data/secondmates.md"
+  cat > "$ssh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
+done
+[ -z "${FM_FIXTURE_DOWN:-}" ] || exit 255
+[ "$1" = fixture-host ] && [ "$2" = fm-remote-entrypoint.sh ] && [ "$3" = 1 ] || exit 91
+decode() { perl -MMIME::Base64=decode_base64 -e 'print decode_base64($ARGV[0])' "$1"; }
+root=$(decode "$4")
+args=()
+while IFS= read -r -d '' arg; do args+=("$arg"); done < <(decode "$6")
+[ "${args[0]}" = fm-remote-inherit.sh ] || exit 93
+exec env FM_HOME="$FM_FIXTURE_RECEIVER" FM_INHERITABLE_CONFIG=parent-branch-rows bash "$root/bin/${args[0]}" "${args[@]:1}"
+SH
+  chmod +x "$ssh"
+  out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
+    FM_OFFICE_NOW=1800000000 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || fail "the periodic push failed: $out"
+  assert_contains "$(cat "$remote/config/parent-branch-rows" 2>/dev/null)" "row inflight fm/st1 0 st1" "the periodic push did not deliver the parent's rows"
+  out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
+    FM_FIXTURE_DOWN=1 FM_OFFICE_NOW=1800000100 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || rc=$?
+  expect_code 1 "$rc" "a failed periodic push exited as a success: $out"
+  assert_contains "$out" "warning: config/parent-branch-rows: not pushed to fixture: " "a failed periodic push did not name the home"
+  assert_contains "$(cat "$remote/config/parent-branch-rows")" "generated=1800000000" "a failed periodic push changed the remote home's last copy"
+  pass "the periodic push sends the parent's rows to each remote home, and a failed one is named and leaves the last copy"
+}
+
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read() {
   local case_dir home out
   case_dir=$(make_case branch-cap-cli)
@@ -2816,6 +2891,9 @@ test_a_remote_home_never_reads_a_stale_missing_or_unusable_parent_copy_as_empty
 test_the_parent_publishes_the_rows_a_remote_home_reads_and_the_two_homes_agree
 test_the_parent_publishes_nothing_for_a_project_the_drain_does_not_list_and_says_so_for_an_unreadable_one
 test_the_inherit_push_delivers_the_parents_rows_and_mirrors_their_absence
+test_the_copy_for_a_remote_home_leaves_out_the_rows_learned_from_that_home
+test_only_a_changed_item_other_than_the_parents_rows_owes_a_reread
+test_the_periodic_push_sends_the_rows_to_each_remote_home_and_names_a_failure
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read
 test_stream_reserve_holds_a_non_stream_ship_but_admits_a_stream_ship_under_the_cap
 test_stream_reserve_reads_streams_from_open_pr_heads_other_homes_and_none
