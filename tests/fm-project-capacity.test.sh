@@ -2543,12 +2543,22 @@ SH
   out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
     FM_OFFICE_NOW=1800000000 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || fail "the periodic push failed: $out"
   assert_contains "$(cat "$remote/config/parent-branch-rows" 2>/dev/null)" "row inflight fm/st1 0 st1" "the periodic push did not deliver the parent's rows"
+  assert_absent "$parent/state/.secondmate-nudge-pending/fixture.pending" "a push that changed only the rows owed the remote home a reread"
   out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
     FM_FIXTURE_DOWN=1 FM_OFFICE_NOW=1800000100 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || rc=$?
   expect_code 1 "$rc" "a failed periodic push exited as a success: $out"
   assert_contains "$out" "warning: config/parent-branch-rows: not pushed to fixture: " "a failed periodic push did not name the home"
   assert_contains "$(cat "$remote/config/parent-branch-rows")" "generated=1800000000" "a failed periodic push changed the remote home's last copy"
-  pass "the periodic push sends the parent's rows to each remote home, and a failed one is named and leaves the last copy"
+  # The shared captain file rides along with every remote inherit push: a changed copy owes the remote home a reread,
+  # and with no reachable session the nudge stays owed for the next convergence.
+  printf '%s\n' '# Shared captain (main-authoritative; read-only in secondmate homes; must not be edited there; edit it in the main firstmate; marked status)' \
+    'A new preference.' > "$parent/data/captain-shared.md"
+  out=$(FM_HOME="$parent" FM_ROOT_OVERRIDE="$ROOT" PATH="$case_dir/fakebin:$PATH" FM_FIXTURE_RECEIVER="$remote" FM_SSH_BIN="$ssh" \
+    FM_OFFICE_NOW=1800000200 "$ROOT/bin/fm-parent-branch-rows.sh" --push 2>&1) || true
+  assert_contains "$out" "pushed: data/captain-shared.md" "the shared captain file did not ride along: $out"
+  assert_contains "$(cat "$parent/state/.secondmate-nudge-pending/fixture.pending" 2>/dev/null)" "owed=1" \
+    "a push that changed the shared captain file left no owed reread"
+  pass "the periodic push sends the parent's rows to each remote home, a failed one is named and leaves the last copy, and another changed item stays owed a reread"
 }
 
 test_branch_cap_cli_says_when_it_does_not_apply_or_cannot_read() {
