@@ -3982,9 +3982,17 @@ test_secondmate_liveness_tick_skips_mate_whose_lock_is_held() {
 }
 
 test_secondmate_liveness_tick_preserves_unreachable_remote() {
-  local dir state
+  local dir state code
   dir=$(make_secondmate_liveness_case liveness-remote-down)
   state="$dir/state"
+  # fm-on.sh runs only a command its code root's git tracks. A fixture code root
+  # keeps that check true in a copy made without .git, so the probe reaches ssh.
+  code="$dir/code"
+  mkdir -p "$code/bin"
+  git init -q "$code"
+  cp "$ROOT/bin/fm-remote-secondmate-control.sh" "$code/bin/"
+  git -C "$code" add bin/fm-remote-secondmate-control.sh \
+    || fail "the fixture code root could not track the remote command"
   rm -f "$state/sm1.meta"
   cat > "$state/rsm1.meta" <<EOF
 window=remote:rsm1
@@ -4008,7 +4016,7 @@ SH
   chmod +x "$dir/fakebin/ssh"
   : > "$dir/ssh.log"
 
-  run_liveness_leg "$dir" unreachable FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log"; pid=$LIVENESS_PID
+  run_liveness_leg "$dir" unreachable FM_ROOT_OVERRIDE="$code" FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log"; pid=$LIVENESS_PID
   # The tick logs its verdict once the probe has returned, so wait for that line, not for a fixed time:
   # a watcher on a loaded host reaches its first liveness tick late. The poll ceiling only bounds a hang.
   wait_for_file_text "$state/.watch-triage.log" 'secondmate rsm1 liveness: remote host unavailable or endpoint state unknown; route preserved on lab-host' 1200 \
