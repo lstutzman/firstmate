@@ -111,7 +111,7 @@ A decision-owned event surfaced by `bin/fm-watch.sh`'s signal path gets the same
 
 - A newly surfaced `needs-decision`.
 - A `captain-held` declaration surfaced through the no-verb fallback.
-- A pending-reply second-mate escalation.
+- A pending-reply second-mate escalation other than a held one, which is a declared wait the span scan never surfaces.
 
 `scopeForUnreadWake` excludes every marked row from what the branch may claim, as well as second-mate signals classified by the span rule below.
 
