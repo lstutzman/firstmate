@@ -530,6 +530,10 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/officers/engineer-rubric.md",
+      "audience": "operator-current"
+    },
+    {
       "path": "docs/captain-hold-lifecycle.md",
       "audience": "maintainer-architecture"
     },

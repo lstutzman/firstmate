@@ -75,7 +75,7 @@
 # digest as if main were listed. The failure line is always printed, because a
 # broken officer is main's to fix.
 #
-# start-home: is an optional progress, surgeon, friction, corpus, library and pagecheck field, a comma list of office ids. Each must
+# start-home: is an optional progress, surgeon, friction, corpus, library, engineer and pagecheck field, a comma list of office ids. Each must
 # pass the same office checks as consumer: (a local office that reads the progress
 # digest), because the start requests for that office's projects (its dispatch:
 # field) are then addressed to that office's home, and that office's lane check
@@ -135,8 +135,9 @@
 # (bin/fm-officer-landing.py), friction (bin/fm-officer-friction.py),
 # progress (bin/fm-officer-progress.py), pagecheck
 # (bin/fm-officer-page-check.py), corpus (bin/fm-officer-corpus.py), library
-# (bin/fm-officer-library.py), and improvement (bin/fm-officer-improvement.py, read-only,
-# writes: none); each role script's header owns its pass.
+# (bin/fm-officer-library.py), improvement (bin/fm-officer-improvement.py, read-only,
+# writes: none), and engineer (bin/fm-officer-engineer.py, which reads only the fleet app's
+# /api/engine-room/*); each role script's header owns its pass.
 #
 # Officers run in the primary home only: register, run, and check refuse in a
 # home carrying .fm-secondmate-home.
@@ -152,7 +153,7 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 REGISTRY="$DATA/officers.md"
-OFFICER_ROLES="triage surgeon landing friction progress pagecheck corpus library improvement"
+OFFICER_ROLES="triage surgeon landing friction progress pagecheck corpus library improvement engineer"
 
 # shellcheck source=bin/fm-atomic-lib.sh
 . "$SCRIPT_DIR/fm-atomic-lib.sh"
@@ -271,6 +272,11 @@ line_problem() {
       [ "$role" != friction ] || linear_problem "$line" "$id" friction
       ;;
     library) linear_problem "$line" "$id" library ;;
+    engineer)
+      [[ "$(line_field "$line" app || true)" == https://* ]] \
+        || { printf 'officer %s: an engineer officer needs app: <https URL of the fleet app>\n' "$id"; return; }
+      linear_problem "$line" "$id" engineer
+      ;;
     improvement) improvement_problem "$line" "$id" ;;
     pagecheck)
       [[ "$(line_field "$line" app || true)" == https://* ]] \
@@ -935,6 +941,25 @@ START_HOMES
     --bundle-cap "$(line_field "$OFFICER_LINE" bundle-cap || echo 15)"
     --jev "$(line_field "$OFFICER_LINE" jev || echo "$HOME/.claude/skills/local-jev/jev.py")")
   python3 -I "$SCRIPT_DIR/fm-officer-page-check.py" "${args[@]}"
+}
+
+# role_engineer <date>: reads the fleet app's Engine room API (GET only); nothing else.
+role_engineer() {
+  local line
+  local -a args=(run --date "$1" --out "$OFFICER_LANE" --now "$(now_epoch)" --app "$(line_field "$OFFICER_LINE" app)")
+  while IFS= read -r line; do
+    [ -n "$line" ] && args+=(--start-home "$line")
+  done <<START_HOMES
+$(start_homes)
+START_HOMES
+  [ -z "$(line_field "$OFFICER_LINE" rubric || true)" ] || args+=(--rubric "$(line_field "$OFFICER_LINE" rubric)")
+  args+=(--fm-home "$FM_HOME" --writes "$(line_field "$OFFICER_LINE" writes || echo none)"
+    --team "$(line_field "$OFFICER_LINE" team || echo PC)"
+    --max-creates "$(line_field "$OFFICER_LINE" max-creates || echo 5)"
+    --max-linear-calls "$(line_field "$OFFICER_LINE" max-linear-calls || echo 200)"
+    --bundle-cap "$(line_field "$OFFICER_LINE" bundle-cap || echo 15)"
+    --jev "$(jev_path)")
+  python3 -I "$SCRIPT_DIR/fm-officer-engineer.py" "${args[@]}"
 }
 
 role_landing() {  # <date>
