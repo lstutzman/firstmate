@@ -2307,12 +2307,14 @@ test_ready_time_is_recorded_once_per_pr() {
 # A ship PR registered in a home that does not merge its project hands the PR
 # to the project's merger home on the parent channel: one keyed handoff per PR
 # and head, none when the project has no merger, and none for a task held for
-# the captain. Tasks-axi backs the captain-hold read, as in a real home.
+# the captain. Tasks-axi backs the captain-hold read, as in a real home. It is a
+# node script, and a locked npm tree's .bin holds no node, so every case that
+# adds tasks-axi to the restricted BASE_PATH adds node's directory too.
 test_ready_pr_is_handed_to_its_merger_once_per_head() {
   local dir replies url=https://github.com/o/r/pull/41 head2=1111111111111111111111111111111111111111
   local tasks_path
   tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
-  tasks_path=$(dirname "$tasks_path")
+  tasks_path=$(dirname "$tasks_path"):$(dirname "$(command -v node)")
   dir=$(make_case merger-handoff)
   write_task_meta "$dir"
   seed_secondmate_home "$dir"
@@ -2442,7 +2444,7 @@ test_ready_pr_handoff_goes_straight_to_the_merger_inbox() {
   local dir parent chan url=https://github.com/o/r/pull/51 head2=2222222222222222222222222222222222222222
   local tasks_path id1 id2
   tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
-  tasks_path=$(dirname "$tasks_path")
+  tasks_path=$(dirname "$tasks_path"):$(dirname "$(command -v node)")
   dir=$(merger_direct_case merger-direct)
   parent="$dir/parent"
   chan="$parent/state/mate-x.status"
@@ -2514,7 +2516,7 @@ test_handoff_refuses_without_exact_head_receipt_and_marker() {
   local dir chan tasks_path url=https://github.com/o/r/pull/53 head=7777777777777777777777777777777777777777
   local stale=8888888888888888888888888888888888888888 receipt marker
   tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
-  tasks_path=$(dirname "$tasks_path")
+  tasks_path=$(dirname "$tasks_path"):$(dirname "$(command -v node)")
   dir=$(merger_direct_case handoff-head-evidence)
   chan="$dir/parent/state/mate-x.status"
   mkdir -p "$dir/project" "$dir/home/config/ready-evidence"
@@ -2568,7 +2570,7 @@ test_handoff_refuses_without_exact_head_receipt_and_marker() {
 test_scan_handoff_to_a_hung_merger_falls_back_inside_the_bound() {
   local dir chan tasks_path url=https://github.com/o/r/pull/52 budget
   tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
-  tasks_path=$(dirname "$tasks_path")
+  tasks_path=$(dirname "$tasks_path"):$(dirname "$(command -v node)")
   dir=$(merger_direct_case merger-direct-scan-hang)
   chan="$dir/parent/state/mate-x.status"
   printf '%s\n' "done [at=2]: PR $url checks green" > "$dir/home/state/task-a.status"
@@ -2597,7 +2599,7 @@ test_scan_handoff_to_a_hung_merger_falls_back_inside_the_bound() {
 test_scan_reports_a_failed_handoff_from_a_home_with_no_parent() {
   local dir state tasks_path url=https://github.com/o/r/pull/53 out
   tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
-  tasks_path=$(dirname "$tasks_path")
+  tasks_path=$(dirname "$tasks_path"):$(dirname "$(command -v node)")
   dir=$(merger_direct_case merger-no-parent-scan-fail)
   state="$dir/home/state"
   rm -f -- "$dir/home/.fm-secondmate-parent" "$dir/home/.fm-secondmate-home"
@@ -2629,7 +2631,7 @@ test_scan_reports_a_failed_handoff_from_a_home_with_no_parent() {
 test_handed_off_nm_run_is_released_once_at_green() {
   local dir url=https://github.com/o/r/pull/42 tasks_path state status wt out before
   tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
-  tasks_path=$(dirname "$tasks_path")
+  tasks_path=$(dirname "$tasks_path"):$(dirname "$(command -v node)")
   dir=$(make_case nm-release)
   state="$dir/home/state"
   status="$state/task-a.status"

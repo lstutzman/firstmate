@@ -26,7 +26,12 @@ trap 'exit 143' TERM
 # FM_WAKE_GRANT_LOCK_WAIT set they give up on a queue lock a live process still
 # holds after that many seconds, so a stopped host is not stranded behind it. A
 # grant left behind names a dead owner, and fm_wake_branch_grant_live ignores it.
-acquire_queue_lock() {
+# With --cleanup the wait is capped at 2 seconds whatever FM_WAKE_GRANT_LOCK_WAIT says.
+acquire_queue_lock() { # [--cleanup]
+  if [ "${1:-}" = --cleanup ]; then
+    fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" 2
+    return
+  fi
   case "${FM_WAKE_GRANT_LOCK_WAIT:-}" in
     ''|*[!0-9]*|0) fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" ;;
     *) fm_lock_acquire_wait_max "$FM_WAKE_QUEUE_LOCK" "$FM_WAKE_GRANT_LOCK_WAIT" ;;
@@ -96,8 +101,8 @@ case "${1:-}" in
     ;;
   release)
     generation=${2:-}
-    [ "$#" -eq 2 ] || exit 2
-    acquire_queue_lock || exit 1
+    { [ "$#" -eq 2 ] || { [ "$#" -eq 3 ] && [ "$3" = --cleanup ]; }; } || exit 2
+    acquire_queue_lock "${3:-}" || exit 1
     LOCK_HELD=true
     owner_matches '' "$generation" || exit 1
     rm -f -- "$BRANCH_ROWS" || exit 1
@@ -105,14 +110,14 @@ case "${1:-}" in
   deactivate)
     pid=${2:-}
     generation=${3:-}
-    [ "$#" -eq 3 ] || exit 2
-    acquire_queue_lock || exit 1
+    { [ "$#" -eq 3 ] || { [ "$#" -eq 4 ] && [ "$4" = --cleanup ]; }; } || exit 2
+    acquire_queue_lock "${4:-}" || exit 1
     LOCK_HELD=true
     owner_matches "$pid" "$generation" || exit 1
     rm -f -- "$BRANCH_ROWS" "$BRANCH_OWNER" || exit 1
     ;;
   *)
-    echo "usage: fm-wake-grant.sh activate PID GENERATION | publish GENERATION SEQUENCE... | release GENERATION | deactivate PID GENERATION" >&2
+    echo "usage: fm-wake-grant.sh activate PID GENERATION | publish GENERATION SEQUENCE... | release GENERATION [--cleanup] | deactivate PID GENERATION [--cleanup]" >&2
     exit 2
     ;;
 esac

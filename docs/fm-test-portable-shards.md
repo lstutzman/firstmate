@@ -83,7 +83,7 @@ Replace both with Ubuntu timing-artifact maxima at the next CI refresh; this is 
 
 The three parallel lanes use longest-processing-time assignment over those hints.
 Two lanes modeled at 26 minutes of script time and ran 22 to 28 minutes of job time on CI, the slowest job of the whole run; three model at 17.4 minutes each with the same members.
-[`tests/fm-pi-primary-types.test.sh`](../tests/fm-pi-primary-types.test.sh) owns its typecheck dependencies, so neither parallel lane installs the Pi package.
+[`tests/fm-pi-primary-types.test.sh`](../tests/fm-pi-primary-types.test.sh) owns its typecheck dependencies, so it does not depend on the locked Pi package that each parallel lane installs with [`bin/fm-install-ci-npm.sh`](../bin/fm-install-ci-npm.sh).
 `tests/fm-test-ci-timings.tsv` holds the duration values, and [`bin/fm-test-run.sh`](../bin/fm-test-run.sh) assigns membership by longest-processing-time packing (`portable_parallel_assignments`, `PORTABLE_PARALLEL_SHARDS=3`), so lane membership follows the hints.
 The lane that holds `tests/fm-pi-primary-types.test.sh` is the one whose CI job passes `--fail-on-gate-skip` for the Pi extension typecheck prerequisite; `tests/fm-ci-workflow.test.sh` requires the flag on exactly that lane, so a packing change that moves the test moves the flag with it.
 Read the derived packing estimates with that runner's `--check-coverage`; its header and `--help` own the output fields and the selection-specific `--list-scheduled` weight rules.
