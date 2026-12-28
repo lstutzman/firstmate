@@ -21,7 +21,7 @@ It reads only `GET <app>/api/engine-room/*` (curl, never a write): summary, runs
                     grew by step-regression-pct and step-regression-s; the critical path of one run is the chain of
                     leaf steps that ends last and walks back through the latest step that finished before the next began;
   step-failure      a gate step that failed in a larger share of all gate runs this week than in the prior 28 days (the
-                    gate's run counts come from the summary's day counts, the failing steps from a bounded sample);
+                    gate's run counts come from the same windowed run listings, the failing steps from a bounded sample);
   failure-rise      a stage's failure share this week against the prior 28 days;
   slow-test         a test in the last 7 days' slowest list whose median grew against the 35-day figure, or that is a new
                     entrant (every slow sighting of it is inside the 7 days);
@@ -235,13 +235,14 @@ def stage_findings(summary, limits):
 def failure_findings(summary, limits, now):
     out = []
     cut = time.strftime("%Y-%m-%d", time.gmtime(now - WINDOW_DAYS * 86400))
+    start = time.strftime("%Y-%m-%d", time.gmtime(now - SUMMARY_DAYS * 86400))
     for s in rows(summary, "stages"):
         stage = s.get("stage")
         days = rows(s, "by_day")
         if not isinstance(stage, str) or not days:
             continue
-        recent = [d for d in days if str(d.get("day")) >= cut]
-        prior = [d for d in days if str(d.get("day")) < cut]
+        recent = [d for d in days if str(d.get("day")) > cut]
+        prior = [d for d in days if start < str(d.get("day")) <= cut]
         r_runs, r_failed = sum(num(d.get("runs")) or 0 for d in recent), sum(num(d.get("failed")) or 0 for d in recent)
         p_runs, p_failed = sum(num(d.get("runs")) or 0 for d in prior), sum(num(d.get("failed")) or 0 for d in prior)
         if r_runs < limits["failure-min-runs"] or p_runs < limits["failure-min-runs"] or r_failed < limits["failure-min-failed"]:
@@ -288,18 +289,7 @@ def window_runs(reader, query, now):
     return got
 
 
-def gate_totals(summary, now):
-    """(runs in the last 7 days, runs in the prior 28) of the gate stage, from the summary's own day counts; None when it has none."""
-    cut = time.strftime("%Y-%m-%d", time.gmtime(now - WINDOW_DAYS * 86400))
-    for s in rows(summary, "stages"):
-        if s.get("stage") == STEP_STAGE and rows(s, "by_day"):
-            days = rows(s, "by_day")
-            return (sum(num(d.get("runs")) or 0 for d in days if str(d.get("day")) >= cut),
-                    sum(num(d.get("runs")) or 0 for d in days if str(d.get("day")) < cut))
-    return None
-
-
-def step_findings(reader, summary, limits, now, unread):
+def step_findings(reader, limits, now, unread):
     """(step-regression findings, step-failure findings, notes): reads the gate's passing and failing runs' steps, a bounded sample each.
     A run detail that cannot be read, or has no steps, leaves both classes unjudged (unread), never judged on what is left."""
     classes = {"step-regression", "step-failure"}
@@ -347,11 +337,10 @@ def step_findings(reader, summary, limits, now, unread):
                 {"recent_p50_s": round(a, 1), "prior_p50_s": round(b, 1), "change_pct": round(100.0 * (a - b) / b, 1), "recent_runs": len(t["recent"]),
                  "prior_runs": len(t["prior"]), "critical_in_recent": t["critical"]},
                 "median %.0f s against %.0f s on the critical path in %d of %d sampled runs" % (a, b, t["critical"], len(t["recent"]))))
-    total = gate_totals(summary, now)
-    if total is None:
+    total = {tag: len(passing[tag]) + len(failing[tag]) for tag in ("recent", "prior")}
+    if any(len(w[tag]) >= RUN_LIST_MAX for w in (passing, failing) for tag in w):
         unread.add("step-failure")
     else:
-        total = {"recent": total[0], "prior": total[1]}
         share = {}
         for tag in ("recent", "prior"):
             got = details(failing[tag])
@@ -466,10 +455,11 @@ def coverage_findings(reader, limits, now, unread):
             series.setdefault((p["project"], p.get("source")), []).append(p)
     out, gaps = [], []
     today = time.strftime("%Y-%m-%d", time.gmtime(now - limits["coverage-stale-days"] * 86400))
-    for (project, _), pts in sorted(series.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
+    for (project, source), pts in sorted(series.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
+        name = "%s/%s" % (project, source) if isinstance(source, str) and source else project
         pts.sort(key=lambda p: p["day"])
         if pts[-1]["day"] < today:
-            gaps.append("coverage for %s has not been collected since %s" % (project, pts[-1]["day"]))
+            gaps.append("coverage for %s has not been collected since %s" % (name, pts[-1]["day"]))
         if len(pts) < 2:
             continue
         worst = None
@@ -480,9 +470,9 @@ def coverage_findings(reader, limits, now, unread):
         if worst:
             kind, drop, ratio = worst
             out.append(finding(
-                "coverage-drop", project, project, "Coverage of %s fell" % project,
+                "coverage-drop", name, name, "Coverage of %s fell" % name,
                 "Find the change that cut %s coverage, and add the tests it removed or skipped." % project,
-                "high" if drop >= limits["coverage-drop-high-points"] else "medium", "%s coverage" % project, "",
+                "high" if drop >= limits["coverage-drop-high-points"] else "medium", "%s coverage" % name, "",
                 {"kind": kind, "from_day": pts[-2]["day"], "to_day": pts[-1]["day"], "from_pct": round(ratio[0], 2), "to_pct": round(ratio[1], 2)},
                 "%s coverage %.2f%% on %s, from %.2f%% on %s" % (kind, ratio[1], pts[-1]["day"], ratio[0], pts[-2]["day"])))
     return out, gaps
@@ -508,7 +498,7 @@ def judge(reader, limits, now):
             # A summary with no stage at all is a collector that has not filled (or lost) its store, not a pipeline with no runs.
             unread.update({"stage-regression", "failure-rise", "wait-growth"})
             gaps.append("the summary lists no stage with a run, so nothing was judged")
-    reg, fail, step_notes = step_findings(reader, summary, limits, now, unread)
+    reg, fail, step_notes = step_findings(reader, limits, now, unread)
     findings += reg + fail
     notes += step_notes
     findings += test_findings(reader, limits, unread)

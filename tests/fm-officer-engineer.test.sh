@@ -75,7 +75,7 @@ def put(name, doc):
 def days(recent_runs, recent_failed, prior_runs, prior_failed):
     out = []
     for n in range(34, -1, -1):
-        r, f = (recent_runs, recent_failed) if n < 7 else (prior_runs, prior_failed)
+        r, f = (recent_runs, recent_failed) if n < 7 else (200, 0) if n == 7 else (prior_runs, prior_failed)
         out.append({"day": day(n), "runs": r, "p50_s": 100, "p90_s": 150, "failed": f})
     return out
 
@@ -134,7 +134,8 @@ put("tests_brittle", {"brittle": [
 point = lambda n, project, c, t, bc, bt: {"day": day(n), "project": project, "lines_covered": c, "lines_total": t, "branches_covered": bc, "branches_total": bt, "source": "nightly"}
 put("coverage", {"source": "nightly", "note": "Coverage points as collected.", "points": [
     point(2, "Infrastructure", 9100, 10000, 920, 1000), point(1, "Infrastructure", 8800 if loud else 9100, 10000, 920, 1000),
-    point(2, "Web", 5687, 10000, 444, 1000), point(1, "Web", 5700, 10000, 445, 1000)]})
+    point(2, "Web", 5687, 10000, 444, 1000), point(1, "Web", 5700, 10000, 445, 1000),
+    {**point(2, "Infrastructure", 9100, 10000, 920, 1000), "source": "gate"}, {**point(1, "Infrastructure", 8700 if loud else 9100, 10000, 920, 1000), "source": "gate"}]})
 PY
 }
 
@@ -217,14 +218,14 @@ test_every_class_is_found() {
     "the new entrant and the grown test are the two"
   assert_equals "dotnet,playwright" "$(titles_of brittle-test)" "a fail-then-pass test and a pass-on-retry test are brittle, once per test"
   assert_equals "pile" "$(titles_of wait-growth)" "a stage whose runs wait 25% and 60 s longer is wait growth"
-  assert_equals "Infrastructure" "$(titles_of coverage-drop)" "a project whose coverage fell 3 points is a drop; a rising one is not"
+  assert_equals "Infrastructure/gate,Infrastructure/nightly" "$(titles_of coverage-drop)" "a project whose coverage fell 3 points is a drop in each source; a rising one is not"
   assert_equals high "$(jq -r '.findings[] | select(.class == "stage-regression" and .scope == "release") | .severity' "$json")" "a 38% and 700 s regression is high"
   assert_equals medium "$(jq -r '.findings[] | select(.class == "stage-regression" and .scope == "gate") | .severity' "$json")" "a 20% regression is medium"
   assert_equals high "$(jq -r '.findings[] | select(.class == "failure-rise") | .severity' "$json")" "a 30-point failure rise is high"
   assert_equals "" "$(jq -r '.findings[] | select(.class == "wait-growth" and .project != "Fleet") | .scope' "$json")" "queue waits are fleet tooling"
   assert_equals Fleet "$(jq -r '.findings[] | select(.class == "stage-regression" and .scope == "boat-admission") | .project' "$json")" "a boat stage is fleet tooling"
   assert_equals "" "$(jq -r '.findings[] | select(.class == "stage-regression" and .scope == "gate") | .project' "$json")" "a gate stage is PropertyCompass2 SDLC"
-  assert_contains "$out" "DIGEST $DATE 12 data/officers/engineer/$DATE.md" "every finding is new on the first run"
+  assert_contains "$out" "DIGEST $DATE 13 data/officers/engineer/$DATE.md" "every finding is new on the first run"
   assert_contains "$(<"$(lane)/$DATE.md")" "median 2400 s against 2000 s (+20.0%)" "the digest shows the measured figures"
   assert_contains "$(<"$(lane)/$DATE.md")" "on the critical path in 20 of 20 sampled runs" "and what put a step on the critical path"
   pass "fm-officer engineer: each finding class is found, scored and routed from its Engine room figures"
@@ -283,12 +284,12 @@ test_unreachable_or_stale_input_keeps_the_ledger_and_recovers() {
   out=$(run_engineer 2026-12-31 $((NOW + 3 * 86400))) || fail "the recovered run must succeed: $out"
   assert_contains "$out" "DIGEST 2026-12-31 0 " "after recovery nothing is reported as new again"
   assert_equals "$before" "$(cksum < "$(lane)/reported.json")" "and the ledger still holds every earlier entry"
-  assert_equals 12 "$(jq '.findings | length' "$(lane)/2026-12-31.json")" "every finding is judged again"
+  assert_equals 13 "$(jq '.findings | length' "$(lane)/2026-12-31.json")" "every finding is judged again"
   touch "$FAKEBIN/missing.run_gp3"
   out=$(run_engineer 2026-12-31 $((NOW + 3 * 86400))) || fail "a run with one step detail unpublished must succeed: $out"
   assert_contains "$(<"$(lane)/2026-12-31.md")" "run detail(s) could not be read" "an unreadable run detail is named"
   assert_equals 0 "$(count_class step-regression 2026-12-31)" "the step classes are not judged on the details that were read"
-  assert_equals 10 "$(jq '.findings | length' "$(lane)/2026-12-31.json")" "while every other class still is"
+  assert_equals 11 "$(jq '.findings | length' "$(lane)/2026-12-31.json")" "while every other class still is"
   assert_equals "$before" "$(cksum < "$(lane)/reported.json")" "and the step classes' earlier entries are kept"
   rm "$FAKEBIN/missing.run_gp3"
   out=$(run_engineer 2026-12-31 $((NOW + 3 * 86400))) || fail "the recovered rerun must succeed: $out"
@@ -412,7 +413,7 @@ test_digest_only_files_and_starts_nothing() {
   assert_equals 0 "$(jq '.start_requests | length' "$json")" "no start request is made"
   assert_equals 0 "$(jq '.asks_for_lee | length' "$json")" "and no hold is put to Lee for a finding that was never filed"
   assert_equals 0 "$(jq '.held | length' "$json")" "or recorded"
-  assert_equals 12 "$(jq '.findings | length' "$json")" "while the digest still lists every finding, the production one included"
+  assert_equals 13 "$(jq '.findings | length' "$json")" "while the digest still lists every finding, the production one included"
   assert_absent "$FAKE_LINEAR_DIR/log" "and Linear is never called"
   assert_absent "$(lane)/bundles.json" "and no bundle state is kept"
   pass "fm-officer engineer: writes: none is digest-only"

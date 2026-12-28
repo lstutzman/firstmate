@@ -21,14 +21,14 @@ Each finding class is one `source` the settings name, and one fingerprint per cl
 - `stage-regression`: a stage's last-7-day median is slower than its prior 28 days by at least `stage-regression-pct` percent and `stage-regression-s` seconds (the API only offers the comparison from 10 passing runs on each side).
 - `step-regression`: a gate step that sits on the critical path of at least half of a sample of its recent runs, and whose median grew by `step-regression-pct` percent and `step-regression-s` seconds.
   A bounded sample of `step-sample` runs a side is read, spread evenly over the window.
-- `step-failure`: a gate step that failed in `step-failure-points` more percentage points of all gate runs this week than in the prior 28 days, with at least `step-failure-min-runs` failing runs this week.
+- `step-failure`: a gate step that failed in `step-failure-points` more percentage points of the gate's runs this week than in the prior 28 days (each window's passing and failing run listings), with at least `step-failure-min-runs` failing runs this week.
 - `failure-rise`: a stage whose failure share this week is `failure-rise-points` percentage points above its prior 28 days, with at least `failure-min-runs` runs and `failure-min-failed` failures this week.
 - `slow-test`: a test in the last 7 days' slowest `slow-test-list` whose median grew against its 35-day figure by `slow-test-pct` percent and `slow-test-ms` milliseconds, or that is a new entrant (every slow sighting of it is inside the last 7 days) with a median of at least `slow-test-new-ms`.
   A test seen on fewer than `slow-test-min-runs` runs is not judged.
 - `brittle-test`: a test that failed and passed on one tree in the last 7 days, or passed only on a retry (the nightly's triage rerun).
 - `wait-growth`: a stage's median wait before it starts (each run's `wait_s`) is `wait-pct` percent and `wait-s` seconds above its prior 28 days, from `wait-min-runs` runs on each side.
   No stage reports a wait yet, so this class files nothing until a collector records one.
-- `coverage-drop`: a project's line or branch coverage fell by `coverage-drop-points` percentage points between its two latest points.
+- `coverage-drop`: a project's line or branch coverage from one source fell by `coverage-drop-points` percentage points between its two latest points.
   No gate produces coverage yet, so this class files nothing until a coverage run does.
 - Not work, and never filed: a coverage gap.
   A source the API says does not exist yet (queue and slot wait, pile wait, host admission steps, coverage), a collector that looks stale (`gate` or `nightly-e2e` with no run for `stale-hours`), and an endpoint that is unreachable, never published or unreadable are named in the digest and printed as `Coverage gap:` lines.
