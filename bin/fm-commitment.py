@@ -278,7 +278,8 @@ TEAM_RE = re.compile(r"[A-Z][A-Z0-9]{1,9}\Z")
 DATE_TOKEN_RE = re.compile(r"\{-(\d{1,3})d\}")
 GIT_READS = ("rev-list", "log", "ls-files", "for-each-ref")
 CHECK_KEYS = {"gh": {"repo", "q"}, "linear": {"team", "filter"}, "git": {"args"}, "backlog": {"home", "regex"},
-              "stack": {"repo", "team", "window_hours", "line_merged_files"}}
+              "stack": {"repo", "team", "window_hours", "line_merged_files"}, "file": {"path", "regex", "max_age"}}
+FILE_CHECK_READ = 1024 * 1024
 LINEAR_URL = "https://api.linear.app/graphql"
 LINEAR_QUERY = ("query($filter: IssueFilter){ organization { urlKey } "
                 "issues(filter: $filter, first: 250){ nodes { identifier } pageInfo { hasNextPage } } }")
@@ -293,15 +294,15 @@ def check_timeout():
 
 
 def parse_check(spec):
-    """(parsed, None) or (None, why): one outcome check, a typed read-only read of GitHub, Linear, git or a home's backlog
-    with a bound on the count it returns."""
+    """(parsed, None) or (None, why): one outcome check, a typed read-only read of GitHub, Linear, git, a home's backlog or an
+    absolute-path file (kind file: path, regex, max_age seconds) with a bound on the count it returns."""
     if not isinstance(spec, dict):
         return None, "a check must be an object"
     cid, kind = spec.get("id"), spec.get("kind")
     if not isinstance(cid, str) or not ID_RE.fullmatch(cid):
         return None, "a check needs an id slug"
     if kind not in CHECK_KEYS:
-        return None, "check %s: kind must be gh, linear, git, backlog or stack" % cid
+        return None, "check %s: kind must be gh, linear, git, backlog, stack or file" % cid
     extra = set(spec) - CHECK_KEYS[kind] - {"id", "kind", "max", "min", "label"}
     if extra:
         return None, "check %s: unknown field(s) %s" % (cid, ", ".join(sorted(extra)))
@@ -353,6 +354,20 @@ def parse_check(spec):
         if args[0] not in GIT_READS or any(a.startswith("--output") for a in args):
             return None, "check %s: git args must start with one of %s and write nothing" % (cid, ", ".join(GIT_READS))
         parsed["args"] = args
+    elif kind == "file":
+        path, age = spec.get("path"), spec.get("max_age")
+        if (not isinstance(path, str) or not path.startswith("/") or "\n" in path or "\r" in path or "\0" in path
+                or len(path) > MAX_TEXT):
+            return None, "check %s: path must be one absolute file path" % cid
+        if not isinstance(spec.get("regex"), str) or not spec["regex"]:
+            return None, "check %s: regex must be a non-empty pattern" % cid
+        try:
+            pattern = re.compile(spec["regex"])
+        except re.error:
+            return None, "check %s: regex does not compile" % cid
+        if isinstance(age, bool) or not isinstance(age, int) or not 60 <= age <= 2592000:
+            return None, "check %s: max_age must be a whole number of seconds from 60 to 2592000" % cid
+        parsed.update(path=path, regex=pattern, regex_text=spec["regex"], max_age=age)
     else:
         if not isinstance(spec.get("home"), str) or not HOME_RE.fullmatch(spec["home"]):
             return None, "check %s: home must be a home id" % cid
@@ -717,6 +732,27 @@ def _read_backlog(parsed, homes):
     return len([l for l in lines if parsed["regex"].search(l)]), query, "file:" + path
 
 
+def _read_file(parsed, now):
+    """Count the lines of the last FILE_CHECK_READ bytes of one file that match the regex. A file that is missing, unreadable or
+    older than max_age (by mtime) is unread, never a count of 0. Read-only: no write, no URL, no command."""
+    path = parsed["path"]
+    query = "lines of %s (last %d bytes, modified within %ds) matching /%s/" % (path, FILE_CHECK_READ, parsed["max_age"], parsed["regex_text"])
+    link = "file:" + path
+    try:
+        with open(path, "rb") as fh:
+            mtime = os.fstat(fh.fileno()).st_mtime
+            size = fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, size - FILE_CHECK_READ))
+            data = fh.read(FILE_CHECK_READ)
+    except OSError:
+        raise ReadFailed("file %s is missing or unreadable" % path, query, link) from None
+    age = int(now - mtime)
+    if age > parsed["max_age"]:
+        raise ReadFailed("file %s is %ds old, over the %ds limit" % (path, age, parsed["max_age"]), query, link)
+    lines = data.decode("utf-8", "replace").splitlines()
+    return len([l for l in lines if parsed["regex"].search(l[:MAX_LINE])]), query, link
+
+
 class ReadFailed(Exception):
     """A check's read failed: the check is unread, which is never a pass and never a fail."""
 
@@ -739,6 +775,8 @@ def run_check(parsed, now, homes):
             count, result["query"], result["link"], detail = _read_stack(parsed, now)
         elif parsed["kind"] == "git":
             count, result["query"], result["link"] = _read_git(parsed)
+        elif parsed["kind"] == "file":
+            count, result["query"], result["link"] = _read_file(parsed, now)
         else:
             count, result["query"], result["link"] = _read_backlog(parsed, homes)
     except ReadFailed as exc:
