@@ -54,7 +54,7 @@ Each finding class is one `source` the settings name, and one fingerprint per cl
 - Tooling findings (a stage of `gate-host`, `boat-precheck`, `boat-admission` or `pile`, and every `wait-growth`) are Fleet work: team FLEET, one Type label (`Improvement`), no Source, area label or project ([contract](contract.md#file)).
 - PropertyCompass2 SDLC findings (the gate and its steps, deploys, nightly and post-pile checks, tests and coverage) are filed in team PC with Type `Improvement`, Source `agent` and area `ci-cd`.
   A missing label means the finding is reported and not filed; the officer never creates a label.
-- Each area's findings share one [bundle](contract.md#bundles) of the family `engine room`: `pipeline timing`, `pipeline reliability`, `queue wait`, `test health` and `coverage`.
+- Each area's findings share one [bundle](contract.md#bundles) of the family `engine room`: `pipeline timing`, `pipeline reliability`, `queue wait`, `test health`, `coverage` and `production deploy` (release and rollback findings only, so their hold stops no other bundle).
   Fleet and PropertyCompass2 findings never share a bundle.
 - A line carries the finding's stable title, its location (a pipeline stage, a gate step or a test) and its severity.
   The measured figures are in the digest and in a new line's first note, because a title that changed would rewrite the line every day.
@@ -65,7 +65,7 @@ Each finding class is one `source` the settings name, and one fingerprint per cl
 - A real finding whose item exists and whose score reaches the minimum below, in a class `start-sources` names, starts its bundle once: one request asking for every open line in one pull request.
 - A PropertyCompass2 SDLC finding goes to the Navigator (speed and reliability fixes in the gate, deploys and tests); a Fleet finding goes to the Quartermaster.
   The `start-home` offices decide where each lands, as for the other officers.
-- With `writes: none` nothing is filed and so nothing starts.
+- With `writes: none` nothing is filed, so nothing starts and no hold is put to Lee; the digest still lists every finding.
 
 ## What only files, and holds for Lee
 

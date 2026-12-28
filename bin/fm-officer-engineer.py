@@ -20,7 +20,8 @@ It reads only `GET <app>/api/engine-room/*` (curl, never a write): summary, runs
   step-regression   a gate step that sits on the critical path of at least half its sampled recent runs and whose median
                     grew by step-regression-pct and step-regression-s; the critical path of one run is the chain of
                     leaf steps that ends last and walks back through the latest step that finished before the next began;
-  step-failure      a gate step that failed in a larger share of all gate runs this week than in the prior 28 days;
+  step-failure      a gate step that failed in a larger share of all gate runs this week than in the prior 28 days (the
+                    gate's run counts come from the summary's day counts, the failing steps from a bounded sample);
   failure-rise      a stage's failure share this week against the prior 28 days;
   slow-test         a test in the last 7 days' slowest list whose median grew against the 35-day figure, or that is a new
                     entrant (every slow sighting of it is inside the 7 days);
@@ -34,14 +35,16 @@ release or rollback finding names the production deploy path, so the contract's 
 Lee. A stale collector (gate or nightly-e2e with no run for stale-hours) and every source the API says does not exist yet
 are coverage gaps: they are in the digest and never filed.
 
-A source the API cannot answer (unreachable, 404, unreadable) is a coverage gap, never "no findings": the
-classes that source feeds are not judged, and reported.json keeps those classes' earlier entries, so the next good read
+Each run listing is asked per window (the last 7 days, and the 28 before them), because one 35-day listing is cut at the
+API's row cap. A source the API cannot answer (unreachable, 404, unreadable, an empty summary, or a gate run detail with no
+steps) is a coverage gap, never "no findings": the classes that source feeds are not judged, and reported.json keeps those classes' earlier entries, so the next good read
 does not report them again as new. Re-running a date on unchanged inputs writes identical bytes.
 
 Linear (--writes linear, with max-creates, max-linear-calls, jev) follows docs/officers/contract.md through
 bin/fm-officer-linear.py: one bundle per area, `engineer-fp:<sha256>` markers, start requests to the --start-home office.
-With the default --writes none nothing is filed or started and no ledger is kept: the digest-only mode, which the
-rubric requires until its thresholds have been checked against about two weeks of collected data.
+With the default --writes none nothing is filed, started or held for Lee and no ledger is kept: the digest-only mode, which
+the rubric requires until its thresholds have been checked against about two weeks of collected data. A release or rollback
+finding has its own bundle area, so the production-actions hold on it cannot stop a gate-timing bundle from starting.
 
 Outputs <date>.json and <date>.md in --out, prints one `Coverage gap:` line per gap and
 `DIGEST <date> <n-new> <date>.md` last.
@@ -64,6 +67,7 @@ TYPE_LABEL = "Improvement"
 SOURCE_LABEL = "agent"
 AREA_LABEL = "ci-cd"
 FAMILY = "engine room"
+PRODUCTION_AREA = "production deploy"  # its own bundle: a production-actions hold on one line holds the whole bundle
 AREA = {"stage-regression": "pipeline timing", "step-regression": "pipeline timing", "wait-growth": "queue wait",
         "step-failure": "pipeline reliability", "failure-rise": "pipeline reliability", "slow-test": "test health",
         "brittle-test": "test health", "coverage-drop": "coverage"}
@@ -271,65 +275,87 @@ def critical_path(steps):
         path.add(cur["name"])
 
 
-def step_findings(reader, limits, now, unread):
-    """(step-regression findings, step-failure findings, notes): reads the gate's passing and failing runs' steps, a bounded sample each."""
-    out_reg, out_fail, notes = [], [], []
-    cut = now - WINDOW_DAYS * 86400
-    window = "from=%s&limit=%d" % (iso_from(now, SUMMARY_DAYS), RUN_LIST_MAX)
-    listed = {}
-    for result in ("pass", "fail"):
-        doc = reader.get("runs?stage=%s&result=%s&%s" % (STEP_STAGE, result, window))
+def window_runs(reader, query, now):
+    """{"recent": rows, "prior": rows} for one run listing, each window asked of the API on its own (a single 35-day listing
+    is cut at the API's row cap and would leave the prior window short); None when either read fails."""
+    got = {}
+    for tag, span in (("recent", "from=%s" % iso_from(now, WINDOW_DAYS)),
+                      ("prior", "from=%s&to=%s" % (iso_from(now, SUMMARY_DAYS), iso_from(now, WINDOW_DAYS)))):
+        doc = reader.get("runs?%s&%s&limit=%d" % (query, span, RUN_LIST_MAX))
         if doc is None:
-            unread.update({"step-regression", "step-failure"} if result == "pass" else {"step-failure"})
-            continue
-        listed[result] = [r for r in rows(doc, "runs") if isinstance(r.get("run_key"), str) and epoch(r.get("started_at")) is not None]
+            return None
+        got[tag] = rows(doc, "runs")
+    return got
+
+
+def gate_totals(summary, now):
+    """(runs in the last 7 days, runs in the prior 28) of the gate stage, from the summary's own day counts; None when it has none."""
+    cut = time.strftime("%Y-%m-%d", time.gmtime(now - WINDOW_DAYS * 86400))
+    for s in rows(summary, "stages"):
+        if s.get("stage") == STEP_STAGE and rows(s, "by_day"):
+            days = rows(s, "by_day")
+            return (sum(num(d.get("runs")) or 0 for d in days if str(d.get("day")) >= cut),
+                    sum(num(d.get("runs")) or 0 for d in days if str(d.get("day")) < cut))
+    return None
+
+
+def step_findings(reader, summary, limits, now, unread):
+    """(step-regression findings, step-failure findings, notes): reads the gate's passing and failing runs' steps, a bounded sample each.
+    A run detail that cannot be read, or has no steps, leaves both classes unjudged (unread), never judged on what is left."""
+    classes = {"step-regression", "step-failure"}
+    passing = window_runs(reader, "stage=%s&result=pass" % STEP_STAGE, now)
+    failing = window_runs(reader, "stage=%s&result=fail" % STEP_STAGE, now)
+    if passing is None or failing is None:
+        unread.update(classes)
+        return [], [], []
     cap = int(limits["step-sample"])
+    unreadable = [0]
 
     def details(runs):
         got = []
-        for r in sample(runs, cap):
+        for r in sample([r for r in runs if isinstance(r.get("run_key"), str)], cap):
             doc = reader.get("runs/" + r["run_key"].replace("/", "%2F"))
             steps = rows(doc, "steps") if doc is not None else []
             if steps:
                 got.append((r, steps))
+            else:
+                unreadable[0] += 1
         return got
 
-    if "pass" in listed:
-        recent = details([r for r in listed["pass"] if epoch(r["started_at"]) >= cut])
-        prior = details([r for r in listed["pass"] if epoch(r["started_at"]) < cut])
-        times = {}
-        for tag, group in (("recent", recent), ("prior", prior)):
-            for _, steps in group:
-                path = critical_path(steps) if tag == "recent" else set()
-                for s in steps:
-                    if num(s.get("duration_s")) is None or not isinstance(s.get("name"), str):
-                        continue
-                    t = times.setdefault(s["name"], {"recent": [], "prior": [], "critical": 0})
-                    t[tag].append(float(s["duration_s"]))
-                    t["critical"] += int(tag == "recent" and s["name"] in path)
-        for name in sorted(times):
-            t = times[name]
-            if len(t["recent"]) < limits["step-min-runs"] or len(t["prior"]) < limits["step-min-runs"]:
-                continue
-            a, b = median(t["recent"]), median(t["prior"])
-            if b > 0 and a - b >= limits["step-regression-s"] and 100.0 * (a - b) / b >= limits["step-regression-pct"] and t["critical"] * 2 >= len(t["recent"]):
-                out_reg.append(finding(
-                    "step-regression", STEP_STAGE + "/" + name, STEP_STAGE + "|" + name, "Gate step %s: slower on the critical path" % name,
-                    "Find the change that made the %s gate step slower, and fix or revert it." % name,
-                    "medium", "gate step %s" % name, "",
-                    {"recent_p50_s": round(a, 1), "prior_p50_s": round(b, 1), "change_pct": round(100.0 * (a - b) / b, 1), "recent_runs": len(t["recent"]),
-                     "prior_runs": len(t["prior"]), "critical_in_recent": t["critical"]},
-                    "median %.0f s against %.0f s on the critical path in %d of %d sampled runs" % (a, b, t["critical"], len(t["recent"]))))
-        notes.append("Gate steps read from %d recent and %d prior passing runs (at most %d each)." % (len(recent), len(prior), cap))
-    if "fail" in listed and "pass" in listed:
-        total = {"recent": 0, "prior": 0}
-        for r in listed["pass"] + listed["fail"]:
-            total["recent" if epoch(r["started_at"]) >= cut else "prior"] += 1
-        failing = {"recent": [r for r in listed["fail"] if epoch(r["started_at"]) >= cut], "prior": [r for r in listed["fail"] if epoch(r["started_at"]) < cut]}
+    out_reg, out_fail = [], []
+    recent, prior = details(passing["recent"]), details(passing["prior"])
+    times = {}
+    for tag, group in (("recent", recent), ("prior", prior)):
+        for _, steps in group:
+            path = critical_path(steps) if tag == "recent" else set()
+            for s in steps:
+                if num(s.get("duration_s")) is None or not isinstance(s.get("name"), str):
+                    continue
+                t = times.setdefault(s["name"], {"recent": [], "prior": [], "critical": 0})
+                t[tag].append(float(s["duration_s"]))
+                t["critical"] += int(tag == "recent" and s["name"] in path)
+    for name in sorted(times):
+        t = times[name]
+        if len(t["recent"]) < limits["step-min-runs"] or len(t["prior"]) < limits["step-min-runs"]:
+            continue
+        a, b = median(t["recent"]), median(t["prior"])
+        if b > 0 and a - b >= limits["step-regression-s"] and 100.0 * (a - b) / b >= limits["step-regression-pct"] and t["critical"] * 2 >= len(t["recent"]):
+            out_reg.append(finding(
+                "step-regression", STEP_STAGE + "/" + name, STEP_STAGE + "|" + name, "Gate step %s: slower on the critical path" % name,
+                "Find the change that made the %s gate step slower, and fix or revert it." % name,
+                "medium", "gate step %s" % name, "",
+                {"recent_p50_s": round(a, 1), "prior_p50_s": round(b, 1), "change_pct": round(100.0 * (a - b) / b, 1), "recent_runs": len(t["recent"]),
+                 "prior_runs": len(t["prior"]), "critical_in_recent": t["critical"]},
+                "median %.0f s against %.0f s on the critical path in %d of %d sampled runs" % (a, b, t["critical"], len(t["recent"]))))
+    total = gate_totals(summary, now)
+    if total is None:
+        unread.add("step-failure")
+    else:
+        total = {"recent": total[0], "prior": total[1]}
         share = {}
-        for tag, runs in failing.items():
-            got = details(runs)
-            scale = len(runs) / len(got) if got else 0.0
+        for tag in ("recent", "prior"):
+            got = details(failing[tag])
+            scale = len(failing[tag]) / len(got) if got else 0.0
             counts = {}
             for _, steps in got:
                 parents = {s.get("parent") for s in steps}
@@ -346,25 +372,26 @@ def step_findings(reader, limits, now, unread):
                     "medium", "gate step %s" % name, "",
                     {"failing_runs_last7": count, "share_last7": round(now_share, 3), "share_prior": round(before, 3), "runs_last7": total["recent"]},
                     "%.1f%% of gate runs failed there, against %.1f%%" % (100.0 * now_share, 100.0 * before)))
+    notes = ["Gate steps read from %d recent and %d prior passing runs (at most %d each)." % (len(recent), len(prior), cap)]
+    if unreadable[0]:
+        unread.update(classes)
+        notes.append("%d run detail(s) could not be read, so gate steps were not judged." % unreadable[0])
+        return [], [], notes
     return out_reg, out_fail, notes
 
 
 def wait_findings(reader, summary, limits, now, unread):
     out = []
-    cut = now - WINDOW_DAYS * 86400
     for s in rows(summary, "stages"):
         stage = s.get("stage")
         if not isinstance(stage, str) or num(s.get("wait_p50_s")) is None:
             continue
-        doc = reader.get("runs?stage=%s&from=%s&limit=%d" % (stage, iso_from(now, SUMMARY_DAYS), RUN_LIST_MAX))
-        if doc is None:
+        got = window_runs(reader, "stage=%s" % stage, now)
+        if got is None:
             unread.add("wait-growth")
             continue
-        recent, prior = [], []
-        for r in rows(doc, "runs"):
-            t, w = epoch(r.get("started_at")), num(r.get("wait_s"))
-            if t is not None and w is not None:
-                (recent if t >= cut else prior).append(w)
+        recent, prior = ([w for w in (num(r.get("wait_s")) for r in got[tag]) if w is not None] for tag in ("recent", "prior"))
+        recent, prior = list(recent), list(prior)
         if len(recent) < limits["wait-min-runs"] or len(prior) < limits["wait-min-runs"]:
             continue
         a, b = median(recent), median(prior)
@@ -481,7 +508,7 @@ def judge(reader, limits, now):
             # A summary with no stage at all is a collector that has not filled (or lost) its store, not a pipeline with no runs.
             unread.update({"stage-regression", "failure-rise", "wait-growth"})
             gaps.append("the summary lists no stage with a run, so nothing was judged")
-    reg, fail, step_notes = step_findings(reader, limits, now, unread)
+    reg, fail, step_notes = step_findings(reader, summary, limits, now, unread)
     findings += reg + fail
     notes += step_notes
     findings += test_findings(reader, limits, unread)
@@ -493,9 +520,6 @@ def judge(reader, limits, now):
             continue
         if not path.startswith("summary"):
             gaps.append("/api/engine-room/%s is %s, so what it feeds was not judged" % (path.split("&")[0], why))
-    skipped = sum(1 for p in reader.failed if p.startswith("runs/"))
-    if skipped:
-        notes.append("%d run detail(s) could not be read and were left out of the step figures." % skipped)
     return findings, gaps, notes, unread
 
 
@@ -511,7 +535,7 @@ def lib_findings(lib, items):
         lf = lib.make_finding(i["class"], i["scope"], i["key"], i["title"], i["summary"], "real", i["severity"], False, i["evidence"],
                               location=i["location"], project=i["project"], fix=i["fix"])
         lf["item"] = i
-        lf["bundle"] = {"family": FAMILY, "area": AREA[i["class"]], **({"line": i["line"]} if i["line"] else {})}
+        lf["bundle"] = {"family": FAMILY, "area": PRODUCTION_AREA if i["scope"] in PRODUCTION_STAGES else AREA[i["class"]], **({"line": i["line"]} if i["line"] else {})}
         out.append(lf)
     return out
 
@@ -561,7 +585,9 @@ def linear_pass(args, items, unread_all, offices):
         created[args.date] = created.get(args.date, 0) + n
         lib.apply_found(findings, found, ledger)
     handled = state.setdefault("handled", {})
-    starts, held, asks = lib.plan_starts(off, findings, rubric, args.date, args.writes, args.fm_home, offices, handled)
+    # With writes: none nothing is filed, so nothing starts and nothing is held: a hold asked every day for a finding no item tracks would
+    # put a new captain call on the Captain's Log each morning while the thresholds are still being checked.
+    starts, held, asks = lib.plan_starts(off, findings, rubric, args.date, args.writes, args.fm_home, offices, handled) if linear else ([], [], [])
     for rank, row in enumerate(starts, 1):
         row["rank"] = rank
     gaps = rubric.gaps + ([jev.gap] if jev.gap and linear else [])

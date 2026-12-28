@@ -138,8 +138,17 @@ put("coverage", {"source": "nightly", "note": "Coverage points as collected.", "
 PY
 }
 
-# install_curl <fakebin> <pages>: serves the pages for https://app.test/api/engine-room/*, logs every call.
+# install_curl <fakebin> <pages>: serves the pages for https://app.test/api/engine-room/*, logs every call; a run listing is cut
+# to its from= (inclusive) and to= (exclusive) window and its limit=, as the API does.
 install_curl() {
+  cat > "$1/filter.py" <<'EOF'
+import json, re, sys
+doc = json.load(open(sys.argv[1]))
+q = dict(re.findall(r"[?&]([a-z]+)=([^&]*)", sys.argv[2]))
+runs = [r for r in doc["runs"] if q.get("from", "") <= r["started_at"] and ("to" not in q or r["started_at"] < q["to"])]
+runs.sort(key=lambda r: r["started_at"], reverse=True)
+print(json.dumps({"runs": runs[: int(q.get("limit", "100"))]}))
+EOF
   cat > "$1/curl" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$1/curl.calls"
@@ -158,7 +167,10 @@ case "\$p" in
   coverage*) f=coverage ;;
   *) f=none ;;
 esac
-if [ -f "$2/\$f" ] && [ ! -f "$1/missing.\$f" ]; then cat "$2/\$f"; printf '\n200'; else printf '\n404'; fi
+if [ -f "$2/\$f" ] && [ ! -f "$1/missing.\$f" ]; then
+  case "\$f" in runs_*) python3 -I "$1/filter.py" "$2/\$f" "\$url" ;; *) cat "$2/\$f" ;; esac
+  printf '\n200'
+else printf '\n404'; fi
 SH
   chmod +x "$1/curl"
 }
@@ -272,6 +284,15 @@ test_unreachable_or_stale_input_keeps_the_ledger_and_recovers() {
   assert_contains "$out" "DIGEST 2026-12-31 0 " "after recovery nothing is reported as new again"
   assert_equals "$before" "$(cksum < "$(lane)/reported.json")" "and the ledger still holds every earlier entry"
   assert_equals 12 "$(jq '.findings | length' "$(lane)/2026-12-31.json")" "every finding is judged again"
+  touch "$FAKEBIN/missing.run_gp3"
+  out=$(run_engineer 2026-12-31 $((NOW + 3 * 86400))) || fail "a run with one step detail unpublished must succeed: $out"
+  assert_contains "$(<"$(lane)/2026-12-31.md")" "run detail(s) could not be read" "an unreadable run detail is named"
+  assert_equals 0 "$(count_class step-regression 2026-12-31)" "the step classes are not judged on the details that were read"
+  assert_equals 10 "$(jq '.findings | length' "$(lane)/2026-12-31.json")" "while every other class still is"
+  assert_equals "$before" "$(cksum < "$(lane)/reported.json")" "and the step classes' earlier entries are kept"
+  rm "$FAKEBIN/missing.run_gp3"
+  out=$(run_engineer 2026-12-31 $((NOW + 3 * 86400))) || fail "the recovered rerun must succeed: $out"
+  assert_contains "$out" "DIGEST 2026-12-31 0 " "the step findings are not new again once their details can be read"
   printf '{"generated_at":"x","days":35,"stages":[],"tests":[],"collected":[],"storage":{"test_blob_bytes":0},"no_source":[]}' > "$PAGES/summary"
   out=$(run_engineer 2027-01-01 $((NOW + 4 * 86400))) || fail "a run with an empty summary must succeed: $out"
   assert_contains "$out" "the summary lists no stage with a run, so nothing was judged" "a summary with no stage is a gap too"
@@ -325,7 +346,7 @@ test_findings_are_routed_bundled_and_filed_once() {
   log=$dir/log
   json="$(lane)/$DATE.json"
   run_engineer >/dev/null || fail "a writing run must succeed"
-  assert_equals 5 "$(count_lines '^issue create .*--verify' "$log")" "at most max-creates (5) bundles: the loud world has six, PC timing, reliability, test health and coverage and FLEET timing and queue wait"
+  assert_equals 5 "$(count_lines '^issue create .*--verify' "$log")" "at most max-creates (5) bundles: the loud world has seven (PC timing, reliability, test health, coverage and production deploy; FLEET timing and queue wait)"
   assert_contains "$(grep '^issue create .*--verify' "$log")" "--title Automated findings: pipeline timing (engine room)" "a bundle is titled by area and source family"
   assert_equals 1 "$(count_lines '^issue create .*--team FLEET .*--label Improvement --verify' "$log")" "fleet tooling files in team FLEET with the Type label alone"
   assert_equals 1 "$(jq '[.not_filed[] | select(contains("max-creates"))] | length' "$json")" "the bundle the cap left (FLEET queue wait) is named in the digest"
@@ -352,11 +373,34 @@ test_second_day_files_nothing_new() {
   run_engineer 2026-12-29 $((NOW + 86400)) >/dev/null || fail "the next day's run must succeed"
   fp2=$(jq -r '[.findings[].fingerprint] | sort | join(",")' "$(lane)/2026-12-29.json")
   assert_equals "$fp1" "$fp2" "a recurring finding keeps the same fingerprint the next day (it hashes the class and subject, not the date)"
-  assert_equals 6 "$(count_lines '^issue create .*--verify' "$log")" "so the next day creates only the one bundle the cap left, and no second item for any finding"
-  assert_equals 2 "$(count_lines '^issue create .*--team FLEET .*--verify' "$log")" "the one the cap left is the FLEET queue-wait bundle"
+  assert_equals 7 "$(count_lines '^issue create .*--verify' "$log")" "so the next day creates only the two bundles the cap left, and no second item for any finding"
+  assert_equals 2 "$(count_lines '^issue create .*--team FLEET .*--verify' "$log")" "both FLEET bundles are filed by then"
+  assert_contains "$(grep '^issue create .*--verify' "$log")" "--title Automated findings: production deploy (engine room)" "a release finding has its own bundle, so its hold cannot stop the timing bundle"
+  assert_equals 0 "$(jq '[.held[] | select(.title | test("Stage (gate|boat-admission)"))] | length' "$(lane)/2026-12-29.json")" "and no gate or boat finding is held"
   assert_equals 0 "$(count_lines '^COMMENT' "$FAKE_LINEAR_DIR/comments")" "and a bundle gets no per-finding comment"
   assert_equals true "$(jq '[.findings[] | select(.linear.found >= 2)] | length > 0' "$(lane)/2026-12-29.json")" "while each finding's found count rises"
   pass "fm-officer engineer: a finding that recurs is the same fingerprint, files no second item and raises its found count"
+}
+
+# What an outage preserves with writes: linear: the Linear ledger, the bundle state and the found counts, byte for byte, and
+# makes no Linear call, so the run after it neither refiles nor loses anything.
+test_outage_with_writes_keeps_linear_state_and_makes_no_call() {
+  local before calls out
+  linear_world outage
+  run_engineer >/dev/null || fail "the first run must succeed"
+  before=$(cd "$(lane)" && cksum filed-fingerprints.json bundles.json found.json reported.json)
+  calls=$(wc -l < "$FAKE_LINEAR_DIR/log")
+  touch "$FAKEBIN/unreachable"
+  out=$(run_engineer 2026-12-29 $((NOW + 86400))) || fail "an outage run must succeed: $out"
+  assert_contains "$out" "Coverage gap: engineer: the summary is unreachable" "the outage is named"
+  assert_equals "$calls" "$(wc -l < "$FAKE_LINEAR_DIR/log")" "a run that read nothing makes no Linear call"
+  assert_equals "$before" "$(cd "$(lane)" && cksum filed-fingerprints.json bundles.json found.json reported.json)" "the ledger, bundles, found counts and reported-once ledger are untouched"
+  assert_equals 0 "$(jq '.start_requests | length' "$(lane)/2026-12-29.json")" "and nothing starts"
+  rm "$FAKEBIN/unreachable"
+  out=$(run_engineer 2026-12-30 $((NOW + 2 * 86400))) || fail "the recovered run must succeed: $out"
+  assert_contains "$out" "DIGEST 2026-12-30 0 " "after recovery nothing is reported as new"
+  assert_equals 7 "$(count_lines '^issue create .*--verify' "$FAKE_LINEAR_DIR/log")" "and the recovered run files only the two bundles the cap had left, none twice"
+  pass "fm-officer engineer: an outage with writes: linear leaves the Linear ledger and bundle state exactly as they were and makes no call"
 }
 
 test_digest_only_files_and_starts_nothing() {
@@ -366,6 +410,9 @@ test_digest_only_files_and_starts_nothing() {
   json="$(lane)/$DATE.json"
   assert_equals none "$(jq -r .writes "$json")" "the registry's writes value is carried"
   assert_equals 0 "$(jq '.start_requests | length' "$json")" "no start request is made"
+  assert_equals 0 "$(jq '.asks_for_lee | length' "$json")" "and no hold is put to Lee for a finding that was never filed"
+  assert_equals 0 "$(jq '.held | length' "$json")" "or recorded"
+  assert_equals 12 "$(jq '.findings | length' "$json")" "while the digest still lists every finding, the production one included"
   assert_absent "$FAKE_LINEAR_DIR/log" "and Linear is never called"
   assert_absent "$(lane)/bundles.json" "and no bundle state is kept"
   pass "fm-officer engineer: writes: none is digest-only"
@@ -380,4 +427,5 @@ test_rubric_thresholds_and_bad_values
 test_registry_line_is_checked
 test_findings_are_routed_bundled_and_filed_once
 test_second_day_files_nothing_new
+test_outage_with_writes_keeps_linear_state_and_makes_no_call
 test_digest_only_files_and_starts_nothing
