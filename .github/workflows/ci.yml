@@ -314,12 +314,16 @@ jobs:
         if: ${{ needs.select.outputs.full == 'true' }}
         with:
           node-version: '22.23.5'
-      - name: Install tasks-axi
+      - name: Install frozen Pi and tasks-axi
         if: ${{ needs.select.outputs.full == 'true' }}
         run: |
           set -eu
-          npm install -g tasks-axi
+          bin/fm-install-ci-npm.sh "$RUNNER_TEMP/fm-ci-npm"
+          echo "$RUNNER_TEMP/fm-ci-npm/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "FM_PI_PACKAGE_DIR=$RUNNER_TEMP/fm-ci-npm/node_modules/@earendil-works/pi-coding-agent" >> "$GITHUB_ENV"
+          PATH="$RUNNER_TEMP/fm-ci-npm/node_modules/.bin:$PATH"
           tasks-axi --version
+          npm ls --prefix "$RUNNER_TEMP/fm-ci-npm" --depth 0 @earendil-works/pi-coding-agent
       # A cancelled job leaves no verdict, so these two steps record which
       # script was running and the process tree (bin/fm-ci-hang-watch.sh).
       - name: Start hang watcher
@@ -384,12 +388,16 @@ jobs:
         if: ${{ needs.select.outputs.full == 'true' }}
         with:
           node-version: '22.23.5'
-      - name: Install tasks-axi
+      - name: Install frozen Pi and tasks-axi
         if: ${{ needs.select.outputs.full == 'true' }}
         run: |
           set -eu
-          npm install -g tasks-axi
+          bin/fm-install-ci-npm.sh "$RUNNER_TEMP/fm-ci-npm"
+          echo "$RUNNER_TEMP/fm-ci-npm/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "FM_PI_PACKAGE_DIR=$RUNNER_TEMP/fm-ci-npm/node_modules/@earendil-works/pi-coding-agent" >> "$GITHUB_ENV"
+          PATH="$RUNNER_TEMP/fm-ci-npm/node_modules/.bin:$PATH"
           tasks-axi --version
+          npm ls --prefix "$RUNNER_TEMP/fm-ci-npm" --depth 0 @earendil-works/pi-coding-agent
       # A cancelled job leaves no verdict, so these two steps record which
       # script was running and the process tree (bin/fm-ci-hang-watch.sh).
       - name: Start hang watcher
@@ -537,21 +545,19 @@ jobs:
         if: ${{ needs.select.outputs.full == 'true' }}
         with:
           node-version: '22.23.5'
-      - name: Install tasks-axi for backlog-handoff delegation
-        if: ${{ needs.select.outputs.full == 'true' }}
-        run: |
-          set -eu
-          npm install -g tasks-axi
-          tasks-axi --version
       # Runtime-facing Pi extension probes need the installed public package
       # to avoid capability skips. tests/fm-pi-primary-types.test.sh owns its
       # separate compiler dependencies.
-      - name: Install the Pi package for the Pi extension tests
+      - name: Install frozen Pi and tasks-axi
         if: ${{ needs.select.outputs.full == 'true' }}
         run: |
           set -eu
-          npm install -g @earendil-works/pi-coding-agent
-          npm ls -g --depth 0 @earendil-works/pi-coding-agent
+          bin/fm-install-ci-npm.sh "$RUNNER_TEMP/fm-ci-npm"
+          echo "$RUNNER_TEMP/fm-ci-npm/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "FM_PI_PACKAGE_DIR=$RUNNER_TEMP/fm-ci-npm/node_modules/@earendil-works/pi-coding-agent" >> "$GITHUB_ENV"
+          PATH="$RUNNER_TEMP/fm-ci-npm/node_modules/.bin:$PATH"
+          tasks-axi --version
+          npm ls --prefix "$RUNNER_TEMP/fm-ci-npm" --depth 0 @earendil-works/pi-coding-agent
       # A cancelled job leaves no verdict, so these two steps record which
       # script was running and the process tree (bin/fm-ci-hang-watch.sh).
       - name: Start hang watcher
@@ -931,8 +937,8 @@ jobs:
           command -v jq >/dev/null || { echo "::error::jq is required"; exit 1; }
 
           command -v npm >/dev/null || { echo "::error::npm is required to install tasks-axi"; exit 1; }
-          npm install -g tasks-axi@0.2.6 >/dev/null
-          PATH="$(npm prefix -g)/bin:$PATH"
+          bin/fm-install-ci-npm.sh "$RUNNER_TEMP/fm-ci-npm"
+          PATH="$RUNNER_TEMP/fm-ci-npm/node_modules/.bin:$PATH"
           export PATH
           command -v tasks-axi >/dev/null || { echo "::error::tasks-axi is required for the stock Bash regressions"; exit 1; }
 

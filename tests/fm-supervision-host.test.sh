@@ -16,6 +16,82 @@ set -u
 # shellcheck source=tests/supervision-host-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/supervision-host-helpers.sh"
 
+grant_process_exited() { ! kill -0 "$1" 2>/dev/null; }
+
+test_grant_cleanup_is_bounded_under_contention() {
+  local home action pid rc
+  home=$(make_home grant-cleanup attended)
+  FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" activate "$$" generation \
+    || fail "issue 9200: could not activate grant"
+  printf '1\n' > "$home/state/.branch-eligible-rows"
+  cp "$home/state/.branch-eligible-owner" "$home/owner.before"
+  mkdir "$home/state/.wake-queue.lock"
+  printf '%s\n' "$$" > "$home/state/.wake-queue.lock/pid"
+  for action in release deactivate; do
+    if [ "$action" = release ]; then
+      FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" release generation --cleanup &
+    else
+      FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" deactivate "$$" generation --cleanup &
+    fi
+    pid=$!
+    if ! wait_until 150 grant_process_exited "$pid"; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      fail "issue 9200: $action did not stop under contention"
+    fi
+    rc=0
+    wait "$pid" || rc=$?
+    [ "$rc" -eq 1 ] || fail "issue 9200: $action exited $rc, not the lock-acquire failure status 1"
+    cmp -s "$home/owner.before" "$home/state/.branch-eligible-owner" \
+      || fail "issue 9200: $action changed the owner"
+    [ "$(cat "$home/state/.branch-eligible-rows")" = 1 ] \
+      || fail "issue 9200: $action changed grant rows"
+    [ "$(cat "$home/state/.wake-queue.lock/pid")" = "$$" ] \
+      || fail "issue 9200: $action changed the lock holder"
+  done
+  pass "grant cleanup stops under contention without changing another owner's state"
+}
+
+test_mid_run_release_waits_for_the_lock() {
+  local home pid rc
+  home=$(make_home grant-midrun attended)
+  FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" activate "$$" generation \
+    || fail "issue 9200: could not activate grant"
+  printf '1\n' > "$home/state/.branch-eligible-rows"
+  mkdir "$home/state/.wake-queue.lock"
+  printf '%s\n' "$$" > "$home/state/.wake-queue.lock/pid"
+  FM_STATE_OVERRIDE="$home/state" bash "$ROOT/bin/fm-wake-grant.sh" release generation &
+  pid=$!
+  sleep 3
+  kill -0 "$pid" 2>/dev/null || fail "issue 9200: mid-run release gave up while the lock was held"
+  rm -rf "$home/state/.wake-queue.lock"
+  if ! wait_until 100 grant_process_exited "$pid"; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    fail "issue 9200: mid-run release did not finish after the lock was freed"
+  fi
+  rc=0
+  wait "$pid" || rc=$?
+  [ "$rc" -eq 0 ] || fail "issue 9200: mid-run release failed after the lock was freed"
+  [ ! -e "$home/state/.branch-eligible-rows" ] || fail "issue 9200: mid-run release left the grant rows"
+  pass "mid-run grant release keeps waiting for the queue lock"
+}
+
+test_handback_diagnostic_headers() {
+  local home header
+  home=$(make_home handback-headers attended)
+  dump_host_handback_diagnostics "$home" hook_exited 2> "$home/diagnostics"
+  for header in '--- host.out ---' '--- .supervision-host.log ---' \
+    '--- .supervision-host-health ---' '--- hook.out ---' '--- hook.err ---' \
+    '--- process tree ---'; do
+    grep -Fx -- "$header" "$home/diagnostics" >/dev/null \
+      || fail "issue 9200: missing diagnostic header $header"
+  done
+  ! grep -F 'printf:' "$home/diagnostics" >/dev/null \
+    || fail "issue 9200: diagnostic header reported a printf error"
+  pass "handback diagnostics print every section header"
+}
+
 # Record the host's own direct sleep and awk children: each sleep is one arm
 # exit probe, and each awk is one POLL-cadence identity refresh pass.
 install_park_cadence_probes() {  # <home>
@@ -1019,6 +1095,9 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
 }
 
 fm_test_run \
+  test_grant_cleanup_is_bounded_under_contention \
+  test_mid_run_release_waits_for_the_lock \
+  test_handback_diagnostic_headers \
   test_park_probes_exit_each_second_and_refreshes_every_poll \
   test_long_poll_still_streams_readiness_and_hands_back_a_close_promptly \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
