@@ -242,6 +242,7 @@ WATCH_DELIVERY_LOCK="$STATE/.watch-deliveries.lock"
 cycle_active=0
 cycle_watcher_pid=none
 cycle_watcher_identity=none
+cycle_watcher_start=
 cycle_origin=unknown
 cycle_started_at=0
 cycle_lock_before='pid:none|identity:none'
@@ -250,6 +251,7 @@ cycle_begin() {
   cycle_watcher_pid=$1
   cycle_origin=$2
   cycle_watcher_identity=$3
+  cycle_watcher_start=${4:-}
   cycle_started_at=$(date +%s)
   cycle_lock_before=$(lock_snapshot)
   cycle_active=1
@@ -442,7 +444,8 @@ fail_unexplained_cycle() {
 
 # Read the reason the current cycle's watcher recorded in the bounded
 # terminal-delivery ledger it publishes before releasing its lock. Sets
-# DELIVERED_REASON; fails when no record matches the cycle's pid and identity.
+# DELIVERED_REASON; fails when no record matches the cycle's pid and identity,
+# or, for a cycle this arm started, the pid and the start time read at fork.
 DELIVERED_REASON=
 cycle_delivered_reason() {
   local i clean_identity record_pid record_identity record_reason
@@ -456,7 +459,9 @@ cycle_delivered_reason() {
   done
   if [ -f "$WATCH_DELIVERY_LOG" ]; then
     while IFS=$'\t' read -r record_pid record_identity record_reason; do
-      if [ "$record_pid" = "$cycle_watcher_pid" ] && [ "$record_identity" = "$clean_identity" ]; then
+      [ "$record_pid" = "$cycle_watcher_pid" ] || continue
+      if [ "$record_identity" = "$clean_identity" ] \
+        || fm_identity_has_start_time "$record_identity" "$cycle_watcher_start"; then
         DELIVERED_REASON=$record_reason
       fi
     done < "$WATCH_DELIVERY_LOG"
@@ -839,7 +844,13 @@ else
   "$WATCH" >"$child_out" &
 fi
 child=$!
-cycle_begin "$child" started "$(fm_pid_identity "$child" 2>/dev/null || true)"
+# `&` returns before the child execs (twice, through the watcher's env shebang),
+# so its identity can name the forked shell. Its start time is set at fork and
+# survives the exec, and is what matches the delivery record the child writes
+# for itself.
+child_start=$(fm_pid_start_time "$child" 2>/dev/null || true)
+child_identity=$(fm_pid_identity "$child" 2>/dev/null || true)
+cycle_begin "$child" started "$child_identity" "$child_start"
 child_done=0
 
 owned_child_finished() {

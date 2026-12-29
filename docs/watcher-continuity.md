@@ -426,7 +426,9 @@ It does this because it holds no handle on the watcher's stdout and cannot read 
 
 Before releasing its singleton lock after printing an actionable reason, the watcher records that reason with its PID and process identity in `state/.watch-deliveries.log`.
 A matching PID and identity lets an attached arm report the delivered reason and exit zero, even after its durable wake was handled and acknowledged.
-An unrelated queue producer or a recycled PID cannot satisfy the match.
+An arm that started the watcher also accepts the PID with the start time it read at fork, because its fork-time identity read can land before the child execs and exec keeps only the PID and start time.
+On a host without `/proc` that start time has one-second resolution, so only a PID recycled within the started watcher's own second could also match.
+Beyond that window, an unrelated queue producer or a recycled PID cannot satisfy the match.
 Only a cycle with no matching delivery record emits `watcher: FAILED - cycle ended without an actionable reason` and exits nonzero.
 
 ### Cycle exit log

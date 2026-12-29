@@ -246,6 +246,7 @@ test_live_stalled_watch_lock_is_replaced_past_hard_bound() {
   sleep 300 &
   holder=$!
   fm_test_track_pid "$holder"
+  fm_test_await_exec "$holder" "sleep 300" || fail "fixture sleeper $holder never exec'd"
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$holder") || fail "could not identify the fake holder"
   mkdir -p "$state/.watch.lock"
   printf '%s\n' "$holder" > "$state/.watch.lock/pid"
@@ -491,6 +492,7 @@ test_guard_warnings() {
   sleep 60 &
   pid=$!
   fm_test_track_pid "$pid"
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$pid") || fail "could not identify fresh guard watcher"
   mkdir -p "$state/.watch.lock"
   printf '%s\n' "$pid" > "$state/.watch.lock/pid"
@@ -2228,6 +2230,7 @@ test_arm_waits_for_peer_beacon_after_child_stands_down() {
   sleep 300 &
   peer=$!
   fm_test_track_pid "$peer"
+  fm_test_await_exec "$peer" "sleep 300" || fail "fixture sleeper $peer never exec'd"
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$peer") || fail "could not identify peer pid"
   mkdir "$state/.watch.lock"
   printf '%s\n' "$peer" > "$state/.watch.lock/pid"
@@ -2696,6 +2699,7 @@ test_pid_identity_is_locale_invariant() {
   sleep 300 &
   live=$!
   fm_test_track_pid "$live"
+  fm_test_await_exec "$live" "sleep 300" || fail "fixture sleeper $live never exec'd"
   no_proc="$TMP_ROOT/no-proc"
   fakebin="$TMP_ROOT/locale-ps"
   locale_log="$TMP_ROOT/locale-ps.observed"
@@ -2743,6 +2747,46 @@ SH
   pass "fm_pid_identity is locale-invariant across LC_ALL/LC_TIME"
 }
 
+# A parent that reads a child's identity right after `&` can see the forked
+# shell rather than the command it execs, but exec keeps the start time, so a
+# record the child wrote for itself must still match the parent's start-time
+# read on both identity sources (/proc and the portable ps fallback).
+test_identity_start_time_survives_exec() {
+  local live no_proc proc_root identity start init_start
+  no_proc="$TMP_ROOT/no-start-proc"
+  sleep 300 &
+  live=$!
+  fm_test_track_pid "$live"
+  fm_test_await_exec "$live" "sleep 300" || fail "fixture sleeper $live never exec'd"
+  for proc_root in /proc "$no_proc"; do
+    if [ "$proc_root" = "$no_proc" ] && ! LC_ALL=C ps -p "$$" -o lstart= -o command= >/dev/null 2>&1; then
+      continue
+    fi
+    if [ "$proc_root" = /proc ] && [ ! -r "/proc/$live/stat" ]; then
+      continue
+    fi
+    identity=$(FM_PROC_ROOT_OVERRIDE="$proc_root" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live") \
+      || fail "could not read the sleeper identity from $proc_root"
+    start=$(FM_PROC_ROOT_OVERRIDE="$proc_root" bash -c '. "$1"; fm_pid_start_time "$2"' _ "$LIB" "$live") \
+      || fail "could not read the sleeper start time from $proc_root"
+    # pid 1 started long before the sleeper; ps lstart has one-second resolution,
+    # so a process started in the same second would share the start time.
+    init_start=$(FM_PROC_ROOT_OVERRIDE="$proc_root" bash -c '. "$1"; fm_pid_start_time 1' _ "$LIB") \
+      || fail "could not read pid 1's start time from $proc_root"
+    bash -c '. "$1"; fm_identity_has_start_time "$2" "$3"' _ "$LIB" "$identity" "$start" \
+      || fail "an identity did not match its own start time ($proc_root): '$identity' vs '$start'"
+    if bash -c '. "$1"; fm_identity_has_start_time "$2" "$3"' _ "$LIB" "$identity" "$init_start"; then
+      fail "the sleeper's identity matched another process's start time ($proc_root)"
+    fi
+    if bash -c '. "$1"; fm_identity_has_start_time "$2" ""' _ "$LIB" "$identity"; then
+      fail "an empty start time matched an identity ($proc_root)"
+    fi
+  done
+  kill "$live" 2>/dev/null || true
+  wait "$live" 2>/dev/null || true
+  pass "fm_identity_has_start_time matches an identity by its exec-stable start time on /proc and ps"
+}
+
 test_pid_identity_is_terminal_width_invariant() {
   # The portable fallback records its identity from a wide shell (the arm or
   # watcher process) but re-reads it inside a narrow-COLUMNS hook, where ps cuts
@@ -2760,6 +2804,7 @@ test_pid_identity_is_terminal_width_invariant() {
   sleep "$long_arg" &
   live=$!
   fm_test_track_pid "$live"
+  fm_test_await_exec "$live" "sleep $long_arg" || fail "fixture sleeper $live never exec'd"
   narrow=$(COLUMNS=20 FM_PROC_ROOT_OVERRIDE="$no_proc" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live" 2>/dev/null)
   wide=$(COLUMNS=1000 FM_PROC_ROOT_OVERRIDE="$no_proc" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live" 2>/dev/null)
   kill "$live" 2>/dev/null || true
@@ -2962,6 +3007,7 @@ test_msys_pid_identity_uses_proc() {
   sleep 300 &
   live=$!
   fm_test_track_pid "$live"
+  fm_test_await_exec "$live" "sleep 300" || fail "fixture sleeper $live never exec'd"
   identity=$(bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$live" 2>/dev/null)
   kill "$live" 2>/dev/null || true
   wait "$live" 2>/dev/null || true
@@ -2986,6 +3032,7 @@ test_wait_deadline_reaps_a_stopped_child
 test_singleton_start
 test_pid_identity_is_locale_invariant
 test_pid_identity_is_terminal_width_invariant
+test_identity_start_time_survives_exec
 test_pid_identity_salvages_a_signalled_ps_answer
 test_proc_pid_identity_ignores_wall_clock_and_detects_pid_reuse
 test_msys_pid_identity_uses_proc
