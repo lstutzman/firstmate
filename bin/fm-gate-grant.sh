@@ -11,7 +11,7 @@
 #
 # Usage:
 #   fm-gate-grant.sh grant <task> --files <f1,f2,...> --pr <url|none> \
-#       --kind tighten|signoff --decision-file <path|-> [--head <sha>]
+#       --kind tighten|speed|signoff --decision-file <path|-> [--head <sha>]
 #       (--head is required with a URL --pr)
 #   fm-gate-grant.sh revoke <task> [--pr <url> | --registered <url>] [--reason <why>]
 #   fm-gate-grant.sh show <task>
@@ -24,7 +24,9 @@
 # the edit belongs to, or `none` before one exists. --kind says who decided:
 # `tighten` is firstmate's own grant for an edit that only adds or tightens a
 # check, and its decision file is firstmate's statement naming the files and the
-# PR; `signoff` is the captain's sign-off for an edit that loosens, skips or
+# PR; `speed` is firstmate's own grant for an SDLC speed fix to CI or gate
+# tooling that keeps every check's coverage, and its decision file names the
+# files, the PR and the coverage-kept basis; `signoff` is the captain's sign-off for an edit that loosens, skips or
 # deletes a check, and its decision file is his quoted words with where and when
 # (the fleet rules, sections 3 and 9, own who may grant; this script enforces
 # only that a decision was recorded). An empty or missing decision refuses the
@@ -117,7 +119,7 @@ MAX_DECISION_BYTES=8192
 
 die() { echo "fm-gate-grant: $*" >&2; exit 1; }
 usage() {
-  echo "usage: fm-gate-grant.sh grant <task> --files <f1,f2,...> --pr <url|none> --kind tighten|signoff --decision-file <path|-> [--head <sha>]" >&2
+  echo "usage: fm-gate-grant.sh grant <task> --files <f1,f2,...> --pr <url|none> --kind tighten|speed|signoff --decision-file <path|-> [--head <sha>]" >&2
   echo "       fm-gate-grant.sh revoke <task> [--pr <url> | --registered <url>] [--reason <why>] | show <task> | env <task>" >&2
   exit 2
 }
@@ -197,7 +199,7 @@ record_valid() { # sets G_KIND G_FILES G_PR G_HEAD on success
   G_HEAD=$(record_get head)
   case "$G_HEAD" in *[!0-9a-f]*) return 1 ;; esac
   [ -z "$G_HEAD" ] || [ "${#G_HEAD}" -eq 40 ] || return 1
-  case "$G_KIND" in tighten | signoff) ;; *) return 1 ;; esac
+  case "$G_KIND" in tighten | speed | signoff) ;; *) return 1 ;; esac
   fm_gate_files_valid "$G_FILES" || return 1
   case "$G_PR" in none | https://*[!\ ]*) ;; *) return 1 ;; esac
   [ "$G_PR" = none ] || [ -n "$G_HEAD" ] || return 1
@@ -260,7 +262,7 @@ cmd_grant() {
     echo "gate grants do not reach Codex commands (inherit=core); relaunch this task on claude" >&2
     exit 1
   fi
-  case "$kind" in tighten | signoff) ;; *) die "--kind must be tighten or signoff" ;; esac
+  case "$kind" in tighten | speed | signoff) ;; *) die "--kind must be tighten, speed or signoff" ;; esac
   fm_gate_files_valid "$files" || die "--files must be comma-separated plain repo-relative paths (letters, digits and ._/@+- only; no .., glob or space)"
   case "$pr" in none | https://*[!\ ]*) ;; *) die "--pr must be a full https:// pull request URL, or none" ;; esac
   [ -n "$dfile" ] || die "--decision-file is required: the grant records the decision it rests on"

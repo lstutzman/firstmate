@@ -400,6 +400,29 @@ test_a_codex_task_is_refused_and_a_claude_task_is_granted() {
   pass "a codex task's grant is refused with one named line and records nothing; a claude task still gets its grant"
 }
 
+test_speed_kind_is_a_firstmate_grant() {
+  local home dir out
+  home=$(make_home speed gg-speed)
+  dir="$TMP_ROOT/speed"
+  write_decision "$dir" 'firstmate grants gate.sh for the PR; speed fix, coverage kept: the nightly run still covers the rest'
+  grant_cmd "$home" grant gg-speed --files gate.sh --pr https://github.com/o/r/pull/9 --kind speed \
+    --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null \
+    || fail "a speed grant with a decision was refused"
+  out=$(grant_cmd "$home" show gg-speed)
+  assert_contains "$out" 'kind=speed files=gate.sh' "show must report the speed kind"
+  assert_contains "$out" 'coverage kept' "show must print the recorded decision"
+  assert_contains "$(grant_cmd "$home" env gg-speed)" "ALLOW_GATE_EDIT_FILES='gate.sh'" "a speed grant must carry into the launch"
+  grep -q ' grant kind=speed files=gate.sh' "$home/data/gg-speed/gate-grant.log" || fail "the speed grant was not logged with its kind"
+  grant_cmd "$home" grant gg-speed --files other.sh --pr https://github.com/o/r/pull/10 --kind speedy \
+    --decision-file "$dir/decision" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null 2>&1 \
+    && fail "an unknown kind was accepted next to speed"
+  : > "$dir/empty"
+  grant_cmd "$home" grant gg-speed --files other.sh --pr https://github.com/o/r/pull/10 --kind speed \
+    --decision-file "$dir/empty" --head 0123456789abcdef0123456789abcdef01234567 >/dev/null 2>&1 \
+    && fail "a speed grant with an empty decision was accepted"
+  pass "speed is accepted and recorded with its kind; an unknown kind and an empty speed decision still refuse"
+}
+
 test_task_without_a_grant_gets_no_variable
 test_a_codex_task_is_refused_and_a_claude_task_is_granted
 test_a_worker_cannot_grant_itself
@@ -413,3 +436,4 @@ test_a_damaged_record_carries_nothing
 test_several_grants_for_one_task
 test_pr_none_grant_refuses_a_second_and_registration_form
 test_a_damaged_second_record_carries_nothing
+test_speed_kind_is_a_firstmate_grant
