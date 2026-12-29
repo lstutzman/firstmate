@@ -48,6 +48,7 @@ h2	supervision.md	Away standing-order dispatch
 h2	supervision.md	Warm-cache compaction
 h2	supervision.md	Waiting worker spends no turns
 h2	supervision.md	Freshness gate
+h2	supervision.md	Primary permission-prompt alert
 h2	supervision.md	Orphan terminal alarms
 h2	supervision.md	Codex done head latch
 h2	supervision.md	Process-event publish once
