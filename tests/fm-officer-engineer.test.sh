@@ -383,6 +383,26 @@ INNER
   pass "fm-officer engineer: an empty prior test window raises no new-entrant slow test and is a coverage gap"
 }
 
+test_partial_prior_test_window_raises_no_new_entrant_and_is_a_coverage_gap() {
+  local out md
+  make_world partialtests loud
+  out=$(run_engineer) || fail "the first run must succeed: $out"
+  assert_equals "Pc.Tests.NewB new entrant,Pc.Tests.SlowA grew" "$(jq -r '[.findings[] | select(.class == "slow-test") | (.key | split("|")[1]) + " " + .evidence.reason] | sort | join(",")' "$(lane)/$DATE.json")" \
+    "with every prior window complete the new entrant and the grown test are found"
+  set_partial "$PAGES" gate:true
+  out=$(run_engineer 2026-12-29 $((NOW + 86400))) || fail "a run with a partial gate prior window must succeed: $out"
+  md=$(<"$(lane)/2026-12-29.md")
+  assert_equals 0 "$(count_class slow-test 2026-12-29)" "while the test history before the last 7 days is partial, no test is judged a new entrant or grown"
+  assert_contains "$md" "slow tests: prior window partial (stage gate since 2026-12-20T10:00:00.000Z), so new entrants were not judged" "the partial test window is a coverage gap"
+  assert_contains "$out" "DIGEST 2026-12-29 0 " "the slow tests reported before the partial window are not new again"
+  assert_equals 2 "$(count_class brittle-test 2026-12-29)" "brittle tests do not use the prior window and are still found"
+  set_partial "$PAGES" gate:false
+  out=$(run_engineer 2026-12-30 $((NOW + 2 * 86400))) || fail "the recovered run must succeed: $out"
+  assert_equals 0 "$(count_lines "slow tests: prior window partial" "$(lane)/2026-12-30.md")" "once the window is complete the gap is gone"
+  assert_equals 2 "$(count_class slow-test 2026-12-30)" "and the slow tests are judged again"
+  pass "fm-officer engineer: a partial prior test window raises no new-entrant slow test and is a coverage gap"
+}
+
 test_rerun_writes_identical_bytes() {
   local first second
   make_world rerun loud
@@ -507,6 +527,7 @@ test_reads_are_get_only_and_stay_under_engine_room
 test_unreachable_or_stale_input_keeps_the_ledger_and_recovers
 test_partial_prior_window_skips_regressions_and_is_a_coverage_gap
 test_empty_prior_test_window_raises_no_new_entrant_and_is_a_coverage_gap
+test_partial_prior_test_window_raises_no_new_entrant_and_is_a_coverage_gap
 test_rerun_writes_identical_bytes
 test_rubric_thresholds_and_bad_values
 test_registry_line_is_checked
