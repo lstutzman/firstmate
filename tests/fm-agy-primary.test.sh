@@ -753,6 +753,7 @@ SH
   rm -f "$dir/state/host-ran"
   sleep 30 &
   other=$!
+  fm_test_await_exec "$other" "sleep 30" || fail "fixture sleeper $other never exec'd"
   printf '%s\n' "$other" > "$dir/state/.lock"
   identity=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2"' _ "$ROOT" "$other")
   : > "$dir/state/release-arm"

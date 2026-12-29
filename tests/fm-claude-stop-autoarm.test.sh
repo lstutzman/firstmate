@@ -306,22 +306,6 @@ watcher_identity() {
   FM_STATE_OVERRIDE="$dir/state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$dir/bin/fm-wake-lib.sh" "$pid"
 }
 
-# `cmd &` returns at fork, before the child execs cmd, so a pid identity read at
-# once can record the forked shell's command line (or, on Linux, the empty one
-# seen mid-exec) and never match a later recompute of the same live pid. Block
-# until ps reports the exec'd command line before reading an identity; the
-# bound only turns a child that never execs into a failure. Exported so the
-# probes' `bash -c` shells can call it.
-await_exec() {  # <pid> <expected command line>
-  local i=0
-  until [ "$(ps -o args= -p "$1" 2>/dev/null)" = "$2" ]; do
-    [ "$i" -lt 200 ] || return 1
-    sleep 0.05
-    i=$((i + 1))
-  done
-}
-export -f await_exec
-
 record_watcher_lock() {
   local dir=$1 pid=$2 identity=$3 root bin_dir
   root=$dir
@@ -552,7 +536,7 @@ test_actionable_close_with_live_successor_rewakes_once() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
-  await_exec "$pid" "sleep 60" || fail "the live watcher sleeper never exec'd"
+  fm_test_await_exec "$pid" "sleep 60" || fail "the live watcher sleeper never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || fail "could not identify live successor for actionable close"
   record_watcher_lock "$dir" "$pid" "$identity"
   touch "$dir/state/.last-watcher-beat"
@@ -847,7 +831,7 @@ test_benign_cycle_end_with_live_watcher_is_silent() {
   write_arm_fixture "$dir" benign-live
   sleep 60 &
   pid=$!
-  await_exec "$pid" "sleep 60" || fail "the live watcher sleeper never exec'd"
+  fm_test_await_exec "$pid" "sleep 60" || fail "the live watcher sleeper never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || fail "could not identify live watcher holder for benign close"
   record_watcher_lock "$dir" "$pid" "$identity"
   touch "$dir/state/.last-watcher-beat"
@@ -877,7 +861,7 @@ test_positive_recovery_budget_contention_preserves_episode() {
   write_arm_fixture "$dir" benign-live
   sleep 60 &
   pid=$!
-  await_exec "$pid" "sleep 60" || fail "the live watcher sleeper never exec'd"
+  fm_test_await_exec "$pid" "sleep 60" || fail "the live watcher sleeper never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || fail "could not identify live watcher holder for recovery contention"
   record_watcher_lock "$dir" "$pid" "$identity"
   touch "$dir/state/.last-watcher-beat"
@@ -914,7 +898,7 @@ test_owner_mutex_contention_preserves_failure_episode_reset() {
   write_arm_fixture "$dir" reset-boundary
   sleep 60 &
   watcher=$!
-  await_exec "$watcher" "sleep 60" || fail "the live watcher sleeper never exec'd"
+  fm_test_await_exec "$watcher" "sleep 60" || fail "the live watcher sleeper never exec'd"
   watcher_id=$(watcher_identity "$dir" "$watcher") || fail "could not identify reset-contention watcher"
   record_watcher_lock "$dir" "$watcher" "$watcher_id"
   touch "$dir/state/.last-watcher-beat"
@@ -1476,7 +1460,7 @@ test_fresh_arming_claim_with_stale_beacon_is_never_reclaimed() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
-  await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
+  fm_test_await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
   record_autoarm_owner "$dir" "$pid"
   record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=%s\n' "$pid" "$(date +%s)" \
@@ -1581,7 +1565,7 @@ test_identity_matched_arming_claim_is_never_reclaimed() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
-  await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
+  fm_test_await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
   record_autoarm_owner "$dir" "$pid"
   record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
   record_autoarm_epoch "$dir" 464 "$pid" arming
@@ -1628,7 +1612,7 @@ test_stuck_live_legacy_owner_is_retired_and_reclaimed() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
-  await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
+  fm_test_await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
   record_autoarm_owner "$dir" "$pid"
   record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
   record_autoarm_epoch "$dir" 464 "$pid" arming
@@ -1654,7 +1638,7 @@ test_stopped_legacy_owner_is_reclaimed_with_term_pending() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
-  await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
+  fm_test_await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
   record_autoarm_owner "$dir" "$pid"
   record_autoarm_owner_identity "$dir" "$pid" || fail "could not record a claim pid-identity"
   record_autoarm_epoch "$dir" 464 "$pid" arming
@@ -1710,7 +1694,7 @@ test_open_generation_claim_defers_without_any_lock() {
         printf "%s\n" "$$" > "$FM_HOME/state/.lock"
         sleep 60 &
         owner=$!
-        await_exec "$owner" "sleep 60" || exit 97
+        fm_test_await_exec "$owner" "sleep 60" || exit 97
         identity=$(. "$FM_HOME/bin/fm-wake-lib.sh"; fm_pid_identity "$owner") || exit 97
         printf "epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n" "$owner" "$identity" \
           > "$FM_HOME/state/.claude-autoarm-epoch"
@@ -1739,7 +1723,7 @@ test_stuck_generation_claim_is_superseded_and_rearms() {
   write_arm_fixture "$dir" actionable
   sleep 60 &
   pid=$!
-  await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
+  fm_test_await_exec "$pid" "sleep 60" || fail "the claim owner sleeper never exec'd"
   record_autoarm_v2_claim "$dir" 464 "$pid" arming "$pid" || fail "could not record a v2 claim"
   touch -t 202001010000 "$dir/state/.claude-autoarm-epoch"
   touch -t 202001010000 "$dir/state/.last-watcher-beat"
@@ -1923,9 +1907,9 @@ test_recycled_bridge_claim_stays_open_on_session_id_match() {
         other=$!
         sleep 61 &
         predecessor=$!
-        await_exec "$owner" "sleep 60" || exit 97
-        await_exec "$other" "sleep 60" || exit 97
-        await_exec "$predecessor" "sleep 61" || exit 97
+        fm_test_await_exec "$owner" "sleep 60" || exit 97
+        fm_test_await_exec "$other" "sleep 60" || exit 97
+        fm_test_await_exec "$predecessor" "sleep 61" || exit 97
         identity=$(fm_pid_identity "$owner") || exit 97
         lock_identity=$(fm_pid_identity "$other") || exit 97
         if [ "$4" != current ]; then
@@ -1980,7 +1964,7 @@ test_claim_without_numeric_session_lock_is_not_open() {
         . "$1/bin/fm-wake-lib.sh"
         sleep 60 &
         owner=$!
-        await_exec "$owner" "sleep 60" || exit 97
+        fm_test_await_exec "$owner" "sleep 60" || exit 97
         identity=$(fm_pid_identity "$owner") || exit 97
         printf "epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n" "$owner" "$identity" \
           > "$1/state/.claude-autoarm-epoch"

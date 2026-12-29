@@ -513,6 +513,7 @@ test_watcher_exits_when_its_park_owner_is_gone() {
   rm -f "$home/state/fixture-task.meta"
   sleep 60 &
   owner=$!
+  fm_test_await_exec "$owner" "sleep 60" || fail "fixture sleeper $owner never exec'd"
   identity=$(fm_test_pid_identity "$owner") || fail "could not read the owner's identity"
   FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     FM_CODEX_PARK_OWNER_PID="$owner" FM_CODEX_PARK_OWNER_IDENTITY="$identity" \
@@ -678,8 +679,7 @@ test_resume_reregistration_refuses_unsafe_states() {
   local home out foreign case_name
   "$FAKE_CODEX" -c 'exec sleep 60' &
   foreign=$!
-  sleep 0.2
-  kill -0 "$foreign" 2>/dev/null || fail "fixture: the foreign codex did not start"
+  fm_test_await_exec "$foreign" "$FAKE_CODEX -c exec sleep 60" || fail "fixture: the foreign codex did not start"
   for case_name in foreign-owner unsupported latched foreign-originator; do
     home=$(make_home "resume-refuse-$case_name" opted-in)
     printf 'wake\n' > "$home/arm-mode"
@@ -743,8 +743,7 @@ test_competing_resume_waits_for_the_lock_claim() {
   local home out foreign
   "$FAKE_CODEX" -c 'exec sleep 60' &
   foreign=$!
-  sleep 0.2
-  kill -0 "$foreign" 2>/dev/null || fail "fixture: the foreign codex did not start"
+  fm_test_await_exec "$foreign" "$FAKE_CODEX -c exec sleep 60" || fail "fixture: the foreign codex did not start"
   home=$(make_home resume-competing opted-in)
   out=$(under_codex "$home" "$STALE_PARK"'
     sed -n 2p "$FM_HOME/state/.codex-park-session" > "$FM_HOME/anchor-before"

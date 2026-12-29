@@ -355,6 +355,7 @@ test_hook_silent_with_live_lock_and_fresh_beacon() {
   : > "$dir/state/task1.meta"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -377,6 +378,7 @@ test_hook_non_claude_health_ignores_claude_budget_contention() {
   : > "$dir/state/task1.meta"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -424,6 +426,7 @@ test_hook_blocks_with_live_lock_and_stale_beacon() {
   : > "$dir/state/task1.meta"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -585,6 +588,7 @@ test_hook_secondmate_reinvoke_recovery_loop() {
   : > "$dir/state/child1.meta"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -1759,6 +1763,7 @@ test_hook_claude_mode_blocks_on_stuck_arming_claim() {
   : > "$dir/state/task2.meta"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_autoarm_owner "$dir" "$pid"
   identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
   printf '%s\n' "$identity" > "$dir/state/.claude-autoarm.lock/pid-identity"
@@ -1784,6 +1789,7 @@ test_hook_claude_mode_allows_on_open_generation_claim() {
   printf '%s\n' "$$" > "$dir/state/.lock"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n' "$pid" "$identity" \
     > "$dir/state/.claude-autoarm-epoch"
@@ -1807,6 +1813,7 @@ test_hook_claude_mode_blocks_on_stuck_generation_claim() {
   : > "$dir/state/task2.meta"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(fm_test_pid_identity "$pid") || fail "could not compute a claim pid-identity"
   printf 'epoch=464 owner_pid=%s outcome=arming updated_at=1\n%s\n' "$pid" "$identity" \
     > "$dir/state/.claude-autoarm-epoch"
@@ -1908,6 +1915,7 @@ test_hook_claude_mode_integrated_monotonic_fail_open() {
 
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -1983,6 +1991,7 @@ test_hook_claude_mode_frozen_epoch_reaches_bounded_fail_open() {
   # healthy watcher still lets the stop through and clears the whole episode.
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -2037,6 +2046,7 @@ test_hook_claude_mode_recovery_contention_is_not_ordinary_allow() {
   : > "$dir/state/.claude-autoarm-failure-alarmed"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || fail "could not identify recovery-contention watcher"
   record_watcher_lock "$dir" "$pid" "$identity"
   touch "$dir/state/.last-watcher-beat"
@@ -2073,6 +2083,7 @@ test_hook_claude_mode_concurrent_recovery_resets_are_idempotent() {
   : > "$dir/state/.claude-autoarm-failure-alarmed"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || fail "could not identify concurrent recovery watcher"
   record_watcher_lock "$dir" "$pid" "$identity"
   touch "$dir/state/.last-watcher-beat"
@@ -2249,6 +2260,7 @@ SH
   printf '#!/usr/bin/env bash\nprintf '"'"'watcher: FAILED - persistent fixture failure\\n'"'"'\nexit 1\n' > "$dir/bin/fm-watch-arm.sh"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || fail "could not identify recovery watcher"
   record_watcher_lock "$dir" "$pid" "$identity"
   touch "$dir/state/.last-watcher-beat"
@@ -2407,6 +2419,7 @@ test_hook_claude_mode_allow_resets_budget() {
   : > "$dir/state/.claude-autoarm-failure-alarmed"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   identity=$(watcher_identity "$dir" "$pid") || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -2615,6 +2628,7 @@ test_hook_away_daemon_allows_between_watcher_cycles() {
   dir=$(make_away_home_between_cycles "$TMP_ROOT/hook-afk-daemon-live")
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_daemon_lock "$dir" "$pid" || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -2638,6 +2652,7 @@ test_hook_away_daemon_allows_over_dead_watcher_lock() {
   record_watcher_lock "$dir" "$dead" "dead watcher identity"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_daemon_lock "$dir" "$pid" || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -2693,6 +2708,7 @@ test_hook_away_mode_blocks_on_stale_beacon() {
   touch -t 202001010000 "$dir/state/.last-watcher-beat"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_daemon_lock "$dir" "$pid" || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -2712,6 +2728,7 @@ test_hook_daemon_lock_is_ignored_without_away_mode() {
   rm -f "$dir/state/.afk"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_daemon_lock "$dir" "$pid" || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -2739,6 +2756,7 @@ test_hook_away_daemon_allows_beacon_within_poll_derived_grace() {
   dir=$(make_away_home_between_cycles "$TMP_ROOT/hook-afk-poll-grace-healthy")
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_daemon_lock "$dir" "$pid" || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -2773,6 +2791,7 @@ test_hook_away_daemon_blocks_beacon_older_than_poll_derived_grace() {
   dir=$(make_away_home_between_cycles "$TMP_ROOT/hook-afk-poll-grace-stale")
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_daemon_lock "$dir" "$pid" || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -2796,6 +2815,7 @@ test_hook_no_afk_ignores_poll_derived_grace() {
   rm -f "$dir/state/.afk"
   sleep 60 &
   pid=$!
+  fm_test_await_exec "$pid" "sleep 60" || fail "fixture sleeper $pid never exec'd"
   record_daemon_lock "$dir" "$pid" || {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
