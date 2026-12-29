@@ -60,8 +60,10 @@
 # Punctuation around a PR URL in that line and a #fragment after it are ignored.
 # A candidate is a task record that is not a
 # secondmate or scout and has no pr= line, has the reported pr= but no valid
-# published poll, or has a pr= that its status log named and the reported PR now
-# replaces; a pr= the log never named is the supervisor's own choice and stays,
+# published poll, has the reported pr= and a valid poll but a merge handoff
+# withheld for a steer (state/<task>.merge-handoff-withheld) that a newer done
+# line has cleared, or has a pr= that its status log named and the reported PR
+# now replaces; a pr= the log never named is the supervisor's own choice and stays,
 # and a merged or retired pr= is never replaced. Each candidate is recorded
 # through the ordinary path above, so every refusal still applies. A refusal
 # queues a check wake and prints one line naming the task, the URL, and the
