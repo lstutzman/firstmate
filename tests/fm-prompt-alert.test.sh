@@ -135,6 +135,42 @@ test_concurrent_deliveries_of_a_later_prompt_alert_once() {
   pass "concurrent deliveries of a later identical prompt send one alert"
 }
 
+# FLEET-1064: uutils coreutils 0.10.0 mkdir can report success to several
+# concurrent callers of one path, so the claim must not trust the system mkdir.
+# This stub is the deterministic worst case: a claim (no -p) exits 0 without
+# creating anything, so every delivery that trusted it would alert, on any host.
+test_claim_does_not_trust_a_non_atomic_system_mkdir() {
+  local stub="$TMP_ROOT/lying-mkdir" round i count
+  mkdir -p "$stub"
+  cat > "$stub/mkdir" <<'EOF'
+#!/bin/sh
+case " $* " in *" -p "*) exec /bin/mkdir "$@" ;; esac
+exit 0
+EOF
+  chmod +x "$stub/mkdir"
+  PATH="$stub:$PATH" mkdir "$TMP_ROOT/lying-probe" && [ ! -e "$TMP_ROOT/lying-probe" ] \
+    || fail "the stub mkdir does not report a claim it never made; the test would be vacuous"
+  prepare_case lying-mkdir
+  : > "$CASE_CONFIG/primary-prompt-alert"
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" PATH="$stub:$PATH" \
+    || fail "first prompt failed under the stub mkdir"
+  payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" PATH="$stub:$PATH" \
+    || fail "repeat prompt failed under the stub mkdir"
+  count=$(alert_count)
+  [ "$count" -eq 1 ] || fail "a repeat under a non-atomic mkdir sent $count alerts, want 1"
+  for round in 1 2 3; do
+    touch -t 200001010000 "$CASE_STATE/.primary-prompt-alert"/*/*
+    : > "$RECORD"
+    for i in 1 2 3 4 5 6 7 8; do
+      payload | invoke_hook "$PRIMARY" "$CASE_STATE" "$CASE_CONFIG" PATH="$stub:$PATH" &
+    done
+    wait
+    count=$(alert_count)
+    [ "$count" -eq 1 ] || fail "round $round: concurrent deliveries under a non-atomic mkdir sent $count alerts, want 1"
+  done
+  pass "the claim stays single-winner when the system mkdir is not atomic"
+}
+
 assert_silent_output() {
   local label=$1
   [ ! -s "$OUT" ] || fail "$label wrote stdout: $(cat "$OUT")"
@@ -246,6 +282,7 @@ fm_test_run \
   test_absent_config_sends_nothing \
   test_enabled_sends_one_alert_per_prompt \
   test_concurrent_deliveries_of_a_later_prompt_alert_once \
+  test_claim_does_not_trust_a_non_atomic_system_mkdir \
   test_other_callers_stay_silent \
   test_alert_title_names_the_permission_prompt \
   test_rex_markers_alert_the_primary_pane \
