@@ -21,8 +21,9 @@
 # same tool. A repeat of one session_id + message pair therefore stays quiet only
 # for 5 seconds, which is shorter than the roughly 6 seconds Claude waits before
 # it notifies. Each alert first claims the next numbered directory under
-# state/.primary-prompt-alert/<pair>/. No claim is removed or reused, so two
-# deliveries of one prompt cannot both send.
+# state/.primary-prompt-alert/<pair>/ with fm_atomic_mkdir (bin/fm-atomic-lib.sh
+# owns why the system mkdir is not trusted). No claim is removed or reused, so
+# two deliveries of one prompt cannot both send.
 #
 # Delivery is one executed call:
 #   fm-supervise-daemon.sh --emit-alarm <summary> <marker>
@@ -44,6 +45,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-hook-host-lib.sh" || exit 0
 # shellcheck source=bin/fm-lock-lib.sh
 . "$SCRIPT_DIR/fm-lock-lib.sh" || exit 0
+# shellcheck source=bin/fm-atomic-lib.sh
+. "$SCRIPT_DIR/fm-atomic-lib.sh" || exit 0
 
 usage() {
   cat <<'EOF'
@@ -114,7 +117,7 @@ if mtime=$(fm_lock_path_mtime "$record/$last") && [ "$last" -gt 0 ] \
   exit 0
 fi
 claim="$record/$((last + 1))"
-mkdir "$claim" 2>/dev/null || exit 0
+fm_atomic_mkdir "$claim" 2>/dev/null || exit 0
 
 summary='Claude primary is waiting on a permission prompt'
 "$SCRIPT_DIR/fm-supervise-daemon.sh" --emit-alarm "$summary" "$claim" >/dev/null 2>&1 || true

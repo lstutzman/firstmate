@@ -376,15 +376,17 @@ test_ring_reason_never_carries_the_steer_body() {
 # Two rings typing into one composer at once interleave their keystrokes, so
 # each fails its own pre-send or payload check and neither doorbell lands (the
 # live Herdr failure behind "doorbell did not reach"). The ring serializes on
-# the task's inbox. The stub submit flags any overlap; running the unlocked
-# core concurrently proves the harness can see the overlap at all.
+# the task's inbox. The stub submit flags any overlap through an fm_atomic_mkdir
+# claim, because the system mkdir is not atomic on every host (FLEET-1064);
+# running the unlocked core concurrently proves the harness can see the overlap.
 ring_overlap_probe() {  # <function> <record> <mark-dir> <out-file>
   RING_FN=$1 RING_MARK=$3 bash -c '
     . "$1"
+    . "${1%/*}/fm-atomic-lib.sh"
     fm_backend_agent_state() { echo alive; }
     fm_backend_composer_state() { echo empty; }
     fm_backend_send_text_submit() {
-      if ! mkdir "$RING_MARK/busy" 2>/dev/null; then : > "$RING_MARK/overlap"; fi
+      if ! fm_atomic_mkdir "$RING_MARK/busy" 2>/dev/null; then : > "$RING_MARK/overlap"; fi
       sleep 1.5
       rmdir "$RING_MARK/busy" 2>/dev/null
       printf empty
