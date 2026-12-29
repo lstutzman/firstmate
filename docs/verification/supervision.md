@@ -1218,3 +1218,98 @@ The successor's extra count pushed Stop 2 past the fixture's clean-close thresho
 The fixture now records a call carrying `FM_WATCH_PREDECESSOR_ARM_PID` to `state/successor-ran`, the test asserts exactly two successors, and `claude -p` reads stdin from `/dev/null` so its stderr warning no longer breaks the transcript parse.
 With those changes the same command passed on Claude Code 2.1.332 with two foreground cycles and two successors.
 A rerun of that command at 2a03b5e5 also passed the check that each successor names its closed arm's pid as its predecessor.
+
+## Supervision host exit probe without a child process (2026-12-29)
+
+Upstream 91dc76507 replaces the parked host's one-second `sleep` exit probe with a half-second timed `read` on a private FIFO, which starts no process.
+Upstream pairs that read with a `stop_on_signal` trap that defers a stop until the read returns.
+The fork keeps bash's own fatal-signal path for HUP and TERM (`trap - HUP TERM`, #447), so the fork took upstream's refresh latch and `refresh_process` return codes but not the FIFO probe.
+
+The check ran on 2026-12-29 with GNU bash 5.3.9 on Linux.
+It applied the patch below to `bin/fm-supervision-host.sh` at 6e127a0b, which is upstream's `probe_interval` and `open_probe_fd` with the fork's 3-second POLL and one-second readiness interval, without `stop_on_signal`.
+It then ran `test_parked_host_stopped_by_a_signal_cleans_up` from `tests/fm-supervision-host.test.sh`, which stops three hosts with TERM and three with HUP while they wait for their arm's close.
+
+```diff
+diff --git a/bin/fm-supervision-host.sh b/bin/fm-supervision-host.sh
+index fe7346eb..7332cbe8 100755
+--- a/bin/fm-supervision-host.sh
++++ b/bin/fm-supervision-host.sh
+@@ -682,6 +682,37 @@ mark_engine_compacted() {  # <ended>
+   fi
+ }
+ 
++# Half-second waits for the arm-exit probe. On Bash 4.1 and later a read with a
++# fractional timeout waits on a FIFO that nothing writes, opened read-write so
++# the open never blocks and the read never sees end of file, and starts no
++# process. Bash 3.2 has only whole-second read timeouts and keeps the child
++# sleep, as does any read that returns before its timeout, so the probe never
++# spins.
++PROBE_FD=
++PROBE_OPENED=0
++probe_interval() {
++  if [ "$PROBE_OPENED" -eq 0 ]; then
++    PROBE_OPENED=1
++    open_probe_fd
++  fi
++  if [ -n "$PROBE_FD" ]; then
++    read -r -t 0.5 -u "$PROBE_FD" _ 2>/dev/null
++    [ "$?" -le 128 ] || return 0
++  fi
++  sleep 0.5
++}
++
++open_probe_fd() {
++  local dir
++  [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; } || return 0
++  dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-supervision-host-probe.XXXXXX" 2>/dev/null) || return 0
++  if mkfifo "$dir/probe" 2>/dev/null; then
++    { exec {PROBE_FD}<>"$dir/probe"; } 2>/dev/null || PROBE_FD=
++  fi
++  rm -f "$dir/probe" 2>/dev/null
++  rmdir "$dir" 2>/dev/null || true
++}
++
+ # Wait for the current arm to close. Returns 0 with ARM_TEXT set,
+ # or 1 when the park boundary arrives first.
+ await_close() {
+@@ -701,15 +732,14 @@ await_close() {
+     [ "$READY_PENDING" -eq 0 ] || stream_ready_line
+     boundary_reached && return 1
+     warm_compact_tick
+-    # Probe the arm's exit once a second between POLL-cadence checks. Until the
++    # Probe the arm's exit twice a second between POLL-cadence checks. Until the
+     # first status line has streamed, return to the outer checks after each
+-    # probe so readiness still reaches the caller within about a second. A
+-    # child sleep, not a timed read: bash's own HUP and TERM path can abort or
+-    # hang when it runs the EXIT trap from inside a timed read.
+-    i=$POLL
+-    [ "$READY_PENDING" -eq 0 ] || i=1
++    # second of probes so readiness still reaches the caller within about a
++    # second.
++    i=$((POLL * 2))
++    [ "$READY_PENDING" -eq 0 ] || i=2
+     while [ "$i" -gt 0 ] && fm_pid_alive "$ARM_PID"; do
+-      sleep 1
++      probe_interval
+       i=$((i - 1))
+     done
+   done
+```
+
+### Observed
+
+Both runs failed on a HUP stop with exit 134 (SIGABRT) instead of 129:
+
+```text
+not ok - park-stop HUP-3: the stopped host must exit with the signal's code: expected exit 129, got 134
+not ok - park-stop HUP-2: the stopped host must exit with the signal's code: expected exit 129, got 134
+```
+
+A standalone script with the same traps, an EXIT trap that runs command substitutions, and the same FIFO read loop also stopped once on TERM without exiting: the shell sat in `do_wait` with no child and never ran its EXIT trap.
+With the one-second `sleep` probe, the same host test passes.
+
+### Not checked, so not claimed
+
+- Bash versions other than 5.3.9, and macOS.
+- How often the abort happens. The test stops at its first failure: the first run failed on the third HUP host after two passed, the second on the second HUP host after one passed, and the TERM hosts were not checked in either run.
+

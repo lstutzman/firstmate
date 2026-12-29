@@ -704,8 +704,10 @@ await_close() {
     # Probe the arm's exit once a second between POLL-cadence checks. Until the
     # first status line has streamed, return to the outer checks after each
     # probe so readiness still reaches the caller within about a second. A
-    # child sleep, not a timed read: bash's own HUP and TERM path can abort or
-    # hang when it runs the EXIT trap from inside a timed read.
+    # child sleep, not upstream's timed FIFO read: under the default HUP and
+    # TERM disposition below, a host stopped inside that read aborted (exit
+    # 134) instead of exiting 129 or 143 (docs/verification/supervision.md,
+    # "Supervision host exit probe without a child process").
     i=$POLL
     [ "$READY_PENDING" -eq 0 ] || i=1
     while [ "$i" -gt 0 ] && fm_pid_alive "$ARM_PID"; do

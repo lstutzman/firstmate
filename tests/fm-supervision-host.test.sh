@@ -264,8 +264,9 @@ test_arm_that_disappears_ends_the_wait() {
 
 # A stop that lands in the wait for the arm's close must run the whole cleanup:
 # the exit code is 128 plus the signal number, and no host state file remains.
-# A timed read in that wait makes bash's own HUP and TERM path abort or hang in
-# the EXIT trap, and only for some stops, so each signal stops three hosts at
+# With upstream's timed FIFO read in that wait, bash's own HUP and TERM path
+# aborted for some stops (docs/verification/supervision.md, "Supervision host
+# exit probe without a child process"), so each signal stops three hosts at
 # different moments of the probe.
 test_parked_host_stopped_by_a_signal_cleans_up() {
   local home host_pid signal want f i
