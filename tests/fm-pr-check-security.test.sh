@@ -2403,6 +2403,86 @@ SH
   pass "fm-pr-check hands a ready PR to its project's merger home once per head, and never with no merger, from the merger, or while held"
 }
 
+# The merge handoff waits while a steer sent after the task's latest done line
+# is in its inbox: the supervisor saw a problem the worker has not answered yet.
+# The wait lasts until a newer done line, and the watcher's own job-wait notice
+# is no steer. Withheld, the PR stays registered and a later scan hands it off.
+write_steer_record() {  # <dir> <task> <name> <epoch> <body> [pending]
+  local dir=$1 id=$2 name=$3 epoch=$4 body=$5 box
+  box="$dir/home/state/$id.inbox"
+  [ "${6:-}" = pending ] || box="$box/handled"
+  mkdir -p "$box"
+  { printf 'schema=fm-task-inbox.v1\nat=%s\nbody-terminator=1\n--\n%s\n' \
+      "$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$epoch" +%Y-%m-%dT%H:%M:%SZ)" "$body"; } \
+    > "$box/$name.msg"
+}
+
+steer_handoff_case() {  # <name> -> dir; a task done at epoch 1798561000, merger=slarti
+  local dir
+  dir=$(make_case "$1")
+  write_task_meta "$dir"
+  seed_secondmate_home "$dir"
+  fm_test_tasks_toml "$dir/home/.tasks.toml"
+  printf '%s\n' '## In flight' '' '## Queued' '' '## Done' > "$dir/home/data/backlog.md"
+  printf '%s\n' '- project [no-mistakes +yolo merger=slarti] - fixture (added 2026-01-01)' > "$dir/home/data/projects.md"
+  printf '%s\n' 'done [at=1798561000]: PR https://github.com/o/r/pull/41 checks green' > "$dir/home/state/task-a.status"
+  printf '%s' "$dir"
+}
+
+test_steer_after_done_withholds_the_merger_handoff() {
+  local dir state replies tasks_path
+  tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
+  tasks_path=$(dirname "$tasks_path"):$(dirname "$(command -v node)")
+  dir=$(steer_handoff_case steer-after-done)
+  state="$dir/home/state"
+  replies="$state/parent-replies.status"
+  handoffs() { grep -c 'merge-handoff-41' "$replies" 2>/dev/null || true; }
+  write_steer_record "$dir" task-a 001 1798561077 'The flag is on in production. Re-read it and fix the brief.'
+
+  BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" scan >/dev/null 2>"$dir/err" \
+    || fail "steer-handoff: the scan failed: $(cat "$dir/err")"
+  grep -qxF 'pr=https://github.com/o/r/pull/41' "$state/task-a.meta" || fail "steer-handoff: the PR was not registered"
+  [ "$(handoffs)" -eq 0 ] || fail "steer-handoff: a steer after the done line did not withhold the handoff"
+  BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" scan >/dev/null 2>&1 || fail "steer-handoff: the second scan failed"
+  [ "$(handoffs)" -eq 0 ] || fail "steer-handoff: a later scan handed off while the steer is still newer"
+
+  printf '%s\n' 'done [at=1798561200]: PR https://github.com/o/r/pull/41 checks green' >> "$state/task-a.status"
+  BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" scan >/dev/null 2>"$dir/err" \
+    || fail "steer-handoff: the scan after a new done line failed: $(cat "$dir/err")"
+  [ "$(handoffs)" -eq 1 ] || fail "steer-handoff: a newer done line did not release the withheld handoff: $(cat "$replies" 2>/dev/null)"
+  BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" scan >/dev/null 2>&1 || fail "steer-handoff: the last scan failed"
+  [ "$(handoffs)" -eq 1 ] || fail "steer-handoff: the released handoff was sent twice"
+  pass "fm-pr-check withholds the merger handoff while a steer is newer than the done line, then hands off after a newer done"
+}
+
+test_done_after_steer_hands_off_to_the_merger() {
+  local dir replies tasks_path
+  tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
+  tasks_path=$(dirname "$tasks_path"):$(dirname "$(command -v node)")
+  dir=$(steer_handoff_case done-after-steer)
+  replies="$dir/home/state/parent-replies.status"
+  write_steer_record "$dir" task-a 001 1798560900 'Check the flag before you finish.'
+  BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" task-a https://github.com/o/r/pull/41 >/dev/null 2>"$dir/err" \
+    || fail "done-after-steer: registering failed: $(cat "$dir/err")"
+  [ "$(grep -c 'merge-handoff-41' "$replies" 2>/dev/null || true)" -eq 1 ] \
+    || fail "done-after-steer: a steer older than the done line withheld the handoff"
+  pass "fm-pr-check hands off when the done line is newer than the last steer"
+}
+
+test_watcher_notice_after_done_does_not_withhold_the_handoff() {
+  local dir replies tasks_path
+  tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
+  tasks_path=$(dirname "$tasks_path"):$(dirname "$(command -v node)")
+  dir=$(steer_handoff_case notice-after-done)
+  replies="$dir/home/state/parent-replies.status"
+  write_steer_record "$dir" task-a 001 1798561077 "Your declared job wait is over: /tmp/job.log ends with 'DONE'. Carry on; for a new job, write a new paused --wait-job line."
+  BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" task-a https://github.com/o/r/pull/41 >/dev/null 2>"$dir/err" \
+    || fail "notice-after-done: registering failed: $(cat "$dir/err")"
+  [ "$(grep -c 'merge-handoff-41' "$replies" 2>/dev/null || true)" -eq 1 ] \
+    || fail "notice-after-done: the watcher's job-wait notice withheld the handoff"
+  pass "fm-pr-check ignores the watcher's job-wait notice when deciding to withhold the handoff"
+}
+
 # Builds a secondmate home with a local parent route whose parent records slarti
 # as a secondmate, and a stub fm-send that logs its argument count, FM_HOME and
 # arguments to FM_TEST_SEND_LOG and FM_STATE_OVERRIDE and FM_SEND_REMOTE_BUDGET
@@ -6772,6 +6852,9 @@ test_watcher_sweep_records_a_reported_pr
 test_valid_recording_and_merge_derivation
 test_ready_time_is_recorded_once_per_pr
 test_ready_pr_is_handed_to_its_merger_once_per_head
+test_steer_after_done_withholds_the_merger_handoff
+test_done_after_steer_hands_off_to_the_merger
+test_watcher_notice_after_done_does_not_withhold_the_handoff
 test_ready_pr_handoff_goes_straight_to_the_merger_inbox
 test_handoff_refuses_without_exact_head_receipt_and_marker
 test_scan_handoff_to_a_hung_merger_falls_back_inside_the_bound

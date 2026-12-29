@@ -4713,7 +4713,7 @@ fi
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
 teardown_retire_status "$STATE" "$ID" || exit 1
 fm_wake_queue_prune_task "$STATE" "$ID" "$T" 2>/dev/null || true
-rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" "$STATE/$ID.merge-handoff" "$STATE/$ID.nm-released" \
+rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" "$STATE/$ID.merge-handoff" "$STATE/$ID.merge-handoff-withheld" "$STATE/$ID.nm-released" \
   "$STATE/$ID.park-attempt" "$STATE/$ID.park-report" "$STATE/$ID.park-log" \
   "$STATE/$ID.idle-stop" "$STATE/$ID.idle-stop-attempt" "$STATE/$ID.idle-stop-steer" \
   "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \

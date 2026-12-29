@@ -250,6 +250,25 @@ pr_check_release_sweep() {
   done
 }
 
+# 0 when task <id>'s steering inbox holds a steer written after its latest done
+# line, so the supervisor has told the worker something its done line does not
+# answer. The watcher's own job-wait notice is no steer (fm_office_steer_after in
+# bin/fm-office-authority-lib.sh: its body opens with a fixed sentence, because a
+# record carries no sender); any unhandled record counts. A done line with no
+# readable time withholds nothing, so the handoff waits only on what it can read.
+pr_check_steer_after_done() {  # <id>
+  local status="$STATE/$1.status" line done_at
+  if ! declare -F fm_office_inbox_quiet_since >/dev/null; then
+    # shellcheck source=bin/fm-office-authority-lib.sh
+    . "$SCRIPT_DIR/fm-office-authority-lib.sh"
+  fi
+  [ -f "$status" ] && [ ! -L "$status" ] && [ -r "$status" ] || return 1
+  line=$(grep -E '^[[:space:]]*done([[:space:]:[]|$)' "$status" 2>/dev/null | tail -n 1) || return 1
+  [ -n "$line" ] || return 1
+  done_at=$(status_line_at_epoch "$line") || return 1
+  ! fm_office_inbox_quiet_since "$STATE" "$1" "$done_at"
+}
+
 pr_check_scan() {
   local budget start meta id kind url recorded replaces left refused timed_out marker note line err rc tmp candidates='' cursor_file cursor
   local refresh_deadline attempted now
@@ -270,7 +289,11 @@ pr_check_scan() {
     pr_check_pr_retired "$id" "$recorded" && continue
     replaces=
     if [ "$recorded" = "$url" ]; then
-      ! fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh" || continue
+      if fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh"; then
+        # A handoff withheld for a steer is owed again once a newer done line clears it.
+        [ -f "$STATE/$id.merge-handoff-withheld" ] && [ ! -L "$STATE/$id.merge-handoff-withheld" ] || continue
+        ! pr_check_steer_after_done "$id" || continue
+      fi
     elif [ -n "$recorded" ]; then
       fm_dod_status_names_pr "$STATE/$id.status" "$recorded" || continue
       replaces=$recorded
@@ -871,8 +894,10 @@ esac
 # last PR and head handed off, so re-registering the same head is silent and a
 # new head is announced once; it is written only after a successful delivery,
 # so an interrupted run announces again rather than never. A project this home
-# merges, a task held for the captain, and the merge-time re-record
-# (fm-pr-merge.sh prints its own handoff) hand nothing off.
+# merges, a task held for the captain, a task with a steer sent after its latest
+# done line (pr_check_steer_after_done; the scan retries it once a newer done
+# line clears it), and the merge-time re-record (fm-pr-merge.sh prints its own
+# handoff) hand nothing off.
 # pr_check_send_budget prints the FM_SEND_REMOTE_BUDGET for a handoff send. A
 # scan registration is killed at its scan bound, so its send gets half the time
 # left before FM_DOD_REFRESH_DEADLINE (fm-send may retry a lost transport once)
@@ -939,6 +964,14 @@ pr_check_merge_handoff() {
   if [ -f "$record" ] && [ ! -L "$record" ] && [ "$(cat "$record")" = "$sent" ]; then
     return 0
   fi
+  # A steer after the done line means the worker is not finished: keep the PR
+  # registered, send nothing, and leave a marker so the scan retries once a newer
+  # done line clears it.
+  if pr_check_steer_after_done "$ID"; then
+    printf '%s\n' "$sent" > "$STATE/$ID.merge-handoff-withheld" 2>/dev/null || true
+    return 0
+  fi
+  rm -f -- "$STATE/$ID.merge-handoff-withheld"
   line=$(status_stamp_line "$(fm_merge_handoff_line "$merger" "$URL")")
   rc=0
   dest=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || rc=$?
