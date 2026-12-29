@@ -155,6 +155,26 @@ test_long_poll_still_streams_readiness_and_hands_back_a_close_promptly() {
   pass "host: a long poll still streams readiness and hands a close back within the exit probe"
 }
 
+# An arm that disappears without printing a close ends the wait at the next
+# one-second probe, and the host passes the arm's result through exactly as
+# without the host.
+test_arm_that_disappears_ends_the_wait() {
+  local home arm
+  home=$(make_home arm-gone attended)
+  start_host "$home"
+  wait_until 150 grep -qs '^watcher: started ' "$home/host.out" || fail "arm-gone: the arm never reported"
+  arm=$(awk -F '\t' '$1 == "arm" { print $2; exit }' "$home/state/.supervision-host")
+  [ -n "$arm" ] || fail "arm-gone: no recorded arm"
+  kill -KILL "$arm"
+  wait_until 30 host_exited "$home" || fail "arm-gone: the host did not see its arm disappear within 3 seconds"
+  expect_code 0 "$(cat "$home/host.rc")" "a close without a wake must exit 0"
+  assert_re '	pass-through	a close without a wake' "$home/state/.supervision-host.log" \
+    "the ledger must record the close without a wake"
+  assert_no_re '^supervision-host' "$home/host.out" "a close without a wake must reach the owner as the arm printed it"
+  stop_home_processes "$home"
+  pass "host: an arm that disappears without a close ends the wait within a probe"
+}
+
 test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main() {
   local home first drained
   home=$(make_home attended-routine attended)
@@ -1100,6 +1120,7 @@ fm_test_run \
   test_handback_diagnostic_headers \
   test_park_probes_exit_each_second_and_refreshes_every_poll \
   test_long_poll_still_streams_readiness_and_hands_back_a_close_promptly \
+  test_arm_that_disappears_ends_the_wait \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
   test_term_inside_the_main_session_key_lookup_still_stops_the_host \
