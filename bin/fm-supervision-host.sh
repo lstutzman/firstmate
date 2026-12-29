@@ -196,7 +196,9 @@
 # 3.2), while durable timestamps still use epoch time. This is not a portable
 # monotonic-clock guarantee. Arm exit probes use ordinary 1-second child sleeps
 # within the POLL-cadence maintenance and boundary checks, and the first
-# status line is still checked after every probe until it streams; close
+# status line is still checked after every probe until it streams; the arm
+# identity refresh stops after the first one that succeeds once the arm has
+# printed. Close
 # observation and a shell-only caught signal may wait that interval plus
 # work/scheduling time, and the park boundary may be noticed up to one POLL
 # late. No stop-signal disposition changes.
@@ -338,17 +340,20 @@ record_process() {  # <role> <pid>
 
 # Re-record a process under its current identity. Safe only for this host's
 # own unreaped child, whose pid cannot be recycled: its first identity may have
-# been read between its fork and its exec.
+# been read between its fork and its exec. Returns 0 when the record now
+# matches the identity just read, 1 when it could not be read or rewritten.
 refresh_process() {  # <pid>
-  local pid=$1 identity tmp
-  [ -n "$pid" ] && [ -f "$HOST_RECORD" ] || return 0
+  local pid=$1 identity tmp rc=1
+  [ -n "$pid" ] && [ -f "$HOST_RECORD" ] || return 1
   identity=$(identity_of "$pid")
-  [ -n "$identity" ] || return 0
-  awk -F '\t' -v pid="$pid" -v id="$identity" '$2 == pid && $3 != id { found = 1 } END { exit !found }' "$HOST_RECORD" 2>/dev/null || return 0
-  tmp=$(mktemp "$HOST_RECORD.tmp.XXXXXX" 2>/dev/null) || return 0
+  [ -n "$identity" ] || return 1
+  awk -F '\t' -v pid="$pid" -v id="$identity" '$2 == pid && $3 != id { found = 1 } END { exit !found }' "$HOST_RECORD" 2>/dev/null
+  case $? in 0) ;; 1) return 0 ;; *) return 1 ;; esac
+  tmp=$(mktemp "$HOST_RECORD.tmp.XXXXXX" 2>/dev/null) || return 1
   awk -F '\t' -v OFS='\t' -v pid="$pid" -v id="$identity" '$2 == pid { $3 = id } { print }' "$HOST_RECORD" > "$tmp" 2>/dev/null \
-    && mv -f "$tmp" "$HOST_RECORD" 2>/dev/null
+    && mv -f "$tmp" "$HOST_RECORD" 2>/dev/null && rc=0
   rm -f "$tmp" 2>/dev/null || true
+  return "$rc"
 }
 
 forget_process() {  # <pid>
@@ -680,15 +685,27 @@ mark_engine_compacted() {  # <ended>
 # Wait for the current arm to close. Returns 0 with ARM_TEXT set,
 # or 1 when the park boundary arrives first.
 await_close() {
-  local i
+  local i settled=0
   while fm_pid_alive "$ARM_PID"; do
-    refresh_process "$ARM_PID"
+    # The arm's identity changes only when it execs, and its first output comes
+    # after its last exec (a failed exec prints and exits), so the first refresh
+    # that succeeds once output exists is the last one that could change the
+    # record.
+    if [ "$settled" -eq 0 ]; then
+      if [ -s "$ARM_OUT" ]; then
+        refresh_process "$ARM_PID" && settled=1
+      else
+        refresh_process "$ARM_PID"
+      fi
+    fi
     [ "$READY_PENDING" -eq 0 ] || stream_ready_line
     boundary_reached && return 1
     warm_compact_tick
     # Probe the arm's exit once a second between POLL-cadence checks. Until the
     # first status line has streamed, return to the outer checks after each
-    # probe so readiness still reaches the caller within about a second.
+    # probe so readiness still reaches the caller within about a second. A
+    # child sleep, not a timed read: bash's own HUP and TERM path can abort or
+    # hang when it runs the EXIT trap from inside a timed read.
     i=$POLL
     [ "$READY_PENDING" -eq 0 ] || i=1
     while [ "$i" -gt 0 ] && fm_pid_alive "$ARM_PID"; do

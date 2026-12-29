@@ -92,53 +92,140 @@ test_handback_diagnostic_headers() {
   pass "handback diagnostics print every section header"
 }
 
-# Record the host's own direct sleep and awk children: each sleep is one arm
-# exit probe, and each awk is one POLL-cadence identity refresh pass.
+# Record the host's own direct sleep children (arm exit probes) and its direct
+# awk children that take an id variable (arm identity refresh passes). While
+# $FM_HOME/fail-refresh exists, those refresh passes fail.
 install_park_cadence_probes() {  # <home>
-  local home=$1 tool real
-  for tool in sleep awk; do
-    real=$(command -v "$tool") || fail "park-cadence: $tool is not installed"
-    cat > "$home/fakebin/$tool" <<SH
+  local home=$1 real
+  real=$(command -v sleep) || fail "park-cadence: sleep is not installed"
+  cat > "$home/fakebin/sleep" <<SH
 #!/bin/bash
-pid=''
 if [ -f "\$FM_HOME/probe-host" ]; then
   IFS= read -r pid < "\$FM_HOME/probe-host" || true
-  if [ "\$PPID" = "\$pid" ]; then
-    printf '%s\\n' "\${1-}" >> "\$FM_HOME/park-$tool"
+  [ "\$PPID" != "\$pid" ] || printf '%s\\n' "\${1-}" >> "\$FM_HOME/park-sleep"
+fi
+exec "$real" "\$@"
+SH
+  real=$(command -v awk) || fail "park-cadence: awk is not installed"
+  cat > "$home/fakebin/awk" <<SH
+#!/bin/bash
+refresh=0 prev=''
+for arg in "\$@"; do
+  [ "\$prev" != -v ] || case "\$arg" in id=*) refresh=1 ;; esac
+  prev=\$arg
+done
+if [ "\$refresh" -eq 1 ] && [ -s "\$FM_HOME/state/.supervision-host" ]; then
+  host=\$("$real" -F '\\t' '\$1 == "host" { print \$2; exit }' "\$FM_HOME/state/.supervision-host")
+  if [ "\$PPID" = "\$host" ]; then
+    [ ! -f "\$FM_HOME/probe-host" ] || echo refresh >> "\$FM_HOME/park-awk"
+    [ ! -f "\$FM_HOME/fail-refresh" ] || exit 2
   fi
 fi
 exec "$real" "\$@"
 SH
-    chmod +x "$home/fakebin/$tool"
-  done
+  chmod +x "$home/fakebin/sleep" "$home/fakebin/awk"
 }
 
 ready_streamed() { grep -Eq '^watcher: (started|attached) ' "$1/host.out" 2>/dev/null; }
 
-test_park_probes_exit_each_second_and_refreshes_every_poll() {
-  local home host_pid refreshes probes
+# A refresh that fails is retried every POLL, 3 seconds by default; the first
+# one that succeeds after the arm reported is the last. The exit probe between
+# polls is a one-second child sleep.
+test_park_retries_a_failed_refresh_each_3_second_poll_then_stops() {
+  local home host_pid refreshes
   home=$(make_home park-cadence attended)
   install_park_cadence_probes "$home"
+  : > "$home/fail-refresh"
   start_host "$home"
   wait_until 150 watcher_live "$home" || fail "park-cadence: no watcher started"
   wait_until 100 ready_streamed "$home" || fail "park-cadence: the first status line never streamed: $(cat "$home/host.out")"
   host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
   [ -n "$host_pid" ] || fail "park-cadence: no recorded host"
+  sleep 1
+  printf '%s\n' "$host_pid" > "$home/probe-host"
+  sleep 8
+  rm -f "$home/probe-host"
+  refreshes=$(wc -l < "$home/park-awk" 2>/dev/null | tr -d ' ')
+  { [ "${refreshes:-0}" -ge 2 ] && [ "$refreshes" -le 3 ]; } \
+    || fail "park-cadence: expected a failed refresh retried every 3 seconds over 8 seconds, saw ${refreshes:-0}"
+  [ "$(sort -u "$home/park-sleep")" = 1 ] || fail "park-cadence: exit probing did not use one-second sleeps: $(sort -u "$home/park-sleep")"
+  rm -f "$home/fail-refresh" "$home/park-awk"
+  sleep 4
   printf '%s\n' "$host_pid" > "$home/probe-host"
   sleep 7
   rm -f "$home/probe-host"
-  [ "$(sort -u "$home/park-sleep")" = 1 ] || fail "park-cadence: exit probing did not use one-second sleeps: $(sort -u "$home/park-sleep")"
-  probes=$(wc -l < "$home/park-sleep" | tr -d ' ')
-  [ "$probes" -ge 4 ] || fail "park-cadence: only $probes exit probes in 7 seconds"
-  refreshes=$(wc -l < "$home/park-awk" 2>/dev/null | tr -d ' ')
-  { [ "${refreshes:-0}" -ge 1 ] && [ "$refreshes" -le 4 ]; } \
-    || fail "park-cadence: expected about one refresh pass every 3 seconds over 7 seconds, saw ${refreshes:-0}"
+  [ ! -s "$home/park-awk" ] || fail "park-cadence: the host refreshed again after a refresh succeeded: $(wc -l < "$home/park-awk")"
   stop_home_processes "$home"
-  pass "host: a park probes arm exit each second and refreshes every 3-second poll by default"
+  pass "host: a park retries a failed refresh each 3-second poll and stops after one succeeds"
+}
+
+# Shims for the commands a parked host could start. Each one logs its own
+# command line to $FM_HOME/host-processes when the host started it, directly
+# or through its subshells, and not through an arm, and only while
+# $FM_HOME/probe-host names the host. It uses builtins and the real ps only.
+install_host_process_shims() {  # <home>
+  local home=$1 name real real_ps
+  real_ps=$(command -v ps) || fail "fixture: ps is missing"
+  for name in sleep cat od tr sed awk ps grep head wc date mktemp mv rm rmdir mkfifo; do
+    real=$(command -v "$name") || continue
+    cat > "$home/fakebin/$name" <<SH
+#!/usr/bin/env bash
+if [ -f "\$FM_HOME/probe-host" ]; then
+  IFS= read -r host < "\$FM_HOME/probe-host" || true
+  arms=' '
+  while IFS=\$'\t' read -r role pid _; do
+    [ "\$role" != arm ] || arms="\$arms\$pid "
+  done < "\$FM_HOME/state/.supervision-host"
+  p=\$PPID
+  n=0
+  while [ "\$n" -lt 8 ] && [ -n "\$p" ] && [ "\$p" -gt 1 ]; do
+    case "\$arms" in *" \$p "*) break ;; esac
+    if [ "\$p" = "\$host" ]; then
+      printf '%s\n' "$name \$*" >> "\$FM_HOME/host-processes"
+      break
+    fi
+    p=\$("$real_ps" -o ppid= -p "\$p" 2>/dev/null)
+    p=\${p//[[:space:]]/}
+    n=\$((n + 1))
+  done
+fi
+exec "$real" "\$@"
+SH
+    chmod +x "$home/fakebin/$name"
+  done
+}
+
+# Once the arm has reported, the wait for its close starts no process but its
+# one-second exit probe sleeps: no identity refresh. The close that ends the
+# window proves the shims see the host's other processes, so a window of only
+# sleeps cannot pass vacuously.
+test_parked_host_starts_only_probe_sleeps_once_its_arm_reported() {
+  local home host_pid window
+  home=$(make_home park-processes attended)
+  install_host_process_shims "$home"
+  start_host "$home"
+  wait_until 150 grep -qs '^watcher: started ' "$home/host.out" || fail "park-processes: the arm never reported"
+  host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+  [ -n "$host_pid" ] || fail "park-processes: no recorded host"
+  # One more 3-second poll lets the host take the refresh that follows the
+  # report; the window then spans a whole poll.
+  sleep 4
+  printf '%s\n' "$host_pid" > "$home/probe-host"
+  sleep 4
+  window=$(cat "$home/host-processes" 2>/dev/null)
+  append_status "$home" 'which export format?' needs-decision
+  wait_until_deadline 60 host_exited "$home" || fail "park-processes: the close did not reach main"
+  rm -f "$home/probe-host"
+  grep -qvx 'sleep 1' "$home/host-processes" \
+    || fail "park-processes: the shims saw no process from the host's close, so the window proves nothing"
+  [ -n "$window" ] || fail "park-processes: the parked host probed its arm without a sleep"
+  ! printf '%s\n' "$window" | grep -qvx 'sleep 1' \
+    || fail "park-processes: the parked host started more than one-second sleeps: $window"
+  pass "host: a parked host whose arm reported waits for the close with only its exit probe sleeps"
 }
 
 # The cost of a slower poll must not reach readiness or close handling: both
-# still follow the one-second exit probe however long the poll is.
+# still follow the arm exit probe however long the poll is.
 test_long_poll_still_streams_readiness_and_hands_back_a_close_promptly() {
   local home start
   home=$(make_home long-poll attended)
@@ -173,6 +260,44 @@ test_arm_that_disappears_ends_the_wait() {
   assert_no_re '^supervision-host' "$home/host.out" "a close without a wake must reach the owner as the arm printed it"
   stop_home_processes "$home"
   pass "host: an arm that disappears without a close ends the wait within a probe"
+}
+
+# A stop that lands in the wait for the arm's close must run the whole cleanup:
+# the exit code is 128 plus the signal number, and no host state file remains.
+# A timed read in that wait makes bash's own HUP and TERM path abort or hang in
+# the EXIT trap, and only for some stops, so each signal stops three hosts at
+# different moments of the probe.
+test_parked_host_stopped_by_a_signal_cleans_up() {
+  local home host_pid signal want f i
+  for signal in TERM HUP; do
+    for i in 1 2 3; do
+      home=$(make_home "park-stop-$signal-$i" attended)
+      start_host "$home"
+    done
+  done
+  for home in "$TMP_ROOT"/park-stop-*; do
+    wait_until 300 grep -qs '^watcher: started ' "$home/host.out" || fail "park-stop: the arm never reported in $home"
+  done
+  # Let the hosts settle into their exit probes.
+  sleep 2.5
+  for home in "$TMP_ROOT"/park-stop-*; do
+    signal=${home##*/park-stop-}
+    host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+    [ -n "$host_pid" ] || fail "park-stop: no recorded host in $home"
+    kill -"${signal%-*}" "$host_pid"
+    sleep 0.17
+  done
+  for home in "$TMP_ROOT"/park-stop-*; do
+    signal=${home##*/park-stop-}
+    case "$signal" in TERM-*) want=143 ;; *) want=129 ;; esac
+    wait_until_deadline 60 host_exited "$home" || fail "park-stop $signal: the host did not exit"
+    expect_code "$want" "$(cat "$home/host.rc")" "park-stop $signal: the stopped host must exit with the signal's code"
+    for f in "$home/state/.supervision-host" "$home"/state/.supervision-host-arm.* "$home"/state/.supervision-host.tmp.*; do
+      [ ! -e "$f" ] || fail "park-stop $signal: the stopped host left $f behind"
+    done
+    stop_home_processes "$home"
+  done
+  pass "host: a parked host stopped by TERM or HUP exits with the signal's code and removes its state files"
 }
 
 test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main() {
@@ -1114,13 +1239,28 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
   pass "host: an engine turn whose result is incomplete hands its wake to main"
 }
 
+# Manual mode, set by no CI lane: on a machine with stock Bash 3.2, run
+#   FM_TEST_STOCK_BASH=1 /bin/bash tests/fm-supervision-host.test.sh
+# to run just the await_close cases. The host starts through env, so the first
+# bash on PATH must be 3.2 too. The rest of this file is not a Bash 3.2 suite.
+if [ -n "${FM_TEST_STOCK_BASH:-}" ]; then
+  fm_test_run \
+    test_parked_host_starts_only_probe_sleeps_once_its_arm_reported \
+    test_arm_that_disappears_ends_the_wait \
+    test_parked_host_stopped_by_a_signal_cleans_up \
+    test_attended_main_only_close_passes_straight_to_main
+  exit 0
+fi
+
 fm_test_run \
   test_grant_cleanup_is_bounded_under_contention \
   test_mid_run_release_waits_for_the_lock \
   test_handback_diagnostic_headers \
-  test_park_probes_exit_each_second_and_refreshes_every_poll \
+  test_park_retries_a_failed_refresh_each_3_second_poll_then_stops \
+  test_parked_host_starts_only_probe_sleeps_once_its_arm_reported \
   test_long_poll_still_streams_readiness_and_hands_back_a_close_promptly \
   test_arm_that_disappears_ends_the_wait \
+  test_parked_host_stopped_by_a_signal_cleans_up \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
   test_term_inside_the_main_session_key_lookup_still_stops_the_host \
