@@ -60,8 +60,10 @@
 # Punctuation around a PR URL in that line and a #fragment after it are ignored.
 # A candidate is a task record that is not a
 # secondmate or scout and has no pr= line, has the reported pr= but no valid
-# published poll, or has a pr= that its status log named and the reported PR now
-# replaces; a pr= the log never named is the supervisor's own choice and stays,
+# published poll, has the reported pr= and a valid poll but a merge handoff
+# withheld for a steer (state/<task>.merge-handoff-withheld) that a newer done
+# line has cleared, or has a pr= that its status log named and the reported PR
+# now replaces; a pr= the log never named is the supervisor's own choice and stays,
 # and a merged or retired pr= is never replaced. Each candidate is recorded
 # through the ordinary path above, so every refusal still applies. A refusal
 # queues a check wake and prints one line naming the task, the URL, and the
@@ -250,6 +252,25 @@ pr_check_release_sweep() {
   done
 }
 
+# 0 when task <id>'s steering inbox holds a steer written after its latest done
+# line, so the supervisor has told the worker something its done line does not
+# answer. The watcher's own job-wait notice is no steer (fm_office_steer_after in
+# bin/fm-office-authority-lib.sh: its body opens with a fixed sentence, because a
+# record carries no sender); any unhandled record counts. A done line with no
+# readable time withholds nothing, so the handoff waits only on what it can read.
+pr_check_steer_after_done() {  # <id>
+  local status="$STATE/$1.status" line done_at
+  if ! declare -F fm_office_inbox_quiet_since >/dev/null; then
+    # shellcheck source=bin/fm-office-authority-lib.sh
+    . "$SCRIPT_DIR/fm-office-authority-lib.sh"
+  fi
+  [ -f "$status" ] && [ ! -L "$status" ] && [ -r "$status" ] || return 1
+  line=$(grep -E '^[[:space:]]*done([[:space:]:[]|$)' "$status" 2>/dev/null | tail -n 1) || return 1
+  [ -n "$line" ] || return 1
+  done_at=$(status_line_at_epoch "$line") || return 1
+  ! fm_office_inbox_quiet_since "$STATE" "$1" "$done_at"
+}
+
 pr_check_scan() {
   local budget start meta id kind url recorded replaces left refused timed_out marker note line err rc tmp candidates='' cursor_file cursor
   local refresh_deadline attempted now
@@ -270,7 +291,11 @@ pr_check_scan() {
     pr_check_pr_retired "$id" "$recorded" && continue
     replaces=
     if [ "$recorded" = "$url" ]; then
-      ! fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh" || continue
+      if fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh"; then
+        # A handoff withheld for a steer is owed again once a newer done line clears it.
+        [ -f "$STATE/$id.merge-handoff-withheld" ] && [ ! -L "$STATE/$id.merge-handoff-withheld" ] || continue
+        ! pr_check_steer_after_done "$id" || continue
+      fi
     elif [ -n "$recorded" ]; then
       fm_dod_status_names_pr "$STATE/$id.status" "$recorded" || continue
       replaces=$recorded
@@ -871,8 +896,10 @@ esac
 # last PR and head handed off, so re-registering the same head is silent and a
 # new head is announced once; it is written only after a successful delivery,
 # so an interrupted run announces again rather than never. A project this home
-# merges, a task held for the captain, and the merge-time re-record
-# (fm-pr-merge.sh prints its own handoff) hand nothing off.
+# merges, a task held for the captain, a task with a steer sent after its latest
+# done line (pr_check_steer_after_done; the scan retries it once a newer done
+# line clears it), and the merge-time re-record (fm-pr-merge.sh prints its own
+# handoff) hand nothing off.
 # pr_check_send_budget prints the FM_SEND_REMOTE_BUDGET for a handoff send. A
 # scan registration is killed at its scan bound, so its send gets half the time
 # left before FM_DOD_REFRESH_DEADLINE (fm-send may retry a lost transport once)
@@ -913,32 +940,42 @@ pr_check_handoff_direct() {  # <merger> <line> <sent> <channel-path> <owner-home
 }
 
 pr_check_merge_handoff() {
-  local name merger self rc=0 record sent line dest tmp budget
+  local name merger self rc=0 record sent line dest tmp budget withheld
   [ "${KIND:-ship}" = ship ] && [ "${FM_PR_CHECK_MERGE:-}" != 1 ] && [ -n "$PROJECT" ] || return 0
+  withheld="$STATE/$ID.merge-handoff-withheld"
   name=$(basename "$PROJECT")
   merger=$("$SCRIPT_DIR/fm-project-mode.sh" --merger "$name" 2>/dev/null) \
     || { printf 'actionable: PR %s is registered but the merger binding for %s cannot be read, so it was not handed to its merger\n' "$URL" "$name" >&2; return 0; }
-  [ -n "$merger" ] || return 0
+  [ -n "$merger" ] || { rm -f -- "$withheld"; return 0; }
   self=$(fm_parent_channel_home_id "$FM_HOME") || rc=$?
   case "$rc" in
     0) ;;
     1) self=main ;;
     *) printf 'actionable: PR %s is registered but the identity marker of this home is unusable, so it was not handed to home %s\n' "$URL" "$merger" >&2; return 0 ;;
   esac
-  [ "$merger" != "$self" ] || return 0
+  [ "$merger" != "$self" ] || { rm -f -- "$withheld"; return 0; }
   rc=0
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     "$SCRIPT_DIR/fm-captain-hold.sh" open "$ID" --distinguish-absent >/dev/null 2>&1 || rc=$?
   case "$rc" in
     1|3) ;;
-    0) return 0 ;;
+    0) rm -f -- "$withheld"; return 0 ;;
     *) printf 'actionable: PR %s is registered but whether task %s is held for the captain cannot be read, so it was not handed to home %s\n' "$URL" "$ID" "$merger" >&2; return 0 ;;
   esac
   record="$STATE/$ID.merge-handoff"
   sent="$URL $PR_HEAD"
   if [ -f "$record" ] && [ ! -L "$record" ] && [ "$(cat "$record")" = "$sent" ]; then
+    rm -f -- "$withheld"
     return 0
   fi
+  # A steer after the done line means the worker is not finished: keep the PR
+  # registered, send nothing, and leave a marker so the scan retries once a newer
+  # done line clears it.
+  if pr_check_steer_after_done "$ID"; then
+    printf '%s\n' "$sent" > "$withheld" 2>/dev/null || true
+    return 0
+  fi
+  rm -f -- "$withheld"
   line=$(status_stamp_line "$(fm_merge_handoff_line "$merger" "$URL")")
   rc=0
   dest=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || rc=$?
