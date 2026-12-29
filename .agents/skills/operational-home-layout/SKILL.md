@@ -107,6 +107,7 @@ config/watched-tools.json  optional list of the tools this home depends on, read
 config/self-update-source  optional one-line "<remote> <branch>" that /updatefirstmate follows instead of origin, and nothing else does; LOCAL, gitignored, and not inherited; an unusable file stops the update, so report it to the captain and never edit or remove it; see docs/configuration/home-and-state.md "Self-update source"
 config/watch.env     optional home-local watcher tuning as exported shell assignments; LOCAL, gitignored, never removed by bootstrap; loaded by bin/fm-watch-arm.sh before x-mode.env; see docs/configuration/relay-and-intake.md "Relay (.env)"
 config/usage-warner  optional Claude usage-window thresholds for the opt-in macOS threshold warner armed with bin/fm-usage-warner.sh; LOCAL, gitignored, and NOT inherited by secondmate homes; see docs/configuration/tools.md "Local Claude usage warner"
+config/primary-prompt-alert  optional presence flag opting this home into the default-off alert for a Claude primary waiting on a permission prompt; LOCAL, gitignored, and not inherited; see docs/configuration/supervision.md "Primary permission-prompt alert"
 config/x-mode.env    generated Relay watcher cadence; LOCAL, gitignored; source before arming watcher when present
 data/                personal fleet records; LOCAL, gitignored as a whole
   backlog.md         task queue, dependencies, history
@@ -210,6 +211,7 @@ state/               runtime records and signals; gitignored
   .watch-doorbell    atomic fast-wake token written by bin/fm-watch-doorbell.sh when config/watch-fast-wake is enabled; bin/fm-watch.sh compares it across USR1 wait windows so pre-wait rings are not lost
   .paseo-workspace.lock  Paseo backend lock serializing a spawn's workspace choice and tab creation against retiring an emptied workspace; bin/backends/paseo.sh owns it; never touch
   .rex-session.lock  Rex backend lock serializing a spawn's or reclaim's session choice and tab creation against killing an emptied per-home session; bin/backends/rex.sh owns it; never touch
+  .home-rex-session   this home's per-home Rex session id, so a worker relabeling the session cannot orphan it; bin/backends/rex.sh owns it; see docs/rex-backend.md
   .claude-autoarm.lock .claude-autoarm-epoch .claude-autoarm-failure-notified .claude-autoarm-failure-alarmed .turnend-claude-blocks .turnend-claude-blocks.lock   Claude Stop auto-arm single-flight, epoch, failure-episode, attended-alarm, guard-budget, and budget-lock records; never touch
   .cursor-park-owner .cursor-park-owner.lock .turnend-cursor-blocks   Cursor stop-hook owner record, publication and commit lock, and bounded repair-nag budget; never touch
   .hash-* .count-* .stale-* .stale-since-* .churn-since-* .paused-* .wedge-escalations-* .wedge-permanent-* .wedge-terminal-queued-* .wedge-rollback-failed-* .model-stream-episode-* .dead-reported-* .writing-* .validating-* .guard-deferrals-* .parked-gate-wake-* .waiting-* .seen-* .hb-surfaced-* .last-* .heartbeat-streak .secondmate-liveness-tick .secondmate-liveness-*.lock* .machine-service-relay-failed   watcher internals; never touch. The three wedge-cap markers are written only while FM_WEDGE_MAX_ESCALATIONS is above 0, and are safe to delete (rm STATE/.wedge-permanent-<key> is the immediate-re-engagement escape hatch; docs/configuration.md owns that cap's release boundary): .wedge-permanent-<key> silences that window for FM_CAP_HORIZON_SECS, .wedge-rollback-failed-<key> silences it for FM_ROLLBACK_SENTINEL_TTL_SECS, and .wedge-terminal-queued-<key> marks the one episode that already queued its terminal row; a cap release drops all three, and only the first two re-engage a window when deleted
@@ -222,6 +224,7 @@ state/               runtime records and signals; gitignored
   .lane-vitals-host  cached Windows host view for the auto budget under WSL2 and on native Windows, written only by bin/fm-capacity.sh --publish; safe to delete
   .lane-admission.lock  bin/fm-spawn.sh's machine-wide lane admission lock in the local root home, taken only with admit-spawns; never touch
   .last-watcher-beat watcher liveness beacon, touched at cycle start and bounded step boundaries; guard scripts read it (see docs/turnend-guard.md)
+  .primary-prompt-alert/  repeat-delivery claims for the opt-in primary permission-prompt alert; bin/fm-prompt-alert.sh owns the format
   .subsuper-* .supervise-daemon.*   sub-supervisor internals; never touch
 .no-mistakes/        local validation state and evidence; gitignored
 ```

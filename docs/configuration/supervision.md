@@ -418,6 +418,25 @@ The file's presence turns the gate on; its content is not interpreted.
 While the gate is on, the AGENTS.md section 7 line applies and the script checks a triage report before a row from it becomes a captain ask.
 The script's own header and `--help` own its CLI, exit codes, and the checked table format.
 
+## Primary permission-prompt alert (config/primary-prompt-alert)
+
+`config/primary-prompt-alert` is an optional local, gitignored file.
+Without the file a Claude primary is unchanged.
+
+With the file present, the Claude `Notification` hook `bin/fm-prompt-alert.sh` alerts when that primary session is waiting on a permission prompt.
+Claude Code sends the `permission_prompt` notification after the prompt has waited and the operator has not typed for about six seconds.
+The hook does not answer the prompt and does not approve it.
+It sends one alert for each permission prompt and stays quiet when the same notification is delivered again within a few seconds.
+The alert uses the away-mode wedge-alarm channels already configured for this home.
+See [`wedge-alarm.md`](../wedge-alarm.md) for those channels.
+An absent `config/wedge-alarm` keeps that alarm's own default.
+It runs for a plain Claude primary checkout of this home.
+It stays silent in a crew worktree and in a marked secondmate home.
+The file is per home and is not inherited.
+Only the file's presence is read, so its contents are ignored.
+Remove the file to turn the alert off.
+The script header owns the payload checks, the repeat-delivery record, and the alert text.
+
 
 ## Idle worker compaction (config/idle-worker-compact)
 
