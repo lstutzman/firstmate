@@ -27,6 +27,8 @@ Each finding class is one `source` the settings name, and one fingerprint per cl
 - `failure-rise`: a stage whose failure share this week is `failure-rise-points` percentage points above its prior 28 days, with at least `failure-min-runs` runs and `failure-min-failed` failures this week.
 - `slow-test`: a test in the last 7 days' slowest `slow-test-list` whose median grew against its 35-day figure by `slow-test-pct` percent and `slow-test-ms` milliseconds, or that is a new entrant (every slow sighting of it is inside the last 7 days) with a median of at least `slow-test-new-ms`.
   A test seen on fewer than `slow-test-min-runs` runs is not judged.
+  When no listed test has more runs in the 35-day listing than in the last 7 days, the stored test history does not reach back before the last 7 days: no test is a new entrant and none can have grown, so the class raises nothing, the digest's coverage section says `no test history before the last 7 days`, and reported.json keeps the class's earlier entries.
+  When the summary says a stage that reports tests (`gate` or `nightly-e2e`) has a partial prior window, the test history before the last 7 days is partial too: the class raises nothing, the coverage section says `slow tests: prior window partial`, and reported.json keeps the class's earlier entries.
 - `brittle-test`: a test that failed and passed on one tree in the last 7 days, or passed only on a retry (the nightly's triage rerun).
 - `wait-growth`: a stage's median wait before it starts (each run's `wait_s`) is `wait-pct` percent and `wait-s` seconds above its prior 28 days, from `wait-min-runs` runs on each side.
   No stage reports a wait yet, so this class files nothing until a collector records one.

@@ -75,6 +75,8 @@ AREA = {"stage-regression": "pipeline timing", "step-regression": "pipeline timi
 FLEET_STAGES = ("gate-host", "boat-precheck", "boat-admission", "pile")
 PRODUCTION_STAGES = ("release", "rollback")
 STEP_STAGE = "gate"
+# The stages whose runs report test results, so a partial prior window on either leaves the 35-day test listing partial too.
+TEST_STAGES = ("gate", "nightly-e2e")
 SUMMARY_DAYS = 35
 WINDOW_DAYS = 7
 BASELINE_DAYS = 28
@@ -411,8 +413,13 @@ def wait_findings(reader, summary, limits, now, unread):
     return out
 
 
-def test_findings(reader, limits, unread):
-    out = []
+def test_findings(reader, limits, unread, partial=()):
+    """(findings, coverage gaps). The slow-test judgement needs a prior window: the 35-day listing counts every run, so a test
+    with more runs there than in the last 7 days proves history before them. When no listed test shows any, the stored test
+    history does not reach back before the last 7 days, and nothing can be a new entrant or have grown. When the app says a
+    stage that reports tests has a partial prior window, the test history before the last 7 days is partial too, and a test
+    missing from it is not a new entrant."""
+    out, gaps = [], []
     n = int(limits["slow-test-list"])
     recent = reader.get("tests?slowest=%d&days=%d" % (n, WINDOW_DAYS))
     base = reader.get("tests?slowest=%d&days=%d" % (RUN_LIST_MAX, SUMMARY_DAYS))
@@ -421,7 +428,20 @@ def test_findings(reader, limits, unread):
     else:
         baseline = {(t.get("framework"), t.get("test_id")): t for t in rows(base, "slowest")}
         capped = len(baseline) >= RUN_LIST_MAX
-        for t in rows(recent, "slowest")[:n]:
+        listed = [t for t in rows(recent, "slowest")[:n] if isinstance(t.get("test_id"), str) and isinstance(t.get("framework"), str)]
+        has_prior = any((num(baseline[k].get("runs")) or 0) > (num(t.get("runs")) or 0)
+                        for t in listed for k in [(t.get("framework"), t.get("test_id"))] if k in baseline)
+        partial_tests = sorted(st for st in TEST_STAGES if st in partial)
+        if listed and not has_prior:
+            unread.add("slow-test")
+            gaps.append("slow tests: no test history before the last 7 days, so new entrants were not judged")
+            listed = []
+        elif listed and partial_tests:
+            unread.add("slow-test")
+            gaps.append("slow tests: prior window partial (%s), so new entrants were not judged"
+                        % ", ".join("stage %s since %s" % (st, partial[st]) for st in partial_tests))
+            listed = []
+        for t in listed:
             test_id, framework = t.get("test_id"), t.get("framework")
             now_ms, runs = num(t.get("median_ms")), num(t.get("runs")) or 0
             if not isinstance(test_id, str) or not isinstance(framework, str) or now_ms is None or runs < limits["slow-test-min-runs"]:
@@ -454,7 +474,7 @@ def test_findings(reader, limits, unread):
                 "medium", "%s test %s" % (framework, test_id), "",
                 {"kinds": kinds, "trees": sorted({str(h.get("tree")) for h in hits})[:5], "failed_in": sorted({r for h in hits for r in h.get("failed_in", [])})[:5]},
                 "%s on %d tree(s) in the last 7 days" % (" and ".join(kinds), len({h.get("tree") for h in hits}))))
-    return out
+    return out, gaps
 
 
 def coverage_findings(reader, limits, now, unread):
@@ -523,7 +543,9 @@ def judge(reader, limits, now):
     reg, fail, step_notes = step_findings(reader, limits, now, unread, partial)
     findings += reg + fail
     notes += step_notes
-    findings += test_findings(reader, limits, unread)
+    test_found, test_gaps = test_findings(reader, limits, unread, partial)
+    findings += test_found
+    gaps += test_gaps
     cov, cov_gaps = coverage_findings(reader, limits, now, unread)
     findings += cov
     gaps += cov_gaps
