@@ -2455,6 +2455,32 @@ test_steer_after_done_withholds_the_merger_handoff() {
   pass "fm-pr-check withholds the merger handoff while a steer is newer than the done line, then hands off after a newer done"
 }
 
+# A withheld handoff that the captain then holds is no longer owed by the scan:
+# the hold clears the withheld marker, so later sweeps do not register the PR
+# again on every pass while the hold lasts.
+test_captain_hold_clears_a_withheld_handoff() {
+  local dir state tasks_path
+  tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
+  tasks_path=$(dirname "$tasks_path"):$(dirname "$(command -v node)")
+  dir=$(steer_handoff_case held-after-withhold)
+  state="$dir/home/state"
+  write_steer_record "$dir" task-a 001 1798561077 'Re-check the flag before you finish.'
+  BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" scan >/dev/null 2>"$dir/err" \
+    || fail "held-withhold: the scan failed: $(cat "$dir/err")"
+  [ -f "$state/task-a.merge-handoff-withheld" ] || fail "held-withhold: the steer did not withhold the handoff"
+
+  FM_HOME="$dir/home" PATH="$PATH:$tasks_path" "$ROOT/bin/fm-captain-hold.sh" hold task-a \
+    --title 'Held task' --reason 'waits on the captain' >/dev/null 2>&1 || fail "held-withhold: could not hold the task"
+  printf '%s\n' 'done [at=1798561200]: PR https://github.com/o/r/pull/41 checks green' >> "$state/task-a.status"
+  BASE_PATH="$BASE_PATH:$tasks_path" run_check_entry "$dir" scan >/dev/null 2>"$dir/err" \
+    || fail "held-withhold: the scan of a held task failed: $(cat "$dir/err")"
+  assert_no_grep 'cannot be read' "$dir/err" "held-withhold: the captain hold could not be read: $(cat "$dir/err")"
+  ! grep -qsF 'merge-handoff-41' "$state/parent-replies.status" || fail "held-withhold: a task held for the captain was handed off"
+  [ ! -e "$state/task-a.merge-handoff-withheld" ] \
+    || fail "held-withhold: the hold left the withheld marker, so every scan registers the PR again"
+  pass "fm-pr-check clears a withheld handoff once the task is held for the captain"
+}
+
 test_done_after_steer_hands_off_to_the_merger() {
   local dir replies tasks_path
   tasks_path=$(command -v tasks-axi) || fail "these cases read captain holds through tasks-axi, which was not found"
@@ -6853,6 +6879,7 @@ test_valid_recording_and_merge_derivation
 test_ready_time_is_recorded_once_per_pr
 test_ready_pr_is_handed_to_its_merger_once_per_head
 test_steer_after_done_withholds_the_merger_handoff
+test_captain_hold_clears_a_withheld_handoff
 test_done_after_steer_hands_off_to_the_merger
 test_watcher_notice_after_done_does_not_withhold_the_handoff
 test_ready_pr_handoff_goes_straight_to_the_merger_inbox

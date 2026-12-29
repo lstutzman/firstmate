@@ -938,40 +938,42 @@ pr_check_handoff_direct() {  # <merger> <line> <sent> <channel-path> <owner-home
 }
 
 pr_check_merge_handoff() {
-  local name merger self rc=0 record sent line dest tmp budget
+  local name merger self rc=0 record sent line dest tmp budget withheld
   [ "${KIND:-ship}" = ship ] && [ "${FM_PR_CHECK_MERGE:-}" != 1 ] && [ -n "$PROJECT" ] || return 0
+  withheld="$STATE/$ID.merge-handoff-withheld"
   name=$(basename "$PROJECT")
   merger=$("$SCRIPT_DIR/fm-project-mode.sh" --merger "$name" 2>/dev/null) \
     || { printf 'actionable: PR %s is registered but the merger binding for %s cannot be read, so it was not handed to its merger\n' "$URL" "$name" >&2; return 0; }
-  [ -n "$merger" ] || return 0
+  [ -n "$merger" ] || { rm -f -- "$withheld"; return 0; }
   self=$(fm_parent_channel_home_id "$FM_HOME") || rc=$?
   case "$rc" in
     0) ;;
     1) self=main ;;
     *) printf 'actionable: PR %s is registered but the identity marker of this home is unusable, so it was not handed to home %s\n' "$URL" "$merger" >&2; return 0 ;;
   esac
-  [ "$merger" != "$self" ] || return 0
+  [ "$merger" != "$self" ] || { rm -f -- "$withheld"; return 0; }
   rc=0
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     "$SCRIPT_DIR/fm-captain-hold.sh" open "$ID" --distinguish-absent >/dev/null 2>&1 || rc=$?
   case "$rc" in
     1|3) ;;
-    0) return 0 ;;
+    0) rm -f -- "$withheld"; return 0 ;;
     *) printf 'actionable: PR %s is registered but whether task %s is held for the captain cannot be read, so it was not handed to home %s\n' "$URL" "$ID" "$merger" >&2; return 0 ;;
   esac
   record="$STATE/$ID.merge-handoff"
   sent="$URL $PR_HEAD"
   if [ -f "$record" ] && [ ! -L "$record" ] && [ "$(cat "$record")" = "$sent" ]; then
+    rm -f -- "$withheld"
     return 0
   fi
   # A steer after the done line means the worker is not finished: keep the PR
   # registered, send nothing, and leave a marker so the scan retries once a newer
   # done line clears it.
   if pr_check_steer_after_done "$ID"; then
-    printf '%s\n' "$sent" > "$STATE/$ID.merge-handoff-withheld" 2>/dev/null || true
+    printf '%s\n' "$sent" > "$withheld" 2>/dev/null || true
     return 0
   fi
-  rm -f -- "$STATE/$ID.merge-handoff-withheld"
+  rm -f -- "$withheld"
   line=$(status_stamp_line "$(fm_merge_handoff_line "$merger" "$URL")")
   rc=0
   dest=$(fm_parent_channel_destination "$FM_HOME" "$STATE") || rc=$?
