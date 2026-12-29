@@ -358,6 +358,31 @@ test_partial_prior_window_skips_regressions_and_is_a_coverage_gap() {
   pass "fm-officer engineer: a partial prior window skips the stage and step regressions and is named as a coverage gap (FLEET-1056)"
 }
 
+test_empty_prior_test_window_raises_no_new_entrant_and_is_a_coverage_gap() {
+  local out md
+  make_world emptytests loud
+  out=$(run_engineer) || fail "the first run must succeed: $out"
+  assert_equals "Pc.Tests.NewB new entrant,Pc.Tests.SlowA grew" "$(jq -r '[.findings[] | select(.class == "slow-test") | (.key | split("|")[1]) + " " + .evidence.reason] | sort | join(",")' "$(lane)/$DATE.json")" \
+    "with a real prior window the new entrant and the grown test are found"
+  python3 -I - "$PAGES" <<'INNER'
+import json, os, sys
+root = sys.argv[1]
+recent = json.load(open(os.path.join(root, "tests_recent")))
+# the 35-day listing holds only what the 7-day one holds: test history does not reach back before the last 7 days
+json.dump({"slowest": [dict(t) for t in recent["slowest"]]}, open(os.path.join(root, "tests_base"), "w"))
+INNER
+  out=$(run_engineer 2026-12-29 $((NOW + 86400))) || fail "a run with an empty prior test window must succeed: $out"
+  md=$(<"$(lane)/2026-12-29.md")
+  assert_equals 0 "$(count_class slow-test 2026-12-29)" "with nothing before the last 7 days, no test is a new entrant and none grew"
+  assert_contains "$md" "slow tests: no test history before the last 7 days, so new entrants were not judged" "the empty prior window is a coverage gap"
+  assert_contains "$out" "Coverage gap: engineer: slow tests: no test history before the last 7 days" "and is printed as a Coverage gap line"
+  assert_contains "$out" "DIGEST 2026-12-29 0 " "the slow tests reported before the history gap are not new again"
+  make_world emptytests2 loud
+  out=$(run_engineer 2026-12-30 $((NOW + 2 * 86400))) || fail "the recovered run must succeed: $out"
+  assert_equals 0 "$(count_lines "slow tests: no test history" "$(lane)/2026-12-30.md")" "once a prior window exists the gap is gone"
+  pass "fm-officer engineer: an empty prior test window raises no new-entrant slow test and is a coverage gap"
+}
+
 test_rerun_writes_identical_bytes() {
   local first second
   make_world rerun loud
@@ -481,6 +506,7 @@ test_quiet_world_raises_nothing_and_gaps_are_not_findings
 test_reads_are_get_only_and_stay_under_engine_room
 test_unreachable_or_stale_input_keeps_the_ledger_and_recovers
 test_partial_prior_window_skips_regressions_and_is_a_coverage_gap
+test_empty_prior_test_window_raises_no_new_entrant_and_is_a_coverage_gap
 test_rerun_writes_identical_bytes
 test_rubric_thresholds_and_bad_values
 test_registry_line_is_checked
