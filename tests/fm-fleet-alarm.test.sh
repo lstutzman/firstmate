@@ -185,6 +185,29 @@ PY_HELD
 mate 0 0 9000
 pass 'queue depth and age alarm from the summary counts, held rows excepted'
 
+# A home can carry its own queue-depth limit (queue_depth_homes); a home without one keeps queue_depth.
+mate 0 0 9000
+printf '%s\n' '{"persist_polls":1,"queue_depth_homes":{"mate":300}}' > "$HOME_FIX/config/fleet-alarm.json"
+set_mate_queue 253 2
+[ -z "$(run_alarm check)" ] || fail 'a home queue below its own limit raises no queue-depth finding'
+set_mate_queue 301 2
+out=$(run_alarm check)
+assert_contains "$out" 'Queue depth 301' 'a home queue above its own limit alarms'
+assert_contains "$out" '(limit 300)' 'the finding names the per-home limit'
+set_mate_queue 3 none; run_alarm check >/dev/null
+printf '%s\n' '{"persist_polls":1,"queue_depth_homes":{"other":300}}' > "$HOME_FIX/config/fleet-alarm.json"
+set_mate_queue 253 2
+out=$(run_alarm check)
+assert_contains "$out" '(limit 30)' 'a home without its own limit keeps queue_depth'
+for bad in '[]' '{"mate":0}' '{"mate":"300"}' '{"mate":true}' '{"bad/home":5}' '{"mate":-1}'; do
+  rm -f "$HOME_FIX/state/.fleet-alarm.json"
+  printf '{"persist_polls":1,"queue_depth_homes":%s}\n' "$bad" > "$HOME_FIX/config/fleet-alarm.json"
+  assert_contains "$(run_alarm check)" 'Fleet alarm configuration invalid' "a malformed queue_depth_homes is a configuration alarm: $bad"
+done
+printf '%s\n' '{"persist_polls":1}' > "$HOME_FIX/config/fleet-alarm.json"
+set_mate_queue 3 none
+pass 'queue depth: a per-home limit overrides queue_depth for that home only; a malformed one is a configuration alarm'
+
 # A queue finding is a report for the owning home (fleet rules section 2), never a question for the captain:
 # the timer sends one keyed working line per home, again only when its depth or age band is worse, and never
 # lets the fleet-alarm needs-decision line carry it.

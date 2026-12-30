@@ -9,7 +9,8 @@ weekly capacity across non-stale Claude readings), silent_minutes
 (60), stale_minutes (120), persist_polls (2), budget_seconds (24), carrying_reset_hours (6),
 carrying_pool_floor (.4), working_ceiling_multiple (6), external_wait_ceiling_hours (24),
 queue_depth (30), queue_age_days (14), done_grace_hours (2), exited_minutes (30), stuck_parked_minutes (30),
-stuck_released_hours (3), and stuck_orphan_hours (24), plus the object top_stream (below).
+stuck_released_hours (3), and stuck_orphan_hours (24), plus the objects top_stream (below) and
+queue_depth_homes (a home name to its own queue_depth limit; a home not named keeps queue_depth).
 cpa-usage-host selects local
 or SSH quota reads, as in dispatch resolution. A missing host uses local CLI.
 Each Claude account's carrying threshold comes from the proxy config's routing.quota-threshold
@@ -91,7 +92,8 @@ and mean remaining weekly capacity across non-stale readings stays above carryin
 later polls neither repeat it nor list it on other alarms. It re-alerts when either condition
 stops holding, and the pool-near-empty alarm is unaffected.
 Registry and summary inputs are bounded at 64/256 KiB.
-Queue alarms: a secondmate summary whose counts.queued_unheld exceeds queue_depth raises
+Queue alarms: a secondmate summary whose counts.queued_unheld exceeds its home's limit (queue_depth_homes
+entry, else queue_depth) raises
 queue-depth:<mate>, and whose counts.queued_oldest_since is more than queue_age_days old raises
 queue-age:<mate>, each named after the home and pointing at bin/fm-backlog-reconcile.py. Held queued
 rows are not counted, a summary without those counts raises nothing, and a home with nothing but a
@@ -480,6 +482,18 @@ def top_stream_findings(name, summary, top, seen, now):
     return findings
 
 
+def queue_depth_homes_config(supplied):
+    # None (absent) means no per-home limits. Otherwise each key is a home name and each value a positive finite number.
+    if supplied is None:
+        return {}
+    if (not isinstance(supplied, dict)
+            or any(not isinstance(home, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', home)
+                   or type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0
+                   for home, limit in supplied.items())):
+        raise ValueError('invalid queue_depth_homes configuration')
+    return dict(supplied)
+
+
 def settings():
     values = dict(seven_day=.9, pool_remaining=.1, silent_minutes=60,
                   stale_minutes=120, persist_polls=2, budget_seconds=24,
@@ -490,11 +504,13 @@ def settings():
                   stuck_released_hours=3, stuck_orphan_hours=24)
     path = CONFIG / 'fleet-alarm.json'
     top = None
+    depth_homes = {}
     if path.exists():
         supplied = json.loads(path.read_text())
-        if not isinstance(supplied, dict) or set(supplied) - set(values) - {'top_stream'}:
+        if not isinstance(supplied, dict) or set(supplied) - set(values) - {'top_stream', 'queue_depth_homes'}:
             raise ValueError('unknown fleet-alarm configuration')
         top = top_stream_config(supplied.pop('top_stream', None))
+        depth_homes = queue_depth_homes_config(supplied.pop('queue_depth_homes', None))
         values.update(supplied)
     for key, value in values.items():
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
@@ -503,6 +519,7 @@ def settings():
             raise ValueError('quota thresholds must be fractions')
     tmp_quota_limit()
     values['top_stream'] = top
+    values['queue_depth_homes'] = depth_homes
     if values['budget_seconds'] > float(os.environ.get('FM_CHECK_TIMEOUT', 30)) - 5:
         raise ValueError('budget_seconds must fit inside FM_CHECK_TIMEOUT minus 5')
     return values
@@ -772,9 +789,10 @@ def queue_findings(name, counts, cfg):
     # sends neither field raises nothing; a malformed value is ignored rather than failing the poll.
     findings = {}
     unheld = counts.get('queued_unheld')
-    if type(unheld) is int and unheld > cfg['queue_depth']:
+    limit = cfg['queue_depth_homes'].get(name, cfg['queue_depth'])
+    if type(unheld) is int and unheld > limit:
         findings['queue-depth:' + name] = (unheld // QUEUE_DEPTH_BAND, f"Queue depth {unheld} unheld queued items in {name} "
-                                           f"(limit {cfg['queue_depth']:g}); run bin/fm-backlog-reconcile.py there")
+                                           f"(limit {limit:g}); run bin/fm-backlog-reconcile.py there")
     oldest = counts.get('queued_oldest_since')
     if isinstance(oldest, str):
         try:
