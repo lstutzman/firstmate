@@ -2928,6 +2928,8 @@ job_wait_steer_if_done() {  # <task>
     return 0
   fi
   printf '%s' "$at" > "$sent"
+  # Backdate the marker to before the send: classify_signal (bin/fm-wake-summary.sh) folds a
+  # turn end not newer than it, and fm-send's confirm-and-settle must not count as "before".
   TZ=UTC0 touch -t "$sent_stamp" "$sent" 2>/dev/null || true
   rm -f "$STATE/.job-wait-steer-failed-$task"
   triage_log "steered $task: its declared job log ends with the done marker"
