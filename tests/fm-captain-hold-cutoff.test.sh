@@ -549,6 +549,7 @@ start_relay_watcher() {  # <main-home>
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 CAPTAIN_PAGE_RELAY_SECS=1 \
     FM_TEST_PAGE_LOG="$1/pages.log" FM_WEDGE_ALARM_CHANNEL="command:true" FM_WEDGE_ALARM_EXEC="$1/page-recorder" \
     "$ROOT/bin/fm-watch.sh" >>"$1/wake.out" 2>/dev/null &
+  # shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
   printf '%s\n' "$!" > "$1/watch.pid"
 }
 
