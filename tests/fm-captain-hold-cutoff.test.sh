@@ -540,21 +540,40 @@ test_a_missing_ledger_is_a_baseline_and_a_corrupt_ledger_pages_nothing() {
   )
 }
 
-test_the_watcher_tick_runs_the_relay_without_stopping_on_failure() {
+# The live watcher on main runs the relay on its own: a forward reaches the
+# channel with no one running relay-pages by hand. Each watcher cycle ends at
+# its first wake, so the test re-arms the watcher once it exits, as firstmate does.
+start_relay_watcher() {  # <main-home>
+  fm_test_track_watcher_state "$1/state"
+  env FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 CAPTAIN_PAGE_RELAY_SECS=1 \
+    FM_TEST_PAGE_LOG="$1/pages.log" FM_WEDGE_ALARM_CHANNEL="command:true" FM_WEDGE_ALARM_EXEC="$1/page-recorder" \
+    "$ROOT/bin/fm-watch.sh" >>"$1/wake.out" 2>/dev/null &
+  printf '%s\n' "$!" > "$1/watch.pid"
+}
+
+test_the_live_watcher_relays_a_forwarded_page_once() {
   (
-    local home
+    local home main i
     home=$(make_relay_main relay-tick)
+    main="$home-parent"
     relay_pages "$home" >/dev/null 2>&1 || fail "baseline failed"
     forward_page "$home" sample-tick
-    FM_TEST_PAGE_LOG="$home-parent/pages.log" FM_WEDGE_ALARM_CHANNEL="command:true" FM_WEDGE_ALARM_EXEC="$home-parent/page-recorder" \
-      FM_HOME="$home-parent" FM_STATE_OVERRIDE="$home-parent/state" FM_DATA_OVERRIDE="$home-parent/data" FM_CONFIG_OVERRIDE="$home-parent/config" \
-      bash -c '. "$1/bin/fm-timeout-lib.sh"; SCRIPT_DIR="$1/bin"; STATE=$FM_STATE_OVERRIDE; DATA=$FM_DATA_OVERRIDE; CONFIG=$FM_CONFIG_OVERRIDE
-        CAPTAIN_PAGE_RELAY_SECS=15; CAPTAIN_PAGE_RELAY_TIMEOUT_SECS=60
-        fm_epoch_seconds_to() { printf -v "$1" "%s" "$(date +%s)"; }
-        eval "$(sed -n "/^captain_page_relay_tick() {/,/^}/p" "$1/bin/fm-watch.sh")"
-        captain_page_relay_tick && captain_page_relay_tick' _ "$ROOT" || fail "the tick failed"
-    [ "$(relay_page_count "$home")" -eq 1 ] || fail "the watcher tick did not relay the page exactly once"
-    pass "the watcher tick relays a forwarded page once"
+    start_relay_watcher "$main"
+    i=0
+    while [ "$i" -lt 200 ] && [ "$(relay_page_count "$home")" -eq 0 ]; do
+      kill -0 "$(cat "$main/watch.pid")" 2>/dev/null || start_relay_watcher "$main"
+      sleep 0.1
+      i=$((i + 1))
+    done
+    sleep 2
+    kill -0 "$(cat "$main/watch.pid")" 2>/dev/null || start_relay_watcher "$main"
+    sleep 2
+    FM_HOME="$main" FM_STATE_OVERRIDE="$main/state" "$ROOT/bin/fm-watch-arm.sh" --stop >/dev/null 2>&1 || true
+    [ "$(relay_page_count "$home")" -eq 1 ] || fail "the live watcher did not relay the page exactly once"
+    assert_grep "needs your answer by 2026-12-17T15:00:00Z UTC" "$main/pages.log" "the watcher relayed the wrong text"
+    assert_contains "$(relay_ledger "$home")" "delivered" "the watcher's relay was not recorded as delivered"
+    pass "the live watcher relays a forwarded page once"
   )
 }
 
@@ -578,4 +597,4 @@ test_a_home_with_no_phone_channel_relays_nothing
 test_only_a_registered_mates_current_page_line_is_relayed
 test_every_forwarded_shape_is_relayed_once
 test_a_missing_ledger_is_a_baseline_and_a_corrupt_ledger_pages_nothing
-test_the_watcher_tick_runs_the_relay_without_stopping_on_failure
+test_the_live_watcher_relays_a_forwarded_page_once
