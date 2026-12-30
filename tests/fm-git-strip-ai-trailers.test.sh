@@ -519,6 +519,36 @@ test_push_guard_install_runs_the_guard_before_chaining() {
   pass "install --push-guard writes a read-only pre-push that runs the guard before chaining"
 }
 
+test_proof_branch_check_warns_with_the_scratch_name_and_never_refuses() {
+  local repo hooks bare out rc branch
+  repo="$TMP_ROOT/proof-check"
+  make_repo "$repo"
+  bare="$TMP_ROOT/proof-check-origin.git"
+  git init -q --bare "$bare"
+  git -C "$repo" remote add origin "file://$bare"
+  hooks="$TMP_ROOT/hooks-proof-check"
+  "$STRIP" install --proof-branch-check "$hooks" "$repo" || fail "install --proof-branch-check should succeed"
+  out=$(with_hooks_env "$hooks" git -C "$repo" push origin HEAD:refs/heads/feature/pc-8005-slice2-revertcheck 2>&1)
+  rc=$?
+  [ "$rc" -eq 0 ] || fail "the proof-branch check refused a push (it must only warn): $out"
+  assert_contains "$out" "scratch/pc-8005-slice2-revertcheck" "the warning did not name the scratch/ name"
+  git -C "$bare" rev-parse --verify -q refs/heads/feature/pc-8005-slice2-revertcheck >/dev/null \
+    || fail "the warned push did not reach the remote"
+  for branch in scratch/pc-8005-slice2-revertcheck feature/pc-8005-slice2 fm/probation; do
+    out=$(with_hooks_env "$hooks" git -C "$repo" push origin "HEAD:refs/heads/$branch" 2>&1)
+    rc=$?
+    [ "$rc" -eq 0 ] || fail "push of $branch failed: $out"
+    case "$out" in *fm-proof-branch-check*) fail "$branch should not draw a proof-branch warning: $out" ;; esac
+  done
+  for branch in feature/x-revert-check fix/mutant-run feature/probe-1; do
+    out=$(with_hooks_env "$hooks" git -C "$repo" push origin "HEAD:refs/heads/$branch" 2>&1)
+    assert_contains "$out" "scratch/${branch##*/}" "$branch did not draw the scratch/ name"
+  done
+  out=$(with_hooks_env "$hooks" git -C "$repo" push origin --delete feature/pc-8005-slice2-revertcheck 2>&1)
+  case "$out" in *fm-proof-branch-check*) fail "a branch delete should not draw a warning: $out" ;; esac
+  pass "install --proof-branch-check warns with the scratch/ name, never refuses, and leaves scratch/ and ordinary branches alone"
+}
+
 test_cursor_trailer_does_not_reach_the_commit_object
 test_commandcode_trailer_is_stripped
 test_human_coauthor_is_kept
@@ -541,5 +571,6 @@ test_cortex_attribution_does_not_reach_the_commit_object
 test_strip_msgfile_alone_does_not_rewrite_author_fields
 test_no_strip_keeps_the_message_and_still_chains
 test_push_guard_install_runs_the_guard_before_chaining
+test_proof_branch_check_warns_with_the_scratch_name_and_never_refuses
 
 echo "# all fm-git-strip-ai-trailers tests passed"
