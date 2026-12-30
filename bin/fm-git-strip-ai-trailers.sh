@@ -6,7 +6,7 @@
 #   fm-git-strip-ai-trailers.sh <msgfile>
 #       Commit-msg hook mode. Git passes the proposed message file as $1.
 #       Rewrites that file in place, then exits 0 so the commit proceeds.
-#   fm-git-strip-ai-trailers.sh install [--no-strip] [--push-guard <guard-file>] [--secret-scan] <hooks-dir> <worktree>
+#   fm-git-strip-ai-trailers.sh install [--no-strip] [--push-guard <guard-file>] [--secret-scan] [--proof-branch-check] <hooks-dir> <worktree>
 #       Recreate <hooks-dir> as a core.hooksPath for this launch: a commit-msg
 #       hook that runs this strip, plus one wrapper per client-side hook name
 #       git documents except reference-transaction and post-index-change,
@@ -36,6 +36,9 @@
 #       when both are given), refusing the push on a finding or when the scan
 #       cannot run, and chaining to the repository's pre-push hook only when
 #       it passes (that script owns the rules).
+#       --proof-branch-check makes the pre-push wrapper run
+#       bin/fm-proof-branch-check.sh pre-push (last of the checks), which only
+#       warns about a proof branch not named scratch/ and never refuses.
 #   fm-git-strip-ai-trailers.sh env-file <hooks-dir> <out-file>
 #       Write <out-file> as one plain export statement that appends
 #       core.hooksPath=<hooks-dir> after the GIT_CONFIG_COUNT entries this
@@ -87,7 +90,7 @@ usage() {
   cat >&2 <<'EOF'
 usage:
   fm-git-strip-ai-trailers.sh <msgfile>
-  fm-git-strip-ai-trailers.sh install [--no-strip] [--push-guard <guard-file>] [--secret-scan] <hooks-dir> <worktree>
+  fm-git-strip-ai-trailers.sh install [--no-strip] [--push-guard <guard-file>] [--secret-scan] [--proof-branch-check] <hooks-dir> <worktree>
   fm-git-strip-ai-trailers.sh env-file <hooks-dir> <out-file>
 EOF
   exit 2
@@ -287,7 +290,7 @@ write_env_file() {
 }
 
 install_hooks() {
-  local hooks_dir=$1 wt=$2 strip=${3:-1} guard_src=${4:-} scan=${5:-0} name strip_line guard_file guard_cmd checks
+  local hooks_dir=$1 wt=$2 strip=${3:-1} guard_src=${4:-} scan=${5:-0} proof=${6:-0} name strip_line guard_file guard_cmd checks
   [ -n "$hooks_dir" ] && [ -n "$wt" ] || usage
   if [ -n "$guard_src" ] && { [ ! -f "$guard_src" ] || [ ! -r "$guard_src" ]; }; then
     echo "error: push guard file is not a readable regular file: $guard_src" >&2
@@ -326,6 +329,10 @@ EOF
   if [ "$scan" = 1 ]; then
     checks="${checks:+$checks
 }  run_check $(quote_for_hook "${SELF%/*}/fm-secret-scan.sh") pre-push \"\$@\" || exit 1"
+  fi
+  if [ "$proof" = 1 ]; then
+    checks="${checks:+$checks
+}  run_check $(quote_for_hook "${SELF%/*}/fm-proof-branch-check.sh") pre-push \"\$@\" || exit 1"
   fi
   if [ -n "$checks" ]; then
     # git passes the refs being pushed on stdin; each check reads them, so
@@ -367,7 +374,7 @@ CMD=${1:-}
 case "$CMD" in
 install)
   shift
-  strip=1 scan=0 guard=
+  strip=1 scan=0 proof=0 guard=
   while [ "$#" -gt 2 ]; do
     case "$1" in
     --no-strip)
@@ -383,12 +390,16 @@ install)
       scan=1
       shift
       ;;
+    --proof-branch-check)
+      proof=1
+      shift
+      ;;
     *) usage ;;
     esac
   done
   [ "$#" -eq 2 ] || usage
   unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-  install_hooks "$1" "$2" "$strip" "$guard" "$scan"
+  install_hooks "$1" "$2" "$strip" "$guard" "$scan" "$proof"
   ;;
 env-file)
   [ "$#" -eq 3 ] || usage

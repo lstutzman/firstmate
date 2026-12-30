@@ -2786,6 +2786,26 @@ test_setup_states_dispatch_time_and_watcher_thresholds() {
   pass "fm-brief.sh: Setup carries the dispatch time and the watcher thresholds, following the env overrides"
 }
 
+test_ship_briefs_name_proof_branches_scratch() {
+  local home="$TMP_ROOT/proof-branch-home" mode brief
+  mkdir -p "$home/data" "$home/config"
+  for mode in no-mistakes direct-PR; do
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "proof-$mode" some-proj --mode "$mode" >/dev/null 2>&1 \
+      || fail "fm-brief.sh --mode $mode should scaffold a ship brief"
+    brief="$home/data/proof-$mode/brief.md"
+    # shellcheck disable=SC2016 # Backticks are literal generated brief text.
+    assert_grep 'is named `scratch/<task>-<what>` and never has a PR' "$brief" \
+      "a $mode ship brief must tell the worker to name proof branches scratch/<task>-<what>"
+  done
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" proof-local some-proj --mode local-only >/dev/null 2>&1 \
+    || fail "fm-brief.sh --mode local-only should scaffold a ship brief"
+  if grep -q 'scratch/<task>-<what>' "$home/data/proof-local/brief.md"; then
+    fail "a local-only brief pushes nothing and must not carry the proof-branch line"
+  fi
+  pass "fm-brief.sh: pushing ship briefs name proof branches scratch/<task>-<what>; local-only briefs do not"
+}
+
+test_ship_briefs_name_proof_branches_scratch
 test_setup_states_dispatch_time_and_watcher_thresholds
 test_fast_path_briefs_forbid_self_review
 test_crewmate_scaffolds_open_with_status_then_work
