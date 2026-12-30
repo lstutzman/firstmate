@@ -2120,9 +2120,12 @@ test_home_summary_pending_landing() {
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-crew-state.sh" local-ship)
   assert_contains "$out" 'state: done' 'the same done report did not read ready after approval'
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  # The fork's inventory verdict is unchanged by the approval: the unlanded
+  # local-only branch still flags terminal_in_flight, now at the approved head.
   printf '%s' "$out" | jq -e '
-    .valid and .active_children == [] and any(.endpoints[]; .id == "local-ship" and .state == "done")
-  ' >/dev/null || fail "the approved revision was not awaiting landing: $out"
+    .valid == false and .invalidity == {kind:"terminal_in_flight",ids:["review","local-ship"]}
+      and any(.endpoints[]; .id == "local-ship" and .state == "done")
+  ' >/dev/null || fail "the approved revision did not read done or a fork exemption changed: $out"
 
   printf 'failed: stopped\n' > "$home/state/review.status"
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)

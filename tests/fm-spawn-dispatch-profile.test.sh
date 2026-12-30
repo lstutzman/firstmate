@@ -2354,7 +2354,7 @@ test_lean_tools_claude_opt_in_of_connectors_and_hard_exclusions() {
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   exec_launch_argv "$launch" "$FAKEBIN_DIR" claude "$argv"
   argv_has "$argv" --disallowedTools && fail "the reserved entry must never reach --disallowedTools"
-  printf '%s' "$(argv_after "$argv" --settings)" | jq -e '.disableClaudeAiConnectors == true and (has("env") | not)' >/dev/null \
+  printf '%s' "$(argv_after "$argv" --settings)" | jq -e '.disableClaudeAiConnectors == true and (.env.ENABLE_TOOL_SEARCH == null)' >/dev/null \
     || fail "a hard connector exclusion must switch connector loading off without the lean list's tool-search pin"
   assert_not_contains "$(cat "$HOME_DIR/data/$id/launch-brief.md")" '# Worker tools' \
     "a hard exclusion list alone must not add the lean-tools brief section"
@@ -2658,7 +2658,7 @@ test_lean_tools_claude_tool_search_pin_respects_an_explicit_value() {
     settings=$(argv_after "$argv" --settings)
     case "$variant" in
     env-false) want='.env.ENABLE_TOOL_SEARCH == "false"' ;;
-    env-unsafe | *-false) want='has("env") | not' ;;
+    env-unsafe | *-false) want='.env.ENABLE_TOOL_SEARCH == null' ;;
     *) want='.env.ENABLE_TOOL_SEARCH == "true"' ;;
     esac
     printf '%s' "$settings" | jq -e "$want" >/dev/null \
