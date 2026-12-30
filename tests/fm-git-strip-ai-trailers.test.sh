@@ -520,7 +520,7 @@ test_push_guard_install_runs_the_guard_before_chaining() {
 }
 
 test_proof_branch_check_warns_with_the_scratch_name_and_never_refuses() {
-  local repo hooks bare out rc branch
+  local repo hooks bare out rc branch pair
   repo="$TMP_ROOT/proof-check"
   make_repo "$repo"
   bare="$TMP_ROOT/proof-check-origin.git"
@@ -540,9 +540,12 @@ test_proof_branch_check_warns_with_the_scratch_name_and_never_refuses() {
     [ "$rc" -eq 0 ] || fail "push of $branch failed: $out"
     case "$out" in *fm-proof-branch-check*) fail "$branch should not draw a proof-branch warning: $out" ;; esac
   done
-  for branch in feature/x-revert-check fix/mutant-run feature/probe-1; do
+  for pair in feature/x-revert-check=scratch/x-revert-check fix/mutant-run=scratch/mutant-run \
+    feature/probe-1=scratch/probe-1 pc-8005/revertcheck=scratch/pc-8005-revertcheck \
+    feature/pc-8005/slice2/probe=scratch/pc-8005-slice2-probe mutant-pc-8005=scratch/mutant-pc-8005; do
+    branch=${pair%%=*}
     out=$(with_hooks_env "$hooks" git -C "$repo" push origin "HEAD:refs/heads/$branch" 2>&1)
-    assert_contains "$out" "scratch/${branch##*/}" "$branch did not draw the scratch/ name"
+    assert_contains "$out" "Push it as ${pair#*=} instead" "$branch did not draw the scratch/ name ${pair#*=}"
   done
   out=$(with_hooks_env "$hooks" git -C "$repo" push origin --delete feature/pc-8005-slice2-revertcheck 2>&1)
   case "$out" in *fm-proof-branch-check*) fail "a branch delete should not draw a warning: $out" ;; esac

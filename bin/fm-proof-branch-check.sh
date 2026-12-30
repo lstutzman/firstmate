@@ -8,9 +8,9 @@
 #       <remote-oid>" lines on stdin. The pre-push wrapper that
 #       bin/fm-git-strip-ai-trailers.sh installs for a fleet launch
 #       (install --proof-branch-check) runs this before chaining on.
-#   fm-proof-branch-check.sh name <branch>
-#       Print the scratch/ name for <branch> and exit 1 when <branch> looks like
-#       a proof branch outside scratch/; print nothing and exit 0 otherwise.
+#
+# The warning runs only where bin/fm-spawn.sh installs its per-launch git hooks
+# directory; a launch without one gets no warning.
 #
 # WHY. The fleet rules (section 6) let any session delete a scratch/* proof
 # branch once its PR is merged, with no ask to the captain. A proof branch
@@ -28,13 +28,17 @@
 set -u
 
 # proof_branch_suggestion <branch>: print scratch/<rest> when the branch looks
-# like a proof branch outside scratch/; return 1 when it does.
+# like a proof branch outside scratch/; return 1 when it does. <rest> drops a
+# leading all-letter type segment (feature/, fix/, fm/) and joins the remaining
+# path segments with '-', so the task stays in the name.
 proof_branch_suggestion() {
   local branch=$1 lower rest
   case "$branch" in scratch/*) return 0 ;; esac
   lower=$(printf '%s' "$branch" | tr '[:upper:]' '[:lower:]')
   if [[ $lower =~ (^|[/_.-])(revert-?check|mutants?|probes?|load-?repro)($|[/_.-]) ]]; then
-    rest=${branch##*/}
+    rest=$branch
+    [[ $rest =~ ^[A-Za-z]+/ ]] && rest=${rest#*/}
+    rest=${rest//\//-}
     printf 'scratch/%s\n' "$rest"
     return 1
   fi
@@ -58,12 +62,8 @@ pre_push() {
 
 case "${1:-}" in
   pre-push) pre_push ;;
-  name)
-    [ "$#" -eq 2 ] || { echo "usage: fm-proof-branch-check.sh name <branch>" >&2; exit 2; }
-    proof_branch_suggestion "$2"
-    ;;
   *)
-    echo "usage: fm-proof-branch-check.sh pre-push <remote> <url> | name <branch>" >&2
+    echo "usage: fm-proof-branch-check.sh pre-push <remote> <url>" >&2
     exit 2
     ;;
 esac

@@ -85,7 +85,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-git-strip-ai-trailers.sh` | Strip known AI commit trailers at commit-msg time and install that hook, plus any forge=external push guard, for a fleet launch |
 | `fm-git-push-guard.sh`  | Refuse a forge=external task's pushes to the shared origin and of task-prefixed branches, and write its per-task guard record ([design](external-review-forge.md)) |
 | [`fm-secret-scan.sh`](../bin/fm-secret-scan.sh) | Run the pinned gitleaks scan over the commits a CI event, a branch or a push adds, with the reviewed `.gitleaks.toml` allowlist and no secret value in its output ([policy](secret-scan.md)) |
-| [`fm-proof-branch-check.sh`](../bin/fm-proof-branch-check.sh) | Warn at push time when a worker pushes a proof branch (revert check, mutant, probe, load repro) not named `scratch/<task>-<what>`; never refuses |
+| [`fm-proof-branch-check.sh`](../bin/fm-proof-branch-check.sh) | Warn at push time when a worker pushes a proof branch (revert check, mutant, probe, load repro) not named `scratch/<task>-<what>`; never refuses. Runs only where `fm-spawn.sh` installs its per-launch git hooks directory |
 | `fm-install-gitleaks.sh` | Install CI's checksum-verified, pinned gitleaks build into a destination directory |
 | `fm-evidence-secrets.sh` | Find and redact URL query values named like token, key, secret, auth or sig in evidence text files, never printing a value |
 | `fm-backend.sh`          | Runtime-backend selection, meta helpers, selector resolution, and operation dispatch |
