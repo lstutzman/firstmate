@@ -213,7 +213,7 @@ test_forward_at_filing_surfaces_at_the_parent_until_a_phone_delivers() {
       --cause policy --cutoff "$CUTOFF_AT" >/dev/null 2>"$home/err" || fail "hold failed"
     lines=$(parent_lines "$home")
     assert_contains "$(printf '%s\n' "$lines" | tail -n 1)" "blocked [key=captain-hold-sample-fwd-1-page] [cause=tool]" "filing did not forward the page on the keyed line"
-    assert_contains "$lines" "forwarded to cutoff-forward-filing-parent for Lee's phone, not confirmed" "the forward does not say it is unconfirmed"
+    assert_contains "$lines" "forwarded to cutoff-forward-filing-parent for the captain's phone, not confirmed" "the forward does not say it is unconfirmed"
     assert_not_contains "$lines" "NOT delivered" "a forward was published as a failed page"
     assert_parent_surfaces "$home" "$offset" "the parent does not surface the forwarded page"
     [ -e "$home/state/captain-hold-cutoff/sample-fwd.1.page-failed" ] || fail "a forward left no page-failed marker"

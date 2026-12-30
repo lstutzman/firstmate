@@ -1695,7 +1695,7 @@ EOF
     if [ "$has_phone" = 1 ] && fm_parent_channel_destination "$FM_HOME" "$STATE" >/dev/null; then
       if [ "$FM_PARENT_CHANNEL_ROUTE" = local ]; then parent=$(basename "$FM_SECONDMATE_PARENT_HOME"); else parent="the parent channel"; fi
       if fm_parent_channel_report "$FM_HOME" "$STATE" \
-          "blocked [key=$2] [cause=tool]: CAPTAIN PAGE from $(fm_parent_channel_home_id "$FM_HOME") forwarded to $parent for Lee's phone, not confirmed; notify Lee on his phone now: $1" "$2"; then
+          "blocked [key=$2] [cause=tool]: CAPTAIN PAGE from $(fm_parent_channel_home_id "$FM_HOME") forwarded to $parent for the captain's phone, not confirmed; notify the captain on their phone now: $1" "$2"; then
         log "captain page: forwarded to $parent, not confirmed (no phone push (command:) channel in config/wedge-alarm)"
         printf '%s\n' "$parent" > "$STATE/captain-hold-page.forwarded"
         exit 3
