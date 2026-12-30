@@ -2076,7 +2076,7 @@ PY_STATUS
 }
 
 test_home_summary_pending_landing() {
-  local home fakebin repo head id out
+  local home fakebin repo head revised id out
   home=$(make_home pending-landing)
   fakebin=$(make_fakebin "$home")
   repo=$home/projects/alpha
@@ -2108,6 +2108,21 @@ test_home_summary_pending_landing() {
     .valid == false and .invalidity == {kind:"terminal_in_flight",ids:["review","local-ship"]}
       and any(.endpoints[]; .id == "local-ship" and .state == "done")
   ' >/dev/null || fail "the pinning observation lost the task generation or a fork exemption changed: $out"
+
+  git -C "$repo" -c user.name=Tests -c user.email=tests@example.invalid commit -qm revision --allow-empty
+  revised=$(git -C "$repo" rev-parse HEAD)
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-crew-state.sh" local-ship)
+  assert_contains "$out" 'state: blocked' 'the old done report did not withhold readiness at the revised head'
+  printf 'Approved %s\n' "$revised" > "$home/data/approval"
+  PATH="$fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-merge-local.sh" \
+    --approve-revision local-ship "$revised" "$home/data/approval" \
+    || fail 'could not record an explicit revision approval'
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-crew-state.sh" local-ship)
+  assert_contains "$out" 'state: done' 'the same done report did not read ready after approval'
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    .valid and .active_children == [] and any(.endpoints[]; .id == "local-ship" and .state == "done")
+  ' >/dev/null || fail "the approved revision was not awaiting landing: $out"
 
   printf 'failed: stopped\n' > "$home/state/review.status"
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)

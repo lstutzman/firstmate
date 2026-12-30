@@ -528,7 +528,10 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex ship reach the named-head done gate.
 It is off by default: with the file absent, a Codex pane, which is unverified by design, keeps reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
-With it present, when the pane verdict is `unknown codex-unverified` and the worker's current status line is a ship `done:`, the reading runs the same named-head gate an idle pane runs: an accepted claim reads done from the status log, names the unverified pane, and latches a local-only lane's landing head, while a refused claim stays unknown and carries the refusal reason.
+With the flag present, when the pane verdict is `unknown codex-unverified` and the current status is a ship `done:`, the reading uses the same named-head gate as an idle pane.
+An accepted claim reads done from the status log and names the unverified pane.
+A refused claim stays unknown and carries the refusal reason.
+For local-only work, this gate uses the [local readiness pin and revision approval rules](../../bin/fm-dod-lib.sh).
 Because the Codex pane cannot show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
 A dirty tree or a newer status line keeps the pane reading unknown with the reason `work resumed after done`, runs no gate, and latches nothing.
 The residual: a worker that is only thinking, without touching files or writing a status line, is indistinguishable from a finished one.
@@ -587,3 +590,23 @@ A sweep that cannot read its structured sources, or that exceeds `FM_PROGRESS_SW
 The sweep is a read-only pure read of structured state (backlog rows, task records, status-log folds, crew state, and the capacity declarations) and never parses prose.
 Rows owned by secondmate homes and remote task records are out of scope.
 The flag is a home-local preference and is not inherited by secondmate homes.
+
+## Completed-result replay (config/result-replay)
+
+The optional local, gitignored `config/result-replay` presence flag opts this home into repeating a completed result until its handling is acknowledged.
+Create it with `touch "$FM_HOME/config/result-replay"`; remove it to restore the default.
+It is off by default: without the flag, a drain presents each status line once.
+An interrupted handling turn then keeps its queued wake row, but the completed result's text does not repeat.
+With the flag present, a main drain records each `done:` line it presents, through a signal annotation or the outcome backstop, in the status presentation receipt.
+Every later main drain repeats that line under `UNHANDLED RESULTS` until main runs the `WAKE_ACK_REQUIRED` acknowledgement for the same recovery generation that covers every wake row presented to main.
+A drain that holds such a result with no queued wake still prints that acknowledgement, with `--ack-through 0`.
+An acknowledgement from an earlier generation retires no result.
+An acknowledgement whose sequence stops below a presented wake row consumes its rows and retires no result.
+Supervision-branch drains neither add nor retire these results.
+The receipt keeps each result's text, cut to 219 bytes on a whole UTF-8 character, so a replaced status log neither changes nor loses it.
+It keeps the four newest results per task, and the drain names the count of any older result it drops.
+A drain repeats at most 4000 bytes of results and names the rest as omitted, and an omitted result stays pending through that acknowledgement.
+Notes, decisions, and other status lines keep their one-shot presentation.
+Removing the flag drops any results the receipt still holds at the next drain.
+The flag takes effect on the next drain and is not inherited by secondmate homes.
+`bin/fm-classify-lib.sh` owns the receipt format, and `bin/fm-wake-drain.sh` owns presentation and acknowledgement.
