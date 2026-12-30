@@ -2555,6 +2555,22 @@ test_finished_job_wait_steers_the_worker() {
   pass "a [wait=job] pause whose named log already ends with its marker steers the worker once"
 }
 
+# A worker can end its turn while fm-send is still confirming and settling. That
+# turn end came after the steer, so the steered marker must not read as newer
+# than it, or fm-wake-summary folds the real "job wait already over" wake.
+test_job_wait_steered_marker_predates_a_turn_end_during_send() {
+  local dir state
+  dir=$(job_done_steer_case job-done-send-window $'compiling\n== done' 0)
+  state="$dir/state"
+  printf ': > "%s"\n' "$dir/turn-end-during-send" >> "$dir/fake-send.sh"
+  job_done_round "$dir" || fail "the watcher did not reach a steady round"
+  [ -e "$state/.job-wait-steered-parked" ] || fail "the steer was not recorded"
+  [ -e "$dir/turn-end-during-send" ] || fail "the fake send never ran"
+  [ "$dir/turn-end-during-send" -nt "$state/.job-wait-steered-parked" ] \
+    || fail "a turn end during fm-send does not read as newer than the steered marker"
+  pass "the steered marker carries the send time, so a turn end during fm-send reads as after the steer"
+}
+
 # A real log path is longer than the test's. The notice must still be one plain
 # steer (inline, taken on delivery), not a durable inbox record plus a doorbell
 # the watcher re-rings: that sent the worker the same wait end twice.
@@ -3277,6 +3293,7 @@ fm_test_run_concurrent 3 \
   test_dated_job_wait_keeps_its_declared_time \
   test_plain_pause_keeps_the_long_cadence \
   test_finished_job_wait_steers_the_worker \
+  test_job_wait_steered_marker_predates_a_turn_end_during_send \
   test_finished_job_wait_steer_fits_inline_with_a_long_log_path \
   test_job_wait_steer_skipped_when_status_changes_during_log_read \
   test_finished_dated_job_wait_steers_the_worker \
