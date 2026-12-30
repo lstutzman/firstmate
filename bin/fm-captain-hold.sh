@@ -176,7 +176,9 @@
 # message never counts. Delivery is the channel's own exit status: a failed or
 # absent phone channel is published at once as a keyed
 # `blocked [cause=tool]` line on the parent channel, and a later successful
-# `page` resolves it. `cutoffs-due` lists open calls within the lead window
+# `page` resolves it. A second mate or office home with no `command:` channel
+# forwards the page on that line as a CAPTAIN PAGE and prints `forwarded:`;
+# a forward is not confirmed, so it resolves nothing. `cutoffs-due` lists open calls within the lead window
 # (FM_CAPTAIN_CUTOFF_LEAD_SECS, default 7200) of, or past, their cutoff as
 # `<task-id>\t<cutoff>\t<near|past>\t<release-blocking yes|no>\t<seconds-left>\t<title>`;
 # the wake drain prints them and the supervise daemon's housekeeping wakes the
@@ -1665,8 +1667,14 @@ write_cutoff_record() {  # <task-id> <hold-set-stamp> <occurrence>
 # message does not reach the captain away from the machine. Delivery is the
 # channel's own exit status. Runs in a subshell so the sourced library and
 # its globals never reach this script. Returns 0 only when a phone push
-# channel delivered.
-page_captain() {  # <summary>
+# channel delivered. A home with no working phone channel that has a parent
+# channel (a second mate or office) forwards the page there instead and
+# returns 3: the parent has the line, nobody has confirmed the captain did,
+# so a forward is never a delivery. The forward is the keyed blocked line, so
+# the parent surfaces it. A `command:` channel that is configured and fails
+# stays a failure (1), and so does a home with no parent channel or an `off`
+# directive. The parent's name lands in `$STATE/captain-hold-page.forwarded`.
+page_captain() {  # <summary> <page-key>
   (
     # shellcheck disable=SC2329 # Called by the sourced wedge-alarm library.
     log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/captain-hold-page.log" 2>/dev/null || true; }
@@ -1675,30 +1683,54 @@ page_captain() {  # <summary>
     page_channels=$(wedge_alarm_configured_channels)
     ! printf '%s\n' "$page_channels" | grep -Fxq off || exit 1
     delivered=1
+    has_phone=1
     while IFS= read -r ch; do
       case "$ch" in
-        command:*) wedge_alarm_emit command "$1" "${ch#command:}" && delivered=0 ;;
+        command:*) has_phone=0; wedge_alarm_emit command "$1" "${ch#command:}" && delivered=0 ;;
       esac
     done <<EOF
 $page_channels
 EOF
-    [ "$delivered" = 1 ] && log "captain page: no phone push (command:) channel delivered; set one in config/wedge-alarm"
-    exit "$delivered"
+    [ "$delivered" = 0 ] && exit 0
+    if [ "$has_phone" = 1 ] && fm_parent_channel_destination "$FM_HOME" "$STATE" >/dev/null; then
+      if [ "$FM_PARENT_CHANNEL_ROUTE" = local ]; then parent=$(basename "$FM_SECONDMATE_PARENT_HOME"); else parent="the parent channel"; fi
+      if fm_parent_channel_report "$FM_HOME" "$STATE" \
+          "blocked [key=$2] [cause=tool]: CAPTAIN PAGE from $(fm_parent_channel_home_id "$FM_HOME") forwarded to $parent for Lee's phone, not confirmed; notify Lee on his phone now: $1" "$2"; then
+        log "captain page: forwarded to $parent, not confirmed (no phone push (command:) channel in config/wedge-alarm)"
+        printf '%s\n' "$parent" > "$STATE/captain-hold-page.forwarded"
+        exit 3
+      fi
+      log "captain page: no phone push (command:) channel and the forward to $parent failed"
+      exit 1
+    fi
+    log "captain page: no phone push (command:) channel delivered; set one in config/wedge-alarm"
+    exit 1
   )
 }
 
-# Pages for one open cutoff call and publishes a failure at once. A success
-# resolves an earlier failure for the same occurrence.
+# Pages for one open cutoff call and publishes a failure at once. A delivered
+# page resolves an earlier failure for the same occurrence; a forward is
+# published on the same key and keeps the page-failed marker, because the
+# captain is not confirmed reached.
 page_cutoff_call() {  # <task-id> <occurrence> <cutoff> <title-or-id>
-  local id=$1 occurrence=$2 cutoff=$3 label=$4 key rc=0 failed_marker
+  local id=$1 occurrence=$2 cutoff=$3 label=$4 key rc=0 page_rc=0 failed_marker parent
   key="captain-hold-$id-$occurrence-page"
   failed_marker="$CUTOFF_RECORD_DIR/$id.$occurrence.page-failed"
-  if page_captain "captain call $label needs your answer by $cutoff UTC (task $id)"; then
+  rm -f -- "$STATE/captain-hold-page.forwarded"
+  page_captain "captain call $label needs your answer by $cutoff UTC (task $id)" "$key" || page_rc=$?
+  if [ "$page_rc" = 0 ]; then
     if [ -e "$failed_marker" ]; then
       fm_parent_channel_report "$FM_HOME" "$STATE" "resolved [key=$key]: the page for call $id reached the captain" "$key" || true
       rm -f -- "$failed_marker"
     fi
     printf 'paged: %s (cutoff %s)\n' "$id" "$cutoff"
+    return 0
+  fi
+  if [ "$page_rc" = 3 ]; then
+    parent=$(cat "$STATE/captain-hold-page.forwarded" 2>/dev/null || printf 'the parent channel')
+    rm -f -- "$STATE/captain-hold-page.forwarded"
+    mkdir -p "$CUTOFF_RECORD_DIR" && : > "$failed_marker"
+    printf 'forwarded: %s to %s, not confirmed (cutoff %s)\n' "$id" "$parent" "$cutoff"
     return 0
   fi
   mkdir -p "$CUTOFF_RECORD_DIR" && : > "$failed_marker"
