@@ -664,9 +664,43 @@ test_entry_without_spend_records_the_live_worker_count_never_below_the_floor() {
   pass "entry without --spend records the live worker count, never below the default floor, and an explicit --spend still wins"
 }
 
+test_entry_stamps_iso_and_epoch_from_one_clock_read() {
+  local home shim real_date entered entered_epoch confirmed confirmed_epoch
+  home=$(make_home one-clock-read)
+  shim="$TMP_ROOT/one-clock-read-shim"
+  mkdir -p "$shim"
+  real_date=$(command -v date)
+  # Each clock read (no -d or -r) advances one second, as a second boundary
+  # between two reads would.
+  cat > "$shim/date" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *" -d "*|*" -r "*) exec "$real_date" "\$@" ;;
+esac
+n=\$(cat "$shim/ticks" 2>/dev/null || echo 0)
+printf '%s' \$((n + 1)) > "$shim/ticks"
+case "\$*" in
+  '+%s') "$real_date" -u -d "2026-12-30T15:24:00Z + \$n seconds" +%s ;;
+  *) "$real_date" -u -d "2026-12-30T15:24:00Z + \$n seconds" +%Y-%m-%dT%H:%M:%SZ ;;
+esac
+EOF
+  chmod +x "$shim/date"
+  PATH="$shim:$PATH" contract "$home" enter --words 'one read' >/dev/null 2>&1 || fail "enter failed under the ticking clock"
+  entered=$(contract "$home" field entered)
+  entered_epoch=$(contract "$home" field entered_epoch)
+  confirmed=$(contract "$home" field confirmed)
+  confirmed_epoch=$(contract "$home" field confirmed_epoch)
+  [ "$(date -u -d "@$entered_epoch" +%Y-%m-%dT%H:%M:%SZ)" = "$entered" ] \
+    || fail "entered $entered and entered_epoch $entered_epoch name different seconds"
+  [ "$(date -u -d "@$confirmed_epoch" +%Y-%m-%dT%H:%M:%SZ)" = "$confirmed" ] \
+    || fail "confirmed $confirmed and confirmed_epoch $confirmed_epoch name different seconds"
+  pass "entry stamps the ISO time and the epoch from one clock read"
+}
+
 test_readback_renders_words_verbatim_with_the_record_scalars
 test_words_preserve_final_newline_shape
 test_enter_writes_a_v2_record_in_one_step_and_announces_hold_for_return
+test_entry_stamps_iso_and_epoch_from_one_clock_read
 test_entry_without_spend_records_the_live_worker_count_never_below_the_floor
 test_retired_two_step_entry_is_refused_by_name
 test_enter_removes_a_legacy_proposal_without_promoting_it
