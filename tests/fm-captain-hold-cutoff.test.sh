@@ -49,6 +49,20 @@ make_paged_home() {  # <name>
   printf '%s\n' "$home"
 }
 
+# The parent's own classifier, run on the lines a page appended after
+# <offset>: the first actionable record must be the forwarded page.
+assert_parent_surfaces() {  # <home> <offset> <message>
+  local file record
+  file="$1-parent/state/$(cat "$1/.fm-secondmate-home").status"
+  record=$(
+    # shellcheck source=bin/fm-classify-lib.sh
+    . "$ROOT/bin/fm-classify-lib.sh"
+    status_is_captain_relevant "$(tail -n 1 "$file")" || exit 1
+    status_span_first_actionable_record "$file" "$2"
+  ) || fail "$3"
+  assert_contains "$record" "CAPTAIN PAGE" "$3"
+}
+
 cutoff_hold() {  # <home> <id> [<extra hold args...>]
   local home=$1 id=$2
   shift 2
@@ -154,13 +168,14 @@ test_failed_page_is_surfaced_at_once_and_resolved_by_a_later_page() {
 # desktop banner or a herdr message is not a phone push either.
 test_secondmate_without_a_phone_channel_forwards_and_never_claims_delivery() {
   (
-    local home lines ch before
+    local home lines ch before offset
     for ch in absent osascript herdr auto; do
       home=$(make_paged_home "cutoff-forward-$ch")
       # An earlier failed page left its marker and open blocked line.
       FM_TEST_PAGE_RC=1 cutoff_hold "$home" "sample-$ch" --cutoff "$CUTOFF_AT" >/dev/null 2>&1 || fail "hold failed"
       [ -e "$home/state/captain-hold-cutoff/sample-$ch.1.page-failed" ] || fail "the failed page left no marker"
       before=$(wc -l < "$home/pages.log")
+      offset=$(parent_lines "$home" | wc -c)
       if [ "$ch" = absent ]; then
         FM_CAPTAIN_HOLD_NOW=$HOLD_AT run_captain "$home" page "sample-$ch" >"$home/out" 2>"$home/err" \
           || fail "the forward was read as a failure: $(cat "$home/err")"
@@ -176,6 +191,9 @@ test_secondmate_without_a_phone_channel_forwards_and_never_claims_delivery() {
       lines=$(parent_lines "$home")
       assert_contains "$lines" "CAPTAIN PAGE" "$ch: the parent channel got no page line"
       assert_contains "$lines" "needs your answer by 2026-12-17T15:00:00Z UTC" "$ch: the page line lost the cutoff"
+      assert_contains "$(printf '%s\n' "$lines" | tail -n 1)" "blocked [key=captain-hold-sample-$ch-1-page] [cause=tool]" "$ch: the forward is not the keyed blocked page line"
+      assert_not_contains "$lines" "working [key=" "$ch: the forward was published as a routine working line"
+      assert_parent_surfaces "$home" "$offset" "$ch: the parent does not surface the forwarded page"
       assert_not_contains "$lines" "resolved [key=captain-hold-sample-$ch-1-page]" "$ch: a forward resolved the failed page"
       [ -e "$home/state/captain-hold-cutoff/sample-$ch.1.page-failed" ] || fail "$ch: a forward cleared the page-failed marker"
       assert_grep ", not confirmed" "$home/state/captain-hold-page.log" "$ch: the log line does not say forwarded"
@@ -186,17 +204,25 @@ test_secondmate_without_a_phone_channel_forwards_and_never_claims_delivery() {
   )
 }
 
-test_forward_at_filing_publishes_no_failure() {
+test_forward_at_filing_surfaces_at_the_parent_until_a_phone_delivers() {
   (
-    local home lines
+    local home lines offset
     home=$(make_paged_home cutoff-forward-filing)
+    offset=$(parent_lines "$home" | wc -c)
     FM_CAPTAIN_HOLD_NOW=$HOLD_AT run_captain "$home" hold sample-fwd --title "Fwd" --reason "$REASON" --repo sample \
       --cause policy --cutoff "$CUTOFF_AT" >/dev/null 2>"$home/err" || fail "hold failed"
     lines=$(parent_lines "$home")
-    assert_contains "$lines" "CAPTAIN PAGE" "filing did not forward the page"
-    assert_not_contains "$lines" "NOT delivered" "a forward published a failure"
-    [ ! -e "$home/state/captain-hold-cutoff/sample-fwd.1.page-failed" ] || fail "a forward left a page-failed marker"
-    pass "filing forwards the page and publishes no failure"
+    assert_contains "$(printf '%s\n' "$lines" | tail -n 1)" "blocked [key=captain-hold-sample-fwd-1-page] [cause=tool]" "filing did not forward the page on the keyed line"
+    assert_contains "$lines" "forwarded to cutoff-forward-filing-parent for Lee's phone, not confirmed" "the forward does not say it is unconfirmed"
+    assert_not_contains "$lines" "NOT delivered" "a forward was published as a failed page"
+    assert_parent_surfaces "$home" "$offset" "the parent does not surface the forwarded page"
+    [ -e "$home/state/captain-hold-cutoff/sample-fwd.1.page-failed" ] || fail "a forward left no page-failed marker"
+    FM_CAPTAIN_HOLD_NOW=$HOLD_AT FM_TEST_PAGE_LOG="$home/pages.log" FM_WEDGE_ALARM_CHANNEL="command:true" \
+      FM_WEDGE_ALARM_EXEC="$home/page-recorder" run_captain "$home" page sample-fwd >/dev/null 2>"$home/err" \
+      || fail "the page failed: $(cat "$home/err")"
+    assert_contains "$(parent_lines "$home")" "resolved [key=captain-hold-sample-fwd-1-page]" "a delivered page did not resolve the forward"
+    [ ! -e "$home/state/captain-hold-cutoff/sample-fwd.1.page-failed" ] || fail "a delivered page left the marker"
+    pass "a forward surfaces at the parent and a later phone delivery resolves it"
   )
 }
 
@@ -351,7 +377,7 @@ test_release_blocking_policy_call_without_a_cutoff_is_refused
 test_page_at_filing_verifies_delivery
 test_failed_page_is_surfaced_at_once_and_resolved_by_a_later_page
 test_secondmate_without_a_phone_channel_forwards_and_never_claims_delivery
-test_forward_at_filing_publishes_no_failure
+test_forward_at_filing_surfaces_at_the_parent_until_a_phone_delivers
 test_a_real_phone_channel_still_records_delivered
 test_a_primary_home_with_no_channel_still_fails
 test_a_failed_forward_is_still_a_failure
