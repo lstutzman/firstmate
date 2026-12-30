@@ -288,7 +288,17 @@ test_turn_ended_inside_a_watched_job_wait_folds_and_every_other_case_wakes() {
   rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
   assert_equals 1 "$rc" "a turn end after the watcher steered the same declaration needs action"
   assert_contains "$out" "ACTION - job wait already over" "the verdict says the job wait is already over"
-  rm -f "$state/.job-wait-steered-w4"
+  # (a3) the turn ended before the steer was sent: the steer wakes that turn, so it folds
+  touch -d '2020-01-01' "$state/w4.turn-ended"
+  rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
+  assert_equals 0 "$rc" "a turn end older than the steer is no-action"
+  assert_contains "$out" "no-action - turn ended before the watcher's job-wait steer" "the fold names its reason"
+  # (a4) a turn end after the steer still wakes
+  touch -d '2020-01-01' "$state/.job-wait-steered-w4"; touch "$state/w4.turn-ended"
+  rc=0; out=$(classify "$state" "$(row 1 signal w4.turn-ended 'signal: w4.turn-ended')") || rc=$?
+  assert_equals 1 "$rc" "a turn end newer than the steer needs action"
+  assert_contains "$out" "ACTION - job wait already over" "a later turn end on the same line wakes"
+  rm -f "$state/.job-wait-steered-w4" "$state/w4.turn-ended"
 
   # (b) no record: the watcher owns nothing (PC-5950)
   rm -f "$state/w4.job-wait"
