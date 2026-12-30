@@ -2301,8 +2301,8 @@ test_lean_tools_claude_launch_hides_the_list_and_restores_the_opt_in() {
     [ "$(argv_after2 "$argv" --disallowedTools)" = --append-system-prompt ] \
       || fail "claude $kindflag must keep a flag between the variadic list and the launch prompt"
     settings=$(argv_after "$argv" --settings)
-    printf '%s' "$settings" | jq -e '.disableClaudeAiConnectors == true and .env.ENABLE_TOOL_SEARCH == "true" and .feedbackDrafts == "off" and .attribution.commit == ""' >/dev/null \
-      || fail "claude $kindflag settings must switch connector loading off and pin tool search literally, keeping the session keys: $settings"
+    printf '%s' "$settings" | jq -e '.disableClaudeAiConnectors == true and .env.ENABLE_TOOL_SEARCH == "true" and .feedbackDrafts == "off" and .attribution.commit == "" and .env.SLASH_COMMAND_TOOL_CHAR_BUDGET == "8000"' >/dev/null \
+      || fail "claude $kindflag settings must switch connector loading off and pin tool search literally, keeping the session keys and the worker context env: $settings"
     [ "$(printf '%s' "$(tr '\0' '\n' < "$argv" | tail -n 1)" | "$ROOT/bin/fm-operational-input.sh" doorbell-kind)" = launch-brief ] \
       || fail "claude $kindflag lost its launch prompt after the lean flags"
     brief="$HOME_DIR/data/$id/launch-brief.md"

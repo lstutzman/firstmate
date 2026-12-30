@@ -154,7 +154,7 @@ A main home has no parent channel, so this step does nothing there.
 With the flag absent, no settlement, new closure notification, or decision closure occurs.
 The flag takes effect on the next contribution poll and is not inherited by secondmate homes.
 The observer's existing `bin/fm-contributions.sh arm` command enables polling when it is not already armed.
-The [captain-hold policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) owns when a forge event may settle a question.
+The [captain-hold policy](../../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) owns when a forge event may settle a question.
 
 ## Pool slot reclaim (config/reclaim-pool-slots)
 
