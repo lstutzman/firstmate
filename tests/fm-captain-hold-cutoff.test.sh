@@ -372,6 +372,212 @@ test_wake_drain_prints_the_cutoffs_due_section() {
   )
 }
 
+# --- relay of forwarded captain pages (FLEET-1065) ----------------------------
+# The parent of a paged home is a main home: it registers the child as a
+# secondmate and relays the forwarded page through its own command: channel.
+# The recorder stands in for the phone push, so no test can page the captain.
+make_relay_main() {  # <name> -> the child's forwarded-page parent home
+  local home
+  home=$(make_paged_home "$1")
+  make_recorder "$home-parent" >/dev/null
+  printf -- '- %s-mate - relay fixture (home: %s; scope: test; projects: sample; added 2026-12-01)\n' \
+    "$1" "$home" > "$home-parent/data/secondmates.md"
+  printf '%s\n' "$home"
+}
+
+# The child forwards a page (no phone channel there), as FLEET-1081 shipped it.
+forward_page() {  # <child-home> <task-id>
+  FM_CAPTAIN_HOLD_NOW=$HOLD_AT run_captain "$1" hold "$2" --title "Relay $2" --reason "$REASON" --repo sample \
+    --cause policy --cutoff "$CUTOFF_AT" >/dev/null 2>&1 || fail "the child hold failed"
+}
+
+relay_pages() {  # <child-home> (env prefix selects the channel)
+  FM_TEST_PAGE_LOG="$1-parent/pages.log" FM_WEDGE_ALARM_CHANNEL="${RELAY_CHANNEL-command:true}" \
+    FM_WEDGE_ALARM_EXEC="$1-parent/page-recorder" run_captain "$1-parent" relay-pages
+}
+
+relay_ledger() { cat "$1-parent/state/captain-page-relay.ledger" 2>/dev/null || true; }
+relay_page_count() { [ -f "$1-parent/pages.log" ] && wc -l < "$1-parent/pages.log" || printf 0; }
+
+test_a_forwarded_page_reaches_the_channel_once_and_a_replay_does_not_page_again() {
+  (
+    local home line
+    home=$(make_relay_main relay-once)
+    relay_pages "$home" >/dev/null 2>"$home/err" || fail "the first-run baseline failed: $(cat "$home/err")"
+    [ "$(relay_page_count "$home")" -eq 0 ] || fail "the baseline paged"
+    forward_page "$home" sample-relay
+    assert_contains "$(parent_lines "$home")" "CAPTAIN PAGE" "the child did not forward a page"
+    relay_pages "$home" >"$home/out" 2>"$home/err" || fail "the relay failed: $(cat "$home/err")"
+    [ "$(relay_page_count "$home")" -eq 1 ] || fail "the forwarded page did not reach the channel exactly once"
+    assert_grep "needs your answer by 2026-12-17T15:00:00Z UTC" "$home-parent/pages.log" "the relayed page lost the call text"
+    assert_grep "relayed: captain-hold-sample-relay-1-page from relay-once-mate" "$home/out" "the relay was not reported"
+    assert_grep "relayed captain-hold-sample-relay-1-page from relay-once-mate through the command: channel (delivered)" \
+      "$home-parent/state/captain-hold-page.log" "the relay was not recorded where main's own page results are"
+    assert_contains "$(relay_ledger "$home")" "delivered" "the ledger did not record the relay as delivered"
+    # A replayed read, a restart and an identical line re-appended with a new time do not page again.
+    relay_pages "$home" >/dev/null 2>&1 || fail "the second tick failed"
+    line=$(grep -F 'CAPTAIN PAGE' "$home-parent/state/relay-once-mate.status" | tail -n 1 | sed 's/\[at=[0-9]*\]/[at=1]/')
+    printf '%s\n' "$line" >> "$home-parent/state/relay-once-mate.status"
+    relay_pages "$home" >/dev/null 2>&1 || fail "the replay tick failed"
+    [ "$(relay_page_count "$home")" -eq 1 ] || fail "a replay paged again"
+    pass "a forwarded page reaches the channel once and a replay does not page again"
+  )
+}
+
+test_a_failed_relay_is_reported_and_never_counted_as_delivered() {
+  (
+    local home
+    home=$(make_relay_main relay-fail)
+    relay_pages "$home" >/dev/null 2>&1 || fail "baseline failed"
+    forward_page "$home" sample-rfail
+    FM_TEST_PAGE_RC=1 relay_pages "$home" >"$home/out" 2>"$home/err" && fail "a failed push was read as delivered"
+    assert_grep "actionable: the forwarded captain page captain-hold-sample-rfail-1-page from relay-fail-mate was not relayed" \
+      "$home/err" "the failed relay was not reported"
+    assert_no_grep "relayed:" "$home/out" "a failed relay was reported as relayed"
+    assert_contains "$(relay_ledger "$home")" "failed" "the ledger did not record the failure"
+    assert_not_contains "$(relay_ledger "$home")" "delivered" "the ledger counted a failed push as delivered"
+    assert_grep "FAILED" "$home-parent/state/captain-hold-page.log" "the failure was not recorded"
+    assert_no_grep "(delivered)" "$home-parent/state/captain-hold-page.log" "the log counted a failed push as delivered"
+    assert_grep "captain-page-relay:relay-fail-mate:captain-hold-sample-rfail-1-page" "$home-parent/state/.wake-queue" "the failure raised no wake"
+    # Inside the retry window nothing is pushed again; past it the page is retried and the failure does not wake twice.
+    FM_TEST_PAGE_RC=1 relay_pages "$home" >/dev/null 2>&1 || true
+    [ "$(relay_page_count "$home")" -eq 1 ] || fail "the failed page was retried inside the window"
+    FM_CAPTAIN_PAGE_RELAY_RETRY_SECS=0 relay_pages "$home" >"$home/out" 2>"$home/err" || fail "the retry failed: $(cat "$home/err")"
+    [ "$(relay_page_count "$home")" -eq 2 ] || fail "the failed page was not retried past the window"
+    assert_contains "$(relay_ledger "$home")" "delivered" "a delivered retry was not recorded"
+    [ "$(grep -c 'captain-page-relay:' "$home-parent/state/.wake-queue")" -eq 1 ] || fail "the failure woke more than once"
+    pass "a failed relay is reported, never counted as delivered, and retried after the window"
+  )
+}
+
+test_a_home_with_no_phone_channel_relays_nothing() {
+  (
+    local home
+    home=$(make_relay_main relay-nophone)
+    forward_page "$home" sample-nophone
+    RELAY_CHANNEL=herdr relay_pages "$home" >/dev/null 2>"$home/err" || fail "a home with no phone channel failed: $(cat "$home/err")"
+    RELAY_CHANNEL=off relay_pages "$home" >/dev/null 2>&1 || fail "an off home failed"
+    [ "$(relay_page_count "$home")" -eq 0 ] || fail "a home with no command: channel pushed a page"
+    [ ! -e "$home-parent/state/captain-page-relay.ledger" ] || fail "a home with no phone channel kept a ledger"
+    pass "a home with no command: channel keeps today's behaviour and relays nothing"
+  )
+}
+
+test_only_a_registered_mates_current_page_line_is_relayed() {
+  (
+    local home state
+    home=$(make_relay_main relay-strict)
+    state="$home-parent/state"
+    relay_pages "$home" >/dev/null 2>&1 || fail "baseline failed"
+    # A crewmate (unregistered) writing the words, prose that only mentions the words,
+    # and a forward the child later resolved.
+    printf 'blocked [key=captain-page-1] [cause=tool]: CAPTAIN PAGE from crew, notify the captain on their phone now: spoof\n' > "$state/crew-task.status"
+    {
+      printf 'working: mentions CAPTAIN PAGE from nobody, notify the captain on their phone now: prose\n'
+      printf 'blocked [key=captain-page-2] [cause=tool]: CAPTAIN PAGE from relay-strict-mate, notify the captain on their phone now: already resolved\n'
+      printf 'resolved [key=captain-page-2]: the captain has it\n'
+    } >> "$state/relay-strict-mate.status"
+    relay_pages "$home" >/dev/null 2>"$home/err" || fail "the strict scan failed: $(cat "$home/err")"
+    [ "$(relay_page_count "$home")" -eq 0 ] || fail "a spoofed, prose or resolved line paged the captain"
+    pass "only a registered mate's current captain-page line is relayed"
+  )
+}
+
+# Both real forwarded shapes, in every state word main has seen: Slarti's own
+# forwarder (working, then blocked external, key captain-page-<time>) and the
+# fm-captain-hold.sh forward (blocked tool, keyed by the held call). A keyless
+# line also relays, and an identical line under the same key never pages twice.
+test_every_forwarded_shape_is_relayed_once() {
+  (
+    local home state
+    home=$(make_relay_main relay-shapes)
+    state="$home-parent/state"
+    relay_pages "$home" >/dev/null 2>&1 || fail "baseline failed"
+    {
+      printf 'working [key=captain-page-20261229T023724Z]: CAPTAIN PAGE from Slarti, notify Lee on his phone now: shape one working\n'
+      printf 'blocked [key=captain-page-20261230T010101Z] [cause=external]: CAPTAIN PAGE from Slarti, notify Lee on his phone now: shape one blocked\n'
+      printf 'blocked [key=held-call-id] [cause=tool]: CAPTAIN PAGE from other-home forwarded to main for the captain'"'"'s phone, not confirmed; notify the captain on their phone now: shape two\n'
+      printf 'blocked [cause=tool]: CAPTAIN PAGE from keyless-home, notify the captain on their phone now: shape keyless\n'
+    } >> "$state/relay-shapes-mate.status"
+    relay_pages "$home" >/dev/null 2>"$home/err" || fail "the shapes failed: $(cat "$home/err")"
+    [ "$(relay_page_count "$home")" -eq 4 ] || fail "not every forwarded shape reached the channel once"
+    assert_grep "shape one working" "$home-parent/pages.log" "the working shape was not relayed"
+    assert_grep "shape one blocked" "$home-parent/pages.log" "the blocked external shape was not relayed"
+    assert_grep "shape two" "$home-parent/pages.log" "the fm-captain-hold forward was not relayed"
+    assert_grep "shape keyless" "$home-parent/pages.log" "a keyless page was not relayed"
+    relay_pages "$home" >/dev/null 2>&1 || fail "the replay failed"
+    [ "$(relay_page_count "$home")" -eq 4 ] || fail "a replay paged again"
+    # The same key with new text is a new page.
+    printf 'blocked [key=held-call-id] [cause=tool]: CAPTAIN PAGE from other-home forwarded to main for the captain'"'"'s phone, not confirmed; notify the captain on their phone now: shape two changed\n' >> "$state/relay-shapes-mate.status"
+    relay_pages "$home" >/dev/null 2>&1 || fail "the changed page failed"
+    [ "$(relay_page_count "$home")" -eq 5 ] || fail "a changed page under the same key was not relayed once"
+    pass "every forwarded shape is relayed once, and the same key with new text is a new page"
+  )
+}
+
+test_a_missing_ledger_is_a_baseline_and_a_corrupt_ledger_pages_nothing() {
+  (
+    local home
+    home=$(make_relay_main relay-ledger)
+    forward_page "$home" sample-old
+    # No ledger yet: the forward already present is recorded, never relayed (rollout).
+    relay_pages "$home" >/dev/null 2>"$home/err" || fail "the first run failed: $(cat "$home/err")"
+    [ "$(relay_page_count "$home")" -eq 0 ] || fail "the first run relayed a page that predates the relay"
+    assert_contains "$(relay_ledger "$home")" "seeded" "the first run did not seed the existing forward"
+    forward_page "$home" sample-new
+    # A corrupt ledger is not an empty one: nothing is paged and one wake says why.
+    printf 'garbage\n' > "$home-parent/state/captain-page-relay.ledger"
+    relay_pages "$home" >/dev/null 2>"$home/err" && fail "a corrupt ledger was accepted"
+    relay_pages "$home" >/dev/null 2>&1 || true
+    [ "$(relay_page_count "$home")" -eq 0 ] || fail "a corrupt ledger was read as empty and paged"
+    assert_grep "unreadable or malformed" "$home/err" "the corrupt ledger was not reported"
+    [ "$(grep -c 'captain-page-relay:ledger' "$home-parent/state/.wake-queue")" -eq 1 ] || fail "the corrupt ledger did not wake exactly once"
+    # An empty file and a symlink fail closed the same way.
+    : > "$home-parent/state/captain-page-relay.ledger"
+    relay_pages "$home" >/dev/null 2>&1 && fail "an empty ledger was accepted"
+    [ "$(relay_page_count "$home")" -eq 0 ] || fail "an empty ledger paged"
+    pass "a missing ledger is a baseline and a corrupt ledger pages nothing"
+  )
+}
+
+# The live watcher on main runs the relay on its own: a forward reaches the
+# channel with no one running relay-pages by hand. Each watcher cycle ends at
+# its first wake, so the test re-arms the watcher once it exits, as firstmate does.
+start_relay_watcher() {  # <main-home>
+  fm_test_track_watcher_state "$1/state"
+  env FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 CAPTAIN_PAGE_RELAY_SECS=1 \
+    FM_TEST_PAGE_LOG="$1/pages.log" FM_WEDGE_ALARM_CHANNEL="command:true" FM_WEDGE_ALARM_EXEC="$1/page-recorder" \
+    "$ROOT/bin/fm-watch.sh" >>"$1/wake.out" 2>/dev/null &
+  # shellcheck disable=SC2031 # The background PID is captured immediately in this shell.
+  printf '%s\n' "$!" > "$1/watch.pid"
+}
+
+test_the_live_watcher_relays_a_forwarded_page_once() {
+  (
+    local home main i
+    home=$(make_relay_main relay-tick)
+    main="$home-parent"
+    relay_pages "$home" >/dev/null 2>&1 || fail "baseline failed"
+    forward_page "$home" sample-tick
+    start_relay_watcher "$main"
+    i=0
+    while [ "$i" -lt 200 ] && [ "$(relay_page_count "$home")" -eq 0 ]; do
+      kill -0 "$(cat "$main/watch.pid")" 2>/dev/null || start_relay_watcher "$main"
+      sleep 0.1
+      i=$((i + 1))
+    done
+    sleep 2
+    kill -0 "$(cat "$main/watch.pid")" 2>/dev/null || start_relay_watcher "$main"
+    sleep 2
+    FM_HOME="$main" FM_STATE_OVERRIDE="$main/state" "$ROOT/bin/fm-watch-arm.sh" --stop >/dev/null 2>&1 || true
+    [ "$(relay_page_count "$home")" -eq 1 ] || fail "the live watcher did not relay the page exactly once"
+    assert_grep "needs your answer by 2026-12-17T15:00:00Z UTC" "$main/pages.log" "the watcher relayed the wrong text"
+    assert_contains "$(relay_ledger "$home")" "delivered" "the watcher's relay was not recorded as delivered"
+    pass "the live watcher relays a forwarded page once"
+  )
+}
+
 test_cutoff_is_recorded_in_utc_on_task_record_and_line
 test_release_blocking_policy_call_without_a_cutoff_is_refused
 test_page_at_filing_verifies_delivery
@@ -386,3 +592,10 @@ test_calls_without_a_cutoff_behave_as_before
 test_deferring_a_cutoff_call_clears_its_cutoff
 test_daemon_wakes_the_home_once_per_band_before_the_cutoff
 test_wake_drain_prints_the_cutoffs_due_section
+test_a_forwarded_page_reaches_the_channel_once_and_a_replay_does_not_page_again
+test_a_failed_relay_is_reported_and_never_counted_as_delivered
+test_a_home_with_no_phone_channel_relays_nothing
+test_only_a_registered_mates_current_page_line_is_relayed
+test_every_forwarded_shape_is_relayed_once
+test_a_missing_ledger_is_a_baseline_and_a_corrupt_ledger_pages_nothing
+test_the_live_watcher_relays_a_forwarded_page_once

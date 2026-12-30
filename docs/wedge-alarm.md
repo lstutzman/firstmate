@@ -6,6 +6,7 @@ The active alert is pane-independent because a tmux status-line flash has no cro
 The durable marker and tmux flash remain as additional signals.
 The watcher backstop (`bin/fm-watch-backstop.sh`) reuses the same channels: when supervision is down and it cannot ring the session, it raises one alert per stale episode after `FM_WATCH_BACKSTOP_ALERT_AFTER` undeliverable polls (default 2; 0 disables), titled `firstmate: supervision DOWN`, and records it in `state/.watch-backstop-alert` once a channel delivers it; an alert that no channel delivered (log-only or failed) is retried on the next poll.
 `bin/fm-captain-hold.sh` pages the captain for a call with a decision cutoff through only the `command:` channels ([Decision cutoffs](captain-hold-lifecycle.md#decision-cutoffs)). A second mate or office home with none forwards the page to its parent channel and records it as forwarded, not confirmed.
+A home with a `command:` channel relays each page forwarded to it through that channel ([Decision cutoffs](captain-hold-lifecycle.md#decision-cutoffs)).
 The channel code lives in `bin/fm-wedge-alarm-lib.sh`, sourced by all three scripts.
 
 ## Channels

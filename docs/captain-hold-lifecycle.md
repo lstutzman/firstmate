@@ -50,6 +50,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `defaults-due` | Read-only list of open calls whose deadline default has come due. | [Deadline defaults](#deadline-defaults) |
 | `cutoffs-due` | Read-only list of open calls near or past their decision cutoff. | [Decision cutoffs](#decision-cutoffs) |
 | `page` | Pages the captain's phone again for an open call with a decision cutoff. | [Decision cutoffs](#decision-cutoffs) |
+| `relay-pages` | Watcher-run push of each captain page a second mate forwarded to this home, through its `command:` channel, once. | [Decision cutoffs](#decision-cutoffs) |
 | `pr-policy`, `settle-pr` | Declare and apply opt-in forge settlement. | [PR settlement](#pr-settlement) |
 | `tracking` | Read-only lookup of the open captain-held task that tracks a decision key of a task. | [Channels that feed the intake](#channels-that-feed-the-intake) |
 | `phases-open` | Read-only check, for cleanup, of whether a released answer's recorded phases are still backlog items. | [Answering a call](#answering-a-call-answer) |
@@ -254,6 +255,12 @@ A captain answer that arrives first closes the call, so the default is refused; 
 A cutoff is recorded in the hold reason and in a private record under `state/captain-hold-cutoff/`, tied to the hold-set stamp, so a re-held call never inherits it; a re-hold without `--cutoff`, such as the captain's "later" deferral, clears the record.
 Filing pages the captain's phone through only the `command:` directives in `config/wedge-alarm` ([wedge alarm channels](wedge-alarm.md#channels)); a failed phone channel, or an absent one in a primary home, publishes a keyed `blocked [cause=tool]` line, and a later successful `page` resolves it.
 A second mate or office home with no `command:` channel forwards the page to its parent channel instead, on the same keyed `blocked [cause=tool]` line, reworded as a `CAPTAIN PAGE` forwarded to `<parent>` for the captain's phone and not confirmed, so the parent surfaces it; the home records `forwarded to <parent>, not confirmed` in `state/captain-hold-page.log`, and the command prints `forwarded:`, not `paged:`. A forward is not a delivery: it does not resolve an earlier failed-page line and keeps the page-failed marker, so a later `page` that a `command:` channel delivers resolves the same key. A configured `command:` channel that fails, an `off` directive and a failed forward stay failures.
+A home that has its own `command:` channel (main) relays each page a registered second mate forwarded to it through that same channel: the watcher runs `fm-captain-hold.sh relay-pages` every 15 seconds, and no channel is added.
+The relay reads only a registered second mate's own status file, only a line whose body starts `CAPTAIN PAGE from` (any state word, any key, so both Slarti's forwarder and the `fm-captain-hold.sh` forward match), and only while that key's latest line is still the page, so a crewmate's line or a resolved forward never pages.
+It pushes once per forwarding home, key and text, through `page_captain`'s push and exit-status check, and records `relayed ... (delivered)` or `FAILED` in `state/captain-hold-page.log` and the row in `state/captain-page-relay.ledger`.
+A failed push is not delivered: it prints `actionable:`, raises one check wake, and is retried after `FM_CAPTAIN_PAGE_RELAY_RETRY_SECS` (default 600).
+A missing ledger is the first run, which records the forwards already present as `seeded` and relays none; an unreadable or malformed ledger relays nothing and raises one check wake.
+A home with no `command:` channel keeps the forward behaviour above and relays nothing.
 The recheck follows the cutoff, not the daily captain-held cadence: the wake drain prints `CUTOFFS DUE`, and the supervise daemon's housekeeping escalates each call once per band (near, past).
 Nothing answers the call at its cutoff, so it keeps no default answer.
 `tests/fm-captain-hold-cutoff.test.sh` exercises each rule through the public commands.
