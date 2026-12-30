@@ -2867,7 +2867,7 @@ job_wait_known_end() {  # <last-line>
 # error (.job-wait-steer-failed-<task> counts them, tied to the declaration's at=).
 job_wait_steer_if_done() {  # <task>
   local task=$1 rec check sent failed tries win reason
-  local last at log marker host rest tail_out last_line err shown
+  local last at log marker host rest tail_out last_line err shown sent_stamp
   # shellcheck source=/dev/null # Analyzed separately as a canonical lint root.
   declare -F fm_office_msg_is_job_wait_end >/dev/null || . "$SCRIPT_DIR/fm-office-authority-lib.sh"
   rec="$STATE/$task.job-wait"; check="$STATE/.job-wait-check-$task"; sent="$STATE/.job-wait-steered-$task"
@@ -2906,8 +2906,9 @@ job_wait_steer_if_done() {  # <task>
   # watcher re-rang, and the worker got the same wait end twice.
   # A plain text steer: fm-send's --notice is for secondmates only and refuses a crew task.
   # stdout is dropped, stderr kept: its last line says why a refused steer failed.
+  sent_stamp=$(TZ=UTC0 date +%Y%m%d%H%M.%S)
   if ! err=$("${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
-    "${FM_JOB_WAIT_END_NOTICE}$log ends with '$shown'. Carry on; for a new job, write a new paused --wait-job line." \
+    "${FM_JOB_WAIT_END_NOTICE}$log ends with '$shown'. Before your turn ends, write a new paused --wait-job line for the next job or reviewer." \
     2>&1 >/dev/null </dev/null); then
     err=$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)
     triage_log "steer to $task failed: ${err:-no error output}; its declared job log ends with the done marker, retrying at the next check"
@@ -2927,6 +2928,9 @@ job_wait_steer_if_done() {  # <task>
     return 0
   fi
   printf '%s' "$at" > "$sent"
+  # Backdate the marker to before the send: classify_signal (bin/fm-wake-summary.sh) folds a
+  # turn end not newer than it, and fm-send's confirm-and-settle must not count as "before".
+  TZ=UTC0 touch -t "$sent_stamp" "$sent" 2>/dev/null || true
   rm -f "$STATE/.job-wait-steer-failed-$task"
   triage_log "steered $task: its declared job log ends with the done marker"
 }

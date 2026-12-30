@@ -256,6 +256,11 @@ classify_signal() { # <key> <payload>
     if [ -n "$newest" ] && status_is_job_wait "$newest" && pause_line_ok "$newest" >/dev/null \
       && at=$(status_line_at_epoch "$newest") && [ "$(sed -n 's/^at=//p' "$STATE/$id.job-wait" 2>/dev/null | tail -n 1)" = "$at" ]; then
       if [ "$(cat "$STATE/.job-wait-steered-$id" 2>/dev/null || true)" = "$at" ]; then
+        # A turn that ended before the steer was sent is the turn the steer itself wakes; only a
+        # turn end after the steer means the worker moved on without a new line.
+        if [ -e "$STATE/$id.turn-ended" ] && ! [ "$STATE/$id.turn-ended" -nt "$STATE/.job-wait-steered-$id" ]; then
+          verdict no-action "turn ended before the watcher's job-wait steer; $(short "$newest" 80)"; return
+        fi
         verdict ACTION "job wait already over, the watcher steered the worker and its turn ended on the same line; $(short "$newest" 80)"; return
       fi
       verdict no-action "turn ended inside a watched job wait; $(short "$newest" 80)"; return
