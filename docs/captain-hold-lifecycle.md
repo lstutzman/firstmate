@@ -50,6 +50,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `defaults-due` | Read-only list of open calls whose deadline default has come due. | [Deadline defaults](#deadline-defaults) |
 | `cutoffs-due` | Read-only list of open calls near or past their decision cutoff. | [Decision cutoffs](#decision-cutoffs) |
 | `page` | Pages the captain's phone again for an open call with a decision cutoff. | [Decision cutoffs](#decision-cutoffs) |
+| `relay-pages` | Watcher-run push of each captain page a second mate forwarded to this home, through its `command:` channel, once. | [Decision cutoffs](#decision-cutoffs) |
 | `pr-policy`, `settle-pr` | Declare and apply opt-in forge settlement. | [PR settlement](#pr-settlement) |
 | `tracking` | Read-only lookup of the open captain-held task that tracks a decision key of a task. | [Channels that feed the intake](#channels-that-feed-the-intake) |
 | `phases-open` | Read-only check, for cleanup, of whether a released answer's recorded phases are still backlog items. | [Answering a call](#answering-a-call-answer) |
