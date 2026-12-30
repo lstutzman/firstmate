@@ -8792,7 +8792,7 @@ if [ "$EXTERNAL_REVIEW" = 1 ]; then
   [ "$KEEP_AI_TRAILERS" = 0 ] || strip_args=(--no-strip)
   { "$FM_ROOT/bin/fm-git-push-guard.sh" write "${guard_args[@]}" \
     && "$FM_ROOT/bin/fm-git-strip-ai-trailers.sh" install "${strip_args[@]+"${strip_args[@]}"}" \
-      "${SECRET_SCAN_ARGS[@]+"${SECRET_SCAN_ARGS[@]}"}" \
+      "${SECRET_SCAN_ARGS[@]+"${SECRET_SCAN_ARGS[@]}"}" --proof-branch-check \
       --push-guard "$PUSH_GUARD_FILE" "$GIT_HOOKS_DIR" "$WT"; } || {
     echo "error: could not install the external-review push guard hooks for $ID" >&2
     exit 1
@@ -8802,7 +8802,7 @@ elif [ "$KEEP_AI_TRAILERS" = 0 ] || [ "${#SECRET_SCAN_ARGS[@]}" -gt 0 ]; then
   strip_args=()
   [ "$KEEP_AI_TRAILERS" = 0 ] || strip_args=(--no-strip)
   "$FM_ROOT/bin/fm-git-strip-ai-trailers.sh" install "${strip_args[@]+"${strip_args[@]}"}" \
-    "${SECRET_SCAN_ARGS[@]+"${SECRET_SCAN_ARGS[@]}"}" "$GIT_HOOKS_DIR" "$WT" || {
+    "${SECRET_SCAN_ARGS[@]+"${SECRET_SCAN_ARGS[@]}"}" --proof-branch-check "$GIT_HOOKS_DIR" "$WT" || {
     echo "error: could not install the git hooks (AI-trailer strip, secret scan) for $ID" >&2
     exit 1
   }

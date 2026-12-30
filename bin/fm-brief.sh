@@ -1309,6 +1309,14 @@ case "$MODE" in
     ;;
 esac
 RULE1=$(fm_ship_rule_one "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH") || exit 1
+# A proof branch (revert check, mutant, probe, load repro) named scratch/ falls under the fleet rules'
+# standing scratch/* deletion grant; bin/fm-proof-branch-check.sh warns at push time when one is not.
+# A task that may push nothing (local-only, external forge) needs no such line.
+case "$MODE:$FORGE" in
+  local-only:*|*:external) PROOF_BRANCH_LINE= ;;
+  *) PROOF_BRANCH_LINE="
+   A branch you push only to prove something (a revert check, mutant, probe or load repro) is named \`scratch/<task>-<what>\` and never has a PR." ;;
+esac
 UI_HILL_CLIMB_RULE=$(fm_ui_hill_climb_rule 10)
 if [ -n "$GATE_FILES" ]; then
   GATE_SCOPE_LINE="Protected gate files are in scope for this task: \`$GATE_FILES\`.
@@ -1385,7 +1393,7 @@ If the top-level path is the primary checkout or not the worktree you were launc
 1. ${BRANCH_STEP_LEAD}reate your branch: \`git checkout -b $BRANCH_Q --\`$SETUP2
 
 # Rules
-$RULE1
+$RULE1$PROOF_BRANCH_LINE
 2. Keep project edits inside this worktree; keep proof and scratch output outside it, under \`$DATA/$ID/\` or a temporary directory.
    Outside the worktree, write only that task material and the status and steering-inbox records authorized below.
    Leave the worktree clean before reporting done.
