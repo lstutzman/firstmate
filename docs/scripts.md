@@ -106,7 +106,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-project-mode.sh`     | Resolve a project's registered delivery posture, forge binding, PR-text binding, ship-branch prefix, merger home, landing-lag limit, CI slots (from `config/ci-slots`), PR drain project list (`--pr-drain-projects`, from `config/pr-drain-projects`), PR drain switch (`--pr-drain-off`, from `config/pr-drain-off`), ready-evidence name, or hooks installer from `data/projects.md` for fleet sync, home seeding, the forge and PR-text agreements a ship spawn or scout promotion applies, the merger-home refusal, landing-lag admission, the CI slots gate, and the ready-evidence gate |
 | `fm-project-hooks.sh`    | Check and repair a registered project's declared git hooks (`hooks=` token): used by project init, fleet sync, and the session-start `HOOKS_INERT` diagnostic |
 | `fm-forge-detect.sh`     | Propose a clone's forge binding from its origin remote for project-add intake, never recording it |
-| [`fm-merge-local.sh`](../bin/fm-merge-local.sh) | Fast-forward a `local-only` task's local landing branch (its recorded base branch, else the default branch) to the approved recorded commit |
+| [`fm-merge-local.sh`](../bin/fm-merge-local.sh) | Fast-forward a `local-only` task's landing branch to its approved commit, or use `--approve-revision` to record explicit approval for an exact descendant before landing |
 | `fm-review-diff.sh`      | Review a crewmate branch or resolved PR head against the authoritative base          |
 | `fm-marker-lib.sh`       | Compatibility entry point for the from-firstmate carrier owned by `fm-operational-input.sh` |
 | `fm-task-inbox-lib.sh`   | Single owner of durable steering-inbox records, acknowledgement, doorbells, and the delivery-attempt ladder |
@@ -171,7 +171,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-jev-receipt-lib.sh` | The bash side of `fm-jev-receipts.py`, used by `fm-dispatch-resolve.sh`, `fm-spawn.sh` and `fm-teardown.sh` |
 | `fm-quota-choose.sh`     | Choose the first candidate with known positive quota from an ordered harness:model list |
 | `fm-vendor-auth-probe.sh`| Run one hard-bounded, non-destructive authentication probe of a named vendor CLI and report the fact |
-| `fm-wake-drain.sh`       | Present and acknowledge the current actor's claimed wake rows alongside status, outcome-backstop, decision, divergence, deadline-default, supervision-host outcome, recovery, and supervision checks |
+| `fm-wake-drain.sh`       | Present and acknowledge the current actor's claimed wake rows alongside status, outcome-backstop, opt-in completed-result replay, decision, divergence, deadline-default, supervision-host outcome, recovery, and supervision checks |
 | `fm-wake-summary.sh`     | Classify each queued wake row for `fm-wake-drain.sh --summary` and `--quiet-ack` as `no-action` or `ACTION` from a read that needs no judgement |
 | `fm-wake-grant.sh`       | Serialize Pi supervision-branch wake-row claim activation, publication, release, and deactivation |
 | `fm-wake-lib.sh`         | Shared durable wake queue, recovery generations, portable locks, and watcher identity/health helpers |

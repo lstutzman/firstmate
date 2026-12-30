@@ -811,8 +811,26 @@ break_unowned() { sed -i.bak '/^office=/d' "$1/state/$OFFICE_LOCAL_ID.meta"; }
 OFFICE_LOCAL_NEVER="office mate-x never lands local-only work; its parent home lands it"
 
 test_local_merge_office_never_lands_inside_its_record() {
+  local rec home proj wt revised
   BREAK='' office_local_refuses office-local-healthy "healthy record that merges proj" "$OFFICE_LOCAL_NEVER"
-  pass "fm-merge-local: an office is refused a local landing even inside its authority record"
+  rec=$(make_office_local_case office-local-revision)
+  IFS='|' read -r home proj _ <<EOF
+$rec
+EOF
+  wt="$TMP_ROOT/office-local-revision/wt"
+  git -C "$proj" worktree add -q "$wt" "fm/$OFFICE_LOCAL_ID" || fail "could not add office revision worktree"
+  git -C "$wt" commit -q --allow-empty -m revision || fail "could not commit office revision"
+  revised=$(git -C "$wt" rev-parse HEAD)
+  printf 'worktree=%s\n' "$wt" >> "$home/state/$OFFICE_LOCAL_ID.meta"
+  printf 'Approved for local landing (%s).\n' "$revised" > "$TMP_ROOT/office-local-revision/approval"
+  RC=0
+  OUT=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$MERGE_LOCAL" --approve-revision "$OFFICE_LOCAL_ID" \
+    "$revised" "$TMP_ROOT/office-local-revision/approval" 2>&1) || RC=$?
+  assert_office_local_refused "$rec" "revision approval" "$OFFICE_LOCAL_NEVER"
+  if grep -q '^local_revision_approval=' "$home/state/$OFFICE_LOCAL_ID.meta"; then
+    fail "an office recorded a local revision approval"
+  fi
+  pass "fm-merge-local: an office is refused a local landing or revision approval even inside its authority record"
 }
 
 test_local_merge_non_office_homes_land_as_before() {

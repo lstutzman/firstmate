@@ -173,7 +173,7 @@ The main home builds each destination's record from that destination's own line,
 The record pins each merge project's admission config from the main home's master copy in `config/admission/`, so republishing never blesses an edit made in the office home; each push first copies the master config and its `.rules` file into the office home, and a failed copy is an error; `bin/fm-office.sh`'s header owns that step.
 In an office home, `bin/fm-spawn.sh` and `bin/fm-pr-merge.sh` refuse whatever that record does not cover, and refuse everything when the record is missing or unproven or the home's office signals disagree; their headers own each check.
 For an office task without `yolo=on`, the merge wrapper also requires a recorded captain answer for that pull request at the head it verifies.
-An office never lands locally: `bin/fm-merge-local.sh` refuses every local landing in an office home, and the parent home lands local-only work.
+An office never lands locally: `bin/fm-merge-local.sh` refuses every local landing and every `--approve-revision` record in an office home, and the parent home lands local-only work.
 An office on a remote host (`runs-on` names the second mate's remote `host:`) is seeded by `bin/fm-remote-home-seed.sh --office`, and `bin/fm-office.sh publish <id>` pushes its record and receipt through the remote inherit push.
 It cannot read the parent's files, so the same push carries `config/office-feed`, a copy of its own `data/offices.md` line and of each lane officer's digest, `.json` and start requests addressed to it; every source check there reads that copy, and a missing, mismatched or over 36-hour-old copy leaves them silent.
 `bin/fm-office-feed-lib.sh` owns the copy's format, and `bin/fm-office.sh`'s header owns when it is sent.

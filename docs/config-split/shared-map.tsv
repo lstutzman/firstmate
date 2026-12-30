@@ -43,6 +43,7 @@ h2	supervision.md	Pi repeated-read containment
 h2	supervision.md	Pi supervision branch
 h2	supervision.md	Pi supervision branch model and effort
 h2	supervision.md	Supervision host
+h2	supervision.md	Completed-result replay
 h2	supervision.md	Codex native Stop park
 h2	supervision.md	Away standing-order dispatch
 h2	supervision.md	Warm-cache compaction
@@ -81,9 +82,11 @@ h2	harnesses.md	Claude permission mode
 h2	harnesses.md	Codex permission mode
 h2	harnesses.md	Persistent managed-policy failover
 h2	harnesses.md	Worker tool exclusions
+h2	harnesses.md	Lean worker tools
 h2	worker-launch.md	Worker account pin
 h2	worker-launch.md	Worker launch environment
 h2	worker-launch.md	Spawn base from the primary checkout
+h2	worker-launch.md	Worktree wait
 h2	worker-launch.md	Herdr lifecycle spawn guard
 h2	worker-launch.md	Home brief include
 h2	worker-launch.md	Home branch prompt include
