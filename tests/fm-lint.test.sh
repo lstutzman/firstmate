@@ -1161,6 +1161,101 @@ test_changed_flag_upgrades_when_lint_definition_changes() {
   pass "fm-lint.sh --changed upgrades to full lint when lint definition files change"
 }
 
+# fm_lint_consumer_fixture <dir>: a real git repository with a copy of
+# fm-lint.sh and a small source graph. bin/lib-a.sh is sourced by bin/top.sh and
+# bin/direct.sh; bin/lib-b.sh sources lib-a and bin/other.sh sources lib-b; bin/alone.sh
+# sources nothing. The branch "feat" starts at main.
+fm_lint_consumer_fixture() {
+  local dir=$1
+  mkdir -p "$dir/bin" "$dir/tests"
+  cp "$LINT" "$dir/bin/fm-lint.sh"
+  printf '# shellcheck source=bin/lib-a.sh\n. bin/lib-a.sh\n' > "$dir/bin/top.sh"
+  printf '# shellcheck source=bin/lib-a.sh\n. bin/lib-a.sh\n' > "$dir/bin/direct.sh"
+  printf '# shellcheck source=bin/lib-b.sh\n. bin/lib-b.sh\n' > "$dir/bin/other.sh"
+  printf '# shellcheck source=bin/lib-a.sh\n. bin/lib-a.sh\n' > "$dir/bin/lib-b.sh"
+  printf 'x=1\n' > "$dir/bin/lib-a.sh"
+  printf 'echo hi\n' > "$dir/bin/alone.sh"
+  git -C "$dir" init -q -b main
+  git -C "$dir" -c user.email=t@t -c user.name=t add -A
+  git -C "$dir" -c user.email=t@t -c user.name=t commit -qm base
+  git -C "$dir" checkout -q -b feat
+}
+
+test_local_branch_lints_consumers_of_a_changed_sourced_helper() {
+  local tmp fx listed err
+  tmp=$(fm_test_tmproot fm-lint-consumers)
+  fx="$tmp/fx"
+  fm_lint_consumer_fixture "$fx"
+  printf 'y=2\n' >> "$fx/bin/lib-a.sh"
+  git -C "$fx" -c user.email=t@t -c user.name=t commit -qam change
+
+  listed=$("$fx/bin/fm-lint.sh" --list-files 2>"$tmp/err") || fail "consumer selection run failed"
+  assert_equals "bin/direct.sh
+bin/lib-a.sh
+bin/lib-b.sh
+bin/other.sh
+bin/top.sh" "$listed" "a changed helper did not select exactly itself and its direct and transitive consumers"
+  assert_contains "$(cat "$tmp/err")" "linting 5 changed and consumer roots" \
+    "the consumer selection did not name its root count"
+  assert_not_contains "$(cat "$tmp/err")" "using full canonical lint" \
+    "a sourced helper change still used the full set locally"
+  pass "fm-lint.sh lints a changed sourced helper's consumers, not the full set"
+}
+
+test_local_branch_with_a_changed_leaf_script_lints_only_itself() {
+  local tmp fx listed
+  tmp=$(fm_test_tmproot fm-lint-consumers-leaf)
+  fx="$tmp/fx"
+  fm_lint_consumer_fixture "$fx"
+  printf 'echo more\n' >> "$fx/bin/top.sh"
+  git -C "$fx" -c user.email=t@t -c user.name=t commit -qam change
+  listed=$("$fx/bin/fm-lint.sh" --list-files 2>/dev/null)
+  assert_equals "bin/top.sh" "$listed" "a changed script nothing sources selected more than itself"
+  pass "fm-lint.sh lints only a changed script that nothing sources"
+}
+
+test_lint_definition_change_and_ci_changed_still_take_the_full_set() {
+  local tmp fx listed err
+  tmp=$(fm_test_tmproot fm-lint-consumers-full)
+  fx="$tmp/fx"
+  fm_lint_consumer_fixture "$fx"
+  printf 'y=2\n' >> "$fx/bin/lib-a.sh"
+  git -C "$fx" -c user.email=t@t -c user.name=t commit -qam change
+
+  listed=$(CI=true GITHUB_ACTIONS=true "$fx/bin/fm-lint.sh" --changed --list-files 2>"$tmp/err")
+  assert_contains "$listed" "bin/alone.sh" "CI --changed did not keep the full set for a sourced helper change"
+  assert_contains "$(cat "$tmp/err")" "a sourced helper changed; using full canonical lint" \
+    "CI --changed did not explain its full-set upgrade"
+
+  printf '# touch\n' >> "$fx/bin/fm-lint.sh"
+  git -C "$fx" -c user.email=t@t -c user.name=t commit -qam definition
+  listed=$("$fx/bin/fm-lint.sh" --list-files 2>"$tmp/err")
+  assert_contains "$listed" "bin/alone.sh" "a lint-definition change did not take the full set"
+  assert_contains "$(cat "$tmp/err")" "lint definition files changed; using full canonical lint" \
+    "the lint-definition change did not say it used the full set"
+
+  git -C "$fx" checkout -q main
+  listed=$("$fx/bin/fm-lint.sh" --list-files 2>/dev/null)
+  assert_contains "$listed" "bin/alone.sh" "main did not take the full set"
+  pass "fm-lint.sh keeps the full set for lint-definition changes, CI --changed and main"
+}
+
+test_full_run_header_says_to_background_it_with_a_done_marker() {
+  local tmp fx fakebin log err
+  tmp=$(fm_test_tmproot fm-lint-full-header)
+  fx="$tmp/fx"
+  fm_lint_consumer_fixture "$fx"
+  git -C "$fx" checkout -q main
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+  PATH="$fakebin:$PATH" FM_LINT_JOBS=1 "$fx/bin/fm-lint.sh" >"$tmp/out" 2>"$tmp/err" || true
+  err=$(cat "$tmp/err")
+  assert_contains "$err" "Run it in the background" "the full run did not say to background it"
+  assert_contains "$err" "timeout 590 bash -c" "the full run did not name the approved wait form"
+  pass "fm-lint.sh full run tells the caller to background it and wait on a done marker"
+}
+
 test_empty_changed_partition_is_a_successful_noop() {
   local tmp fakebin diff_file out rc telemetry roots_log
   tmp=$(fm_test_tmproot fm-lint-empty-partition)
@@ -3629,5 +3724,9 @@ test_changed_flag_upgrades_when_a_sourced_helper_changes
 test_changed_flag_upgrades_when_a_sourced_helper_is_deleted
 test_changed_flag_upgrades_when_a_sourced_helper_is_renamed
 test_changed_flag_upgrades_when_a_lint_definition_is_renamed
+test_local_branch_lints_consumers_of_a_changed_sourced_helper
+test_local_branch_with_a_changed_leaf_script_lints_only_itself
+test_lint_definition_change_and_ci_changed_still_take_the_full_set
+test_full_run_header_says_to_background_it_with_a_done_marker
 test_empty_changed_partition_is_a_successful_noop
 test_local_exclusion_list_covers_every_no_external_sources_code

@@ -43,7 +43,10 @@
 #     (via `# shellcheck source=` on the merge-base tree), selection upgrades
 #     to the full canonical set.
 #   - Otherwise (an ordinary local branch with a real merge-base) it lints
-#     only the canonical-set files changed since that merge-base, including
+#     only the canonical-set files changed since that merge-base, plus, when a
+#     changed file is sourced (via `# shellcheck source=`) by another canonical
+#     script, every canonical script that sources a changed file directly or
+#     through other sourced files (one line names the root count), including
 #     uncommitted local edits, via plain local `git diff` (no network, no
 #     `gh`). That local pass drops --external-sources and excludes SC1091,
 #     SC2034, SC2153, and SC2329. A branch with zero matching changed files
@@ -1275,6 +1278,7 @@ fm_lint_is_canonical_root() {
 }
 
 CHANGED_MODE=0
+CONSUMER_MODE=0
 EXPLICIT_PATHS=0
 FOLLOW_SOURCES=1
 EXCLUDE_CODES=
@@ -1361,10 +1365,13 @@ fm_lint_source_targets_from_text() {
   '
 }
 
-fm_lint_sourced_helper_changed() {  # <merge-base>
-  local merge_base=$1 consumer target resolved changed consumers body
-  changed=$(fm_lint_changed_paths "$merge_base") || return 1
-  [ -n "$changed" ] || return 1
+# fm_lint_source_edges prints "<consumer><TAB><resolved target>" for every
+# `# shellcheck source=` directive in the canonical scripts, reading each one
+# from the merge-base tree and falling back to the working tree. It is the one
+# walk of the source graph: the upgrade check and the consumer closure below
+# both read it.
+fm_lint_source_edges() {  # <merge-base>
+  local merge_base=$1 consumer target resolved consumers body
   consumers=$(git ls-tree -r --name-only "$merge_base" 2>/dev/null \
     | grep -E '^(bin/[^/]+\.sh|bin/backends/[^/]+\.sh|tests/[^/]+\.sh)$' || true)
   if [ -z "$consumers" ]; then
@@ -1379,13 +1386,45 @@ fm_lint_sourced_helper_changed() {  # <merge-base>
     while IFS= read -r target; do
       resolved=$(fm_lint_resolve_source_target "$consumer" "$target") || continue
       [ "$resolved" != "$consumer" ] || continue
-      printf '%s\n' "$changed" | grep -Fxq "$resolved" || continue
-      return 0
+      printf '%s\t%s\n' "$consumer" "$resolved"
     done < <(printf '%s\n' "$body" | fm_lint_source_targets_from_text)
   done <<EOF
 $consumers
 EOF
-  return 1
+}
+
+fm_lint_sourced_helper_changed() {  # <merge-base>
+  local merge_base=$1 changed
+  changed=$(fm_lint_changed_paths "$merge_base") || return 1
+  [ -n "$changed" ] || return 1
+  awk -F'\t' 'NR == FNR { changed[$0] = 1; next } ($2 in changed) { found = 1; exit } END { exit !found }' \
+    <(printf '%s\n' "$changed") <(fm_lint_source_edges "$merge_base")
+}
+
+# fm_lint_collect_consumer_roots keeps the changed roots and adds every
+# canonical root that sources a changed file, directly or through other
+# sourced files, to a fixed point. A consumer outside that closure cannot see
+# the change, so it is not linted. ROOTS gets the sorted union of the
+# existing canonical files in it.
+fm_lint_collect_consumer_roots() {  # <merge-base>
+  local merge_base=$1 path
+  ROOTS=()
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    fm_lint_is_canonical_root "$path" || continue
+    [ -f "$path" ] || continue
+    ROOTS+=("$path")
+  done < <(awk -F'\t' '
+    NR == FNR { affected[$0] = 1; next }
+    { from[++n] = $1; to[n] = $2 }
+    END {
+      do {
+        grew = 0
+        for (i = 1; i <= n; i++)
+          if ((to[i] in affected) && !(from[i] in affected)) { affected[from[i]] = 1; grew = 1 }
+      } while (grew)
+      for (p in affected) print p
+    }' <(fm_lint_changed_paths "$merge_base") <(fm_lint_source_edges "$merge_base") | LC_ALL=C sort)
 }
 
 if [ "$#" -gt 0 ]; then
@@ -1411,8 +1450,13 @@ else
         printf 'fm-lint.sh: lint definition files changed; using full canonical lint\n' >&2
         full_lint=1
       elif fm_lint_sourced_helper_changed "$merge_base"; then
-        printf 'fm-lint.sh: a sourced helper changed; using full canonical lint\n' >&2
-        full_lint=1
+        if [ "$FORCE_CHANGED" -eq 1 ]; then
+          printf 'fm-lint.sh: a sourced helper changed; using full canonical lint\n' >&2
+          full_lint=1
+        else
+          full_lint=0
+          CONSUMER_MODE=1
+        fi
       else
         full_lint=0
       fi
@@ -1426,7 +1470,12 @@ else
     ROOTS=(bin/*.sh bin/backends/*.sh tests/*.sh)
   else
     CHANGED_MODE=1
-    fm_lint_collect_changed_roots "$merge_base"
+    if [ "$CONSUMER_MODE" -eq 1 ]; then
+      fm_lint_collect_consumer_roots "$merge_base"
+      printf 'fm-lint.sh: a sourced helper changed; linting %s changed and consumer roots, not the full canonical set\n' "${#ROOTS[@]}" >&2
+    else
+      fm_lint_collect_changed_roots "$merge_base"
+    fi
   fi
 fi
 if [ "$CHANGED_MODE" -eq 1 ] && [ "$FAST" -eq 0 ] && [ "$FORCE_CHANGED" -eq 0 ]; then
@@ -1640,6 +1689,10 @@ elif [ "$FOLLOW_SOURCES" -eq 0 ]; then
   printf 'fm-lint.sh: local changed-file mode; ShellCheck source following disabled\n' >&2
 else
   printf 'fm-lint.sh: full ShellCheck extended analysis enabled\n' >&2
+fi
+
+if [ "$EXPLICIT_PATHS" -eq 0 ] && [ "$CHANGED_MODE" -eq 0 ] && [ -z "$PARTITION" ]; then
+  printf 'fm-lint.sh: %s roots can take up to 37 minutes. Run it in the background, never as a foreground call: bin/fm-lint.sh > <log> 2>&1; echo LINT_DONE >> <log> (Bash run_in_background), then wait with timeout 590 bash -c '"'"'until grep -q LINT_DONE <log>; do sleep 5; done'"'"'.\n' "$ROOT_COUNT" >&2
 fi
 
 if [ "$ROOT_COUNT" -eq 0 ]; then
