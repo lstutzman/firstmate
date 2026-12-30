@@ -176,7 +176,9 @@
 # message never counts. Delivery is the channel's own exit status: a failed or
 # absent phone channel is published at once as a keyed
 # `blocked [cause=tool]` line on the parent channel, and a later successful
-# `page` resolves it. `cutoffs-due` lists open calls within the lead window
+# `page` resolves it. A second mate or office home with no `command:` channel
+# forwards the page on that line as a CAPTAIN PAGE and prints `forwarded:`;
+# a forward is not confirmed, so it resolves nothing. `cutoffs-due` lists open calls within the lead window
 # (FM_CAPTAIN_CUTOFF_LEAD_SECS, default 7200) of, or past, their cutoff as
 # `<task-id>\t<cutoff>\t<near|past>\t<release-blocking yes|no>\t<seconds-left>\t<title>`;
 # the wake drain prints them and the supervise daemon's housekeeping wakes the
