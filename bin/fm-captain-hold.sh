@@ -32,6 +32,7 @@
 #   fm-captain-hold.sh defaults-due
 #   fm-captain-hold.sh cutoffs-due   (open calls past or near their decision cutoff)
 #   fm-captain-hold.sh page <task-id>   (page the captain again for an open call with a cutoff)
+#   fm-captain-hold.sh relay-pages   (push each captain page a secondmate forwarded to this home through its command: channel, once)
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> (close | release (--phases-filed <id>[,<id>...] | --no-phases))
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
 #   fm-captain-hold.sh phases-open <task-id>   (exit 0 nothing outstanding; 1 lists a recorded phase missing from the backlog; 2 a row could not be read)
@@ -178,7 +179,12 @@
 # `blocked [cause=tool]` line on the parent channel, and a later successful
 # `page` resolves it. A second mate or office home with no `command:` channel
 # forwards the page on that line as a CAPTAIN PAGE and prints `forwarded:`;
-# a forward is not confirmed, so it resolves nothing. `cutoffs-due` lists open calls within the lead window
+# a forward is not confirmed, so it resolves nothing. A home that has a `command:`
+# channel (main) relays each page a registered secondmate forwarded to it
+# through that same channel (`relay-pages`, run by the watcher): once per
+# forwarding home and key, recorded `relayed` in `captain-hold-page.log` and
+# `state/captain-page-relay.ledger`, a failed push reported and never counted
+# as delivered. `cutoffs-due` lists open calls within the lead window
 # (FM_CAPTAIN_CUTOFF_LEAD_SECS, default 7200) of, or past, their cutoff as
 # `<task-id>\t<cutoff>\t<near|past>\t<release-blocking yes|no>\t<seconds-left>\t<title>`;
 # the wake drain prints them and the supervise daemon's housekeeping wakes the
@@ -471,6 +477,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-parent-channel-lib.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+# shellcheck source=bin/fm-secondmate-registry-lib.sh
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-afk-contract.sh"
@@ -1674,7 +1683,9 @@ write_cutoff_record() {  # <task-id> <hold-set-stamp> <occurrence>
 # the parent surfaces it. A `command:` channel that is configured and fails
 # stays a failure (1), and so does a home with no parent channel or an `off`
 # directive. The parent's name lands in `$STATE/captain-hold-page.forwarded`.
-page_captain() {  # <summary> <page-key>
+# With a third argument `relay` it only pushes: it never forwards (`relay-pages`
+# gates on a `command:` channel first), so a failed push is a plain failure.
+page_captain() {  # <summary> <page-key> [relay]
   (
     # shellcheck disable=SC2329 # Called by the sourced wedge-alarm library.
     log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/captain-hold-page.log" 2>/dev/null || true; }
@@ -1692,6 +1703,9 @@ page_captain() {  # <summary> <page-key>
 $page_channels
 EOF
     [ "$delivered" = 0 ] && exit 0
+    # A relay (relay-pages) pushes a page another home forwarded to this one: it
+    # never forwards further, so a home with no working command: channel fails.
+    [ "${3:-}" != relay ] || exit 1
     if [ "$has_phone" = 1 ] && fm_parent_channel_destination "$FM_HOME" "$STATE" >/dev/null; then
       if [ "$FM_PARENT_CHANNEL_ROUTE" = local ]; then parent=$(basename "$FM_SECONDMATE_PARENT_HOME"); else parent="the parent channel"; fi
       if fm_parent_channel_report "$FM_HOME" "$STATE" \
@@ -1749,6 +1763,180 @@ command_page() {  # <task-id>
   ids=$(open_captain_task_ids) || fail "cannot read the backlog"
   printf '%s\n' "$ids" | grep -Fxq -- "$id" || fail "task $id is not an open captain call"
   page_cutoff_call "$id" "$CR_OCCURRENCE" "$CR_CUTOFF" "$id" || exit 1
+}
+
+# --- Relay of forwarded captain pages (FLEET-1065) --------------------------
+# A secondmate home with no `command:` channel forwards a captain page as a
+# keyed line on its parent channel, which lands in this home's
+# state/<mate-id>.status; another home's own forwarder writes the same
+# "CAPTAIN PAGE from <home>" line under a `captain-page-` key. That line reaches
+# the captain only while a terminal or Remote Control is attached. `relay-pages`
+# pushes each such line once through this home's own `command:` channel, the
+# same push and exit-status check main's own pages use (page_captain), so no
+# channel is added. The scan is strict: only a registered secondmate's own
+# status file counts, the line body must start `CAPTAIN PAGE from` (any state
+# word, any key), and only while the key's latest line is still the page (a
+# resolved or replaced forward never pages). A home with no `command:` channel (an office
+# that forwards further up) does nothing, as before.
+#
+# STATE/captain-page-relay.ledger (schema line, then `state<TAB>epoch<TAB>mate<TAB>key`
+# rows; state is delivered, seeded or failed) dedupes per forwarding home, key and text.
+# A missing ledger is the first run: every page already present is recorded
+# `seeded` and never relayed, so rollout cannot re-page an old forward. A ledger
+# that is unreadable, a symlink or malformed fails closed: nothing is paged and
+# one check wake names the file. A `failed` row is retried after
+# FM_CAPTAIN_PAGE_RELAY_RETRY_SECS (default 600) and only the first failure wakes.
+RELAY_LEDGER_SCHEMA='schema=fm-captain-page-relay.v1'
+
+relay_log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$STATE/captain-hold-page.log" 2>/dev/null || true; }
+
+# 0 when this home pushes through at least one `command:` channel and no `off`.
+phone_channel_configured() {
+  (
+    # shellcheck disable=SC2329 # Called by the sourced wedge-alarm library.
+    log() { :; }
+    # shellcheck source=bin/fm-wedge-alarm-lib.sh
+    . "$SCRIPT_DIR/fm-wedge-alarm-lib.sh" || exit 1
+    phone_directives=$(wedge_alarm_configured_channels)
+    ! printf '%s\n' "$phone_directives" | grep -Fxq off || exit 1
+    printf '%s\n' "$phone_directives" | grep -q '^command:'
+  )
+}
+
+# Prints `<mate-id><TAB><key><TAB><text>` for each forwarded page still current:
+# a line whose body starts `CAPTAIN PAGE from`, under any state word and any key
+# (a keyless line reads as key `nokey`).
+relay_candidates() {  # <registry>
+  local reg=$1 exclude f id line key latest head note text seen
+  exclude=$(status_scan_parent_channel_exclude "$STATE")
+  for f in "$STATE"/*.status; do
+    [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] || continue
+    [ "$f" != "$exclude" ] || continue
+    id=${f##*/}; id=${id%.status}
+    secondmate_registry_line_for_id "$reg" "$id" || continue
+    seen=''
+    while IFS= read -r line || [ -n "$line" ]; do
+      key=$(_fm_decision_key "$line" '') || continue
+      if [ -n "$key" ]; then
+        case $'\n'"$seen" in *$'\n'"$key"$'\n'*) continue ;; esac
+        seen="$seen$key"$'\n'
+        _fm_parent_channel_latest_for_key "$f" "$key" latest
+      else
+        key=nokey
+        _fm_status_untimed "$line" latest
+      fi
+      _fm_status_head "$latest" head
+      note=${latest#"$head":}; note=${note# }
+      case "$note" in 'CAPTAIN PAGE from '*) ;; *) continue ;; esac
+      case "$note" in *'phone now: '*) text=${note#*'phone now: '} ;; *) text=$note ;; esac
+      text=$(printf '%s' "$text" | LC_ALL=C tr '\000-\037\177' ' ' | cut -c1-1000)
+      printf '%s\t%s\t%s\n' "$id" "$key" "$text"
+    done < <(grep -F 'CAPTAIN PAGE from ' "$f" || true)
+  done
+}
+
+# Reads the ledger rows (without the schema line) into <out-var>; nonzero when
+# the file is not a regular, readable, well-formed ledger.
+relay_ledger_read() {  # <path> <out-var>
+  local path=$1 head body
+  [ -f "$path" ] && [ ! -L "$path" ] && [ -r "$path" ] || return 1
+  head=$(head -n 1 "$path") || return 1
+  [ "$head" = "$RELAY_LEDGER_SCHEMA" ] || return 1
+  body=$(tail -n +2 "$path") || return 1
+  if [ -n "$body" ]; then
+    printf '%s\n' "$body" | awk -F '\t' '
+      !(NF == 4 && $1 ~ /^(delivered|seeded|failed)$/ && $2 ~ /^[0-9]+$/ \
+        && $3 ~ /^[A-Za-z0-9._-]+$/ && $4 ~ /^[A-Za-z0-9._-]+$/) { bad = 1 }
+      END { exit bad }' || return 1
+  fi
+  printf -v "$2" '%s' "$body"
+}
+
+relay_ledger_write() {  # <path> <rows>
+  local tmp
+  tmp=$(umask 077; mktemp "$1.XXXXXX") || return 1
+  if ! { printf '%s\n' "$RELAY_LEDGER_SCHEMA"; [ -z "$2" ] || printf '%s\n' "$2"; } > "$tmp" \
+    || ! mv -f -- "$tmp" "$1"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+command_relay_pages() {
+  local reg ledger marker rows='' baseline=0 cands mid key text now retry prev prev_state prev_ts
+  local new_state rc=0 seeded=0 tab lkey
+  [ "$#" -eq 0 ] || { usage >&2; exit 2; }
+  reg="$DATA/secondmates.md"
+  [ -f "$reg" ] && [ ! -L "$reg" ] || return 0
+  phone_channel_configured || return 0
+  tab=$(printf '\t')
+  retry=${FM_CAPTAIN_PAGE_RELAY_RETRY_SECS:-600}
+  case "$retry" in ''|*[!0-9]*) retry=600 ;; esac
+  RELAY_LOCK="$STATE/.captain-page-relay.lock"
+  fm_lock_try_acquire "$RELAY_LOCK" || return 0
+  trap 'fm_lock_release "$RELAY_LOCK"' EXIT
+  ledger="$STATE/captain-page-relay.ledger"
+  marker="$STATE/.captain-page-relay-corrupt"
+  if [ -e "$ledger" ] || [ -L "$ledger" ]; then
+    if ! relay_ledger_read "$ledger" rows; then
+      relay_log "captain page relay: ledger $ledger is unreadable or malformed; nothing relayed"
+      if [ ! -e "$marker" ]; then
+        : > "$marker" 2>/dev/null || true
+        fm_wake_append check "captain-page-relay:ledger" \
+          "check: captain page relay ledger $ledger is unreadable or malformed; forwarded captain pages are NOT being relayed to the phone until it is repaired" || true
+      fi
+      printf 'actionable: the captain page relay ledger %s is unreadable or malformed; no forwarded page was relayed\n' "$ledger" >&2
+      return 1
+    fi
+    rm -f -- "$marker"
+  else
+    baseline=1
+  fi
+  cands=$(relay_candidates "$reg") || fail "cannot read the forwarded captain pages"
+  now=$(date +%s)
+  while IFS=$tab read -r mid key text; do
+    [ -n "$mid" ] || continue
+    lkey=$key.$(printf '%s' "$text" | cksum | cut -d ' ' -f 1)
+    prev=$(printf '%s\n' "$rows" | awk -F '\t' -v i="$mid" -v k="$lkey" '$3 == i && $4 == k { print $1 "\t" $2; exit }')
+    prev_state=${prev%%"$tab"*}; prev_ts=${prev#*"$tab"}
+    if [ "$baseline" = 1 ]; then
+      rows="${rows:+$rows$'\n'}seeded${tab}${now}${tab}${mid}${tab}${lkey}"
+      seeded=$((seeded + 1))
+      continue
+    fi
+    case "$prev_state" in
+      delivered|seeded) continue ;;
+      failed) [ "$((now - prev_ts))" -ge "$retry" ] || continue ;;
+    esac
+    if page_captain "Forwarded captain page from $mid: $text" "$key" relay; then
+      new_state=delivered
+      relay_log "captain page relay: relayed $key from $mid through the command: channel (delivered)"
+      printf 'relayed: %s from %s\n' "$key" "$mid"
+    else
+      new_state=failed
+      rc=1
+      relay_log "captain page relay: relay of $key from $mid FAILED; the captain has not been reached"
+      printf 'actionable: the forwarded captain page %s from %s was not relayed; the captain has not been reached\n' "$key" "$mid" >&2
+      if [ "$prev_state" != failed ]; then
+        fm_wake_append check "captain-page-relay:$mid:$key" \
+          "check: forwarded captain page $key from $mid was NOT relayed to the captain's phone; the captain has not been reached. Check config/wedge-alarm, then run fm-captain-hold.sh relay-pages" || true
+      fi
+    fi
+    rows=$(printf '%s\n' "$rows" | awk -F '\t' -v i="$mid" -v k="$lkey" 'NF && !($3 == i && $4 == k)')
+    rows="${rows:+$rows$'\n'}${new_state}${tab}${now}${tab}${mid}${tab}${lkey}"
+    if ! relay_ledger_write "$ledger" "$rows"; then
+      relay_log "captain page relay: could not record $key from $mid in $ledger; stopping"
+      printf 'actionable: the captain page relay ledger %s could not be written\n' "$ledger" >&2
+      return 1
+    fi
+  done <<EOF
+$cands
+EOF
+  if [ "$baseline" = 1 ]; then
+    relay_ledger_write "$ledger" "$rows" || { printf 'actionable: the captain page relay ledger %s could not be written\n' "$ledger" >&2; return 1; }
+    relay_log "captain page relay: first run, $seeded forwarded page(s) already present were recorded as seeded, not relayed"
+  fi
+  return "$rc"
 }
 
 # Open calls past or near their cutoff, one tab-separated row each:
@@ -3665,6 +3853,7 @@ case "${1:-}" in
   defaults-due) shift; command_defaults_due "$@" ;;
   cutoffs-due) shift; command_cutoffs_due "$@" ;;
   page) shift; command_page "$@" ;;
+  relay-pages) shift; command_relay_pages "$@" ;;
   reconcile) shift; command_reconcile "$@" ;;
   pr-policy) shift; command_pr_policy "$@" ;;
   settle-pr) shift; command_settle_pr "$@" ;;

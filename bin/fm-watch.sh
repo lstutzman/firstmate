@@ -3537,6 +3537,34 @@ EOF
   fi
 }
 
+# Relays each captain page a registered secondmate forwarded to this home
+# through this home's own `command:` channel (bin/fm-captain-hold.sh
+# `relay-pages`, FLEET-1065): the forwarded line reaches the captain's phone
+# without Remote Control. The script owns the gate, the dedup ledger and the
+# failure report, so a home with no `command:` channel returns at once. Runs at
+# most every CAPTAIN_PAGE_RELAY_SECS, failed attempts included; a failure never
+# stops the watcher, because the script has already raised its own check wake.
+CAPTAIN_PAGE_RELAY_SECS=${CAPTAIN_PAGE_RELAY_SECS:-15}
+CAPTAIN_PAGE_RELAY_TIMEOUT_SECS=${CAPTAIN_PAGE_RELAY_TIMEOUT_SECS:-60}
+
+captain_page_relay_tick() {  # [now-epoch], for deterministic clock callers
+  local now=${1:-} checked last
+  [ -f "$DATA/secondmates.md" ] || return 0
+  [ -n "$now" ] || fm_epoch_seconds_to now
+  checked="$STATE/.captain-page-relay-checked"
+  last=$(cat "$checked" 2>/dev/null || true)
+  case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  [ "${#last}" -le 12 ] || last=0
+  if [ "$last" -ne 0 ] && [ "$now" -ge "$last" ] && [ "$((now - last))" -lt "$CAPTAIN_PAGE_RELAY_SECS" ]; then
+    return 0
+  fi
+  printf '%s\n' "$now" > "$checked" || return 0
+  fm_run_timed "$CAPTAIN_PAGE_RELAY_TIMEOUT_SECS" env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-captain-hold.sh" relay-pages >/dev/null 2>&1 || true
+  return 0
+}
+
 # The identity a re-surface throttle is bound to: the task's whole status-log
 # signature. Any new status event - a replacement wait, a fresh delivery, a
 # blocker - changes it and so starts its own window instead of inheriting the
@@ -5458,6 +5486,8 @@ while :; do
     exit 1
   }
   [ -z "$CAPTAIN_HOLD_DUE_REMINDER" ] || wake "$CAPTAIN_HOLD_DUE_REMINDER"
+
+  captain_page_relay_tick
 
   # Endpoint liveness runs before queue observation: a positively dead or
   # missing secondmate endpoint is relaunched here on a bounded cadence, which
