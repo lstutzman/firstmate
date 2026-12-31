@@ -231,7 +231,7 @@ FM_EXTERNAL_WAIT_RECHECK_INTERVAL_SECS=300   # seconds between the watcher's det
 FM_DEP_PR_STALL_SECS=86400                  # age of an open dependency PR's head commit at which bin/fm-external-wait-recheck.sh reports it stalled, once per head; a non-numeric value uses 86400
 # sub-supervisor (bin/fm-supervise-daemon.sh); presence-gated via /afk
 FM_SUPERVISOR_BACKEND=             # optional supervisor endpoint backend override; see "Away-mode supervisor backend" for supported backends and detection
-FM_SUPERVISOR_TARGET=              # optional supervisor endpoint target override; tmux uses the exact forms owned by fm_backend_target_exists in bin/fm-backend.sh, herdr uses <session>:<pane-id>, t3code uses the thread id, otherwise auto-detected
+FM_SUPERVISOR_TARGET=              # optional supervisor endpoint target override; see "Away-mode supervisor backend" for target formats and detection
 FM_INJECT_SKIP=heartbeat           # |-prefixes force-self-handled bypassing classification; empty disables
 FM_ESCALATE_BATCH_SECS=90          # buffer window for batched escalation digests; 0 = flush immediately
 FM_MAX_DEFER_SECS=300              # max buffered escalation age before retry plus wedge alarm; 0 disables
