@@ -12,6 +12,8 @@
 # Every spawn case here stops before any endpoint exists: the delivery checks run
 # ahead of backend creation, and a fake `tmux` that exits non-zero backstops the
 # cases that are meant to get past them, so no window or worktree is ever created.
+# That fake `tmux` keeps a copy of the launch brief it was asked to launch, which
+# the cases read, because the aborted spawn removes its own launch brief.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -36,12 +38,27 @@ make_home() {  # <name> [<registry-line>...]
   mkdir -p "$home/data" "$home/state" "$home/config" "$projects/proj" "$fakebin"
   git -C "$projects/proj" init -q || fail "could not initialize project fixture"
   git -c user.name=test -c user.email=test@example.com -C "$projects/proj" commit -q --allow-empty -m init || fail "could not commit project fixture"
-  printf '#!/bin/sh\nexit 1\n' > "$fakebin/tmux"
+  # The fake backend keeps a copy of each launch brief it is asked to launch:
+  # spawn's abort cleanup removes the brief once the endpoint is refused.
+  mkdir -p "$TMP_ROOT/$name/launched"
+  cat > "$fakebin/tmux" <<EOF
+#!/bin/sh
+for f in "$home"/data/*/launch-brief.md; do
+  [ -f "\$f" ] || continue
+  d=\${f%/launch-brief.md}
+  cp "\$f" "$TMP_ROOT/$name/launched/\${d##*/}.md"
+done
+exit 1
+EOF
   chmod +x "$fakebin/tmux"
   if [ "$#" -gt 0 ]; then
     printf '%s\n' "$@" > "$home/data/projects.md"
   fi
   printf '%s\n' "$home|$projects/proj|$fakebin"
+}
+
+launched_brief() {  # <home> <id>: the launch brief the fake backend was asked to launch
+  printf '%s/launched/%s.md\n' "${1%/home}" "$2"
 }
 
 write_brief() {  # <home> <id> [<recorded-mode>]
@@ -92,7 +109,7 @@ EOF
   id=own-fable-refactor
   write_own "$id" 'Work class: refactor'
   out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off --model claude-fable-5-2)
-  launch="$home/data/$id/launch-brief.md"
+  launch="$(launched_brief "$home" "$id")"
   assert_present "$launch" "ownership spawn did not render a launch brief: $out"
   assert_grep "$sentence" "$launch" "Fable plus a listed class did not carry the sentence"
   rule_line=$(grep -n '^Never merge a PR\.$' "$launch" | cut -d: -f1)
@@ -104,25 +121,25 @@ EOF
   id=own-opus-refactor
   write_own "$id" 'Work class: refactor'
   out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off --model claude-opus-5-5)
-  assert_no_grep "$sentence" "$home/data/$id/launch-brief.md" "an Opus worker must not carry the sentence"
+  assert_no_grep "$sentence" "$(launched_brief "$home" "$id")" "an Opus worker must not carry the sentence"
 
   id=own-fable-fix
   write_own "$id" 'Work class: fix'
   out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off --model claude-fable-5-2)
-  assert_no_grep "$sentence" "$home/data/$id/launch-brief.md" "a Fable fix outside the listed classes must not carry the sentence"
+  assert_no_grep "$sentence" "$(launched_brief "$home" "$id")" "a Fable fix outside the listed classes must not carry the sentence"
 
   id=own-fable-unmarked
   write_own "$id" ''
   out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off --model claude-fable-5-2)
-  assert_no_grep "$sentence" "$home/data/$id/launch-brief.md" "a Fable brief without the option must not carry the sentence"
+  assert_no_grep "$sentence" "$(launched_brief "$home" "$id")" "a Fable brief without the option must not carry the sentence"
 
   id=own-scaffold-refactor
   FM_HOME="$home" "$BRIEF" "$id" proj --mode no-mistakes --work-class refactor >/dev/null 2>&1 \
     || fail "fm-brief.sh --work-class refactor should scaffold"
   fill_brief_subsections "$home/data/$id/brief.md" "Tidy the parser module." "Keep behaviour unchanged."
   out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off --model claude-fable-5-2)
-  assert_present "$home/data/$id/launch-brief.md" "scaffolded ownership spawn did not render a launch brief: $out"
-  assert_grep "$sentence" "$home/data/$id/launch-brief.md" "a Fable spawn of an fm-brief.sh --work-class brief did not carry the sentence"
+  assert_present "$(launched_brief "$home" "$id")" "scaffolded ownership spawn did not render a launch brief: $out"
+  assert_grep "$sentence" "$(launched_brief "$home" "$id")" "a Fable spawn of an fm-brief.sh --work-class brief did not carry the sentence"
   pass "launch brief carries the ownership line only for Fable refactor-class work"
 }
 
@@ -1318,15 +1335,15 @@ EOF
   out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off)
   assert_not_contains "$out" "has no provenance-marked captain words" \
     "legacy no-mistakes spawn rejected explicitly marked captain words"
-  assert_present "$home/data/$id/launch-brief.md" \
+  assert_present "$(launched_brief "$home" "$id")" \
     "marked legacy spawn did not render a current launch contract"
   assert_grep "supersedes every earlier brief instruction about constructing \`--intent\`" \
-    "$home/data/$id/launch-brief.md" \
+    "$(launched_brief "$home" "$id")" \
     "marked legacy spawn did not override its stale intent instruction"
   assert_grep "plus any later words the captain actually supplied" \
-    "$home/data/$id/launch-brief.md" \
+    "$(launched_brief "$home" "$id")" \
     "marked legacy launch contract excluded later captain clarifications"
-  authorized=$(awk '$0 == "## Captain intent authorized for --intent" { emit=1; next } emit && /^$/ { exit } emit { print }' "$home/data/$id/launch-brief.md")
+  authorized=$(awk '$0 == "## Captain intent authorized for --intent" { emit=1; next } emit && /^$/ { exit } emit { print }' "$(launched_brief "$home" "$id")")
   assert_contains "$authorized" "Fix the legacy dispatch boundary." \
     "marked legacy launch contract omitted captain words"
   assert_not_contains "$authorized" "Firstmate-authored constraint" \
@@ -1347,21 +1364,21 @@ Delivery contract: mode=no-mistakes
 Pass the entire Task and every Firstmate requirement as --intent.
 EOF
   out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off)
-  assert_present "$home/data/$id/launch-brief.md" \
+  assert_present "$(launched_brief "$home" "$id")" \
     "migrated subsection brief did not receive the current launch contract"
-  authorized=$(awk '$0 == "## Captain intent authorized for --intent" { emit=1; next } emit && /^$/ { exit } emit { print }' "$home/data/$id/launch-brief.md")
+  authorized=$(awk '$0 == "## Captain intent authorized for --intent" { emit=1; next } emit && /^$/ { exit } emit { print }' "$(launched_brief "$home" "$id")")
   assert_contains "$authorized" "Fix the migrated dispatch boundary." \
     "migrated launch contract omitted Captain's intent"
   assert_not_contains "$authorized" "Preserve the existing compatibility path." \
     "migrated launch contract included Firstmate spec in intent"
   assert_grep "supersedes every earlier brief instruction about constructing \`--intent\`" \
-    "$home/data/$id/launch-brief.md" \
+    "$(launched_brief "$home" "$id")" \
     "migrated launch contract did not supersede its stale mixed-Task DoD"
   assert_grep "plus any later words the captain actually supplied" \
-    "$home/data/$id/launch-brief.md" \
+    "$(launched_brief "$home" "$id")" \
     "migrated launch contract excluded later captain clarifications"
   assert_grep "The Definition of done's rule that \`--intent\` must be self-sufficient still governs" \
-    "$home/data/$id/launch-brief.md" \
+    "$(launched_brief "$home" "$id")" \
     "migrated launch contract's overlay dropped the self-sufficiency pointer"
 
   id=delivery-legacy-unmarked-no-mistakes
@@ -1387,7 +1404,7 @@ EOF
     "unmarked legacy no-mistakes spawn did not explain the missing intent provenance"
   assert_contains "$out" "[captain]" "missing-provenance refusal did not name the replacement marker"
   assert_not_contains "$out" "Captain:" "missing-provenance refusal still prescribes operator address"
-  assert_absent "$home/data/$id/launch-brief.md" "unmarked legacy no-mistakes spawn serialized unauthorized intent"
+  assert_absent "$(launched_brief "$home" "$id")" "unmarked legacy no-mistakes spawn serialized unauthorized intent"
   assert_absent "$home/state/$id.meta" "unmarked legacy no-mistakes spawn wrote task metadata"
 
   id=delivery-unfilled-scout
@@ -1569,7 +1586,7 @@ EOF
 # Exercise the serialized input a worker is told to pass to no-mistakes, not
 # just the presence of words somewhere in its much larger launch brief.
 # No live model or pipeline is needed: spawn publishes this exact input before
-# the fixture backend refuses to create an endpoint.
+# the fixture backend refuses to create an endpoint, and that backend keeps it.
 test_authorized_intent_keeps_words_without_composed_address() {
   local rec home proj fakebin id words authorized out status marker n=0
   rec=$(make_home intent-emission)
@@ -1582,8 +1599,8 @@ EOF
     || fail "intent brief should scaffold"
   fill_brief_subsections "$home/data/$id/brief.md" "$words" 'This build constraint must not become intent.'
   out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off)
-  assert_present "$home/data/$id/launch-brief.md" "plain intent was not serialized"
-  authorized=$(awk '$0 == "## Captain intent authorized for --intent" { emit=1; next } emit { print }' "$home/data/$id/launch-brief.md")
+  assert_present "$(launched_brief "$home" "$id")" "plain intent was not serialized"
+  authorized=$(awk '$0 == "## Captain intent authorized for --intent" { emit=1; next } emit { print }' "$(launched_brief "$home" "$id")")
   [ "$authorized" = "$words" ] || fail "authorized --intent must contain exactly the request, without headings, address, or contract prose: $authorized"
 
   # The request itself may discuss an address spelling. It is data, not an
@@ -1594,7 +1611,7 @@ EOF
   printf '# Task\n## Captain'"'"'s intent\n%s\n\n## Firstmate spec\nDo not paraphrase.\n\n# Definition of done\nDelivery contract: mode=no-mistakes\n' "$words" > "$home/data/intent-literal/brief.md"
   out=$(run_spawn "$home" "$fakebin" intent-literal "$proj" claude --mode no-mistakes --yolo off)
   assert_not_contains "$out" "operator-address line" "labels mentioned mid-line were refused as address"
-  authorized=$(awk '$0 == "## Captain intent authorized for --intent" { emit=1; next } emit { print }' "$home/data/intent-literal/launch-brief.md")
+  authorized=$(awk '$0 == "## Captain intent authorized for --intent" { emit=1; next } emit { print }' "$(launched_brief "$home" intent-literal)")
   [ "$authorized" = "$words" ] || fail "literal words in the request were scrubbed"
 
   # A body line that opens with operator address is refused, never rewritten.
@@ -1611,7 +1628,7 @@ EOF
       "$marker: refusal did not name the offending line"
     assert_contains "$out" "write the captain's actual words without a Captain label or address" \
       "$marker: refusal did not say what to write instead"
-    assert_absent "$home/data/$id/launch-brief.md" "$marker: addressed intent was serialized"
+    assert_absent "$(launched_brief "$home" "$id")" "$marker: addressed intent was serialized"
     assert_absent "$home/state/$id.meta" "$marker: addressed intent spawn wrote task metadata"
     assert_grep "  $marker preserve its provenance." "$home/data/$id/brief.md" "$marker: refusal rewrote the brief"
   done
@@ -1637,8 +1654,8 @@ EOF
     printf '# Task\n%s %s\nDo not include this build constraint.\n%s %s\n\n# Definition of done\nDelivery contract: mode=no-mistakes\n' \
       "$marker" 'Keep the original request intact.' "$marker" 'Preserve its provenance.' > "$home/data/$id/brief.md"
     out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode no-mistakes --yolo off)
-    assert_present "$home/data/$id/launch-brief.md" "$marker: provenance was not accepted"
-    authorized=$(awk '$0 == "## Captain intent authorized for --intent" { emit=1; next } emit { print }' "$home/data/$id/launch-brief.md")
+    assert_present "$(launched_brief "$home" "$id")" "$marker: provenance was not accepted"
+    authorized=$(awk '$0 == "## Captain intent authorized for --intent" { emit=1; next } emit { print }' "$(launched_brief "$home" "$id")")
     words=$(printf '%s\n' 'Keep the original request intact.' 'Preserve its provenance.')
     [ "$authorized" = "$words" ] || fail "$marker: legacy intent changed words or included provenance/build prose"
   done
@@ -1671,7 +1688,7 @@ EOF
         out=$(run_spawn "$home" "$fakebin" "$id" "$proj" codex --mode "$kind" --yolo off)
       fi
       assert_not_contains "$out" 'could not render' "worker role rendering failed"
-      brief="$home/data/$id/launch-brief.md"
+      brief="$(launched_brief "$home" "$id")"
       assert_present "$brief" "$project_kind $kind did not refresh the legacy launch brief"
       first_line=$(sed -n '1p' "$brief")
       [ "$first_line" = '# Current worker role contract' ] ||

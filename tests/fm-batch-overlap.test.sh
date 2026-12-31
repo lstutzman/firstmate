@@ -239,6 +239,89 @@ test_spawn_refuses_a_ship_no_verdict_covers_and_names_the_fix() {
   pass "spawn refuses a ship no verdict or brief line covers, naming the fix; a covered ship, a scout and a local-only task launch; the brief's Delivery contract mode decides over --mode; the override launches and logs"
 }
 
+# FLEET-1109: a fresh spawn that aborts after it rendered launch-brief.md and before it published its task record
+# must not leave that file behind, or the retry (same, untouched brief.md) reads as a finished incarnation.
+test_a_retry_after_an_aborted_fresh_spawn_is_not_refused() {
+  local home real
+  home=$(new_home aborted)
+  rm -f "$home"/state/*.meta
+  fm_git_init_commit "$TMP_ROOT"
+  real="$home/projects/real"
+  fm_git_worktree "$real" "$TMP_ROOT/wt-abort" batch-overlap-abort
+  fm_test_spawn_brief "$home" ab1
+  printf '%s\n' 'Delivery contract: mode=no-mistakes' 'Batch-overlap: nothing queued shares its files' >> "$home/data/ab1/brief.md"
+  touch -d '2026-12-29 10:00' "$home/data/ab1/brief.md"
+  rc=0
+  (cd "$home" && fm_test_run_spawn "$home" "$TMP_ROOT/wt-abort" "$FAKE" ab1 "$real" --mode local-only --yolo off) > "$TMP_ROOT/ab1.out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "the first attempt did not abort: $(cat "$TMP_ROOT/ab1.out")"
+  assert_grep "delivery mismatch for ab1" "$TMP_ROOT/ab1.out" "the first attempt aborts after launch-brief.md is rendered"
+  [ ! -e "$home/state/ab1.meta" ] || fail "the aborted spawn published its task record"
+  [ ! -e "$home/data/ab1/launch-brief.md" ] || fail "the aborted fresh spawn left its rendered launch-brief.md behind"
+  rc=0
+  (cd "$home" && fm_test_run_spawn "$home" "$TMP_ROOT/wt-abort" "$FAKE" ab1 "$real" --mode no-mistakes --yolo off) > "$TMP_ROOT/ab1-retry.out" 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "the retry of an aborted spawn was refused: $(cat "$TMP_ROOT/ab1-retry.out")"
+  [ -e "$home/state/ab1.meta" ] || fail "the retry wrote no task record"
+  pass "a retry after an aborted fresh spawn is not refused as a finished incarnation"
+}
+
+# An aborted fresh spawn on a reused id never removes the launch-brief.md a finished incarnation left: the old brief line
+# still covers nothing.
+test_an_aborted_spawn_keeps_a_finished_incarnations_launch_brief() {
+  local home real
+  home=$(new_home abortreused)
+  rm -f "$home"/state/*.meta
+  [ -d "$TMP_ROOT/.git" ] || fm_git_init_commit "$TMP_ROOT"
+  real="$home/projects/real"
+  fm_git_worktree "$real" "$TMP_ROOT/wt-abort-reused" batch-overlap-abort-reused
+  fm_test_spawn_brief "$home" fin1
+  printf '%s\n' 'Delivery contract: mode=no-mistakes' 'Batch-overlap: old-group (data/batch-overlap-old/verdict.json)' >> "$home/data/fin1/brief.md"
+  : > "$home/data/fin1/launch-brief.md"
+  touch -d '2026-12-29 10:00' "$home/data/fin1/brief.md"
+  touch -d '2026-12-29 10:01' "$home/data/fin1/launch-brief.md"
+  rc=0
+  (cd "$home" && FM_BATCH_OVERLAP_OVERRIDE="aborted reuse" fm_test_run_spawn "$home" "$TMP_ROOT/wt-abort-reused" "$FAKE" fin1 "$real" --mode local-only --yolo off) > "$TMP_ROOT/fin1.out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "the reused-id attempt did not abort: $(cat "$TMP_ROOT/fin1.out")"
+  assert_grep "delivery mismatch for fin1" "$TMP_ROOT/fin1.out" "the reused-id attempt aborts after launch-brief.md is rendered"
+  [ ! -e "$home/state/fin1.meta" ] || fail "the aborted spawn published its task record"
+  [ -e "$home/data/fin1/launch-brief.md" ] || fail "the aborted spawn removed the finished incarnation's launch-brief.md"
+  rc=0
+  (cd "$home" && fm_test_run_spawn "$home" "$TMP_ROOT/wt-abort-reused" "$FAKE" fin1 "$real" --mode no-mistakes --yolo off) > "$TMP_ROOT/fin1-retry.out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "the finished incarnation's old brief line covered the reused id after an aborted spawn"
+  assert_grep "finished incarnation" "$TMP_ROOT/fin1-retry.out" "the refusal names the finished incarnation"
+  [ ! -e "$home/state/fin1.meta" ] || fail "the refused spawn wrote a task record"
+  pass "an aborted spawn keeps a finished incarnation's launch-brief.md, so its old brief line still covers nothing"
+}
+
+# A reused id whose brief.md was rewritten after the finished incarnation: an aborted spawn puts the old
+# launch-brief.md back as it was, so the retry with the same rewritten brief.md is not refused.
+test_a_retry_of_a_reused_id_after_an_aborted_spawn_is_not_refused() {
+  local home real
+  home=$(new_home abortrewritten)
+  rm -f "$home"/state/*.meta
+  [ -d "$TMP_ROOT/.git" ] || fm_git_init_commit "$TMP_ROOT"
+  real="$home/projects/real"
+  fm_git_worktree "$real" "$TMP_ROOT/wt-abort-rewritten" batch-overlap-abort-rewritten
+  fm_test_spawn_brief "$home" rw1
+  printf '%s\n' 'Delivery contract: mode=no-mistakes' 'Batch-overlap: new-group (data/batch-overlap-new/verdict.json)' >> "$home/data/rw1/brief.md"
+  echo 'finished incarnation launch contract' > "$home/data/rw1/launch-brief.md"
+  touch -d '2026-12-29 10:00' "$home/data/rw1/launch-brief.md"
+  touch -d '2026-12-30 10:00' "$home/data/rw1/brief.md"
+  rc=0
+  (cd "$home" && fm_test_run_spawn "$home" "$TMP_ROOT/wt-abort-rewritten" "$FAKE" rw1 "$real" --mode local-only --yolo off) > "$TMP_ROOT/rw1.out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "the reused-id attempt did not abort: $(cat "$TMP_ROOT/rw1.out")"
+  assert_grep "delivery mismatch for rw1" "$TMP_ROOT/rw1.out" "the reused-id attempt aborts after launch-brief.md is rendered"
+  [ ! -e "$home/state/rw1.meta" ] || fail "the aborted spawn published its task record"
+  assert_grep "finished incarnation launch contract" "$home/data/rw1/launch-brief.md" "the aborted spawn puts the finished incarnation's launch-brief.md back"
+  [ "$home/data/rw1/brief.md" -nt "$home/data/rw1/launch-brief.md" ] || fail "the restored launch-brief.md is newer than the rewritten brief.md"
+  [ -z "$(find "$home/data/rw1" -name '.launch-brief.md.*')" ] || fail "the aborted spawn left a saved or temporary launch brief behind"
+  rc=0
+  (cd "$home" && fm_test_run_spawn "$home" "$TMP_ROOT/wt-abort-rewritten" "$FAKE" rw1 "$real" --mode no-mistakes --yolo off) > "$TMP_ROOT/rw1-retry.out" 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "the retry of a reused id after an aborted spawn was refused: $(cat "$TMP_ROOT/rw1-retry.out")"
+  [ -e "$home/state/rw1.meta" ] || fail "the retry wrote no task record"
+  [ -z "$(find "$home/data/rw1" -name '.launch-brief.md.*')" ] || fail "the launched spawn left a saved launch brief behind"
+  pass "a retry of a reused id with a rewritten brief after an aborted spawn is not refused"
+}
+
 # A relaunch through bin/fm-control.sh (the operator verb) of a ship no verdict covers: the relaunch is never checked.
 # The relaunch stub and record follow tests/fm-spawn-compact-adviser-disable.test.sh.
 test_a_relaunch_is_never_checked() {
@@ -269,4 +352,6 @@ fm_test_run test_a_ship_with_no_verdict_is_refused test_a_scout_and_a_local_only
   test_a_ship_in_a_fresh_verdict_passes test_a_ship_the_verdict_does_not_list_is_still_refused test_a_brief_batch_overlap_line_passes \
   test_a_finished_tasks_old_brief_does_not_cover_a_reused_id \
   test_a_verdict_from_another_model_covers_nothing test_a_stale_verdict_no_longer_covers test_check_reads_flags_and_records_and_fails_closed \
-  test_audit_flags_each_uncovered_ship_once_and_logs_every_run test_a_relaunch_is_never_checked test_spawn_refuses_a_ship_no_verdict_covers_and_names_the_fix
+  test_audit_flags_each_uncovered_ship_once_and_logs_every_run test_a_relaunch_is_never_checked test_spawn_refuses_a_ship_no_verdict_covers_and_names_the_fix \
+  test_a_retry_after_an_aborted_fresh_spawn_is_not_refused test_an_aborted_spawn_keeps_a_finished_incarnations_launch_brief \
+  test_a_retry_of_a_reused_id_after_an_aborted_spawn_is_not_refused
