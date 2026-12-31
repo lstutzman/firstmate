@@ -2093,8 +2093,10 @@ SPAWN_META_LOCK=
 SPAWN_META_LOCK_HELD=0
 SPAWN_META_PUBLISH_STARTED=0
 SPAWN_FRESH_COMMIT_PENDING=0
-# A fresh spawn's own render of a launch-brief.md that did not exist before; removed again if the spawn aborts before its record exists.
+# A fresh spawn's own render of launch-brief.md; undone if the spawn aborts before its record exists:
+# the saved copy of the file it replaced is put back, or the file is removed when none existed.
 SPAWN_LAUNCH_BRIEF_RENDERED=0
+SPAWN_LAUNCH_BRIEF_SAVED=
 SPAWN_TASK_SET_LOCK=
 SPAWN_TASK_SET_LOCK_HELD=0
 SPAWN_TREEHOUSE_PROJECT_LOCK=
@@ -2495,8 +2497,13 @@ spawn_abort_cleanup() {
   if [ "$status" -ne 0 ] && [ "$SPAWN_LAUNCH_BRIEF_RENDERED" = 1 ] && [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
     [ "$RELAUNCH" -eq 0 ] && [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
     SPAWN_LAUNCH_BRIEF_RENDERED=0
-    rm -f -- "$DATA/$ID/launch-brief.md" 2>/dev/null || true
+    if [ -n "$SPAWN_LAUNCH_BRIEF_SAVED" ]; then
+      mv -f -- "$SPAWN_LAUNCH_BRIEF_SAVED" "$DATA/$ID/launch-brief.md" 2>/dev/null || true
+    else
+      rm -f -- "$DATA/$ID/launch-brief.md" 2>/dev/null || true
+    fi
   fi
+  [ -z "$SPAWN_LAUNCH_BRIEF_SAVED" ] || rm -f -- "$SPAWN_LAUNCH_BRIEF_SAVED" 2>/dev/null || true
   if [ "$status" -ne 0 ] && [ "${ORCA_LAUNCH_ENV_ENABLED:-0}" = 1 ] && [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; then
     if [ "$SPAWN_LAUNCH_SENT" = 0 ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; then
       rm -f -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null || true
@@ -5558,8 +5565,13 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   SOURCE_BRIEF=$BRIEF
   BRIEF="$DATA/$ID/launch-brief.md"
   BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"
-  SPAWN_LAUNCH_BRIEF_PREEXISTED=0
-  if [ -e "$BRIEF" ] || [ -L "$BRIEF" ]; then SPAWN_LAUNCH_BRIEF_PREEXISTED=1; fi
+  if [ "$RELAUNCH" -eq 0 ] && { [ -e "$BRIEF" ] || [ -L "$BRIEF" ]; }; then
+    SPAWN_LAUNCH_BRIEF_SAVED="$DATA/$ID/.launch-brief.md.saved.${BASHPID:-$$}"
+    cp -pP -- "$BRIEF" "$SPAWN_LAUNCH_BRIEF_SAVED" || {
+      echo "error: could not save the existing $BRIEF before rendering the launch contract" >&2
+      exit 1
+    }
+  fi
   # The worker-tools section precedes the intent overlay, which must stay last
   # because it claims everything from its heading to the end of the brief.
   {
@@ -5591,7 +5603,7 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     echo "error: could not publish current launch contract for $SOURCE_BRIEF" >&2
     exit 1
   fi
-  [ "$RELAUNCH" -eq 1 ] || [ "$SPAWN_LAUNCH_BRIEF_PREEXISTED" = 1 ] || SPAWN_LAUNCH_BRIEF_RENDERED=1
+  [ "$RELAUNCH" -eq 1 ] || SPAWN_LAUNCH_BRIEF_RENDERED=1
 fi
 
 delivery_rigor_rank() { # <mode> -> 3 (most rigor) .. 1 (least); 0 = not a task mode
