@@ -186,13 +186,19 @@
 # is also killed at the cap for bin/fm-backlog-handoff.sh, bin/fm-bootstrap.sh,
 # bin/fm-pr-merge.sh, bin/fm-watch.sh, bin/fm-teardown.sh,
 # tests/fm-progress-sweep.test.sh and tests/fm-daemon.test.sh, while
-# bin/fm-office.sh completes at 7.3 GB. FLEET-869: the full run on bin/fm-send.sh
+# bin/fm-office.sh then completed at 7.3 GB. FLEET-869: the full run on bin/fm-send.sh
 # also reaches the 8 GiB cap, after about 58 s (Deep Thought, OOM kill 03:01Z
-# 2026-12-18). Those eleven roots (HEAVY_ROOTS) therefore
+# 2026-12-18). FLEET-1090: bin/fm-office.sh grew past the cap too (Deep Thought,
+# OOM kill 00:16Z 2026-12-31); one measurement pass of all 813 canonical roots
+# there (ShellCheck 0.11.0, default two workers, 8192 MiB cap) found exactly these
+# twelve killed at the cap and every other root completing. Those twelve roots (HEAVY_ROOTS) therefore
 # go straight to the fallback forms when a memory bound (the cgroup cap or the
 # bounded address-space limit) is active, so no run spends a full attempt that
 # the cap ends; every other root keeps the full attempt first. An unbounded run
-# keeps the full attempt for every root.
+# keeps the full attempt for every root. On the canonical file set (no explicit
+# paths) a root that is not on HEAVY_ROOTS but ends in a memory fallback or at the
+# memory limit fails the run and is named, so a new heavy root is caught in CI
+# (fm_lint_run_heavy_check).
 #
 # Per-root evidence is incremental: workers append begin/end records (root,
 # mode, shard, start, end, duration, final exit status, reason, peak RSS when
@@ -241,7 +247,7 @@ FALLBACK_SOURCE_INCLUDE=SC1091,SC2034,SC2153
 # Roots whose source-following dataflow is measured above the per-root memory
 # cap (FLEET-500, FLEET-515), so a bounded run lints them in the fallback forms
 # at once. FM_LINT_HEAVY_ROOTS replaces the list (space separated, root-relative).
-HEAVY_ROOTS=${FM_LINT_HEAVY_ROOTS-bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh bin/fm-send.sh}
+HEAVY_ROOTS=${FM_LINT_HEAVY_ROOTS-bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh bin/fm-send.sh bin/fm-office.sh}
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
@@ -902,6 +908,34 @@ fm_lint_run_ratchet() {
       "$entry" "$(fm_lint_ratchet_relative "$list")" >&2
     rc=1
   done < <(fm_lint_ratchet_entries "$list")
+  return "$rc"
+}
+
+# Heavy-root check (FLEET-1090): on the canonical file set (no explicit paths),
+# a root that is not on HEAVY_ROOTS but ended in a memory fallback (including a
+# cached fallback pass) or at the memory limit fails the run and is named, so a
+# new heavy root is caught here in CI instead of by an out-of-memory kill on a
+# host. The fix is a source=/dev/null on the heavy sourced libraries, or a line
+# in HEAVY_ROOTS once the root's peak is measured. Needs source-following
+# analysis and an active memory bound; other runs cannot take the fallback.
+fm_lint_run_heavy_check() {
+  local path reason rel heavy listed rc=0 tab
+  [ "$EXPLICIT_PATHS" -eq 0 ] && [ "$FOLLOW_SOURCES" -eq 1 ] && [ "$FAST" -ne 1 ] || return 0
+  tab=$(printf '\t')
+  while IFS="$tab" read -r path reason; do
+    [ -n "$path" ] || continue
+    rel=$(fm_lint_ratchet_relative "$path")
+    listed=0
+    for heavy in $HEAVY_ROOTS; do
+      [ "$heavy" = "$rel" ] && listed=1
+    done
+    [ "$listed" -eq 0 ] || continue
+    printf 'fm-lint: %s is not on HEAVY_ROOTS but needed the memory fallback or hit the memory limit (reason=%s); add source=/dev/null on its heavy sourced libraries, or add it to HEAVY_ROOTS in bin/fm-lint.sh with its measured peak\n' \
+      "$rel" "$reason" >&2
+    rc=1
+  done <<EOF
+$(awk -F '\t' '$1 == "end" && ($10 == "memory-fallback" || $10 == "memory" || ($10 == "cached" && $12 == 0)) { print $3 "\t" $10 }' "$ROOTS_LOG" | sort -u)
+EOF
   return "$rc"
 }
 
@@ -2212,6 +2246,12 @@ EOF
     printf 'meta\t%s\t%s\n' 'cache_hits' "$cache_hits"
     printf 'meta\t%s\t%s\n' 'cache_misses' "$cache_misses"
   } >> "$ROOTS_LOG"
+fi
+
+heavy_rc=0
+fm_lint_run_heavy_check || heavy_rc=$?
+if [ "$overall_rc" -eq 0 ] && [ "$heavy_rc" -ne 0 ]; then
+  overall_rc=$heavy_rc
 fi
 
 purity_rc=0
