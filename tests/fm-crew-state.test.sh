@@ -2689,6 +2689,40 @@ test_ready_evidence_state_read_only_reads_the_record() {
   pass "a state read only reads the recorded ready-evidence verdict and never runs the commands"
 }
 
+# A ready-evidence refusal that is a deferral ("deferred: ...", a PR held only on
+# the captain's word) is a wait, not a stuck worker (FLEET-1125); an ordinary
+# refusal on the same record still reads blocked.
+test_ready_evidence_deferral_reads_paused_not_blocked() {
+  reset_fakes
+  local d sha out url=https://example.test/o/r/pull/22
+  d=$(new_case evdefer)
+  make_repo_on_branch "$d/wt" fm/evdefer
+  git -C "$d/wt" commit -q --allow-empty -m 'the fix'
+  sha=$(git -C "$d/wt" rev-parse HEAD)
+  git -C "$d/wt" update-ref refs/remotes/origin/fm/evdefer "$sha"
+  make_fakebin "$d" >/dev/null
+  mkdir -p "$d/data" "$d/config/ready-evidence" "$d/evproj"
+  printf '%s\n' '- evproj [direct-PR ready-evidence=pc] - fixture (added 2026-01-01)' > "$d/data/projects.md"
+  printf '%s\n' 'true' > "$d/config/ready-evidence/pc"
+  fm_write_meta "$d/state/evdefer.meta" \
+    "window=fm:fm-evdefer" "worktree=$d/wt" "project=$d/evproj" \
+    "kind=ship" "mode=direct-PR" "harness=claude" \
+    "ready_evidence=fail $sha $url ready evidence pc refused $url at $sha: deferred: PR waits for the captain's word"
+  printf 'done: PR %s\n' "$url" > "$d/state/evdefer.status"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_RUNS_LIST=""
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" evdefer
+  out=$(FM_DATA_OVERRIDE="$d/data" FM_CONFIG_OVERRIDE="$d/config" run_crew_state "$d" evdefer)
+  assert_contains "$out" "state: paused" "a ready-evidence deferral must read as a wait"
+  assert_not_contains "$out" "state: blocked" "a ready-evidence deferral must not read as blocked"
+  assert_contains "$out" "deferred: PR waits for the captain's word" "the wait must keep the recorded reason"
+  sed -i.bak "s|: deferred: PR waits for the captain's word|: no review marker|" "$d/state/evdefer.meta"
+  out=$(FM_DATA_OVERRIDE="$d/data" FM_CONFIG_OVERRIDE="$d/config" run_crew_state "$d" evdefer)
+  assert_contains "$out" "state: blocked" "an ordinary refusal on the same record still reads blocked"
+  pass "a ready-evidence deferral reads paused and an ordinary refusal still reads blocked"
+}
+
 # A Codex pane is unverified by design, so it never reads idle and the no-run
 # fallback used to stop at it, leaving a finished local-only Codex worker with
 # no latched head for bin/fm-merge-local.sh. A ship done: the named-head gate
@@ -7290,6 +7324,7 @@ test_coarse_run_does_not_probe_other_branch_ci_log_for_ready_status
 test_other_branch_run_ignored
 test_unpushed_ship_done_is_blocked
 test_ready_evidence_state_read_only_reads_the_record
+test_ready_evidence_deferral_reads_paused_not_blocked
 test_codex_local_only_done_latches_head
 test_codex_done_under_captain_hold_still_latches
 test_codex_done_without_switch_stays_unknown

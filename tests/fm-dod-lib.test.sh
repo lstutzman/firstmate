@@ -975,6 +975,18 @@ test_a_refusal_shows_the_checks_reason_not_ghs_hint() {
   pass "a refusal shows the check's reason on stdout or stderr with gh's hints dropped"
 }
 
+test_ready_evidence_is_deferral_matches_only_a_deferred_refusal() {
+  local u=https://github.com/o/r/pull/30
+  fm_dod_ready_evidence_is_deferral "ready evidence pc refused $u at abc123: deferred: waits for sign-off" \
+    || fail "a deferred refusal was not recognised"
+  ! fm_dod_ready_evidence_is_deferral "ready evidence pc refused $u at abc123: no review marker" \
+    || fail "an ordinary refusal was read as a deferral"
+  ! fm_dod_ready_evidence_is_deferral "deferred: bare reason" \
+    || fail "a reason without the refusal prefix was read as a deferral"
+  ! fm_dod_ready_evidence_is_deferral '' || fail "an empty reason was read as a deferral"
+  pass "only a ready-evidence refusal that starts with deferred: reads as a deferral"
+}
+
 test_external_forge_is_direct_pr_only() {
   local out
   fm_forge_valid_for_mode external direct-PR test 2>/dev/null || fail "forge=external direct-PR was refused"
@@ -1257,6 +1269,7 @@ test_evidence_that_cannot_run_is_a_fail
 test_no_binding_records_nothing_and_keeps_todays_gate
 test_a_directive_on_the_evidence_file_sets_its_own_limit
 test_a_refusal_shows_the_checks_reason_not_ghs_hint
+test_ready_evidence_is_deferral_matches_only_a_deferred_refusal
 
 test_external_forge_is_direct_pr_only
 test_external_rule_one_forbids_every_task_push
