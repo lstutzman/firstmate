@@ -250,8 +250,8 @@ LOCAL_NOX_EXCLUDE=SC1091,SC2034,SC2153,SC2329
 # code a fallback root still loses.
 FALLBACK_SOURCE_INCLUDE=SC1091,SC2034,SC2153
 # Roots whose source-following dataflow is measured above the per-root memory
-# cap (FLEET-500, FLEET-515), so a bounded run lints them in the fallback forms
-# at once. FM_LINT_HEAVY_ROOTS replaces the list (space separated, root-relative).
+# cap, or above 80 percent of it (FLEET-500, FLEET-515, FLEET-1090), so a bounded
+# run lints them in the fallback forms at once. FM_LINT_HEAVY_ROOTS replaces the list (space separated, root-relative).
 HEAVY_ROOTS=${FM_LINT_HEAVY_ROOTS-bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh bin/fm-send.sh bin/fm-office.sh bin/fm-procevent-remote-reply.sh bin/fm-merge-local.sh tests/fm-fleet-snapshot-view.test.sh bin/fm-promote.sh tests/fm-merge-local.test.sh tests/fm-captain-hold-cutoff.test.sh tests/fm-post-merge-update.test.sh bin/fm-pr-check.sh}
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
