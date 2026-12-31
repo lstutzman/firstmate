@@ -902,8 +902,8 @@ fm_branch_is_counted() {
 }
 
 # The stream a brief names with its `^Stream: <name>` line (read like `^PR drain:`), printed; nothing for no line,
-# an empty value or `none` in any case. `One Ring` is the renamed stream `Deal Modeller`. Returns 1 only when the
-# brief exists and cannot be read; a missing brief is no stream.
+# an empty value or `none` in any case. Returns 1 only when the brief exists and cannot be read; a missing brief is no
+# stream.
 # <brief-file>
 fm_brief_stream() {
   local file=$1 line lower
@@ -914,7 +914,6 @@ fm_brief_stream() {
   lower=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')
   case "$lower" in
     '' | none) ;;
-    'one ring') printf '%s\n' 'Deal Modeller' ;;
     *) printf '%s\n' "$line" ;;
   esac
 }
