@@ -239,6 +239,31 @@ test_spawn_refuses_a_ship_no_verdict_covers_and_names_the_fix() {
   pass "spawn refuses a ship no verdict or brief line covers, naming the fix; a covered ship, a scout and a local-only task launch; the brief's Delivery contract mode decides over --mode; the override launches and logs"
 }
 
+# FLEET-1109: a fresh spawn that aborts after it rendered launch-brief.md and before it published its task record
+# must not leave that file behind, or the retry (same, untouched brief.md) reads as a finished incarnation.
+test_a_retry_after_an_aborted_fresh_spawn_is_not_refused() {
+  local home real
+  home=$(new_home aborted)
+  rm -f "$home"/state/*.meta
+  fm_git_init_commit "$TMP_ROOT"
+  real="$home/projects/real"
+  fm_git_worktree "$real" "$TMP_ROOT/wt-abort" batch-overlap-abort
+  fm_test_spawn_brief "$home" ab1
+  printf '%s\n' 'Delivery contract: mode=no-mistakes' 'Batch-overlap: nothing queued shares its files' >> "$home/data/ab1/brief.md"
+  touch -d '2026-12-29 10:00' "$home/data/ab1/brief.md"
+  rc=0
+  (cd "$home" && fm_test_run_spawn "$home" "$TMP_ROOT/wt-abort" "$FAKE" ab1 "$real" --mode local-only --yolo off) > "$TMP_ROOT/ab1.out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "the first attempt did not abort: $(cat "$TMP_ROOT/ab1.out")"
+  assert_grep "delivery mismatch for ab1" "$TMP_ROOT/ab1.out" "the first attempt aborts after launch-brief.md is rendered"
+  [ ! -e "$home/state/ab1.meta" ] || fail "the aborted spawn published its task record"
+  [ ! -e "$home/data/ab1/launch-brief.md" ] || fail "the aborted fresh spawn left its rendered launch-brief.md behind"
+  rc=0
+  (cd "$home" && fm_test_run_spawn "$home" "$TMP_ROOT/wt-abort" "$FAKE" ab1 "$real" --mode no-mistakes --yolo off) > "$TMP_ROOT/ab1-retry.out" 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "the retry of an aborted spawn was refused: $(cat "$TMP_ROOT/ab1-retry.out")"
+  [ -e "$home/state/ab1.meta" ] || fail "the retry wrote no task record"
+  pass "a retry after an aborted fresh spawn is not refused as a finished incarnation"
+}
+
 # A relaunch through bin/fm-control.sh (the operator verb) of a ship no verdict covers: the relaunch is never checked.
 # The relaunch stub and record follow tests/fm-spawn-compact-adviser-disable.test.sh.
 test_a_relaunch_is_never_checked() {
@@ -269,4 +294,5 @@ fm_test_run test_a_ship_with_no_verdict_is_refused test_a_scout_and_a_local_only
   test_a_ship_in_a_fresh_verdict_passes test_a_ship_the_verdict_does_not_list_is_still_refused test_a_brief_batch_overlap_line_passes \
   test_a_finished_tasks_old_brief_does_not_cover_a_reused_id \
   test_a_verdict_from_another_model_covers_nothing test_a_stale_verdict_no_longer_covers test_check_reads_flags_and_records_and_fails_closed \
-  test_audit_flags_each_uncovered_ship_once_and_logs_every_run test_a_relaunch_is_never_checked test_spawn_refuses_a_ship_no_verdict_covers_and_names_the_fix
+  test_audit_flags_each_uncovered_ship_once_and_logs_every_run test_a_relaunch_is_never_checked test_spawn_refuses_a_ship_no_verdict_covers_and_names_the_fix \
+  test_a_retry_after_an_aborted_fresh_spawn_is_not_refused

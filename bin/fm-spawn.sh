@@ -2093,6 +2093,8 @@ SPAWN_META_LOCK=
 SPAWN_META_LOCK_HELD=0
 SPAWN_META_PUBLISH_STARTED=0
 SPAWN_FRESH_COMMIT_PENDING=0
+# A fresh spawn's own render of launch-brief.md; removed again if the spawn aborts before its record exists.
+SPAWN_LAUNCH_BRIEF_RENDERED=0
 SPAWN_TASK_SET_LOCK=
 SPAWN_TASK_SET_LOCK_HELD=0
 SPAWN_TREEHOUSE_PROJECT_LOCK=
@@ -2486,6 +2488,15 @@ spawn_abort_cleanup() {
     fm_lock_release "$SPAWN_CONTROL_LOCK" || true
   fi
   [ -z "$SPAWN_META_TMP" ] || rm -f "$SPAWN_META_TMP" 2>/dev/null || true
+  # The launch brief a fresh spawn rendered is a record of a launch that never
+  # happened: left behind, bin/fm-batch-overlap.sh reads it as a finished
+  # incarnation and refuses the retry. Never a relaunch's, a delivered launch's
+  # or a surviving record's.
+  if [ "$status" -ne 0 ] && [ "$SPAWN_LAUNCH_BRIEF_RENDERED" = 1 ] && [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
+    [ "$RELAUNCH" -eq 0 ] && [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    SPAWN_LAUNCH_BRIEF_RENDERED=0
+    rm -f -- "$DATA/$ID/launch-brief.md" 2>/dev/null || true
+  fi
   if [ "$status" -ne 0 ] && [ "${ORCA_LAUNCH_ENV_ENABLED:-0}" = 1 ] && [ -n "$SPAWN_STAGED_LAUNCH_FILE" ]; then
     if [ "$SPAWN_LAUNCH_SENT" = 0 ] || [ "$SPAWN_ENDPOINT_CLOSED" = 1 ]; then
       rm -f -- "$SPAWN_STAGED_LAUNCH_FILE" 2>/dev/null || true
@@ -5578,6 +5589,7 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     echo "error: could not publish current launch contract for $SOURCE_BRIEF" >&2
     exit 1
   fi
+  [ "$RELAUNCH" -eq 1 ] || SPAWN_LAUNCH_BRIEF_RENDERED=1
 fi
 
 delivery_rigor_rank() { # <mode> -> 3 (most rigor) .. 1 (least); 0 = not a task mode
