@@ -2906,6 +2906,8 @@ test_default_heavy_roots_cover_every_root_the_cap_kills() {
     bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh
     bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh
     bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh bin/fm-send.sh
+    bin/fm-office.sh
+    bin/fm-procevent-remote-reply.sh bin/fm-merge-local.sh tests/fm-fleet-snapshot-view.test.sh bin/fm-promote.sh tests/fm-merge-local.test.sh tests/fm-captain-hold-cutoff.test.sh tests/fm-post-merge-update.test.sh bin/fm-pr-check.sh
   )
   if ! fm_lint_bounds_supported; then
     pass "SKIP (bounds unsupported here): default heavy roots"
@@ -2923,16 +2925,63 @@ exit 0
 SH
   chmod +x "$fakebin/shellcheck"
   # The default list (no FM_LINT_HEAVY_ROOTS) sends every root measured above the
-  # 8 GiB cap straight to its fallback forms, and keeps bin/fm-office.sh (7.3 GB,
-  # completes full analysis) on the full attempt first.
+  # 8 GiB cap straight to its fallback forms.
   out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=1 \
-    "$LINT" "$ROOT/bin/fm-office.sh" "${heavy[@]/#/$ROOT/}" 2>&1) || true
+    "$LINT" "${heavy[@]/#/$ROOT/}" 2>&1) || true
   for rel in "${heavy[@]}"; do
     root="$ROOT/$rel"
     assert_contains "$out" "fm-lint: $root is a known memory-heavy root" "$rel is not a default heavy root"
   done
-  assert_not_contains "$out" "$ROOT/bin/fm-office.sh is a known memory-heavy root" "bin/fm-office.sh lost its full attempt"
-  pass "the default heavy roots cover every root the cap kills and keep bin/fm-office.sh on the full attempt"
+  pass "the default heavy roots cover every root the cap kills"
+}
+
+# shellcheck disable=SC2016 # The fixture scripts are written literally, so their $ stay unexpanded.
+test_a_root_that_needs_the_fallback_must_be_on_the_heavy_list() {
+  local tmp fakebin repo out rc
+  if ! fm_lint_bounds_supported; then
+    pass "SKIP (bounds unsupported here): heavy-list check"
+    return
+  fi
+  tmp=$(fm_test_tmproot fm-lint-heavy-check)
+  fakebin=$(fm_fakebin "$tmp")
+  repo="$tmp/repo"
+  fm_lint_cache_repo "$repo"
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$repo/bin/newheavy.sh"
+  cat > "$fakebin/shellcheck" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  printf 'ShellCheck - shell script analysis tool\nversion: 0.11.0\n'
+  exit 0
+fi
+# newheavy.sh runs out of memory only with full source-following dataflow.
+case " $* " in
+  *newheavy.sh*) case " $* " in *" --extended-analysis=false "*|*" --exclude="*) exit 0 ;; *" --external-sources "*) exit 251 ;; esac ;;
+esac
+exit 0
+SH
+  chmod +x "$fakebin/shellcheck"
+
+  # A new root that needs the fallback and is not listed fails CI, by name.
+  rc=0
+  out=$(CI=true PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=1 FM_LINT_HEAVY_ROOTS="" \
+    "$repo/bin/fm-lint.sh" --partition 1of1 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "an unlisted root that needed the memory fallback passed"$'\n'"$out"
+  assert_contains "$out" "bin/newheavy.sh is not on HEAVY_ROOTS" "the unlisted heavy root was not named"
+  assert_not_contains "$out" "bin/fm-lint.sh is not on HEAVY_ROOTS" "a root that fit was named"
+
+  # Listed, the same root passes in its fallback forms.
+  rc=0
+  out=$(CI=true PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=1 FM_LINT_HEAVY_ROOTS="bin/newheavy.sh" \
+    "$repo/bin/fm-lint.sh" --partition 1of1 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "a listed heavy root failed the heavy-list check"$'\n'"$out"
+  assert_not_contains "$out" "is not on HEAVY_ROOTS" "a listed root was reported"
+
+  # An explicit-path run is not the canonical set and is not checked.
+  rc=0
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=1 FM_LINT_HEAVY_ROOTS="" \
+    "$repo/bin/fm-lint.sh" "$repo/bin/newheavy.sh" 2>&1) || rc=$?
+  assert_not_contains "$out" "is not on HEAVY_ROOTS" "an explicit-path run was checked"
+  pass "a canonical root that needs the memory fallback must be on HEAVY_ROOTS, and CI names it otherwise"
 }
 
 test_memory_fallback_spends_only_the_remaining_root_deadline() {
@@ -3733,6 +3782,7 @@ test_memory_cap_real_scope_kills_only_the_hoarder
 test_memory_failure_retries_without_external_sources
 test_known_heavy_roots_skip_the_full_attempt_under_a_bound
 test_default_heavy_roots_cover_every_root_the_cap_kills
+test_a_root_that_needs_the_fallback_must_be_on_the_heavy_list
 test_memory_fallback_spends_only_the_remaining_root_deadline
 test_memory_evidence_outranks_findings_and_signal_reasons
 test_source_excerpt_with_oom_text_stays_findings
