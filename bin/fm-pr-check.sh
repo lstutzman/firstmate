@@ -337,7 +337,7 @@ pr_check_scan() {
     else
       marker=$refused
       err=$(printf '%s\n' "$err" | sed -n 's/^error: //p' | head -1)
-      if [[ $err =~ ^ready\ evidence\ [^\ ]+\ refused\ [^\ ]+\ at\ [0-9a-f]+:\ deferred:\  ]]; then
+      if fm_dod_ready_evidence_is_deferral "$err"; then
         # A ready-evidence command's own "not yet, by design" (a stacked lower member): mark it and retry silently each sweep.
         if [ ! -f "$marker" ] || [ -L "$marker" ] || [ "$(cat "$marker")" != "$url" ]; then
           if tmp=$(mktemp "$STATE/.pr-register-refused.XXXXXX"); then

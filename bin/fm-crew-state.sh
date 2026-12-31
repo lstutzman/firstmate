@@ -407,6 +407,8 @@ emit_ship_status_done() {  # [extra-detail]
     fi
     emit "done" status-log "$(status_line_note "$LOG_LINE")${extra:+${SEP}$extra}"
   fi
+  # A ready-evidence deferral is a wait on someone else, not a stuck worker.
+  fm_dod_ready_evidence_is_deferral "$reason" && emit paused status-log "$reason"
   emit blocked status-log "$reason"
 }
 

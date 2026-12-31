@@ -1593,6 +1593,14 @@ EOF
   return 1
 }
 
+# 0 when <reason> is a ready-evidence refusal that is a deferral, the command
+# set's own "not yet, by design" (for example a PR held only on the captain's
+# word): `ready evidence <name> refused <url> at <head>: deferred: ...`. The one
+# owner of that pattern; bin/fm-pr-check.sh and bin/fm-crew-state.sh both ask it.
+fm_dod_ready_evidence_is_deferral() {  # <reason>
+  [[ ${1:-} =~ ^ready\ evidence\ [^\ ]+\ refused\ [^\ ]+\ at\ [0-9a-f]+:\ deferred:\  ]]
+}
+
 # 0 when <worktree> is checked out on a branch other than the task's recorded
 # <meta> branch=, so its HEAD no longer says anything about the task's PR. A
 # detached HEAD, a record with no branch=, or a copy that is not git is not
