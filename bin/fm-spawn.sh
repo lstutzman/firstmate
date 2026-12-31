@@ -2093,7 +2093,7 @@ SPAWN_META_LOCK=
 SPAWN_META_LOCK_HELD=0
 SPAWN_META_PUBLISH_STARTED=0
 SPAWN_FRESH_COMMIT_PENDING=0
-# A fresh spawn's own render of launch-brief.md; removed again if the spawn aborts before its record exists.
+# A fresh spawn's own render of a launch-brief.md that did not exist before; removed again if the spawn aborts before its record exists.
 SPAWN_LAUNCH_BRIEF_RENDERED=0
 SPAWN_TASK_SET_LOCK=
 SPAWN_TASK_SET_LOCK_HELD=0
@@ -5558,6 +5558,8 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   SOURCE_BRIEF=$BRIEF
   BRIEF="$DATA/$ID/launch-brief.md"
   BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"
+  SPAWN_LAUNCH_BRIEF_PREEXISTED=0
+  if [ -e "$BRIEF" ] || [ -L "$BRIEF" ]; then SPAWN_LAUNCH_BRIEF_PREEXISTED=1; fi
   # The worker-tools section precedes the intent overlay, which must stay last
   # because it claims everything from its heading to the end of the brief.
   {
@@ -5589,7 +5591,7 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     echo "error: could not publish current launch contract for $SOURCE_BRIEF" >&2
     exit 1
   fi
-  [ "$RELAUNCH" -eq 1 ] || SPAWN_LAUNCH_BRIEF_RENDERED=1
+  [ "$RELAUNCH" -eq 1 ] || [ "$SPAWN_LAUNCH_BRIEF_PREEXISTED" = 1 ] || SPAWN_LAUNCH_BRIEF_RENDERED=1
 fi
 
 delivery_rigor_rank() { # <mode> -> 3 (most rigor) .. 1 (least); 0 = not a task mode

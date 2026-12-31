@@ -264,6 +264,34 @@ test_a_retry_after_an_aborted_fresh_spawn_is_not_refused() {
   pass "a retry after an aborted fresh spawn is not refused as a finished incarnation"
 }
 
+# An aborted fresh spawn on a reused id never removes the launch-brief.md a finished incarnation left: the old brief line
+# still covers nothing.
+test_an_aborted_spawn_keeps_a_finished_incarnations_launch_brief() {
+  local home real
+  home=$(new_home abortreused)
+  rm -f "$home"/state/*.meta
+  [ -d "$TMP_ROOT/.git" ] || fm_git_init_commit "$TMP_ROOT"
+  real="$home/projects/real"
+  fm_git_worktree "$real" "$TMP_ROOT/wt-abort-reused" batch-overlap-abort-reused
+  fm_test_spawn_brief "$home" fin1
+  printf '%s\n' 'Delivery contract: mode=no-mistakes' 'Batch-overlap: old-group (data/batch-overlap-old/verdict.json)' >> "$home/data/fin1/brief.md"
+  : > "$home/data/fin1/launch-brief.md"
+  touch -d '2026-12-29 10:00' "$home/data/fin1/brief.md"
+  touch -d '2026-12-29 10:01' "$home/data/fin1/launch-brief.md"
+  rc=0
+  (cd "$home" && FM_BATCH_OVERLAP_OVERRIDE="aborted reuse" fm_test_run_spawn "$home" "$TMP_ROOT/wt-abort-reused" "$FAKE" fin1 "$real" --mode local-only --yolo off) > "$TMP_ROOT/fin1.out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "the reused-id attempt did not abort: $(cat "$TMP_ROOT/fin1.out")"
+  assert_grep "delivery mismatch for fin1" "$TMP_ROOT/fin1.out" "the reused-id attempt aborts after launch-brief.md is rendered"
+  [ ! -e "$home/state/fin1.meta" ] || fail "the aborted spawn published its task record"
+  [ -e "$home/data/fin1/launch-brief.md" ] || fail "the aborted spawn removed the finished incarnation's launch-brief.md"
+  rc=0
+  (cd "$home" && fm_test_run_spawn "$home" "$TMP_ROOT/wt-abort-reused" "$FAKE" fin1 "$real" --mode no-mistakes --yolo off) > "$TMP_ROOT/fin1-retry.out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "the finished incarnation's old brief line covered the reused id after an aborted spawn"
+  assert_grep "finished incarnation" "$TMP_ROOT/fin1-retry.out" "the refusal names the finished incarnation"
+  [ ! -e "$home/state/fin1.meta" ] || fail "the refused spawn wrote a task record"
+  pass "an aborted spawn keeps a finished incarnation's launch-brief.md, so its old brief line still covers nothing"
+}
+
 # A relaunch through bin/fm-control.sh (the operator verb) of a ship no verdict covers: the relaunch is never checked.
 # The relaunch stub and record follow tests/fm-spawn-compact-adviser-disable.test.sh.
 test_a_relaunch_is_never_checked() {
@@ -295,4 +323,4 @@ fm_test_run test_a_ship_with_no_verdict_is_refused test_a_scout_and_a_local_only
   test_a_finished_tasks_old_brief_does_not_cover_a_reused_id \
   test_a_verdict_from_another_model_covers_nothing test_a_stale_verdict_no_longer_covers test_check_reads_flags_and_records_and_fails_closed \
   test_audit_flags_each_uncovered_ship_once_and_logs_every_run test_a_relaunch_is_never_checked test_spawn_refuses_a_ship_no_verdict_covers_and_names_the_fix \
-  test_a_retry_after_an_aborted_fresh_spawn_is_not_refused
+  test_a_retry_after_an_aborted_fresh_spawn_is_not_refused test_an_aborted_spawn_keeps_a_finished_incarnations_launch_brief
