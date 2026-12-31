@@ -49,8 +49,9 @@
 #     through other sourced files (one line names the root count), including
 #     uncommitted local edits, via plain local `git diff` (no network, no
 #     `gh`). That local pass drops --external-sources and excludes SC1091,
-#     SC2034, SC2153, and SC2329. A branch with zero matching changed files
-#     skips ShellCheck and prints a "no changed lint targets" note, then
+#     SC2034, SC2153, and SC2329, except when a sourced helper changed: the
+#     changed and consumer roots keep full source-aware analysis. A branch
+#     with zero matching changed files skips ShellCheck and prints a "no changed lint targets" note, then
 #     still runs the backend-purity check, validates workflows and checks the instruction size pins.
 # Explicit paths always bypass this file-set selection and lint exactly the
 # given paths, matching the same config, without the workflow YAML check.
@@ -1478,7 +1479,7 @@ else
     fi
   fi
 fi
-if [ "$CHANGED_MODE" -eq 1 ] && [ "$FAST" -eq 0 ] && [ "$FORCE_CHANGED" -eq 0 ]; then
+if [ "$CHANGED_MODE" -eq 1 ] && [ "$CONSUMER_MODE" -eq 0 ] && [ "$FAST" -eq 0 ] && [ "$FORCE_CHANGED" -eq 0 ]; then
   FOLLOW_SOURCES=0
   EXCLUDE_CODES=$LOCAL_NOX_EXCLUDE
   ANALYSIS_MODE=local
@@ -1691,8 +1692,8 @@ else
   printf 'fm-lint.sh: full ShellCheck extended analysis enabled\n' >&2
 fi
 
-if [ "$EXPLICIT_PATHS" -eq 0 ] && [ "$CHANGED_MODE" -eq 0 ] && [ -z "$PARTITION" ]; then
-  printf 'fm-lint.sh: %s roots can take up to 37 minutes. Run it in the background, never as a foreground call: bin/fm-lint.sh > <log> 2>&1; echo LINT_DONE >> <log> (Bash run_in_background), then wait with timeout 590 bash -c '"'"'until grep -q LINT_DONE <log>; do sleep 5; done'"'"'.\n' "$ROOT_COUNT" >&2
+if [ "$EXPLICIT_PATHS" -eq 0 ] && { [ "$CHANGED_MODE" -eq 0 ] || [ "$CONSUMER_MODE" -eq 1 ]; } && [ -z "$PARTITION" ]; then
+  printf 'fm-lint.sh: %s roots can take up to 37 minutes. Run it in the background, never as a foreground call: bin/fm-lint.sh > <log> 2>&1; echo "LINT_DONE rc=$?" >> <log> (Bash run_in_background), then wait with timeout 590 bash -c '"'"'until grep -q "^LINT_DONE rc=" <log>; do sleep 5; done'"'"'.\n' "$ROOT_COUNT" >&2
 fi
 
 if [ "$ROOT_COUNT" -eq 0 ]; then

@@ -1202,6 +1202,36 @@ bin/top.sh" "$listed" "a changed helper did not select exactly itself and its di
   pass "fm-lint.sh lints a changed sourced helper's consumers, not the full set"
 }
 
+test_consumer_selection_keeps_source_aware_analysis() {
+  local tmp fx fakebin log flags
+  tmp=$(fm_test_tmproot fm-lint-consumers-analysis)
+  fx="$tmp/fx"
+  fm_lint_consumer_fixture "$fx"
+  printf 'y=2\n' >> "$fx/bin/lib-a.sh"
+  git -C "$fx" -c user.email=t@t -c user.name=t commit -qam change
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/shellcheck.log"
+  flags="$tmp/flags"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+  (cd "$fx" && PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 FM_TEST_FLAG_LOG="$flags" FM_LINT_CACHE_DIR= \
+    bin/fm-lint.sh > "$tmp/out" 2>&1) || true
+  fm_lint_assert_flag_log "$flags" yes none
+  assert_equals "bin/direct.sh
+bin/lib-a.sh
+bin/lib-b.sh
+bin/other.sh
+bin/top.sh" "$(LC_ALL=C sort "$log")" "consumer mode linted a different root set than it selected"
+
+  : > "$flags"
+  printf 'echo more\n' >> "$fx/bin/alone.sh"
+  git -C "$fx" checkout -q -b leaf main
+  git -C "$fx" -c user.email=t@t -c user.name=t commit -qam leaf
+  (cd "$fx" && PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 FM_TEST_FLAG_LOG="$flags" FM_LINT_CACHE_DIR= \
+    bin/fm-lint.sh > "$tmp/out" 2>&1) || true
+  fm_lint_assert_flag_log "$flags" no "SC1091,SC2034,SC2153,SC2329"
+  pass "fm-lint.sh lints a helper change's consumers source-aware, ordinary changes stay local"
+}
+
 test_local_branch_with_a_changed_leaf_script_lints_only_itself() {
   local tmp fx listed
   tmp=$(fm_test_tmproot fm-lint-consumers-leaf)
@@ -1253,6 +1283,24 @@ test_full_run_header_says_to_background_it_with_a_done_marker() {
   err=$(cat "$tmp/err")
   assert_contains "$err" "Run it in the background" "the full run did not say to background it"
   assert_contains "$err" "timeout 590 bash -c" "the full run did not name the approved wait form"
+  local line run wait wlog rc
+  line=$(grep -F 'Run it in the background' "$tmp/err")
+  run=${line#*never as a foreground call: }
+  run=${run%% (Bash run_in_background)*}
+  wait=${line#*then wait with }
+  wait=${wait%.}
+  wlog="$tmp/wait.log"
+  printf '%s\n' "$err" > "$wlog"
+  wait=${wait//<log>/$wlog}
+  wait=${wait/timeout 590/timeout 2}
+  rc=0
+  bash -c "$wait" || rc=$?
+  assert_equals 124 "$rc" "the advised wait matched the header before the run finished"
+  run=${run//<log>/$wlog}
+  run=${run/bin\/fm-lint.sh/false}
+  bash -c "$run"
+  bash -c "$wait" || fail "the advised wait did not match the done marker"
+  assert_contains "$(cat "$wlog")" "LINT_DONE rc=1" "the done marker did not record the exit status"
   pass "fm-lint.sh full run tells the caller to background it and wait on a done marker"
 }
 
@@ -3725,6 +3773,7 @@ test_changed_flag_upgrades_when_a_sourced_helper_is_deleted
 test_changed_flag_upgrades_when_a_sourced_helper_is_renamed
 test_changed_flag_upgrades_when_a_lint_definition_is_renamed
 test_local_branch_lints_consumers_of_a_changed_sourced_helper
+test_consumer_selection_keeps_source_aware_analysis
 test_local_branch_with_a_changed_leaf_script_lints_only_itself
 test_lint_definition_change_and_ci_changed_still_take_the_full_set
 test_full_run_header_says_to_background_it_with_a_done_marker
