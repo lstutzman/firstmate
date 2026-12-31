@@ -82,6 +82,30 @@ test_a_brief_batch_overlap_line_passes() {
   pass "a brief Batch-overlap line passes"
 }
 
+test_a_finished_tasks_old_brief_does_not_cover_a_reused_id() {
+  local home out
+  home=$(new_home reused)
+  # A finished incarnation: no task record, brief.md already launched (no newer than launch-brief.md).
+  rm -f "$home/state/a.meta"
+  echo 'Batch-overlap: old-group (data/batch-overlap-old/verdict.json)' >> "$home/data/a/brief.md"
+  : > "$home/data/a/launch-brief.md"
+  touch -d '2026-12-29 10:00' "$home/data/a/brief.md"
+  touch -d '2026-12-29 10:01' "$home/data/a/launch-brief.md"
+  out=$(check "$home" a --kind ship --mode direct-PR) && fail "a finished task's old brief line covered a reused id: $out"
+  has 'refused:.*finished incarnation' "$out" "the refusal names the finished incarnation"
+  # firstmate rewrites brief.md for the new row: it is newer than launch-brief.md, so its line counts.
+  echo 'Batch-overlap: new-group (data/batch-overlap-new/verdict.json)' > "$home/data/a/brief.md"
+  touch -d '2026-12-30 10:00' "$home/data/a/brief.md"
+  has 'covered: Batch-overlap: new-group' "$(check "$home" a --kind ship --mode direct-PR)" "a rewritten brief covers the reused id"
+  # A live task (record present) keeps its older brief line, as before.
+  echo 'Batch-overlap: live-group' >> "$home/data/b/brief.md"
+  : > "$home/data/b/launch-brief.md"
+  touch -d '2026-12-29 10:00' "$home/data/b/brief.md"
+  touch -d '2026-12-29 10:01' "$home/data/b/launch-brief.md"
+  has 'covered: Batch-overlap: live-group' "$(check "$home" b)" "a live task's older brief still covers it"
+  pass "a finished task's old brief does not cover a reused id"
+}
+
 test_a_verdict_from_another_model_covers_nothing() {
   local home d
   home=$(new_home othermodel)
@@ -243,5 +267,6 @@ test_a_relaunch_is_never_checked() {
 
 fm_test_run test_a_ship_with_no_verdict_is_refused test_a_scout_and_a_local_only_ship_are_not_applicable \
   test_a_ship_in_a_fresh_verdict_passes test_a_ship_the_verdict_does_not_list_is_still_refused test_a_brief_batch_overlap_line_passes \
+  test_a_finished_tasks_old_brief_does_not_cover_a_reused_id \
   test_a_verdict_from_another_model_covers_nothing test_a_stale_verdict_no_longer_covers test_check_reads_flags_and_records_and_fails_closed \
   test_audit_flags_each_uncovered_ship_once_and_logs_every_run test_a_relaunch_is_never_checked test_spawn_refuses_a_ship_no_verdict_covers_and_names_the_fix

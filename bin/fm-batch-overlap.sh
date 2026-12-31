@@ -18,6 +18,9 @@
 #   "covered: ..."         exit 0  the task's brief (<data>/<task>/brief.md) has a line "Batch-overlap: <reason>" (a combined
 #                                  group from a named verdict, or a stated exemption such as a hotfix), or a verdict file
 #                                  <data>/batch-overlap-*/verdict.json modified within the last 24 hours lists the task
+#                                  A brief line from a finished incarnation does not count: with no task record and a
+#                                  <data>/<task>/launch-brief.md at least as new as brief.md, the brief was already launched
+#                                  (a backlog row that reuses a finished task id still holds the old brief; sdlc-review-1231b).
 #   "refused: ..."         exit 1  neither
 #   --kind and --mode default to the task record's kind= and mode= (<state>/<task>.meta); fm-spawn passes them, because the
 #   record does not exist before the launch. With neither a flag nor a record the task is refused.
@@ -98,6 +101,16 @@ def meta(task):
     return out
 
 
+def launched_brief_is_stale(task):
+    """True when the task has no live record and its brief.md is no newer than launch-brief.md: a finished incarnation."""
+    if os.path.exists(os.path.join(STATE, task + ".meta")):
+        return False
+    try:
+        return os.path.getmtime(os.path.join(DATA, task, "brief.md")) <= os.path.getmtime(os.path.join(DATA, task, "launch-brief.md"))
+    except OSError:
+        return False
+
+
 def full_brief_line(task):
     try:
         for line in open(os.path.join(DATA, task, "brief.md")):
@@ -137,6 +150,9 @@ def check(task, kind, mode):
         print(f"not applicable: {task} is {kind}{' in mode ' + mode if mode else ''}")
         return 0
     line = full_brief_line(task)
+    stale = bool(line) and launched_brief_is_stale(task)
+    if stale:
+        line = None
     if line:
         print(f"covered: {line}")
         return 0
@@ -144,7 +160,8 @@ def check(task, kind, mode):
         if listed_in(v, task):
             print(f"covered: {task} is in {v}")
             return 0
-    print(f"refused: {task} has no batch-overlap verdict from the last 24 h and no 'Batch-overlap:' line in its brief")
+    print(f"refused: {task} has no batch-overlap verdict from the last 24 h and no 'Batch-overlap:' line in its brief"
+          + (" (the line there is from a finished incarnation: no task record, brief.md no newer than launch-brief.md)" if stale else ""))
     return 1
 
 
