@@ -1189,7 +1189,7 @@ test_local_branch_lints_consumers_of_a_changed_sourced_helper() {
   printf 'y=2\n' >> "$fx/bin/lib-a.sh"
   git -C "$fx" -c user.email=t@t -c user.name=t commit -qam change
 
-  listed=$("$fx/bin/fm-lint.sh" --list-files 2>"$tmp/err") || fail "consumer selection run failed"
+  listed=$(env -u CI -u GITHUB_ACTIONS "$fx/bin/fm-lint.sh" --list-files 2>"$tmp/err") || fail "consumer selection run failed"
   assert_equals "bin/direct.sh
 bin/lib-a.sh
 bin/lib-b.sh
@@ -1239,7 +1239,7 @@ test_local_branch_with_a_changed_leaf_script_lints_only_itself() {
   fm_lint_consumer_fixture "$fx"
   printf 'echo more\n' >> "$fx/bin/top.sh"
   git -C "$fx" -c user.email=t@t -c user.name=t commit -qam change
-  listed=$("$fx/bin/fm-lint.sh" --list-files 2>/dev/null)
+  listed=$(env -u CI -u GITHUB_ACTIONS "$fx/bin/fm-lint.sh" --list-files 2>/dev/null)
   assert_equals "bin/top.sh" "$listed" "a changed script nothing sources selected more than itself"
   pass "fm-lint.sh lints only a changed script that nothing sources"
 }
@@ -1259,13 +1259,13 @@ test_lint_definition_change_and_ci_changed_still_take_the_full_set() {
 
   printf '# touch\n' >> "$fx/bin/fm-lint.sh"
   git -C "$fx" -c user.email=t@t -c user.name=t commit -qam definition
-  listed=$("$fx/bin/fm-lint.sh" --list-files 2>"$tmp/err")
+  listed=$(env -u CI -u GITHUB_ACTIONS "$fx/bin/fm-lint.sh" --list-files 2>"$tmp/err")
   assert_contains "$listed" "bin/alone.sh" "a lint-definition change did not take the full set"
   assert_contains "$(cat "$tmp/err")" "lint definition files changed; using full canonical lint" \
     "the lint-definition change did not say it used the full set"
 
   git -C "$fx" checkout -q main
-  listed=$("$fx/bin/fm-lint.sh" --list-files 2>/dev/null)
+  listed=$(env -u CI -u GITHUB_ACTIONS "$fx/bin/fm-lint.sh" --list-files 2>/dev/null)
   assert_contains "$listed" "bin/alone.sh" "main did not take the full set"
   pass "fm-lint.sh keeps the full set for lint-definition changes, CI --changed and main"
 }
@@ -1279,7 +1279,7 @@ test_full_run_header_says_to_background_it_with_a_done_marker() {
   fakebin=$(fm_fakebin "$tmp")
   log="$tmp/shellcheck.log"
   fm_lint_stub_shellcheck "$fakebin" "$log"
-  PATH="$fakebin:$PATH" FM_LINT_JOBS=1 "$fx/bin/fm-lint.sh" >"$tmp/out" 2>"$tmp/err" || true
+  env -u CI -u GITHUB_ACTIONS PATH="$fakebin:$PATH" FM_LINT_JOBS=1 "$fx/bin/fm-lint.sh" >"$tmp/out" 2>"$tmp/err" || true
   err=$(cat "$tmp/err")
   assert_contains "$err" "Run it in the background" "the full run did not say to background it"
   assert_contains "$err" "timeout 590 bash -c" "the full run did not name the approved wait form"
