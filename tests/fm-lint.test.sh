@@ -1213,7 +1213,7 @@ test_consumer_selection_keeps_source_aware_analysis() {
   log="$tmp/shellcheck.log"
   flags="$tmp/flags"
   fm_lint_stub_shellcheck "$fakebin" "$log"
-  (cd "$fx" && PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 FM_TEST_FLAG_LOG="$flags" FM_LINT_CACHE_DIR= \
+  (cd "$fx" && PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 FM_TEST_FLAG_LOG="$flags" FM_LINT_CACHE_DIR='' \
     bin/fm-lint.sh > "$tmp/out" 2>&1) || true
   fm_lint_assert_flag_log "$flags" yes none
   assert_equals "bin/direct.sh
@@ -1226,7 +1226,7 @@ bin/top.sh" "$(LC_ALL=C sort "$log")" "consumer mode linted a different root set
   printf 'echo more\n' >> "$fx/bin/alone.sh"
   git -C "$fx" checkout -q -b leaf main
   git -C "$fx" -c user.email=t@t -c user.name=t commit -qam leaf
-  (cd "$fx" && PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 FM_TEST_FLAG_LOG="$flags" FM_LINT_CACHE_DIR= \
+  (cd "$fx" && PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 FM_TEST_FLAG_LOG="$flags" FM_LINT_CACHE_DIR='' \
     bin/fm-lint.sh > "$tmp/out" 2>&1) || true
   fm_lint_assert_flag_log "$flags" no "SC1091,SC2034,SC2153,SC2329"
   pass "fm-lint.sh lints a helper change's consumers source-aware, ordinary changes stay local"
