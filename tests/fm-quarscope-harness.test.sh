@@ -207,7 +207,12 @@ for refusal_id in qs-sm qs-backend qs-envi qs-nobin; do fm_test_spawn_brief "$ho
 if out=$(fm_test_run_spawn "$home" "$wt" "$fakebin" qs-sm "$proj" --secondmate --harness quarscope 2>&1); then
   fail 'quarscope secondmate launch accepted'
 fi
-assert_contains "$out" 'crewmate/scout adapter only' 'wrong secondmate refusal'
+# The fork refuses a secondmate on a harness with no wired safety hooks (fleet
+# rules section 9) before the adapter-only check, so either message is a refusal.
+case "$out" in
+  *'crewmate/scout adapter only'*|*'has no wired safety hooks'*) ;;
+  *) fail "wrong secondmate refusal: $out" ;;
+esac
 if out=$(FM_FAKE_LAUNCH_LOG="$TMP_ROOT/qs-backend.launch" fm_test_run_spawn "$home" "$wt" "$fakebin" qs-backend "$proj" --scout --harness quarscope --backend zellij 2>&1); then
   fail 'quarscope launch on zellij accepted'
 fi
