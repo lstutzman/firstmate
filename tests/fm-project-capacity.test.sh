@@ -2603,7 +2603,7 @@ test_stream_reserve_holds_a_non_stream_ship_but_admits_a_stream_ship_under_the_c
   home="$case_dir/home"
   drain_gh "$case_dir" 9
   reserve "$case_dir" 4
-  stream_brief "$home" task-s "One Ring"
+  stream_brief "$home" task-s "Deal Modeller"
   stream_brief "$home" task-t "Wolverine"
   branch_ships "$home" "$case_dir/project" live 2 "branch=fm/{id}"
   stream_ship "$home" "$case_dir/project" st1 FSM
@@ -2620,12 +2620,12 @@ test_stream_reserve_holds_a_non_stream_ship_but_admits_a_stream_ship_under_the_c
   assert_contains "$out" "deferred: project project has 12 non-stream working branches (1 stream; 13 of 16 counted), at or above its non-stream limit of 12 (cap 16 less 4 places reserved for stream work in $home/config/branch-stream-reserve): task task-r is not stream work and was not launched and its backlog item stays queued" \
     "the reservation deferral did not name the stream and non-stream counts and the reservation"
   assert_nothing_created "$case_dir" "$home" task-r "$before" "$worktrees"
-  # A stream ship (One Ring is the renamed Deal Modeller) starts whenever the total is under the cap.
+  # A stream ship starts whenever the total is under the cap.
   rc=0
   out=$(spawn_ship "$case_dir" task-s) || rc=$?
   expect_code 0 "$rc" "a stream ship under the cap was refused: $out"
   assert_contains "$out" "spawned task-s" "a stream ship under the cap did not launch"
-  assert_contains "$out" "branch-cap: task task-s is stream work (Deal Modeller)" "the stream ship was not logged under its renamed stream"
+  assert_contains "$out" "branch-cap: task task-s is stream work (Deal Modeller)" "the stream ship was not logged under its stream"
   # The reservation adds no place: at 16 of 16 a stream ship is deferred by the ordinary cap line.
   stream_ship "$home" "$case_dir/project" st2 AI
   stream_ship "$home" "$case_dir/project" st3 Auth0

@@ -338,7 +338,7 @@
 #   by name and launches.
 #   Stream reservation: a project with a line in config/branch-stream-reserve (`<project> <places>`, the spawning home's
 #   own config/; absent means no reservation) keeps that many of its branch-cap places for stream work. A brief's
-#   `Stream: <name>` line (none in any case, or no line, is no stream; `One Ring` reads as `Deal Modeller`) marks a
+#   `Stream: <name>` line (none in any case, or no line, is no stream) marks a
 #   stream ship. While the cap less the reserved places or more of the counted branches are non-stream
 #   (bin/fm-project-capacity-lib.sh fm_project_branch_streams owns which are), a fresh non-stream ship, a PR-drain
 #   exempt class included (except below), is deferred with the same `deferred:` line shape and exit 75, naming the stream and
