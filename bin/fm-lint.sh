@@ -191,7 +191,12 @@
 # 2026-12-18). FLEET-1090: bin/fm-office.sh grew past the cap too (Deep Thought,
 # OOM kill 00:16Z 2026-12-31); one measurement pass of all 813 canonical roots
 # there (ShellCheck 0.11.0, default two workers, 8192 MiB cap) found exactly these
-# twelve killed at the cap and every other root completing. Those twelve roots (HEAVY_ROOTS) therefore
+# twelve killed at the cap; a second, bounded pass recorded peaks, and eight more roots
+# peaked between 6.5 GiB (80 percent of the cap) and 8.0 GiB (bin/fm-procevent-remote-reply.sh,
+# bin/fm-merge-local.sh, tests/fm-fleet-snapshot-view.test.sh, bin/fm-promote.sh,
+# tests/fm-merge-local.test.sh, tests/fm-captain-hold-cutoff.test.sh,
+# tests/fm-post-merge-update.test.sh, bin/fm-pr-check.sh), too close to the cap to
+# rely on. Those twenty roots (HEAVY_ROOTS) therefore
 # go straight to the fallback forms when a memory bound (the cgroup cap or the
 # bounded address-space limit) is active, so no run spends a full attempt that
 # the cap ends; every other root keeps the full attempt first. An unbounded run
@@ -247,7 +252,7 @@ FALLBACK_SOURCE_INCLUDE=SC1091,SC2034,SC2153
 # Roots whose source-following dataflow is measured above the per-root memory
 # cap (FLEET-500, FLEET-515), so a bounded run lints them in the fallback forms
 # at once. FM_LINT_HEAVY_ROOTS replaces the list (space separated, root-relative).
-HEAVY_ROOTS=${FM_LINT_HEAVY_ROOTS-bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh bin/fm-send.sh bin/fm-office.sh}
+HEAVY_ROOTS=${FM_LINT_HEAVY_ROOTS-bin/fm-spawn.sh tests/fm-pending-reply.test.sh tests/fm-backend-herdr.test.sh bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh bin/fm-send.sh bin/fm-office.sh bin/fm-procevent-remote-reply.sh bin/fm-merge-local.sh tests/fm-fleet-snapshot-view.test.sh bin/fm-promote.sh tests/fm-merge-local.test.sh tests/fm-captain-hold-cutoff.test.sh tests/fm-post-merge-update.test.sh bin/fm-pr-check.sh}
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
 ROOT="$(cd "$SELF_DIR/.." && pwd -P)"

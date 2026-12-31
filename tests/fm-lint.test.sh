@@ -2764,6 +2764,7 @@ test_default_heavy_roots_cover_every_root_the_cap_kills() {
     bin/fm-backlog-handoff.sh bin/fm-bootstrap.sh bin/fm-pr-merge.sh bin/fm-watch.sh
     bin/fm-teardown.sh tests/fm-progress-sweep.test.sh tests/fm-daemon.test.sh bin/fm-send.sh
     bin/fm-office.sh
+    bin/fm-procevent-remote-reply.sh bin/fm-merge-local.sh tests/fm-fleet-snapshot-view.test.sh bin/fm-promote.sh tests/fm-merge-local.test.sh tests/fm-captain-hold-cutoff.test.sh tests/fm-post-merge-update.test.sh bin/fm-pr-check.sh
   )
   if ! fm_lint_bounds_supported; then
     pass "SKIP (bounds unsupported here): default heavy roots"
