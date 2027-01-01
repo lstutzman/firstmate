@@ -2555,6 +2555,28 @@ test_finished_job_wait_steers_the_worker() {
   pass "a [wait=job] pause whose named log already ends with its marker steers the worker once"
 }
 
+# The watcher keeps its home in an unexported shell variable, so fm-send (which
+# refuses to run without FM_HOME) saw nothing when the watcher itself was
+# started without one in its environment: after a session resume the steer
+# failed three times. The steer must hand fm-send the watcher's own home.
+test_finished_job_wait_steer_passes_the_watcher_home() {
+  local dir
+  dir=$(job_done_steer_case job-done-home $'compiling\n== done' 0)
+  cat > "$dir/fake-send.sh" <<EOF
+#!/usr/bin/env bash
+if [ -z "\${FM_HOME:-}" ]; then echo "error: FM_HOME is not set; fm-send refuses to resolve targets without an explicit firstmate home" >&2; exit 1; fi
+printf '%s\n' "\$FM_HOME" > "$dir/send-home"
+printf '%s\n' "\$*" >> "$dir/send.log"
+EOF
+  chmod +x "$dir/fake-send.sh"
+  # tests/lib.sh leaves FM_HOME unset, as after a resume; a refused steer may end the round early.
+  [ -z "${FM_HOME:-}" ] || fail "the test environment already carries FM_HOME"
+  job_done_round "$dir" || true
+  [ -s "$dir/send-home" ] || fail "fm-send never got an FM_HOME from the watcher: $(cat "$dir/watch.out" 2>/dev/null)"
+  [ "$(cat "$dir/send-home")" = "$FM_ROOT_OVERRIDE" ] || fail "fm-send got $(cat "$dir/send-home"), not the watcher's home $FM_ROOT_OVERRIDE"
+  pass "the job-wait steer gives fm-send the watcher's own FM_HOME even when the watcher's environment has none"
+}
+
 # A worker can end its turn while fm-send is still confirming and settling. That
 # turn end came after the steer, so the steered marker must not read as newer
 # than it, or fm-wake-summary folds the real "job wait already over" wake.
@@ -3293,6 +3315,7 @@ fm_test_run_concurrent 3 \
   test_dated_job_wait_keeps_its_declared_time \
   test_plain_pause_keeps_the_long_cadence \
   test_finished_job_wait_steers_the_worker \
+  test_finished_job_wait_steer_passes_the_watcher_home \
   test_job_wait_steered_marker_predates_a_turn_end_during_send \
   test_finished_job_wait_steer_fits_inline_with_a_long_log_path \
   test_job_wait_steer_skipped_when_status_changes_during_log_read \
