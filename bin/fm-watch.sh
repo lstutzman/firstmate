@@ -2907,7 +2907,8 @@ job_wait_steer_if_done() {  # <task>
   # A plain text steer: fm-send's --notice is for secondmates only and refuses a crew task.
   # stdout is dropped, stderr kept: its last line says why a refused steer failed.
   sent_stamp=$(TZ=UTC0 date +%Y%m%d%H%M.%S)
-  if ! err=$("${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
+  # fm-send refuses without FM_HOME, and the watcher's own is an unexported shell variable: pass it.
+  if ! err=$(FM_HOME="$FM_HOME" "${FM_SEND_BIN:-$SCRIPT_DIR/fm-send.sh}" "$task" \
     "${FM_JOB_WAIT_END_NOTICE}$log ends with '$shown'. Before your turn ends, write a new paused --wait-job line for the next job or reviewer." \
     2>&1 >/dev/null </dev/null); then
     err=$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)
