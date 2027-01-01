@@ -507,7 +507,7 @@ test_unreadable_refusal_listing_judges_no_boat_full_failure_rise() {
   assert_contains "$(jq -r '.unread | join(",")' "$json")" "failure-rise" "the class is unread, so the earlier entry is kept"
   assert_contains "$out" "runs?stage=boat-full" "and the unreadable listing is a coverage gap"
   rm -f "$FAKEBIN/missing.runs_boat-full"
-  out=$(run_engineer 2026-12-30 $NOW) || fail "the recovered run must succeed: $out"
+  out=$(run_engineer 2026-12-30 "$NOW") || fail "the recovered run must succeed: $out"
   assert_equals "boat-full" "$(titles_of failure-rise 2026-12-30)" "once the listing is readable the finding is back"
   assert_contains "$out" "DIGEST 2026-12-30 0 " "and it is not new again"
   pass "fm-officer engineer: an unreadable boat-full error-run listing is a gap that keeps the ledger (never an empty list of refusals)"
