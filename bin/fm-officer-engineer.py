@@ -591,6 +591,8 @@ def judge(reader, limits, now):
         young = young_stages(summary, now, partial)
         if partial:
             unread.update({"stage-regression", "failure-rise"})
+        if young:
+            unread.add("failure-rise")
         gaps += ["stage %s: prior window partial since %s, so its stage regression and failure rise were not judged" % (n, partial[n]) for n in sorted(partial)]
         gaps += ["stage %s: prior window partial since %s (its first run), so its failure rise was not judged" % (n, young[n]) for n in sorted(young)]
         refusals, blind, refusal_notes = launcher_refusals(reader, summary, now)

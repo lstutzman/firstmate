@@ -432,9 +432,11 @@ test_failure_rise_skips_a_partial_prior_window() {
   out=$(run_engineer 2026-12-29 $((NOW + 86400))) || fail "a run with a young stage must succeed: $out"
   assert_equals "gate" "$(titles_of failure-rise 2026-12-29)" "a stage with only 4 days before the recent window raises no failure rise, though its share rose"
   assert_contains "$(<"$(lane)/2026-12-29.md")" "stage nightly-e2e: prior window partial since" "and the gap is named"
+  assert_contains "$(jq -r '.unread | join(",")' "$(lane)/2026-12-29.json")" "failure-rise" "and the class stays unread, so its earlier entry is kept"
   shape_nightly "$PAGES" full
   set_partial "$PAGES" gate:true
   out=$(run_engineer 2026-12-30 $((NOW + 2 * 86400))) || fail "a run with a flagged partial window must succeed: $out"
+  assert_contains "$out" "DIGEST 2026-12-30 0 " "so the failure rise found again once the young window fills is not new again"
   md=$(<"$(lane)/2026-12-30.md")
   assert_equals "nightly-e2e" "$(titles_of failure-rise 2026-12-30)" "a stage the app flags prior28_partial raises no failure rise either"
   assert_contains "$md" "stage gate: prior window partial since 2026-12-20T10:00:00.000Z, so its stage regression and failure rise were not judged" "and its gap names the failure rise"
