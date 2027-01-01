@@ -904,21 +904,31 @@ settle_pending() {  # <id>
   esac
 }
 
+# lane_order <start> <id>... prints the ids in byte order, starting at <start>
+# and wrapping around, so every machine visits lanes in the same order.
+lane_order() {  # <start> <id>...
+  local LC_ALL=C start=$1 id
+  local -a first=() rest=()
+  shift
+  [ "$#" -gt 0 ] || return 0
+  while IFS= read -r id; do
+    if [[ "$id" < "$start" ]]; then rest+=("$id"); else first+=("$id"); fi
+  done < <(printf '%s\n' "$@" | sort)
+  printf '%s\n' ${first[@]+"${first[@]}"} ${rest[@]+"${rest[@]}"}
+}
+
 # visit_lanes <cursor> <visit> <id>... runs <visit> on each lane, starting at
 # the lane saved in <cursor> and wrapping around. When the tick runs out of time
 # it saves the next lane there, so a slow early lane cannot starve later ones.
 # It always visits one lane first, so every tick advances the cursor even when
 # the deadline has already passed (the visit itself is bounded by step_secs).
 visit_lanes() {  # <cursor> <visit> <id>...
-  local LC_ALL=C  # byte order, so the cursor comparison matches the glob order on every machine
   local cursor=$1 visit=$2 start id visited=0
-  local -a first=() rest=()
+  local -a order=()
   shift 2
   start=$(cat "$cursor" 2>/dev/null || true)
-  for id in "$@"; do
-    if [[ "$id" < "$start" ]]; then rest+=("$id"); else first+=("$id"); fi
-  done
-  for id in ${first[@]+"${first[@]}"} ${rest[@]+"${rest[@]}"}; do
+  while IFS= read -r id; do order+=("$id"); done < <(lane_order "$start" "$@")
+  for id in ${order[@]+"${order[@]}"}; do
     if [ "$visited" = 1 ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then
       printf '%s\n' "$id" > "$cursor"
       return 1
@@ -930,7 +940,6 @@ visit_lanes() {  # <cursor> <visit> <id>...
 }
 
 cmd_tick() {
-  local LC_ALL=C  # lane globs expand in byte order, not the machine's locale order
   local rec id meta any=0
   local -a parked=() unparked=()
   for rec in "$STATE"/*.review-park "$STATE"/*.review-park-land "$STATE"/.review-park-report-*; do [ -e "$rec" ] && any=1 && break; done
