@@ -82,6 +82,11 @@ WINDOW_DAYS = 7
 BASELINE_DAYS = 28
 RUN_LIST_MAX = 500
 STALE_STAGES = ("gate", "nightly-e2e")
+# A stage the app reports no week_over_week for (so no prior28_partial either) is still too young to hold a baseline when its first run
+# comes more than this many days after the prior window starts (live 2026-12-31: the app called a first run 1.2 days in full, 3.3 days partial).
+PARTIAL_GRACE_DAYS = 2
+# Stages whose error runs can be launcher refusals: the run never started its lanes, so it says nothing about the code under test.
+REFUSAL_STAGES = ("boat-full",)
 # Starting values (docs/officers/engineer-rubric.md "Settings the code reads" owns and overrides them).
 DEFAULTS = {
     "stage-regression-pct": 15.0, "stage-regression-s": 60.0, "stage-regression-high-pct": 30.0, "stage-regression-high-s": 300.0,
@@ -224,6 +229,20 @@ def partial_stages(summary):
     return out
 
 
+def young_stages(summary, now, partial=()):
+    """{stage: first run} for each stage with a by_day history whose first run came after the prior window's start plus the grace, and that
+    partial_stages does not already name: the app gives a stage with no week_over_week no prior28_partial, yet its prior window is partial
+    all the same. A stage missing from `collected` (no first run known) is not young."""
+    out = {}
+    cut = now - SUMMARY_DAYS * 86400 + PARTIAL_GRACE_DAYS * 86400
+    for c in rows(summary, "collected"):
+        first, stage = epoch(c.get("first")), c.get("stage")
+        if isinstance(stage, str) and stage not in partial and first is not None and first > cut and any(
+                s.get("stage") == stage and rows(s, "by_day") for s in rows(summary, "stages")):
+            out[stage] = str(c["first"])
+    return out
+
+
 def stage_findings(summary, limits, partial=()):
     out = []
     for s in rows(summary, "stages"):
@@ -245,19 +264,61 @@ def stage_findings(summary, limits, partial=()):
     return out
 
 
-def failure_findings(summary, limits, now):
+def launcher_refusal(run):
+    """True for an error run whose lanes never ran (the runs listing's shape, read 2026-12-31): a failing_step that says so, or the pilot's
+    "did not finish (boat rc=1|2)" with no lanes_peak_mib (a lane that ran leaves its peak memory)."""
+    detail = run.get("detail") if isinstance(run.get("detail"), dict) else {}
+    step = str(detail.get("failing_step") or "")
+    if run.get("result") != "error":
+        return False
+    return "lanes did not run" in step or bool(re.search(r"did not finish \(boat rc=[12]\)", step) and not detail.get("lanes_peak_mib"))
+
+
+def launcher_refusals(reader, summary, now):
+    """({stage: {day: refusals}}, stages that could not be judged, notes): one read of each refusal stage's error runs over the summary's 35
+    days. A listing that cannot be read, or that reaches the row cap, leaves the stage unjudged, never judged as if it had no refusals."""
+    found, blind, notes = {}, set(), []
+    for stage in REFUSAL_STAGES:
+        if not any(s.get("stage") == stage and rows(s, "by_day") for s in rows(summary, "stages")):
+            continue
+        doc = reader.get("runs?stage=%s&result=error&from=%s&limit=%d" % (stage, iso_from(now, SUMMARY_DAYS), RUN_LIST_MAX))
+        listed = rows(doc, "runs") if doc is not None else None
+        if listed is None or len(listed) >= RUN_LIST_MAX:
+            blind.add(stage)
+            if listed is not None:
+                notes.append("The %s error-run listing reached the %d-row cap, so its failure rise was not judged." % (stage, RUN_LIST_MAX))
+            continue
+        days = {}
+        for r in listed:
+            if launcher_refusal(r):
+                day = str(r.get("started_at") or "")[:10]
+                days[day] = days.get(day, 0) + 1
+        found[stage] = days
+    return found, blind, notes
+
+
+def failure_findings(summary, limits, now, skip=(), refusals=None):
+    """failure-rise findings; a stage in `skip` (its prior window is partial) is not judged. `refusals` is {stage: {day: launcher refusals}}:
+    those runs are left out of that stage's run and failure counts and reported on their own in the finding's evidence."""
     out = []
+    refusals = refusals or {}
     cut = time.strftime("%Y-%m-%d", time.gmtime(now - WINDOW_DAYS * 86400))
     start = time.strftime("%Y-%m-%d", time.gmtime(now - SUMMARY_DAYS * 86400))
     for s in rows(summary, "stages"):
         stage = s.get("stage")
         days = rows(s, "by_day")
-        if not isinstance(stage, str) or not days:
+        if not isinstance(stage, str) or not days or stage in skip:
             continue
         recent = [d for d in days if str(d.get("day")) > cut]
         prior = [d for d in days if start < str(d.get("day")) <= cut]
         r_runs, r_failed = sum(num(d.get("runs")) or 0 for d in recent), sum(num(d.get("failed")) or 0 for d in recent)
         p_runs, p_failed = sum(num(d.get("runs")) or 0 for d in prior), sum(num(d.get("failed")) or 0 for d in prior)
+        refused = refusals.get(stage)
+        r_ref = sum(n for day, n in (refused or {}).items() if day > cut)
+        p_ref = sum(n for day, n in (refused or {}).items() if start < day <= cut)
+        r_runs, r_failed, p_runs, p_failed = r_runs - r_ref, r_failed - r_ref, p_runs - p_ref, p_failed - p_ref
+        if r_runs <= 0 or p_runs <= 0:
+            continue
         if r_runs < limits["failure-min-runs"] or p_runs < limits["failure-min-runs"] or r_failed < limits["failure-min-failed"]:
             continue
         rise = 100.0 * (r_failed / r_runs - p_failed / p_runs)
@@ -268,8 +329,9 @@ def failure_findings(summary, limits, now):
                 "A fix would change the production deploy path." if prod else "Find why more %s runs fail than before, and fix the cause." % stage,
                 "high" if rise >= limits["failure-rise-high-points"] else "medium", "pipeline stage %s" % stage, project_of(stage),
                 {"failure_share_last7": round(r_failed / r_runs, 3), "failure_share_prior": round(p_failed / p_runs, 3), "points": round(rise, 1),
-                 "runs_last7": r_runs, "runs_prior": p_runs},
-                "%.1f%% of %d runs failed, against %.1f%% of %d" % (100.0 * r_failed / r_runs, r_runs, 100.0 * p_failed / p_runs, p_runs)))
+                 "runs_last7": r_runs, "runs_prior": p_runs, **({"launcher_refusals_last7": r_ref, "launcher_refusals_prior": p_ref} if refused is not None else {})},
+                "%.1f%% of %d runs failed, against %.1f%% of %d%s" % (100.0 * r_failed / r_runs, r_runs, 100.0 * p_failed / p_runs, p_runs,
+                                                                     "; %d launcher refusals left out" % (r_ref + p_ref) if r_ref + p_ref else "")))
     return out
 
 
@@ -526,10 +588,22 @@ def judge(reader, limits, now):
         summary = {}
     else:
         partial = partial_stages(summary)
+        young = young_stages(summary, now, partial)
         if partial:
-            unread.add("stage-regression")
-        gaps += ["stage %s: prior window partial since %s, so its stage regression was not judged" % (n, partial[n]) for n in sorted(partial)]
-        findings += stage_findings(summary, limits, partial) + failure_findings(summary, limits, now)
+            unread.update({"stage-regression", "failure-rise"})
+        if young:
+            unread.add("failure-rise")
+        gaps += ["stage %s: prior window partial since %s, so its stage regression and failure rise were not judged" % (n, partial[n]) for n in sorted(partial)]
+        gaps += ["stage %s: prior window partial since %s (its first run), so its failure rise was not judged" % (n, young[n]) for n in sorted(young)]
+        refusals, blind, refusal_notes = launcher_refusals(reader, summary, now)
+        if blind:
+            unread.add("failure-rise")
+        notes += refusal_notes
+        for stage, days in sorted(refusals.items()):
+            if days:
+                last7 = sum(n for d, n in days.items() if d > time.strftime("%Y-%m-%d", time.gmtime(now - WINDOW_DAYS * 86400)))
+                notes.append("%s: %d launcher refusals (lanes never ran) are not counted as failures: %d in the last 7 days, %d before." % (stage, sum(days.values()), last7, sum(days.values()) - last7))
+        findings += stage_findings(summary, limits, partial) + failure_findings(summary, limits, now, set(partial) | set(young) | blind, refusals)
         findings += wait_findings(reader, summary, limits, now, unread)
         for c in rows(summary, "collected"):
             last = epoch(c.get("last"))

@@ -92,8 +92,8 @@ stages = [
     {"stage": "nightly-e2e", "runs": 20, "p50_s": 3000, "p90_s": 3500, "failure_share": .3, "week_over_week": None, "wait_p50_s": None, "by_day": days(1, 0, 1, 0)},
 ]
 put("summary", {"generated_at": iso(now), "days": 35, "stages": stages, "tests": [],
-                "collected": [{"stage": "gate", "runs": 60, "first": iso(now - 30 * 86400), "last": iso(now - 3600)},
-                              {"stage": "nightly-e2e", "runs": 20, "first": iso(now - 30 * 86400), "last": iso(now - 2 * 86400)}],
+                "collected": [{"stage": "gate", "runs": 60, "first": iso(now - 34 * 86400), "last": iso(now - 3600)},
+                              {"stage": "nightly-e2e", "runs": 20, "first": iso(now - 34 * 86400), "last": iso(now - 2 * 86400)}],
                 "storage": {"test_blob_bytes": 1}, "no_source": ["queue and slot wait (gate-host-steer keeps no history)", "coverage"]})
 
 def run(key, stage, age_days, wait=None, result="pass"):
@@ -403,6 +403,116 @@ test_partial_prior_test_window_raises_no_new_entrant_and_is_a_coverage_gap() {
   pass "fm-officer engineer: a partial prior test window raises no new-entrant slow test and is a coverage gap"
 }
 
+# shape_nightly <pages> <full|young>: nightly-e2e fails 1 of 3 runs a day in the last 7 days. "full" has 3 runs a day before that too, none failed;
+# "young" has only the 4 days before the recent window (its first run 10 days ago) and no week_over_week, as the app reports a stage it has just started to collect.
+shape_nightly() {
+  python3 -I - "$1/summary" "$2" "$NOW" <<'INNER'
+import datetime, json, sys
+path, shape, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+day = lambda n: datetime.datetime.fromtimestamp(now - n * 86400, datetime.timezone.utc).strftime("%Y-%m-%d")
+iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+doc = json.load(open(path))
+for s in doc["stages"]:
+    if s["stage"] == "nightly-e2e":
+        s["by_day"] = [{"day": day(n), "runs": 3, "p50_s": 100, "p90_s": 150, "failed": 1 if n < 7 else 0} for n in range(34, -1, -1) if shape == "full" or n < 11]
+for c in doc["collected"]:
+    if c["stage"] == "nightly-e2e":
+        c["first"] = iso(now - (34 if shape == "full" else 10) * 86400)
+json.dump(doc, open(path, "w"))
+INNER
+}
+
+test_failure_rise_skips_a_partial_prior_window() {
+  local out md
+  make_world risepartial loud
+  shape_nightly "$PAGES" full
+  out=$(run_engineer) || fail "the first run must succeed: $out"
+  assert_equals "gate,nightly-e2e" "$(titles_of failure-rise)" "with a full prior window a stage whose failures rose is a failure rise"
+  shape_nightly "$PAGES" young
+  out=$(run_engineer 2026-12-29 $((NOW + 86400))) || fail "a run with a young stage must succeed: $out"
+  assert_equals "gate" "$(titles_of failure-rise 2026-12-29)" "a stage with only 4 days before the recent window raises no failure rise, though its share rose"
+  assert_contains "$(<"$(lane)/2026-12-29.md")" "stage nightly-e2e: prior window partial since" "and the gap is named"
+  assert_contains "$(jq -r '.unread | join(",")' "$(lane)/2026-12-29.json")" "failure-rise" "and the class stays unread, so its earlier entry is kept"
+  shape_nightly "$PAGES" full
+  set_partial "$PAGES" gate:true
+  out=$(run_engineer 2026-12-30 $((NOW + 2 * 86400))) || fail "a run with a flagged partial window must succeed: $out"
+  assert_contains "$out" "DIGEST 2026-12-30 0 " "so the failure rise found again once the young window fills is not new again"
+  md=$(<"$(lane)/2026-12-30.md")
+  assert_equals "nightly-e2e" "$(titles_of failure-rise 2026-12-30)" "a stage the app flags prior28_partial raises no failure rise either"
+  assert_contains "$md" "stage gate: prior window partial since 2026-12-20T10:00:00.000Z, so its stage regression and failure rise were not judged" "and its gap names the failure rise"
+  assert_contains "$(jq -r '.unread | join(",")' "$(lane)/2026-12-30.json")" "failure-rise" "and the class stays unread, so an earlier entry is kept"
+  set_partial "$PAGES" gate:false
+  out=$(run_engineer 2026-12-31 $((NOW + 3 * 86400))) || fail "the recovered run must succeed: $out"
+  assert_equals "gate,nightly-e2e" "$(titles_of failure-rise 2026-12-31)" "once the window is complete the failure rise is found again"
+  pass "fm-officer engineer: a partial prior window (flagged by the app, or too young to hold a baseline) raises no failure rise and is named as a gap"
+}
+
+# boat_full <pages> <recent_failed> <prior_failed> <recent_refusals> <prior_refusals>: a boat-full stage with 2 runs a day over the whole summary
+# (14 in the last 7 days, 28 in the 28 before them), failures spread over the last days of each window, and the refusals among them listed
+# as error runs the way the runs listing shows a launcher refusal (result error, no lanes ran).
+boat_full() {
+  python3 -I - "$1" "$2" "$3" "$4" "$5" "$NOW" <<'INNER'
+import datetime, json, os, sys
+root, rf, pf, rr, pr, now = sys.argv[1], *map(int, sys.argv[2:])
+day = lambda n: datetime.datetime.fromtimestamp(now - n * 86400, datetime.timezone.utc).strftime("%Y-%m-%d")
+iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+days = [{"day": day(n), "runs": 2 if n < 7 else 1, "p50_s": 100, "p90_s": 150, "failed": 0} for n in range(34, -1, -1)]
+for i in range(rf):
+    days[-1 - i]["failed"] += 1
+for i in range(pf):
+    days[-8 - i]["failed"] += 1
+doc = json.load(open(os.path.join(root, "summary")))
+doc["stages"].append({"stage": "boat-full", "runs": 41, "p50_s": 2400, "p90_s": 2800, "failure_share": 0.3, "week_over_week": None, "wait_p50_s": None, "by_day": days})
+doc["collected"].append({"stage": "boat-full", "runs": 41, "first": iso(now - 34 * 86400), "last": iso(now - 3600)})
+json.dump(doc, open(os.path.join(root, "summary"), "w"))
+def refusal(key, age, step):
+    return {"run_key": key, "stage": "boat-full", "source": "boat", "started_at": iso(now - age * 86400), "finished_at": iso(now - age * 86400 + 120), "wait_s": None,
+            "result": "error", "duration_s": 120, "detail": {"kind": "full", "failing_step": step}}
+steps = ["pilot: sandbox or script did not finish (boat rc=2)", "pilot: sandbox or script did not finish (boat rc=1)", "PRECHECK-ERROR --lanes did not run: lint; need build in --lanes: lint"]
+runs = [refusal("rr%d" % i, 1 + i * 0.5, steps[i % 3]) for i in range(rr)] + [refusal("pr%d" % i, 9 + i * 2, steps[i % 3]) for i in range(pr)]
+# an error run whose lanes ran is a failure, not a refusal
+runs.append({**refusal("tool", 2.2, "script-suites(ERROR)"), "detail": {"kind": "full", "failing_step": "script-suites(ERROR)", "lanes_peak_mib": {"build": 7000, "script-suites": 2200}}})
+json.dump({"runs": runs}, open(os.path.join(root, "runs_boat-full"), "w"))
+INNER
+}
+
+test_boat_full_launcher_refusals_are_not_failures() {
+  local out json
+  make_world refusals quiet
+  boat_full "$PAGES" 7 6 2 3
+  out=$(run_engineer) || fail "the run must succeed: $out"
+  json="$(lane)/$DATE.json"
+  assert_equals "boat-full" "$(titles_of failure-rise)" "5 of the 13 failed runs are launcher refusals; the other 8 still raise a failure rise"
+  assert_equals "12 5 2 25 3 3" "$(jq -r '.findings[] | select(.class == "failure-rise") | .evidence | [.runs_last7, (.failure_share_last7 * .runs_last7 | round), .launcher_refusals_last7, .runs_prior, (.failure_share_prior * .runs_prior | round), .launcher_refusals_prior] | map(floor) | join(" ")' "$json")" \
+    "the counted runs leave the refusals out (12 runs with 5 failed, 25 with 3) and the refusals are reported as their own figures (2 and 3)"
+  assert_contains "$(jq -r '.notes | join("\n")' "$json")" "boat-full: 5 launcher refusals" "the digest notes report the refusals separately, with their count"
+  assert_contains "$(jq -r '.findings[] | select(.class == "failure-rise") | .line' "$json")" "5 launcher refusals left out" "and so does the finding's line"
+  boat_full "$PAGES" 7 6 5 0
+  out=$(run_engineer 2026-12-29 $((NOW + 86400))) || fail "the second run must succeed: $out"
+  assert_equals 0 "$(count_class failure-rise 2026-12-29)" "when the refusals explain the rise (7 failed runs, 5 of them refusals, 2 counted) no failure rise is raised"
+  assert_contains "$(jq -r '.notes | join("\n")' "$(lane)/2026-12-29.json")" "boat-full: 5 launcher refusals" "but the refusals are still reported"
+  pass "fm-officer engineer: a boat-full run whose lanes never ran is a launcher refusal, left out of the failure share and reported on its own"
+}
+
+test_unreadable_refusal_listing_judges_no_boat_full_failure_rise() {
+  local out json
+  make_world refusalsgone quiet
+  boat_full "$PAGES" 7 6 2 3
+  out=$(run_engineer) || fail "the first run must succeed: $out"
+  assert_equals "boat-full" "$(titles_of failure-rise)" "with the error runs listed the boat-full failure rise is found"
+  : > "$FAKEBIN/missing.runs_boat-full"
+  out=$(run_engineer 2026-12-29 $((NOW + 86400))) || fail "a run without the error-run listing must succeed: $out"
+  json="$(lane)/2026-12-29.json"
+  assert_equals 0 "$(count_class failure-rise 2026-12-29)" "a stage whose refusals cannot be listed is not judged on the counts that include them"
+  assert_contains "$(jq -r '.unread | join(",")' "$json")" "failure-rise" "the class is unread, so the earlier entry is kept"
+  assert_contains "$out" "runs?stage=boat-full" "and the unreadable listing is a coverage gap"
+  rm -f "$FAKEBIN/missing.runs_boat-full"
+  out=$(run_engineer 2026-12-30 "$NOW") || fail "the recovered run must succeed: $out"
+  assert_equals "boat-full" "$(titles_of failure-rise 2026-12-30)" "once the listing is readable the finding is back"
+  assert_contains "$out" "DIGEST 2026-12-30 0 " "and it is not new again"
+  pass "fm-officer engineer: an unreadable boat-full error-run listing is a gap that keeps the ledger (never an empty list of refusals)"
+}
+
 test_rerun_writes_identical_bytes() {
   local first second
   make_world rerun loud
@@ -528,6 +638,9 @@ test_unreachable_or_stale_input_keeps_the_ledger_and_recovers
 test_partial_prior_window_skips_regressions_and_is_a_coverage_gap
 test_empty_prior_test_window_raises_no_new_entrant_and_is_a_coverage_gap
 test_partial_prior_test_window_raises_no_new_entrant_and_is_a_coverage_gap
+test_failure_rise_skips_a_partial_prior_window
+test_boat_full_launcher_refusals_are_not_failures
+test_unreadable_refusal_listing_judges_no_boat_full_failure_rise
 test_rerun_writes_identical_bytes
 test_rubric_thresholds_and_bad_values
 test_registry_line_is_checked
