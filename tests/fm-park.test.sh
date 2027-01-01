@@ -744,9 +744,13 @@ test_tick_lane_order_ignores_the_locale() {
     pass "SKIPPED: no en_GB or en_US UTF-8 locale installed here, so the locale-independent lane order was not exercised"
     return 0
   fi
-  ( export LC_ALL=$loc; TMP_ROOT=$(fm_test_tmproot fm-park-locale-tests) || exit 1; test_hung_pending_check_ends_within_the_tick; test_pending_tick_saves_the_lane_it_never_reached_when_the_second_rolls ) >/dev/null \
-    || fail "lane order: the tick followed the $loc collation instead of byte order"
-  pass "the tick visits lanes in byte order under $loc"
+  local via
+  for via in LANG LC_ALL; do
+    ( unset LC_ALL LC_COLLATE; export LANG=$loc; [ "$via" = LANG ] || export LC_ALL=$loc
+      TMP_ROOT=$(fm_test_tmproot fm-park-locale-tests) || exit 1; test_hung_pending_check_ends_within_the_tick; test_pending_tick_saves_the_lane_it_never_reached_when_the_second_rolls ) >/dev/null \
+      || fail "lane order: with $via=$loc the tick followed the locale collation instead of byte order"
+    pass "the tick visits lanes in byte order with $via=$loc"
+  done
 }
 
 test_failed_park_record_write_leaves_the_agent_running() {

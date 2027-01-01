@@ -913,7 +913,7 @@ lane_order() {  # <start> <id>...
   [ "$#" -gt 0 ] || return 0
   while IFS= read -r id; do
     if [[ "$id" < "$start" ]]; then rest+=("$id"); else first+=("$id"); fi
-  done < <(printf '%s\n' "$@" | sort)
+  done < <(printf '%s\n' "$@" | LC_ALL=C sort)
   printf '%s\n' ${first[@]+"${first[@]}"} ${rest[@]+"${rest[@]}"}
 }
 
