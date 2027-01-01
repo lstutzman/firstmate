@@ -735,6 +735,20 @@ SH
   pass "a tick whose parked-lane deadline passes before the first check still advances the cursor past the first lane"
 }
 
+# Lane order must not follow the machine's locale: under en_GB.UTF-8 the glob
+# sorts lane2 before lane, so the tick would visit lanes in a different order.
+test_tick_lane_order_ignores_the_locale() {
+  local loc
+  loc=$(locale -a 2>/dev/null | grep -iE '^(en_GB|en_US)\.utf-?8$' | head -1 || true)
+  if [ -z "$loc" ]; then
+    pass "SKIPPED: no en_GB or en_US UTF-8 locale installed here, so the locale-independent lane order was not exercised"
+    return 0
+  fi
+  ( export LC_ALL=$loc; TMP_ROOT=$(fm_test_tmproot fm-park-locale-tests) || exit 1; test_hung_pending_check_ends_within_the_tick; test_pending_tick_saves_the_lane_it_never_reached_when_the_second_rolls ) >/dev/null \
+    || fail "lane order: the tick followed the $loc collation instead of byte order"
+  pass "the tick visits lanes in byte order under $loc"
+}
+
 test_failed_park_record_write_leaves_the_agent_running() {
   local w out rc=0
   w=$(make_world park-record-fail "$GH_URL")
@@ -1476,6 +1490,7 @@ fm_test_run \
   test_interrupted_park_reads_as_parking_and_the_tick_settles_it \
   test_hung_pending_check_ends_within_the_tick \
   test_pending_tick_saves_the_lane_it_never_reached_when_the_second_rolls \
+  test_tick_lane_order_ignores_the_locale \
   test_failed_park_record_write_leaves_the_agent_running \
   test_park_preflight_refusals_leave_the_agent_running \
   test_park_refuses_a_declared_wait_for_the_workers_own_job \

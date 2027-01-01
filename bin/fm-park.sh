@@ -910,6 +910,7 @@ settle_pending() {  # <id>
 # It always visits one lane first, so every tick advances the cursor even when
 # the deadline has already passed (the visit itself is bounded by step_secs).
 visit_lanes() {  # <cursor> <visit> <id>...
+  local LC_ALL=C  # byte order, so the cursor comparison matches the glob order on every machine
   local cursor=$1 visit=$2 start id visited=0
   local -a first=() rest=()
   shift 2
@@ -929,6 +930,7 @@ visit_lanes() {  # <cursor> <visit> <id>...
 }
 
 cmd_tick() {
+  local LC_ALL=C  # lane globs expand in byte order, not the machine's locale order
   local rec id meta any=0
   local -a parked=() unparked=()
   for rec in "$STATE"/*.review-park "$STATE"/*.review-park-land "$STATE"/.review-park-report-*; do [ -e "$rec" ] && any=1 && break; done
