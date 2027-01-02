@@ -1907,7 +1907,7 @@ stranded_leaderless_detail() {  # <source-id>
 # or the expectation is dropped, so a later loss announces again.
 report_missing_source() {  # <source-id>
   local id=$1 nonce="$RANDOM$RANDOM"
-  announce_source_once "$(missing_file "$id")" unregistered \
+  announce_source_once fm_wake_append "$(missing_file "$id")" unregistered \
     "procevent:$id:launch-failed:unregistered-$nonce" \
     "check: process-event source $id is expected to stay registered but its registration is gone, and no captured result is waiting, so nothing is collecting from it and its channel has gone quiet. Re-register it with its adapter (for a remote secondmate: bin/fm-procevent-remote-reply.sh arm <secondmate-id>), then confirm it is live with bin/fm-procevent.sh list. This wake raises once for this loss." \
     "unregistered $nonce"
