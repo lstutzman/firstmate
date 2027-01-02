@@ -588,7 +588,7 @@ A process-event source takes these steps:
 - It does not carry blank separators.
 
 A failed remote delta read or non-schema remote output is discarded before capture, so it emits no result, leaves the cursor unchanged, and keeps the source registered for retry and liveness recovery.
-The listener holds its claim across an empty wait, across a delta it re-arms, and across a same-command `handle` or `arm` re-registration that lands between polls, so a line appended during any of them is collected without waiting for the next supervision cycle.
+The listener holds its claim across a completed empty wait, a preempted remote poll, a delta it re-arms, and a same-command `handle` or `arm` re-registration that lands between polls, so a line appended during any of them is collected without waiting for the next supervision cycle.
 The [`fm-remote-delta-read.sh` header](../bin/fm-remote-delta-read.sh) owns snapshot sampling and its line-visibility and wait-window latency contract.
 It stops when that registration is retired, the registered command changes, or the home's owner lease lapses.
 `bin/fm-procevent.sh` owns the generic relisten rule, and `bin/fm-procevent-remote-reply.sh` owns this adapter's answer.

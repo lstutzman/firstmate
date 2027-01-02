@@ -442,6 +442,11 @@ fm_procevent_source_lock_release() {
   fm_lock_release "$(fm_procevent_source_lock_path "$1")"
 }
 
+fm_procevent_failure_reset_locked() {
+  local prefix=$1/.$2
+  rm -f -- "$prefix.runner-failure" "$prefix.launch-failed"
+}
+
 fm_procevent_registration_publish_locked() {  # <state> <adapter> <source-id> <argv...>
   local state=$1 adapter=$2 id=$3 reg dest tmp arg identity generation
   shift 3
@@ -468,6 +473,7 @@ fm_procevent_registration_publish_locked() {  # <state> <adapter> <source-id> <a
     && fm_procevent_launch_floor_reset_locked "$state" "$id" "$identity" \
     && mv -f -- "$tmp" "$dest"; then
     fm_procevent_launch_floor_prune_locked "$state" "$id" "$identity" 2>/dev/null || :
+    fm_procevent_failure_reset_locked "$reg" "$id"
     return 0
   fi
   rm -f -- "$tmp"
@@ -549,6 +555,7 @@ fm_procevent_extension_registration_publish_locked() {  # <state> <adapter> <sou
     && fm_procevent_launch_floor_reset_locked "$state" "$id" "$identity" \
     && mv -f -- "$tmp" "$dest"; then
     fm_procevent_launch_floor_prune_locked "$state" "$id" "$identity" 2>/dev/null || :
+    fm_procevent_failure_reset_locked "$reg" "$id"
     return 0
   fi
   rm -f -- "$tmp"
